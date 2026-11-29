@@ -113,12 +113,25 @@ impl Map {
         input: &mut crate::wire::Input,
     ) -> std::io::Result<()> {
         self.on_event(event, tx);
-        self.flush_denials(input).await
+        self.flush_denials(tx, async |id, body| {
+            input.send("approval_answer", Some(&id), body).await
+        })
+        .await
     }
     pub async fn expire(
         &mut self,
         tx: &broadcast::Sender<Value>,
         input: &mut crate::wire::Input,
+    ) -> std::io::Result<()> {
+        self.expire_with(tx, async |id, body| {
+            input.send("approval_answer", Some(&id), body).await
+        })
+        .await
+    }
+    async fn expire_with(
+        &mut self,
+        tx: &broadcast::Sender<Value>,
+        send: impl AsyncFnMut(String, Value) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         let mut unconfirmed = Vec::new();
         self.answered.retain(|_, (request, _, sent)| {
@@ -150,47 +163,49 @@ impl Map {
             .collect();
         for id in expired {
             let p = self.pending.remove(&id).expect("expired entry exists");
-            if let Err(err) = self.send_deny(input, &id, &p.hash).await {
-                self.permission_outcome(tx, &id, "unconfirmed", "could not send expiry denial");
-                return Err(err);
-            }
-            self.permission_outcome(
-                tx,
-                &id,
-                "expired_denied",
-                "approval expired; signed denial sent",
-            );
+            self.auto_denials
+                .push(json!({"request_id":id,"action_hash":p.hash,"expired":true}));
         }
-        Ok(())
+        self.flush_denials(tx, send).await
     }
-    async fn flush_denials(&mut self, input: &mut crate::wire::Input) -> std::io::Result<()> {
-        for body in std::mem::take(&mut self.auto_denials) {
-            self.send_deny(
-                input,
-                field(&body, "request_id"),
-                field(&body, "action_hash"),
-            )
-            .await?;
-        }
-        Ok(())
-    }
-    async fn send_deny(
+    async fn flush_denials(
         &mut self,
-        input: &mut crate::wire::Input,
-        request: &str,
-        hash: &str,
+        tx: &broadcast::Sender<Value>,
+        mut send: impl AsyncFnMut(String, Value) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        let frame = format!("auto-{}", self.serial);
-        self.serial += 1;
-        input
-            .send(
-                "approval_answer",
-                Some(&frame),
-                json!({"request_id":request,"action_hash":hash,"decision":"deny"}),
-            )
-            .await?;
-        self.correlate(frame, request.to_owned(), "reject");
-        Ok(())
+        let mut result = Ok(());
+        while let Some(body) = self.auto_denials.last().cloned() {
+            let id = field(&body, "request_id");
+            let frame = format!("auto-{}", self.serial);
+            self.serial += 1;
+            let payload =
+                json!({"request_id":id,"action_hash":body["action_hash"],"decision":"deny"});
+            let outcome = send(frame.clone(), payload).await;
+            self.auto_denials.pop();
+            match outcome {
+                Ok(()) => {
+                    self.correlate(tx, frame, id.to_owned(), "reject");
+                    let status = if body["expired"] == true {
+                        "expired_denied"
+                    } else {
+                        "auto_denied"
+                    };
+                    self.permission_outcome(tx, id, status, "signed denial sent");
+                }
+                Err(err) => {
+                    self.permission_outcome(
+                        tx,
+                        id,
+                        "unconfirmed",
+                        &format!("denial write failed: {err}"),
+                    );
+                    if result.is_ok() {
+                        result = Err(err);
+                    }
+                }
+            }
+        }
+        result
     }
     fn permission_outcome(
         &mut self,
@@ -205,12 +220,35 @@ impl Map {
         );
         Self::surface(tx, Surface::Warning, message, "", Some(event));
     }
-    pub fn correlate_input(&mut self, frame: String, kind: InputKind) {
-        self.inputs.insert(frame, (kind, Instant::now()));
+    pub fn correlate_input(
+        &mut self,
+        tx: &broadcast::Sender<Value>,
+        frame: String,
+        kind: InputKind,
+    ) {
+        if let Some((old, _)) = evict(&mut self.inputs, frame, (kind, Instant::now())) {
+            self.input_failed(tx, old, "acknowledgement tracking evicted");
+        }
     }
-    pub fn correlate(&mut self, frame: String, request: String, decision: &'static str) {
-        self.answered
-            .insert(frame, (request, decision, Instant::now()));
+    pub fn correlate(
+        &mut self,
+        tx: &broadcast::Sender<Value>,
+        frame: String,
+        request: String,
+        decision: &'static str,
+    ) {
+        if let Some((old, _, _)) = evict(
+            &mut self.answered,
+            frame,
+            (request, decision, Instant::now()),
+        ) {
+            self.permission_outcome(
+                tx,
+                &old,
+                "unconfirmed",
+                "approval acknowledgement tracking evicted",
+            );
+        }
     }
     pub fn on_event(&mut self, v: &Value, tx: &broadcast::Sender<Value>) {
         let mut out = Vec::new();
@@ -223,6 +261,7 @@ impl Map {
                 .unwrap_or(fallback)
         };
         let warn = |map: &mut Self, msg: &str| map.report(tx, Surface::Warning, msg, "", false);
+        let fail = |map: &mut Self, msg: &str| map.report(tx, Surface::Warning, msg, "", true);
         match kind {
             "task_start" | "turn_start" => {
                 if let Some(model) = v["model"].as_str() {
@@ -264,8 +303,27 @@ impl Map {
                     warn(self, "message without an active step");
                 }
             }
-            "tool_call" | "tool_result" | "policy_block" => {
-                let reason = v["reason"].as_str();
+            "policy_block" => {
+                let reason = bounded(detail("reason", "policy denied action"));
+                Self::surface(tx, Surface::Warning, &reason, "", None);
+                let id = format!("policy-{}", self.serial);
+                if let Some(a) = &mut self.assistant {
+                    let aid = a["id"].clone();
+                    let error = json!({"type":"unknown","message":reason});
+                    a["content"].as_array_mut().unwrap().push(json!({"type":"tool","id":id,"name":"policy","time":{"created":now(),"completed":now()},"state":{"status":"error","input":{},"error":error}}));
+                    out.push(self.event(
+                        "session.tool.input.started",
+                        json!({"assistantMessageID":aid,"id":id,"name":"policy"}),
+                    ));
+                    out.push(self.event(
+                        "session.tool.failed",
+                        json!({"assistantMessageID":aid,"id":id,"error":error,"executed":false}),
+                    ));
+                } else {
+                    self.report(tx, Surface::Warning, &reason, "", true);
+                }
+            }
+            "tool_call" | "tool_result" => {
                 if let Some(a) = &mut self.assistant {
                     let aid = a["id"].clone();
                     let parts = a["content"].as_array_mut().unwrap();
@@ -281,21 +339,11 @@ impl Map {
                             "session.tool.called",
                             json!({"assistantMessageID":aid,"id":id,"input":input}),
                         ));
-                    } else if let Some(part) = parts.iter_mut().rev().find(|p| {
-                        if v["type"] == "policy_block" {
-                            p["type"] == "tool" && p["state"]["status"] == "running"
-                        } else {
-                            p.get("id") == Some(id)
-                        }
-                    }) {
-                        let text = if v["type"] == "policy_block" {
-                            &v["reason"]
-                        } else {
-                            &v["output"]
-                        };
-                        let failed = v["type"] == "policy_block"
-                            || v["is_error"] == true
-                            || part["state"]["status"] == "error";
+                    } else if let Some(part) =
+                        parts.iter_mut().rev().find(|p| p.get("id") == Some(id))
+                    {
+                        let text = &v["output"];
+                        let failed = v["is_error"] == true;
                         let content = json!([{"type":"text","text":text}]);
                         let input = part["state"]["input"].clone();
                         part["time"]["completed"] = json!(now());
@@ -307,10 +355,10 @@ impl Map {
                         let id = part["id"].clone();
                         out.push(self.event(if failed { "session.tool.failed" } else { "session.tool.success" },json!({"assistantMessageID":aid,"id":id,"error":if failed {text.clone()} else {Value::Null},"content":content,"metadata":{}})));
                     } else {
-                        warn(self, reason.unwrap_or("tool result has no matching call"));
+                        warn(self, "tool result has no matching call");
                     }
                 } else {
-                    warn(self, reason.unwrap_or("tool event without an active step"));
+                    warn(self, "tool event without an active step");
                 }
             }
             "approval_request" if !self.gone => {
@@ -334,23 +382,10 @@ impl Map {
                     } else {
                         self.pending.remove(id);
                         self.auto_denials
-                            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
-                        self.report(
-                            tx,
-                            Surface::Warning,
-                            "approval auto-denied: no displayable action",
-                            "",
-                            true,
-                        );
+                            .push(json!({"request_id":id,"action_hash":hash}));
                     }
                 } else {
-                    self.report(
-                        tx,
-                        Surface::Warning,
-                        "malformed approval: missing id or action_hash",
-                        "",
-                        true,
-                    );
+                    fail(self, "malformed approval: missing id or action_hash");
                 }
             }
             "input_ack" => {
@@ -374,18 +409,10 @@ impl Map {
                     } else {
                         tracing::info!("chela accepted input");
                     }
+                } else if v["status"] == "accepted" {
+                    warn(self, "uncorrelated accepted acknowledgement");
                 } else {
-                    let message = format!(
-                        "uncorrelated input acknowledgement: {}",
-                        detail("status", "missing status")
-                    );
-                    self.report(
-                        tx,
-                        Surface::Warning,
-                        &message,
-                        "",
-                        v["status"] != "accepted",
-                    );
+                    fail(self, "uncorrelated rejected acknowledgement");
                 }
             }
             "turn_end" => {
@@ -426,15 +453,9 @@ impl Map {
                 }
                 self.active = false;
             }
-            "input_rejected" => self.report(tx, Surface::Warning, "chela rejected input", "", true),
+            "input_rejected" => fail(self, "chela rejected input"),
             "error" => {
-                self.report(
-                    tx,
-                    Surface::Warning,
-                    detail("code", "chela reported an error"),
-                    "",
-                    true,
-                );
+                fail(self, detail("code", "chela reported an error"));
                 self.finish_failed_step(&mut out);
                 self.active = false;
             }
@@ -462,8 +483,17 @@ impl Map {
                         "child exited before acknowledging approval",
                     );
                 }
-                self.inputs.clear();
-                self.auto_denials.clear();
+                while let Some(body) = self.auto_denials.pop() {
+                    self.permission_outcome(
+                        tx,
+                        field(&body, "request_id"),
+                        "unconfirmed",
+                        "child exited before denial write completed",
+                    );
+                }
+                for (_, (input, _)) in std::mem::take(&mut self.inputs) {
+                    self.input_failed(tx, input, "child exited before acknowledgement");
+                }
                 self.active = false;
                 self.gone = true;
             }
@@ -555,6 +585,12 @@ impl Map {
 
 // An echoed wire/HTTP credential can be opaque base64 or base64url. Do not
 // project long token-like fields from untrusted child output into logs or SSE.
+const ACK_LIMIT: usize = 256;
+fn evict<T>(map: &mut BTreeMap<String, T>, id: String, value: T) -> Option<T> {
+    map.insert(id, value)
+        .or_else(|| (map.len() > ACK_LIMIT).then(|| map.pop_first().unwrap().1))
+}
+
 fn bounded(text: &str) -> String {
     if text.to_ascii_lowercase().contains("authorization") {
         return "[redacted authorization]".into();
@@ -582,4 +618,155 @@ fn bounded(text: &str) -> String {
         }
     }
     safe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn batch(expired: bool, count: usize, fail_at: usize) {
+        let (tx, mut rx) = broadcast::channel(16);
+        let mut map = Map::default();
+        for id in 1..=count {
+            map.on_event(&json!({"type":"approval_request","id":id.to_string(),"action_hash":format!("h{id}"),"action":if expired {"visible"} else {""}}), &tx);
+        }
+        for pending in map.pending.values_mut() {
+            pending.expires = Instant::now();
+        }
+        if !expired {
+            assert!(rx.try_recv().is_err(), "blind denial reported before write");
+        }
+        while rx.try_recv().is_ok() {}
+        let mut calls = 0;
+        let mut another = tx.subscribe();
+        let send = async |_: String, body: Value| {
+            assert_eq!(
+                another.len(),
+                usize::from(calls > 0),
+                "outcome before write"
+            );
+            while another.try_recv().is_ok() {}
+            calls += 1;
+            assert_eq!(body["decision"], "deny");
+            assert_eq!(
+                body["action_hash"],
+                format!("h{}", field(&body, "request_id"))
+            );
+            if calls == fail_at {
+                Err(std::io::Error::other("selected failure"))
+            } else {
+                Ok(())
+            }
+        };
+        // Observe outcomes in the primary receiver; the sender checks its own receiver each call.
+        let result = if expired {
+            map.expire_with(&tx, send).await
+        } else {
+            map.flush_denials(&tx, send).await
+        };
+        assert_eq!(result.unwrap_err().to_string(), "selected failure");
+        assert_eq!(calls, count);
+        for (call, id) in (1..=count).rev().enumerate() {
+            let data = &rx.try_recv().unwrap()["data"];
+            assert_eq!(data["requestID"], id.to_string());
+            assert_eq!(
+                data["status"],
+                if call + 1 == fail_at {
+                    "unconfirmed"
+                } else if expired {
+                    "expired_denied"
+                } else {
+                    "auto_denied"
+                }
+            );
+        }
+        assert!(rx.try_recv().is_err() && map.pending.is_empty() && map.auto_denials.is_empty());
+    }
+
+    #[tokio::test]
+    async fn expire_partial_failure_all_ids_get_outcome() {
+        batch(true, 3, 2).await;
+    }
+    #[tokio::test]
+    async fn flush_denials_failure_keeps_or_surfaces_rest() {
+        batch(false, 3, 1).await;
+    }
+    #[tokio::test]
+    async fn auto_denied_reported_after_send() {
+        batch(false, 1, 1).await;
+    }
+
+    #[test]
+    fn correlate_input_rejected_surfaces() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let mut map = Map::default();
+        for (id, status) in [
+            ("rejected", "rejected"),
+            ("accepted", "accepted"),
+            ("unknown", "rejected"),
+        ] {
+            map.history.push(json!({"id":id}));
+            if id != "unknown" {
+                map.correlate_input(&tx, id.into(), InputKind::Prompt(id.into()));
+            }
+            map.on_event(
+                &json!({"type":"input_ack","input_id":id,"status":status}),
+                &tx,
+            );
+        }
+        assert_eq!(
+            map.history,
+            [json!({"id":"accepted"}), json!({"id":"unknown"})]
+        );
+        assert!(map.inputs.is_empty());
+        assert!(
+            rx.try_recv().unwrap()["data"]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("prompt")
+        );
+        assert_eq!(rx.try_recv().unwrap()["type"], "session.execution.failed");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn correlation_bound_evicts_visibly() {
+        let (tx, mut rx) = broadcast::channel(8);
+        let mut map = Map::default();
+        for id in 0..=ACK_LIMIT {
+            map.correlate_input(&tx, id.to_string(), InputKind::Interrupt);
+            map.correlate(&tx, id.to_string(), id.to_string(), "reject");
+        }
+        assert_eq!(
+            (map.inputs.len(), map.answered.len()),
+            (ACK_LIMIT, ACK_LIMIT)
+        );
+        assert_eq!(rx.try_recv().unwrap()["type"], "session.execution.failed");
+        assert_eq!(rx.try_recv().unwrap()["data"]["status"], "unconfirmed");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn policy_block_maps_failed_with_reason() {
+        let (tx, mut rx) = broadcast::channel(16);
+        let mut map = Map::default();
+        for event in [
+            json!({"type":"turn_start"}),
+            json!({"type":"tool_call","id":"unrelated"}),
+            json!({"type":"policy_block","policy_id":"policy","reason":"denied"}),
+        ] {
+            map.on_event(&event, &tx);
+        }
+        let mut failed = None;
+        while let Ok(event) = rx.try_recv() {
+            if event["type"] == "session.tool.failed" {
+                failed = Some(event);
+            }
+        }
+        assert_eq!(failed.unwrap()["data"]["error"]["message"], "denied");
+        assert_eq!(
+            map.messages()[0]["content"][0]["state"]["status"],
+            "running"
+        );
+    }
 }

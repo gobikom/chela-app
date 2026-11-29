@@ -59,7 +59,7 @@ async fn blind_approval_auto_denied() {
     let (tx, mut rx) = tokio::sync::broadcast::channel(2);
     let mut map = opencode_adapter::map::Map::default();
     map.apply(&event, &tx, &mut wire.input).await.unwrap();
-    assert_eq!(rx.try_recv().unwrap()["type"], "session.execution.failed");
+    assert_eq!(rx.try_recv().unwrap()["data"]["status"], "auto_denied");
     assert!(map.pending().is_empty());
     let answer = wire.events.next_event().await.unwrap();
     assert_eq!(answer["type"], "approval_answer");

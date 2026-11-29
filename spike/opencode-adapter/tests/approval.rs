@@ -38,7 +38,7 @@ fn unknown_or_duplicate_reply() {
 fn ack(reason: &str) -> (Value, Option<Value>) {
     let (mut map, tx, mut rx) = setup();
     map.reply("p", "once").unwrap();
-    map.correlate("f".into(), "p".into(), "once");
+    map.correlate(&tx, "f".into(), "p".into(), "once");
     map.on_event(
         &json!({"type":"input_ack","input_id":"f","status":"rejected","reason":reason}),
         &tx,
