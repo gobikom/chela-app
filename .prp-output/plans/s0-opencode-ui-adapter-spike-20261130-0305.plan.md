@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 6 (2026-11-30, S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
+revision: 7 (2026-11-30, S0-B re-cut into B1/B2/B3 after 1298-line fix; rev 6 = S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
