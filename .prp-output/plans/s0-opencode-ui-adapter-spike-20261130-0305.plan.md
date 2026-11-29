@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 5 (2026-11-30, S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
+revision: 6 (2026-11-30, S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -72,6 +72,34 @@ S0-A (PR #2) reached the cap at R2 with 0 Critical and 1 Important. The Importan
   - Add a test for each: `expired_approval_sends_signed_deny`, `read_error_surfaces`, `invalid_json_keeps_raw`, `broadcast_no_receiver_logged`, `auto_denial_ack_correlated`.
 - **`.github/workflows/ci.yml`.** On `pull_request` and `push` to main, run fmt check, clippy `-D warnings` and `cargo test` in `spike/opencode-adapter`. Use `runs-on: ubuntu-latest`, pin actions by SHA and set `permissions: contents: read`. This puts later PRs on merger's DEFAULT arm, which requires CI. Per the Automation-Is-Live rule, record a successful run ID on the PR.
 - The S0-B size estimate is now about 720 lines. The cap is still 800.
+
+## Rev 6: S0-B R1 fix contract (PR #4, R1 run 20261129T213105Z-cbdafab3, 0C/3I)
+
+All three Importants are one defect family, (c′): a chela event or failure that never becomes visible. Because they share a family and S0-B touches auth, this re-plan comes before the single R1 fix commit. The fix is one mechanism, not three patches.
+
+**Invariant (c′, restated):** every chela event, input outcome or adapter fault reaches at least one channel a human sees, namely stderr at the default filter, whether or not a browser is attached. When a browser is attached, anything the user must act on also reaches the UI as an OpenCode-vocabulary event.
+**Verified by:** tests that run at the DEFAULT filter (no forced level) and assert on captured stderr and on SSE output.
+
+Mechanism:
+1. **One choke point.** Add `surface(kind, msg, raw)` in `map.rs`. It always logs at `warn!`, or at `error!` for fatal events, with the message and `raw` truncated to 512 bytes. Then it broadcasts. Every current `chela.diagnostic` site and the no-receiver path go through it. The default filter becomes `info` (`EnvFilter::try_from_default_env().unwrap_or("info")`). Never log K, P or the Authorization header.
+2. **UI vocabulary.** Read the pinned opencode checkout @10728d5a for its error event (expected `session.error`; cite file:line in the commit body). Map fatal and user-relevant diagnostics to it instead of the custom `chela.diagnostic`. If no such event exists, keep `chela.diagnostic` and say so in FINDINGS.
+3. **Input correlation (I2).** Record prompt and interrupt frame ids beside `answered`. A `rejected` ack for one becomes `surface` plus the error event naming the input, and the history entry is marked failed or removed. Keep HTTP 200, since the ack is async; the visible outcome is the event.
+4. **SSE lag (I3).** On `Lagged(n)`, `warn!` with `n` and end that client's stream so the browser reconnects and refetches `/permission` and `/message`. If the pinned UI does not refetch on reconnect, emit a resync event first; cite which one applies.
+5. **Same-family Mediums, fixed in this commit:**
+   - Child exit: log the status at `error!` and shut down `main` with a non-zero exit.
+   - Keep the real `io::Error`, and keep timeout separate from EPIPE.
+   - Expiry and purge emit `permission.replied` with `expired_denied` or `unconfirmed`.
+   - A failed credential-file delete is logged; `NotFound` is ignored.
+   - Lows stay in the review comments.
+6. **Tests at the default filter:** `default_filter_logs_failure` (the probe: rejected prompt, non-JSON line, exit 3; expect non-empty stderr and a non-zero adapter exit), `rejected_prompt_surfaces`, `sse_lag_closes_stream`, and `expiry_emits_replied`. Replace `broadcast_no_receiver_logged` with the default-filter version.
+
+**Size:** the PR is 798 counted lines now (Cargo.lock excluded). Pay for the fix by deleting the replaced per-site diagnostic code. If the head still measures more than 800, add a `## Size exception` section to the PR body with the measured number and "R1 fix of a cap-bounded PR". psak verifies the number; don't split the PR.
+
+**R2 (last round):** full-diff, the three core passes, ONE run id, posted verbatim, no edits or re-runs of a single pass. A void pass means post nothing and ESCALATE. One clean round at the merge head is enough (review diet 2026-10-28). The "two clean rounds" text in the delegate-dev template is stale.
+- R2 0C/0I: DELEGATE-DONE.
+- R2 Important of a NEW family: report it. psak uses the accepted-Importants route, as on S0-A.
+- R2 Critical, a (c′) Important again, or a void round: ESCALATE. psak closes the PR and re-scopes it.
+There is no R3.
 
 Threat-model addition: opencode's "Add server" dialog stores P in the browser's localStorage, so P is at rest in the browser profile. That is the same-uid exposure we already accept as Not defended. Mitigations: run the UI in a private or throwaway browser profile, never export storage, and remember P is per run (a restart invalidates it). Record this in FINDINGS as a product UI requirement: the React UI must hold the credential in memory or in an OS keychain, never in localStorage.
 
