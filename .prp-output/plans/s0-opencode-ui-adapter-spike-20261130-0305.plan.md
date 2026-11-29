@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 7 (2026-11-30, S0-B re-cut into B1/B2/B3 after 1298-line fix; rev 6 = S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
+revision: 8 (2026-11-30, B1 R1 re-plan, partial-failure invariant c″; rev 7 = S0-B re-cut into B1/B2/B3 after 1298-line fix; rev 6 = S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -114,6 +114,25 @@ The rev 6 fix commit a756638 grew PR #4 to 1298 counted lines (Cargo.lock exclud
 Cut invariant (unchanged): no HTTP route exists without the auth middleware. B1 and B2 add no routes; every route arrives in B3 already wrapped. Each PR body says "Refs #1". B3 also says "Closes #3".
 
 Review rules: rev 6 applies to each PR (R2 last; a new-family Important takes the accepted route; a Critical, a repeat of family c′, or a void pass means ESCALATE). PR #4's R1 findings are inputs to every slice. The slice that holds the code must show each one fixed, or the review of that slice will find it again.
+
+## Rev 8: B1 R1 re-plan (PR #5 at 9bb5b16, R1 0C/4I, family c′ second time)
+
+This is the second round in a row with a c′ finding (PR #4 R1, then PR #5 R1). By the early re-route rule that means a re-plan, not another patch. The rev 6 mechanism stays. What is missing is its partial-failure arms: the new code loops over several items and reports success before the effect has happened.
+
+**Invariant (c″):** every item in a batch reaches exactly one outcome, either sent or surfaced-failed, and no outcome is reported until its effect has happened. A failure on one item never drops or skips the other items.
+**Verified by:** one boundary test per arm, listed below. Each uses a fake sender that fails on a chosen call.
+
+| Arm | Code | Boundary test |
+|-----|------|---------------|
+| A1 expiry | `expire()` must not return early when `send_deny` returns Err. It keeps going: each remaining id is still denied, and each failed id is surfaced with its error. | `expire_partial_failure_all_ids_get_outcome`: 3 expired ids, send #2 fails. Expect ids 1 and 3 sent, id 2 surfaced, nothing silent. |
+| A2 auto-deny queue | `flush_denials` must not use `mem::take` together with `?`. Drain one item at a time. If a send fails, surface that item and keep the unsent ones queued, or surface each of them. | `flush_denials_failure_keeps_or_surfaces_rest`: 3 queued, send #1 fails. Expect 0 dropped. |
+| A3 ordering | Report "auto-denied" only AFTER the send returns Ok. | `auto_denied_reported_after_send`: a sender that fails. Expect no "auto-denied" event. |
+| A4 correlation | `correlate_input` handles rejected, accepted and unknown ids. Also cover the bounded maps (they evict at capacity and surface the eviction). | `correlate_input_rejected_surfaces`, `correlation_bound_evicts_visibly` |
+| A5 policy_block | Check the mapping against chela docs/DESIGN.md:230/460/501 on origin/main: `policy_block {policy_id, reason}` is a deny that blocks the action. It must map to a failed tool step that carries the reason. Cite the lines in the commit body. If the current mapping already does that, say so and add the test only. | `policy_block_maps_failed_with_reason` |
+
+Size: B1 is 442 counted lines now. The fix may bring it to ≤ 520. That is still well under the hard max, and the extra lines are tests.
+
+**Round accounting:** the unposted R1 counts as round 1 (it was run, and its result drives this re-plan). The R1 evidence must be put on the PR as a record comment: the summary file plus a sentence that it is not review evidence. A round that is not void is NEVER withheld. "Post nothing" applies to a void pass only. R2 is the last round: full-diff, the three core passes, one run id, posted verbatim whatever the result. Post it first, then signal. R2 0C/0I → DELEGATE-DONE. A new-family Important → the accepted route. A Critical, or c′/c″ a third time → ESCALATE (psak closes the PR and takes it back to design).
 
 Threat-model addition: opencode's "Add server" dialog stores P in the browser's localStorage, so P is at rest in the browser profile. That is the same-uid exposure we already accept as Not defended. Mitigations: run the UI in a private or throwaway browser profile, never export storage, and remember P is per run (a restart invalidates it). Record this in FINDINGS as a product UI requirement: the React UI must hold the credential in memory or in an OS keychain, never in localStorage.
 
