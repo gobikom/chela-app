@@ -28,10 +28,13 @@ impl Events {
             event
         } else {
             match self.lines.next_line().await {
-                Ok(Some(line)) => {
-                    serde_json::from_str(&line).unwrap_or_else(|_| json!({"type":"invalid_json"}))
+                Ok(Some(line)) => serde_json::from_str(&line).unwrap_or_else(
+                    |e| json!({"type":"invalid_json","raw":line,"error":e.to_string()}),
+                ),
+                Ok(None) => json!({"type":"process_end","reason":"chela stdout closed"}),
+                Err(e) => {
+                    json!({"type":"process_end","reason":format!("chela stdout read error: {e}")})
                 }
-                Ok(None) | Err(_) => json!({"type":"process_end","reason":"chela stdout closed"}),
             }
         };
         self.ended = event["type"] == "process_end";

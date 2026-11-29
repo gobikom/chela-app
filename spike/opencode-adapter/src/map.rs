@@ -1,9 +1,16 @@
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::broadcast;
+use tokio::{sync::broadcast, time::Instant};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplyError {
+    Unknown,
+    Expired,
+    Gone,
+}
 
 pub const SID: &str = "ses_chela";
 pub fn now() -> u64 {
@@ -61,14 +68,19 @@ impl Map {
             .map(|p| &p.data)
             .collect()
     }
-    pub fn reply(&mut self, request: &str, decision: &str) -> Option<(Value, bool, &'static str)> {
+    pub fn reply(
+        &mut self,
+        request: &str,
+        decision: &str,
+    ) -> Result<(Value, bool, &'static str), ReplyError> {
         if self.gone {
-            return None;
+            return Err(ReplyError::Gone);
         }
-        if Instant::now() >= self.pending.get(request)?.expires {
-            return None;
+        let p = self.pending.get(request).ok_or(ReplyError::Unknown)?;
+        if Instant::now() >= p.expires {
+            return Err(ReplyError::Expired);
         }
-        let p = self.pending.remove(request)?;
+        let p = self.pending.remove(request).expect("pending entry checked");
         // The caller must send the deny even when the decision is invalid (B4).
         let decision = match decision {
             "once" => ("allow", true, "once"),
@@ -76,7 +88,7 @@ impl Map {
             "reject" => ("deny", true, "reject"),
             _ => ("deny", false, "reject"),
         };
-        Some((
+        Ok((
             json!({"request_id":request,"action_hash":p.hash,"decision":decision.0}),
             decision.1,
             decision.2,
@@ -89,17 +101,9 @@ impl Map {
         input: &mut crate::wire::Input,
     ) -> crate::Result<()> {
         self.on_event(event, tx);
-        for body in std::mem::take(&mut self.auto_denials) {
-            input.send("approval_answer", None, body).await?;
-        }
-        Ok(())
+        self.flush_denials(input).await
     }
-    pub fn correlate(&mut self, frame: String, request: String, decision: &'static str) {
-        self.answered
-            .insert(frame, (request, decision, Instant::now()));
-    }
-    pub fn on_event(&mut self, v: &Value, tx: &broadcast::Sender<Value>) {
-        let mut out = Vec::new();
+    pub async fn expire(&mut self, input: &mut crate::wire::Input) -> crate::Result<()> {
         self.answered
             .retain(|_, (_, _, sent)| sent.elapsed() < Duration::from_secs(600));
         let expired: Vec<_> = self
@@ -109,12 +113,28 @@ impl Map {
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired {
-            self.pending.remove(&id);
-            out.push(self.event(
-                "permission.replied",
-                json!({"requestID":id,"decision":"reject","error":"approval expired"}),
-            ));
+            let p = self.pending.remove(&id).expect("expired entry exists");
+            self.auto_denials
+                .push(json!({"request_id":id,"action_hash":p.hash,"decision":"deny"}));
         }
+        self.flush_denials(input).await
+    }
+    async fn flush_denials(&mut self, input: &mut crate::wire::Input) -> crate::Result<()> {
+        for body in std::mem::take(&mut self.auto_denials) {
+            let request = field(&body, "request_id").to_owned();
+            let frame = format!("auto-{}", self.serial);
+            self.serial += 1;
+            input.send("approval_answer", Some(&frame), body).await?;
+            self.correlate(frame, request, "reject");
+        }
+        Ok(())
+    }
+    pub fn correlate(&mut self, frame: String, request: String, decision: &'static str) {
+        self.answered
+            .insert(frame, (request, decision, Instant::now()));
+    }
+    pub fn on_event(&mut self, v: &Value, tx: &broadcast::Sender<Value>) {
+        let mut out = Vec::new();
         let id = &v["id"];
         let kind = field(v, "type");
         let detail = |key, fallback| {
@@ -249,7 +269,7 @@ impl Map {
                 if let Some((id, decision, _)) = self.answered.remove(field(v, "input_id")) {
                     let rejected = v["status"] != "accepted";
                     let reason = detail("reason", "chela rejected approval");
-                    out.push(self.event("permission.replied",json!({"requestID":id,"decision":if rejected {"reject"} else {decision},"error":if rejected {Some(reason)} else {None}})));
+                    out.push(self.event("permission.replied",json!({"requestID":id,"decision":if rejected {"reject"} else {decision},"error":if rejected {Some(reason)} else {None},"status":if !rejected {"confirmed"} else if reason == "unknown_request" {"no_longer_pending"} else {"unconfirmed"}})));
                     if rejected && reason != "unknown_request" {
                         out.push(self.failure(reason));
                         // An approval's delivery failure does not itself end the turn.
@@ -302,11 +322,17 @@ impl Map {
                 self.active = false;
                 self.gone = true;
             }
-            "process_end" => {} // A transport close after process_end is idempotent.
+            "process_end" => {}
+            "invalid_json" => out.push(self.event(
+                "chela.diagnostic",
+                json!({"message":v["error"],"raw":v["raw"]}),
+            )),
             _ => out.push(self.diagnostic(&format!("unhandled chela event: {kind:?}"))),
         }
         for event in out {
-            let _ = tx.send(event);
+            if let Err(err) = tx.send(event) {
+                tracing::debug!(kind = err.0["type"].as_str(), "no SSE receiver");
+            }
         }
     }
     fn finish_failed_step(&mut self, out: &mut Vec<Value>) {

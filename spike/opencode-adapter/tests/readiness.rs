@@ -11,7 +11,7 @@ async fn run(output: &str) -> Result<wire::Wire> {
     std::fs::write(
         &child,
         format!(
-            "#!/bin/sh\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\nprintf '%s\\n' '{output}'\nread -r answer\nprintf '%s\\n' \"$answer\"\n"
+            "#!/bin/sh\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\nprintf '%b\\n' '{output}'\nread -r answer\nprintf '%s\\n' \"$answer\"\n"
         ),
     )?;
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
@@ -51,7 +51,7 @@ async fn readiness_rejected_other_reason_fails() {
 }
 
 #[tokio::test]
-async fn blind_approval_auto_denied() {
+async fn auto_denial_ack_correlated() {
     let blind = r#"{"type":"approval_request","id":"exact-id","action_hash":"exact-hash","action_display":" "}"#;
     let ack = r#"{"type":"input_ack","input_id":"probe-0","status":"accepted"}"#;
     let mut wire = run(&format!("{START}\n{blind}\n{ack}")).await.unwrap();
@@ -67,6 +67,11 @@ async fn blind_approval_auto_denied() {
     assert_eq!(answer["action_hash"], "exact-hash");
     assert_eq!(answer["decision"], "deny");
     assert!(answer["mac"].is_string());
+    let ack = serde_json::json!({"type":"input_ack","input_id":answer["id"],"status":"accepted"});
+    map.apply(&ack, &tx, &mut wire.input).await.unwrap();
+    let confirmed = rx.try_recv().unwrap();
+    assert_eq!(confirmed["data"]["requestID"], "exact-id");
+    assert_eq!(confirmed["data"]["status"], "confirmed");
     let closed = wire.events.next_event().await.unwrap();
     assert_eq!(closed["type"], "process_end");
     assert!(wire.events.next_event().await.is_none());
@@ -88,6 +93,63 @@ async fn readiness_input_rejected_exits() {
     let output = format!("{START}\n{}", r#"{"type":"input_rejected"}"#);
     let err = run(&output).await.err().unwrap().to_string();
     assert!(err.contains("rejected"));
+}
+
+#[tokio::test]
+async fn expired_approval_sends_signed_deny() {
+    use opencode_adapter::map::{Map, ReplyError};
+    use serde_json::json;
+    let ack = r#"{"type":"input_ack","input_id":"probe-0","status":"accepted"}"#;
+    let mut wire = run(&format!("{START}\n{ack}")).await.unwrap();
+    tokio::time::pause();
+    let mut map = Map::default();
+    let (tx, _) = tokio::sync::broadcast::channel(2);
+    map.on_event(&json!({"type":"approval_request","id":"expire-me","action_hash":"bound","action":"visible"}), &tx);
+    tokio::time::advance(std::time::Duration::from_secs(600)).await;
+    assert_eq!(
+        map.reply("expire-me", "once").unwrap_err(),
+        ReplyError::Expired
+    );
+    map.expire(&mut wire.input).await.unwrap();
+    let answer = wire.events.next_event().await.unwrap();
+    assert_eq!(answer["type"], "approval_answer");
+    assert_eq!(answer["request_id"], "expire-me");
+    assert_eq!(answer["action_hash"], "bound");
+    assert_eq!(answer["decision"], "deny");
+    assert!(answer["mac"].is_string());
+}
+
+#[tokio::test]
+async fn invalid_json_keeps_raw() {
+    let mut wire = run(&format!(
+        "{START}\n{}\nnot-json",
+        r#"{"type":"input_ack","input_id":"probe-0","status":"accepted"}"#
+    ))
+    .await
+    .unwrap();
+    let event = wire.events.next_event().await.unwrap();
+    assert_eq!(event["raw"], "not-json");
+    assert_eq!(event["type"], "invalid_json");
+    assert!(event["error"].is_string());
+}
+
+#[tokio::test]
+async fn read_error_surfaces() {
+    let mut wire = run(&format!(
+        "{START}\n{}\n\\377",
+        r#"{"type":"input_ack","input_id":"probe-0","status":"accepted"}"#
+    ))
+    .await
+    .unwrap();
+    let event = wire.events.next_event().await.unwrap();
+    assert_eq!(event["type"], "process_end");
+    assert!(
+        event["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("chela stdout read error:"),
+        "{event}"
+    );
 }
 
 #[tokio::test]
