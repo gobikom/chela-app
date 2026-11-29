@@ -101,6 +101,20 @@ Mechanism:
 - R2 Critical, a (c′) Important again, or a void round: ESCALATE. psak closes the PR and re-scopes it.
 There is no R3.
 
+## Rev 7: S0-B re-cut into stacked PRs (PR #4 is closed at R1, unmerged)
+
+The rev 6 fix commit a756638 grew PR #4 to 1298 counted lines (Cargo.lock excluded). The hard max is 800 and a size exception only covers a small overshoot. So PR #4 gets no R2; it is closed and its scope is re-cut into three stacked PRs. Each gets a fresh R1, cap 2, under rev 6's R2 rules. The code from a756638 is reused, not rewritten. Each PR must be kept lean: if a part runs over its target, delete code, don't move it.
+
+| PR | Base | Contents | Target |
+|----|------|----------|--------|
+| S0-B1 | spike/s0-a | `map.rs` + `wire.rs`: the `surface()` choke point, the opencode error-event vocabulary, input correlation, expiry and purge events, and the #3 items that live in map/wire. Also `tests/approval.rs` and the FINDINGS note. No listener. | ≤ 450 |
+| S0-B2 | B1 | `auth.rs` (Basic, Host and Origin checks, credential file with a logged delete) and `tests/auth.rs`, as a lib module with no routes. Also `Cargo.toml` deps and `.github/workflows/ci.yml`. | ≤ 450 |
+| S0-B3 | B2 | `api.rs`, `sse.rs` (on Lagged, warn and close), `main.rs` (info default filter; child exit logs and exits non-zero), and `tests/bind.rs` + `tests/readiness.rs` + the default-filter tests. | ≤ 600 |
+
+Cut invariant (unchanged): no HTTP route exists without the auth middleware. B1 and B2 add no routes; every route arrives in B3 already wrapped. Each PR body says "Refs #1". B3 also says "Closes #3".
+
+Review rules: rev 6 applies to each PR (R2 last; a new-family Important takes the accepted route; a Critical, a repeat of family c′, or a void pass means ESCALATE). PR #4's R1 findings are inputs to every slice. The slice that holds the code must show each one fixed, or the review of that slice will find it again.
+
 Threat-model addition: opencode's "Add server" dialog stores P in the browser's localStorage, so P is at rest in the browser profile. That is the same-uid exposure we already accept as Not defended. Mitigations: run the UI in a private or throwaway browser profile, never export storage, and remember P is per run (a restart invalidates it). Record this in FINDINGS as a product UI requirement: the React UI must hold the credential in memory or in an OS keychain, never in localStorage.
 
 ## User Story
