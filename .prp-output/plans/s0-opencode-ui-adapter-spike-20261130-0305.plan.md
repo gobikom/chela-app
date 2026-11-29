@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 4 (2026-11-30, S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
+revision: 5 (2026-11-30, S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -61,6 +61,17 @@ Facts from the real wire (dev-glm, chela 1.49.1) that the PRs must apply:
 Fix every other Medium the R1 passes raised in the same commit. Lows/Suggestions may stay. Re-verify the "readiness false positive" against chela's transport source and cite it in the commit body. Keep the counted size of S0-A at 800 lines or less.
 
 **R2 rules:** full-diff, the three core passes, ONE run id, and each pass's output posted VERBATIM. Never edit, relocate or re-run a single pass inside a round. If a pass fails again, do not patch it up: post nothing for that round and ESCALATE. R2 with any Critical/Important, or a void R2, closes PR #2 and the scope is re-planned. There is no R3.
+
+## Rev 5: S0-A outcome and additions to S0-B
+
+S0-A (PR #2) reached the cap at R2 with 0 Critical and 1 Important. The Important was accepted into follow-up #3, so the merge goes to นุด: the repo has no CI and is not covered by merger. S0-B now also includes:
+- **All of #3.**
+  - Approval expiry: either drop the adapter's own clock and use chela's 600 s timeout outcome, or run the sweep from a tokio interval and push a signed deny.
+  - `reply()` returns a typed result (Unknown / Expired / Gone / Ok).
+  - Medium 1–5 from #3.
+  - Add a test for each: `expired_approval_sends_signed_deny`, `read_error_surfaces`, `invalid_json_keeps_raw`, `broadcast_no_receiver_logged`, `auto_denial_ack_correlated`.
+- **`.github/workflows/ci.yml`.** On `pull_request` and `push` to main, run fmt check, clippy `-D warnings` and `cargo test` in `spike/opencode-adapter`. Use `runs-on: ubuntu-latest`, pin actions by SHA and set `permissions: contents: read`. This puts later PRs on merger's DEFAULT arm, which requires CI. Per the Automation-Is-Live rule, record a successful run ID on the PR.
+- The S0-B size estimate is now about 720 lines. The cap is still 800.
 
 Threat-model addition: opencode's "Add server" dialog stores P in the browser's localStorage, so P is at rest in the browser profile. That is the same-uid exposure we already accept as Not defended. Mitigations: run the UI in a private or throwaway browser profile, never export storage, and remember P is per run (a restart invalidates it). Record this in FINDINGS as a product UI requirement: the React UI must hold the credential in memory or in an OS keychain, never in localStorage.
 
