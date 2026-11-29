@@ -1,5 +1,6 @@
 ---
 status: pending
+revision: 2 (2026-11-30, auth + readiness after dev-glm escalation tmux-1795983248)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -38,6 +39,9 @@ so that we find the wire gaps and UX lessons before writing the React product, n
 - (b) Every `approval_answer` frame it signs echoes the exact `request_id` and `action_hash` of a pending `approval_request` it received from the child.
 - (c) A permission reply it cannot map, or a reply for an unknown or expired request, results in NO allow frame (fail-closed). Either it sends no answer, or it sends `deny`.
 - (d) The session key K never leaves process memory. It is not logged, not printed, not written to disk and not passed on argv.
+- (e) Loopback binding is not authentication (rev 2, after dev-glm's escalation). Every `/api/*` request, including the SSE `/api/event` stream, must carry `Authorization: Basic base64("opencode:" + P)`. P is a random 32-byte, base64url password generated per adapter run. Any request without a valid P gets 401 and produces no chela frame and no state change. The comparison is constant-time. P is stored only in memory and in one file, `$XDG_RUNTIME_DIR/chela-s0/ui-password`, which has mode 0600 inside a 0700 dir and is deleted on exit. P is never logged, never printed and never put on argv.
+- (f) Requests are accepted only when the `Host` header is `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding guard). Anything else gets 421 and no frame.
+- (g) The adapter is "ready" only after a wire-real authenticated round trip. Seeing `process_start` alone does not count (see B11).
 
 **Verified by:**
 
@@ -45,6 +49,8 @@ so that we find the wire gaps and UX lessons before writing the React product, n
 - `tests/approval.rs`, one test per boundary case B1–B8 below.
 - A grep test: `! grep -rn 'key' spike/opencode-adapter/src | grep -i 'println\|tracing::\|eprintln'` must return no hit that prints the key variable.
 - A manual run: `ss -ltnp | grep <port>` shows `127.0.0.1:<port>` only.
+- `tests/auth.rs` covers B12–B17 and `tests/readiness.rs` covers B11.
+- A manual run: `curl -s -o /dev/null -w '%{http_code}' 127.0.0.1:4096/api/info` prints `401`, and `stat -c %a "$XDG_RUNTIME_DIR/chela-s0/ui-password"` prints `600`. Neither command prints P.
 
 ## Design Alternatives
 
@@ -62,7 +68,13 @@ so that we find the wire gaps and UX lessons before writing the React product, n
 | B8 | the child's `input_ack` for our answer is `rejected` (for example `no_human_channel`) | surface it as `session.execution.failed`-style error text; never retry it as an allow |
 | B9 | bind config is `0.0.0.0` or `::` | the process refuses to start |
 | B10 | the child exits mid-turn | SSE emits `session.execution.failed`; pending permissions are dropped (no answer can be sent) |
-| B11 | `auth_init` is not acked within 10 s, or the child prints `process_end startup_failed` | the adapter exits non-zero with the cause; the UI shows the server as unreachable |
+| B11 | readiness. chela has NO `auth_init` ack, and it emits `process_start` even on a startup failure (DESIGN.md ~427-431: `process_start`, then the cause, then `process_end startup_failed`). So after `auth_init`, the adapter sends a probe frame `interrupt {id:"probe-0",epoch:0,n:1}`. Ready = the authenticated `input_ack {input_id:"probe-0"}` arrives with ANY status (expected `rejected no_turn_running`), which proves both the key and the input loop. Not ready = `process_end` (any reason) or an aggregated `input_rejected` arrives first, or nothing arrives within 10 s | ready → serve /api/*. Not ready → exit non-zero with the observed cause (the `startup_failed` cause event, `input_rejected`, or `timeout`). The HTTP listener does not accept connections until the adapter is ready |
+| B12 | `/api/*` request with no `Authorization` header | 401, no frame, nothing in the pending map changes |
+| B13 | wrong password, or a username other than `opencode` | 401, no frame (constant-time compare) |
+| B14 | correct auth but `Host: evil.example:4096` | 421, no frame |
+| B15 | permission reply with valid auth but a cross-origin `Origin` (not the UI origin) | 403, no frame |
+| B16 | `GET /api/event` without auth | 401, no stream opened |
+| B17 | the password file already exists from a crashed run, or its dir is not 0700 and owned by us | the adapter regenerates P, atomically replaces the file with 0600, and refuses to start if it cannot ensure 0700 ownership |
 
 ### D1: Pending-map keyed by chela request id (adapter-owned id = chela id)
 
@@ -77,11 +89,13 @@ Invariant: the same as above.
 | B7/B8 | the ack watcher maps rejected acks to an SSE error | `approval_ack_rejected_surfaces` |
 | B9 | `SocketAddr::ip().is_loopback()` is checked before bind | `bind_refuses_non_loopback` |
 | B10 | child-exit task clears the map and emits failed | `child_exit_clears_pending` |
-| B11 | startup timeout | `startup_timeout_exits` |
+| B11 | probe `interrupt` plus waiting for its `input_ack`; `process_end`/`input_rejected`/10 s → exit | `readiness_probe_ack_ready`, `readiness_startup_failed_exits` (fake child prints process_start, cause, process_end startup_failed), `readiness_timeout_exits`, `readiness_input_rejected_exits` |
+| B12–B16 | an axum middleware layer applied to every `/api/*` route (auth, then Host, then Origin for mutating routes) before any handler runs | `auth_missing_401`, `auth_wrong_401`, `host_mismatch_421`, `origin_mismatch_403`, `sse_requires_auth` |
+| B17 | `create_dir` 0700 + `O_EXCL` temp file + rename; check owner and mode | `password_file_mode_0600`, `stale_password_file_replaced` |
 
-Est. changed lines: ~620 · Files: Cargo.toml, src/{main,wire,frame,map,api,sse}.rs, tests/{approval,bind,frame}.rs, FINDINGS.md, README.md
+Est. changed lines: ~720 (rev 2 adds the auth middleware and the readiness probe) · Files: Cargo.toml, src/{main,wire,frame,map,api,sse,auth}.rs, tests/{approval,bind,frame,auth,readiness}.rs, FINDINGS.md, README.md
 Covers all boundary cases: yes
-Channels trusted: the child's stdout (chela, same uid) and the UI's HTTP (loopback). That makes 2.
+Channels trusted: the child's stdout (chela, same uid) and the UI's HTTP, but only when it is authenticated with the per-run Basic password P (rev 2). Loopback alone is NOT trusted. That makes 2.
 
 ### D2: Adapter mints its own permission ids and keeps an id→(chela id, hash) table
 
@@ -108,7 +122,7 @@ REJECTED: D2. Step 3: it adds an id layer with no benefit. chela ids are already
 | Build | `cd spike/opencode-adapter && ~/.cargo/bin/cargo build --release` |
 | UI build | in the opencode checkout copy: `bun install --frozen-lockfile && bun run --cwd packages/app build` (see Task 7 for isolation) |
 | Tier | normal. No `.github/**`, no gate or policy files. chela-app has no CI; the documented tests (above) must pass at the head before the merger ping |
-| Size | ~620 counted lines plus FINDINGS.md (docs), under 800 |
+| Size | ~720 counted lines plus FINDINGS.md (docs), under 800. If the implementation goes over 800, stop and escalate to psak so the work can be stacked as PR-A (adapter + auth + readiness + tests) and PR-B (UI run + FINDINGS) |
 
 ## UX Design
 
@@ -216,7 +230,12 @@ Session model: exactly ONE session id (`ses_chela`) backed by the one child. `GE
    - GOTCHA: non-ASCII must be raw UTF-8. `serde_json::to_string` on a `Value::String` already does that. Keep integers as integers.
    - VALIDATE: `~/.cargo/bin/cargo test --test frame`, using a golden vector computed by hand from chela's test.
 3. **CREATE `wire.rs`.**
-   - IMPLEMENT: spawn chela with the 3 flags plus `--cwd <sandbox>`; first line `{"type":"auth_init","key":<b64>}` within 10 s; reader task parses JSON lines; check `seq` 0 is `process_start`; startup-failure path (B11).
+   - IMPLEMENT:
+     - spawn chela with the 3 flags plus `--cwd <sandbox>`;
+     - send the first line, `{"type":"auth_init","key":<b64>}`, within 10 s;
+     - a reader task parses JSON lines and checks that `seq` 0 is `process_start`;
+     - the readiness probe (B11): there is NO auth_init ack, and `process_start` alone is NOT readiness. Send a signed `interrupt` probe and wait for its `input_ack`. Treat `process_end` or `input_rejected` arriving first as failure, and fail after 10 s;
+     - start the HTTP listener only once ready.
    - GOTCHA: `--approval-channel` needs `kernel.yama.ptrace_scope` ≥ 1 (it is 1 on goko; measured 2026-11-30).
    - VALIDATE: `~/.cargo/bin/cargo test` plus a manual run, `RUST_LOG=debug ./target/release/opencode-adapter --cwd /tmp/s0-sandbox`, which logs `process_start`.
 4. **CREATE `map.rs`.**
@@ -224,7 +243,12 @@ Session model: exactly ONE session id (`ses_chela`) backed by the one child. `GE
    - VALIDATE: `~/.cargo/bin/cargo test --test approval` (B1–B8, B10)
 5. **CREATE `api.rs` plus `sse.rs`.**
    - IMPLEMENT: core routes plus every startup stub listed in the mock (info, location, session/active, project, config, agent, command, skill, reference, integration, mcp, mcp/resource, plugin, vcs, experimental/flag, usage/limits, websearch/provider, experimental/job, permission/request, form, session/{id}/form, inbox, shell, session list, worktree, config/shell, experimental/automation); `/api/event` sends `data: <json>\n\n` with a 15 s heartbeat.
-   - GOTCHA: a 401 must not include `WWW-Authenticate`. CORS allows only `http://localhost:3000` and `http://127.0.0.1:3000`.
+   - GOTCHA: a 401 must not include `WWW-Authenticate`. CORS allows only `http://localhost:3000` and `http://127.0.0.1:3000`, with `Authorization` an allowed header. Preflight `OPTIONS` is the only request allowed without auth, and it never reaches a handler.
+   - IMPLEMENT `src/auth.rs` (rev 2):
+     - generate P with the OS RNG;
+     - write the password file per B17;
+     - the middleware runs in this order: Basic auth (user `opencode`, constant-time compare; P comes from `opencode/packages/app/src/runtime/server/api.ts:5-6`, `btoa("opencode:"+password)`), then the Host check, then an Origin check on POST/PUT/DELETE.
+   - HOW THE UI GETS P: at startup, log only the file path. The user copies P from the file into opencode's "Add server" dialog (password field, `dialog.server.add.password`). The UI then sends it on every request, SSE included, because the generated client uses fetch with `headers`.
    - VALIDATE: `curl -s 127.0.0.1:4096/api/info` and `curl -N 127.0.0.1:4096/api/event | head -2`
 6. **Clippy plus tests clean.**
    - VALIDATE: `~/.cargo/bin/cargo clippy -- -D warnings && ~/.cargo/bin/cargo test`
@@ -288,7 +312,8 @@ Post-ship: the spike is never deployed. The branch merges only to keep FINDINGS 
 - [ ] AC1: the opencode UI boots against the adapter with no unreachable or error banner (screenshot).
 - [ ] AC2: S1–S5 run end to end against the real chela 1.49.x (screenshots).
 - [ ] AC3: approval once/always/reject produce allow/allow_session/deny frames that echo `request_id` + `action_hash` (tests plus a debug log line showing the decision only, never the key).
-- [ ] AC4: all 11 boundary-case tests pass; clippy is clean.
+- [ ] AC4: all 17 boundary-case tests (B1–B17) pass; clippy is clean.
+- [ ] AC4b: an unauthenticated `curl` to `/api/info`, `/api/event` and `.../permission/x/reply` returns 401. The password file is mode 600. The grep test finds no logging of P or K.
 - [ ] AC5: it binds loopback only (B9 test plus `ss` output).
 - [ ] AC6: FINDINGS.md has all 5 sections, and every "missing in wire" item is issue-ready (title plus one-line why).
 - [ ] AC7: opencode source is unmodified (`git -C <opencode copy> status --short` is empty apart from `node_modules`/`dist`).
@@ -315,9 +340,14 @@ Post-ship: the spike is never deployed. The branch merges only to keep FINDINGS 
 ## Threat model / Out of scope
 
 - **Inputs and who controls them:** browser HTTP on loopback (the local user); chela stdout (the same-uid kernel the adapter spawned); opencode source (third party, untrusted, run only to build and serve the UI).
-- **Defended:** another local process forging approvals. chela already requires the HMAC key, and the adapter never exposes K. Remote access is blocked by the loopback bind.
-- **Not defended:** a malicious same-uid process that can ptrace or read adapter memory. chela's own threat model already excludes it, and `ptrace_scope` ≥ 1 limits it. Browser-extension XSS on localhost is also out of scope.
-- **Note:** `Channels trusted` = 2 (child stdout, loopback HTTP).
+- **Defended:**
+  - Another local process (any uid) calling the adapter's HTTP API to get an approval signed. Every route requires the per-run Basic password P (Invariant e). P lives in a 0600 file inside a 0700 dir under `$XDG_RUNTIME_DIR`, so other uids cannot read it.
+  - Forging frames directly to chela: chela requires the HMAC key, and the adapter never exposes K.
+  - Browser-based attacks: DNS rebinding (Host check, Invariant f) and cross-site POSTs (Origin check plus Basic auth, since a browser does not attach these credentials cross-origin unless the user saved them for that origin).
+  - Remote access: blocked by the loopback bind.
+  - Rev 2: loopback alone was not enough (dev-glm escalation 2026-11-30).
+- **Not defended:** a malicious same-uid process. It can read the 0600 password file, or ptrace or read adapter memory. chela's own threat model already excludes it, and `ptrace_scope` ≥ 1 limits it. Browser-extension XSS on localhost is also out of scope.
+- **Note:** `Channels trusted` = 2 (child stdout; HTTP authenticated with P, rev 2).
 
 ## Baseline
 
