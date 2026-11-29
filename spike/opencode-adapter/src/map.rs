@@ -27,7 +27,8 @@ struct Pending {
 #[derive(Default)]
 pub struct Map {
     pending: BTreeMap<String, Pending>,
-    answered: BTreeMap<String, (String, &'static str)>,
+    answered: BTreeMap<String, (String, &'static str, Instant)>,
+    auto_denials: Vec<Value>,
     pub active: bool,
     pub gone: bool,
     pub model: String,
@@ -64,10 +65,11 @@ impl Map {
         if self.gone {
             return None;
         }
-        let p = self.pending.remove(request)?;
-        if Instant::now() >= p.expires {
+        if Instant::now() >= self.pending.get(request)?.expires {
             return None;
         }
+        let p = self.pending.remove(request)?;
+        // The caller must send the deny even when the decision is invalid (B4).
         let decision = match decision {
             "once" => ("allow", true, "once"),
             "always" => ("allow_session", true, "always"),
@@ -80,13 +82,48 @@ impl Map {
             decision.2,
         ))
     }
+    pub async fn apply(
+        &mut self,
+        event: &Value,
+        tx: &broadcast::Sender<Value>,
+        input: &mut crate::wire::Input,
+    ) -> crate::Result<()> {
+        self.on_event(event, tx);
+        for body in std::mem::take(&mut self.auto_denials) {
+            input.send("approval_answer", None, body).await?;
+        }
+        Ok(())
+    }
     pub fn correlate(&mut self, frame: String, request: String, decision: &'static str) {
-        self.answered.insert(frame, (request, decision));
+        self.answered
+            .insert(frame, (request, decision, Instant::now()));
     }
     pub fn on_event(&mut self, v: &Value, tx: &broadcast::Sender<Value>) {
         let mut out = Vec::new();
+        self.answered
+            .retain(|_, (_, _, sent)| sent.elapsed() < Duration::from_secs(600));
+        let expired: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| Instant::now() >= p.expires)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            self.pending.remove(&id);
+            out.push(self.event(
+                "permission.replied",
+                json!({"requestID":id,"decision":"reject","error":"approval expired"}),
+            ));
+        }
         let id = &v["id"];
-        match field(v, "type") {
+        let kind = field(v, "type");
+        let detail = |key, fallback| {
+            v[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback)
+        };
+        match kind {
             "task_start" | "turn_start" => {
                 if let Some(model) = v["model"].as_str() {
                     self.model = model.to_owned();
@@ -123,9 +160,12 @@ impl Map {
                         data["assistantMessageID"] = id.clone();
                         out.push(self.event(&format!("session.{kind}.{phase}"), data));
                     }
+                } else {
+                    out.push(self.diagnostic("message without an active step"));
                 }
             }
             "tool_call" | "tool_result" | "policy_block" => {
+                let reason = v["reason"].as_str();
                 if let Some(a) = &mut self.assistant {
                     let aid = a["id"].clone();
                     let parts = a["content"].as_array_mut().unwrap();
@@ -166,31 +206,58 @@ impl Map {
                         };
                         let id = part["id"].clone();
                         out.push(self.event(if failed { "session.tool.failed" } else { "session.tool.success" },json!({"assistantMessageID":aid,"id":id,"error":if failed {text.clone()} else {Value::Null},"content":content,"metadata":{}})));
+                    } else {
+                        out.push(
+                            self.diagnostic(reason.unwrap_or("tool result has no matching call")),
+                        );
                     }
+                } else {
+                    out.push(
+                        self.diagnostic(reason.unwrap_or("tool event without an active step")),
+                    );
                 }
             }
             "approval_request" if !self.gone => {
-                if let (Some(id), Some(hash)) = (id.as_str(), v["action_hash"].as_str()) {
-                    let data = json!({"id":id,"sessionID":SID,"action":v["tool"],"resources":[v.get("action_display").unwrap_or(&v["action"])],"save":[v.get("action_display").unwrap_or(&v["action"])],"metadata":{"tier":v["tier"],"rule":v["rule"],"reason":v.get("reason_display").unwrap_or(&v["reason"])}});
-                    self.pending.insert(
-                        id.into(),
-                        Pending {
-                            hash: hash.into(),
-                            data: data.clone(),
-                            expires: Instant::now() + Duration::from_secs(600),
-                        },
-                    );
-                    out.push(self.event("permission.asked", data));
+                let display = |key| v[key].as_str().filter(|s| !s.trim().is_empty());
+                if let (Some(id), Some(hash)) = (display("id"), display("action_hash")) {
+                    let action = v
+                        .get("action_display")
+                        .filter(|a| !a.is_null())
+                        .unwrap_or(&v["action"]);
+                    if let Some(action) = action.as_str().filter(|s| !s.trim().is_empty()) {
+                        let data = json!({"id":id,"sessionID":SID,"action":v["tool"],"resources":[action],"save":[action],"metadata":{"tier":v["tier"],"rule":v["rule"],"reason":v.get("reason_display").unwrap_or(&v["reason"])}});
+                        self.pending.insert(
+                            id.into(),
+                            Pending {
+                                hash: hash.into(),
+                                data: data.clone(),
+                                expires: Instant::now() + Duration::from_secs(600),
+                            },
+                        );
+                        out.push(self.event("permission.asked", data));
+                    } else {
+                        self.pending.remove(id);
+                        self.auto_denials
+                            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
+                        out.push(self.failure("approval auto-denied: no displayable action"));
+                    }
+                } else {
+                    out.push(self.failure("malformed approval: missing id or action_hash"));
                 }
             }
             "input_ack" => {
-                if let Some((id, decision)) = self.answered.remove(field(v, "input_id")) {
+                if let Some((id, decision, _)) = self.answered.remove(field(v, "input_id")) {
                     let rejected = v["status"] != "accepted";
-                    let reason = field(v, "reason");
+                    let reason = detail("reason", "chela rejected approval");
                     out.push(self.event("permission.replied",json!({"requestID":id,"decision":if rejected {"reject"} else {decision},"error":if rejected {Some(reason)} else {None}})));
                     if rejected && reason != "unknown_request" {
                         out.push(self.failure(reason));
+                        // An approval's delivery failure does not itself end the turn.
                     }
+                } else if v["status"] != "accepted" {
+                    out.push(
+                        self.diagnostic(v["reason"].as_str().unwrap_or("chela rejected input")),
+                    );
                 }
             }
             "turn_end" => {
@@ -206,21 +273,24 @@ impl Map {
                     if self.active {
                         out.push(if finish == "interrupted" {
                             self.event("session.execution.interrupted", json!({"reason":"user"}))
-                        } else {
+                        } else if matches!(finish, "done" | "assistant_stopped") {
                             self.event("session.execution.succeeded", json!({}))
+                        } else {
+                            self.failure(detail("stop_reason", "missing stop reason"))
                         });
                     }
                 }
                 self.active = false;
             }
+            "input_rejected" => out.push(self.failure("chela rejected input")),
             "error" => {
-                out.push(self.failure(field(v, "code")));
+                out.push(self.failure(detail("code", "chela reported an error")));
+                self.finish_failed_step(&mut out);
                 self.active = false;
             }
             "process_end" if !self.gone => {
-                if self.active {
-                    out.push(self.failure("chela child exited"));
-                }
+                out.push(self.failure(detail("reason", "chela child exited")));
+                self.finish_failed_step(&mut out);
                 for id in std::mem::take(&mut self.pending).into_keys() {
                     out.push(self.event(
                         "permission.replied",
@@ -228,14 +298,29 @@ impl Map {
                     ));
                 }
                 self.answered.clear();
+                self.auto_denials.clear();
                 self.active = false;
                 self.gone = true;
             }
-            _ => {}
+            "process_end" => {} // A transport close after process_end is idempotent.
+            _ => out.push(self.diagnostic(&format!("unhandled chela event: {kind:?}"))),
         }
         for event in out {
             let _ = tx.send(event);
         }
+    }
+    fn finish_failed_step(&mut self, out: &mut Vec<Value>) {
+        if let Some(mut assistant) = self.assistant.take() {
+            assistant["time"]["completed"] = json!(now());
+            out.push(self.event(
+                "session.step.ended",
+                json!({"assistantMessageID":assistant["id"],"finish":"error"}),
+            ));
+            self.history.push(assistant);
+        }
+    }
+    fn diagnostic(&mut self, message: &str) -> Value {
+        self.event("chela.diagnostic", json!({"message":message}))
     }
     fn failure(&mut self, message: &str) -> Value {
         self.event(
