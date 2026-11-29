@@ -50,7 +50,10 @@ impl Args {
 async fn main() -> Result<()> {
     let args = Args::parse()?;
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
         .init();
     let cwd = args.cwd.canonicalize()?;
     let runtime =
@@ -59,13 +62,16 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
     let port = listener.local_addr()?.port();
     let auth = Arc::new(auth::Auth::create(&PathBuf::from(runtime), port)?);
-    let app = api::router(wire, &cwd.to_string_lossy(), auth.clone());
+    let (app, worker) = api::router(wire, &cwd.to_string_lossy(), auth.clone());
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
         result = axum::serve(listener, app) => result?,
         result = tokio::signal::ctrl_c() => result?,
         _ = terminate.recv() => {},
+        result = worker => {
+            result?;
+            return Err(error("chela child stopped").into());
+        }
     }
-    drop(auth);
     Ok(())
 }

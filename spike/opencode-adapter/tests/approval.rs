@@ -116,7 +116,7 @@ fn broadcast_no_receiver_logged() {
     let capture = Capture::default();
     let writer = capture.clone();
     let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
+        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();

@@ -61,7 +61,11 @@ impl Auth {
 
 impl Drop for Auth {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if let Err(err) = fs::remove_file(&self.path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!(path = %self.path.display(), %err, "failed to delete OpenCode credential file");
+        }
     }
 }
 fn private(path: &Path, uid: u32) -> Result<()> {

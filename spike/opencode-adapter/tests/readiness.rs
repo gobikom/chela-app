@@ -96,21 +96,29 @@ async fn readiness_input_rejected_exits() {
 }
 
 #[tokio::test]
-async fn expired_approval_sends_signed_deny() {
+async fn expiry_emits_replied() {
     use opencode_adapter::map::{Map, ReplyError};
     use serde_json::json;
     let ack = r#"{"type":"input_ack","input_id":"probe-0","status":"accepted"}"#;
     let mut wire = run(&format!("{START}\n{ack}")).await.unwrap();
     tokio::time::pause();
     let mut map = Map::default();
-    let (tx, _) = tokio::sync::broadcast::channel(2);
+    let (tx, mut rx) = tokio::sync::broadcast::channel(4);
     map.on_event(&json!({"type":"approval_request","id":"expire-me","action_hash":"bound","action":"visible"}), &tx);
+    assert_eq!(rx.try_recv().unwrap()["type"], "permission.asked");
     tokio::time::advance(std::time::Duration::from_secs(600)).await;
     assert_eq!(
         map.reply("expire-me", "once").unwrap_err(),
         ReplyError::Expired
     );
-    map.expire(&mut wire.input).await.unwrap();
+    map.expire(&tx, &mut wire.input).await.unwrap();
+    let event = rx.try_recv().unwrap();
+    assert_eq!(event["type"], "permission.replied");
+    assert_eq!(event["data"]["requestID"], "expire-me");
+    assert_eq!(event["data"]["status"], "expired_denied");
+    tokio::time::advance(std::time::Duration::from_secs(600)).await;
+    map.expire(&tx, &mut wire.input).await.unwrap();
+    assert_eq!(rx.try_recv().unwrap()["data"]["status"], "unconfirmed");
     let answer = wire.events.next_event().await.unwrap();
     assert_eq!(answer["type"], "approval_answer");
     assert_eq!(answer["request_id"], "expire-me");

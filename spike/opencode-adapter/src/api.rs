@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
 };
 use opencode_adapter::{
-    map::{Map, ReplyError, SID, now, tokens},
+    map::{InputKind, Map, ReplyError, SID, now, tokens},
     wire::{Input, Wire},
 };
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ struct Api {
     created: u64,
 }
 
-pub fn router(wire: Wire, cwd: &str, auth: Arc<Auth>) -> Router {
+pub fn router(wire: Wire, cwd: &str, auth: Arc<Auth>) -> (Router, tokio::task::JoinHandle<()>) {
     let Wire {
         mut child,
         mut events,
@@ -53,43 +53,63 @@ pub fn router(wire: Wire, cwd: &str, auth: Arc<Auth>) -> Router {
         created: now(),
     });
     let reader = state.clone();
-    tokio::spawn(async move {
+    tracing::info!("chela readiness confirmed");
+    let worker = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
-        loop {
+        let failed = loop {
             let event = tokio::select! {
-                event = events.next_event() => match event { Some(event) => Some(event), None => break },
+                event = events.next_event() => match event { Some(event) => Some(event), None => break false },
                 _ = tick.tick() => None,
             };
             let mut session = reader.session.lock().await;
             let Session { map, input, .. } = &mut *session;
             if map.gone {
-                break;
+                break true;
             }
             let update = async {
                 match event {
                     Some(event) => map.apply(&event, &reader.tx, input).await,
-                    None => map.expire(input).await,
+                    None => map.expire(&reader.tx, input).await,
                 }
             };
-            if !tokio::time::timeout(Duration::from_secs(2), update)
-                .await
-                .is_ok_and(|r| r.is_ok())
+            if let Some(reason) =
+                write_failure(tokio::time::timeout(Duration::from_secs(2), update).await)
             {
-                map.on_event(
-                    &json!({"type":"process_end","reason":"chela input write failed"}),
-                    &reader.tx,
-                );
-                break;
+                map.on_event(&json!({"type":"process_end","reason":reason}), &reader.tx);
+                break true;
             }
+            if map.gone {
+                break false;
+            }
+        };
+        let status = if failed {
+            None
+        } else {
+            tokio::time::timeout(Duration::from_secs(1), child.wait())
+                .await
+                .ok()
+        };
+        let status = match status {
+            Some(result) => result,
+            None => {
+                tracing::error!("stopping chela after transport failure or exit wait timeout");
+                child.kill().await.and_then(|()| {
+                    child.try_wait().and_then(|s| {
+                        s.ok_or_else(|| std::io::Error::other("missing chela exit status"))
+                    })
+                })
+            }
+        };
+        match status {
+            Ok(status) => tracing::error!(%status, "chela child stopped"),
+            Err(err) => tracing::error!(%err, "could not reap chela child"),
         }
-        let _ = child.start_kill();
-        let _ = child.wait().await;
     });
     let cors = CorsLayer::new()
         .allow_origin(auth::ORIGINS.map(|v| v.parse().unwrap()))
         .allow_methods([Method::GET, Method::HEAD, Method::POST])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
-    Router::new()
+    let app = Router::new()
         .route(
             "/api/event",
             get(|State(s): State<Arc<Api>>| async move { sse::stream(s.tx.subscribe()) }),
@@ -104,7 +124,8 @@ pub fn router(wire: Wire, cwd: &str, auth: Arc<Auth>) -> Router {
         .route("/api/{*path}", get(read))
         .layer(cors)
         .layer(middleware::from_fn_with_state(auth, auth::guard))
-        .with_state(state)
+        .with_state(state);
+    (app, worker)
 }
 
 async fn read(State(s): State<Arc<Api>>, Path(path): Path<String>) -> Response {
@@ -168,6 +189,16 @@ async fn read(State(s): State<Arc<Api>>, Path(path): Path<String>) -> Response {
     Json(value).into_response()
 }
 
+fn write_failure(
+    result: Result<std::io::Result<()>, tokio::time::error::Elapsed>,
+) -> Option<String> {
+    match result {
+        Ok(Ok(())) => None,
+        Ok(Err(err)) => Some(format!("chela input write failed: {err}")),
+        Err(_) => Some("chela input write timed out after 2s".into()),
+    }
+}
+
 async fn send(
     s: &mut Session,
     tx: &broadcast::Sender<Value>,
@@ -179,21 +210,17 @@ async fn send(
     }
     s.sent += 1;
     let id = format!("adapter-{}", s.sent);
-    match tokio::time::timeout(
+    let result = tokio::time::timeout(
         Duration::from_secs(2),
         s.input.send(kind, Some(&id), payload),
     )
-    .await
-    {
-        Ok(Ok(())) => Ok(id),
-        _ => {
-            s.map.on_event(
-                &json!({"type":"process_end","reason":"chela input write failed"}),
-                tx,
-            );
-            Err(StatusCode::BAD_GATEWAY)
-        }
+    .await;
+    if let Some(reason) = write_failure(result) {
+        s.map
+            .on_event(&json!({"type":"process_end","reason":reason}), tx);
+        return Err(StatusCode::BAD_GATEWAY);
     }
+    Ok(id)
 }
 async fn prompt(
     State(s): State<Arc<Api>>,
@@ -216,7 +243,10 @@ async fn prompt(
     if session.map.history.iter().any(|m| m["id"] == id) {
         return Err(StatusCode::CONFLICT);
     }
-    send(&mut session, &s.tx, "prompt", json!({"text":text})).await?;
+    let frame = send(&mut session, &s.tx, "prompt", json!({"text":text})).await?;
+    session
+        .map
+        .correlate_input(frame, InputKind::Prompt(id.clone()));
     let time = json!({"created":now()});
     session
         .map
@@ -233,7 +263,9 @@ async fn interrupt(
     if sid != SID {
         return Err(StatusCode::NOT_FOUND);
     }
-    send(&mut *s.session.lock().await, &s.tx, "interrupt", json!({})).await?;
+    let mut session = s.session.lock().await;
+    let frame = send(&mut session, &s.tx, "interrupt", json!({})).await?;
+    session.map.correlate_input(frame, InputKind::Interrupt);
     Ok(StatusCode::NO_CONTENT)
 }
 async fn reply(
