@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 2 (2026-11-30, auth + readiness after dev-glm escalation tmux-1795983248)
+revision: 3 (2026-11-30, stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -19,6 +19,30 @@ This is a throwaway learning spike. We serve opencode's own web UI (`anomalyco/o
 - It speaks chela's framed, HMAC-authenticated wire to that child.
 
 The spike produces a findings doc, `spike/FINDINGS.md`, with three parts: what maps 1:1, what chela's wire lacks, and the UX lessons for the real React product UI. React stays the product stack. Nothing in this spike ships to users.
+
+## Rev 3: stacked cut (supersedes the single-PR size line)
+
+Measured WIP at 8112f7d+local, before the auth tests: production src is 840 lines (map 246, api 240, wire 103, auth 100, main 73, frame 59, sse 19), and the tests so far are 200. A single PR cannot fit, so the cap stays at **800 counted lines per PR**. The cap is not raised; the work is split into three stacked PRs.
+
+**Cut invariant:** no PR may expose an HTTP route without the auth/Host/Origin middleware from Invariant (e)/(f). The listener, the auth layer and every `/api/*` route land in the SAME PR, so Invariants (a)–(g) hold at every merged head.
+
+| PR | Branch (base) | Contents | Est. lines | Boundary tests |
+|----|---------------|----------|-----------|----------------|
+| S0-A chela side | `spike/s0-a` (main) | `Cargo.toml`, `src/lib.rs` (exposes frame, wire, map), `src/frame.rs`, `src/wire.rs` (spawn, auth_init, readiness probe), `src/map.rs` (pending map + chela→opencode event model, no HTTP), `tests/{frame,readiness,approval}.rs`. NO `main.rs` binary, NO listener, NO axum route | ~620 | B1–B11 (approval and readiness cases driven via the lib API with a fake child) |
+| S0-B HTTP side | `spike/s0-b` (base `spike/s0-a`; retarget to main after A merges) | `src/{api,auth,sse}.rs`, `src/main.rs` (binary: readiness, then listener), `tests/{bind,auth}.rs` | ~600 | B12–B17 plus the bind test; AC4b |
+| S0-C findings | `spike/s0-c` (base `spike/s0-b`; retarget to main after B merges) | `spike/FINDINGS.md`, `README.md`, screenshots of the UI run; docs only | ~0 counted | AC5–AC8 (UI run evidence) |
+
+Rules:
+- Each PR builds, tests and passes clippy on its own head. `cargo test` on S0-A has no network listener.
+- Each PR gets its own review, capped at 2 rounds, and must merge before the next one is retargeted. One issue (#1) covers all three: S0-A and S0-B use `Refs #1`, S0-C uses `Closes #1`.
+- If a PR still goes over 800 lines, move tests or helpers inside the stack. Do NOT raise the cap. If it still does not fit, ESCALATE.
+
+Facts from the real wire (dev-glm, chela 1.49.1) that the PRs must apply:
+- The child needs `--interactive` as well as the three stream-json/approval flags.
+- It runs with the host `HOME` and a Codex model (the run that worked used `chatgpt-codex/gpt-6.2-sol`).
+- The probe returns `input_ack rejected no_turn_running`, as B11 expects.
+
+Threat-model addition: opencode's "Add server" dialog stores P in the browser's localStorage, so P is at rest in the browser profile. That is the same-uid exposure we already accept as Not defended. Mitigations: run the UI in a private or throwaway browser profile, never export storage, and remember P is per run (a restart invalidates it). Record this in FINDINGS as a product UI requirement: the React UI must hold the credential in memory or in an OS keychain, never in localStorage.
 
 ## User Story
 
