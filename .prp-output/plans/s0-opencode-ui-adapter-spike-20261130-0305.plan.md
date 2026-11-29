@@ -1,0 +1,330 @@
+---
+status: pending
+runner: cargo (adapter) + bun (opencode app build, read-only checkout)
+mode: full
+issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
+---
+
+# Plan: chela-app spike S0 — opencode web UI over chela stream-json
+
+> Plans are written by the orchestrator (psak) and peer-reviewed before implementation; implementers run `/prp-core:prp-implement <plan>`, not `prp-run-all`.
+
+## Summary
+
+This is a throwaway learning spike. We serve opencode's own web UI (`anomalyco/opencode` `packages/app`, MIT, pinned at commit `10728d5a`, unmodified) and point it at a new local process, `spike/opencode-adapter/`, written in Rust with axum and tokio. The adapter does three things:
+
+- It implements the smallest part of opencode's `/api/*` HTTP + SSE contract that the UI needs to boot, chat, show tool calls and ask for approval.
+- It translates those calls to ONE child process: `chela --input-format stream-json --output-format stream-json --approval-channel`.
+- It speaks chela's framed, HMAC-authenticated wire to that child.
+
+The spike produces a findings doc, `spike/FINDINGS.md`, with three parts: what maps 1:1, what chela's wire lacks, and the UX lessons for the real React product UI. React stays the product stack. Nothing in this spike ships to users.
+
+## User Story
+
+As PSak/นุด deciding chela-app's P2a web UI,
+I want to drive a real, mature agent UI (opencode) against the real chela kernel,
+so that we find the wire gaps and UX lessons before writing the React product, not after.
+
+## Problem / Solution
+
+- **Problem:** The mockup (artifact 1MdNcnW49b2XNqK7nC94xj) assumes events that chela may not emit. One known example: `message {text}` arrives whole, with no deltas. We do not know which gaps actually hurt UX until a real UI runs against the kernel.
+- **Solution:** Write an adapter of about 600 lines. It makes chela look like an opencode server, so opencode's UI exercises the wire end to end, and records every point where the adapter has to fake, drop or synthesise data.
+
+## Invariant
+
+**Invariant:** The adapter never widens chela's authority and never invents an approval decision. Specifically:
+
+- (a) It listens on 127.0.0.1 only.
+- (b) Every `approval_answer` frame it signs echoes the exact `request_id` and `action_hash` of a pending `approval_request` it received from the child.
+- (c) A permission reply it cannot map, or a reply for an unknown or expired request, results in NO allow frame (fail-closed). Either it sends no answer, or it sends `deny`.
+- (d) The session key K never leaves process memory. It is not logged, not printed, not written to disk and not passed on argv.
+
+**Verified by:**
+
+- `tests/bind.rs` checks that the bound address is loopback and that a non-loopback config is refused.
+- `tests/approval.rs`, one test per boundary case B1–B8 below.
+- A grep test: `! grep -rn 'key' spike/opencode-adapter/src | grep -i 'println\|tracing::\|eprintln'` must return no hit that prints the key variable.
+- A manual run: `ss -ltnp | grep <port>` shows `127.0.0.1:<port>` only.
+
+## Design Alternatives
+
+### Boundary cases (task table)
+
+| # | Boundary case | Expected |
+|---|---|---|
+| B1 | reply `once` for a pending request | `approval_answer decision=allow` with that `request_id` + `action_hash` |
+| B2 | reply `always` | `decision=allow_session` |
+| B3 | reply `reject` | `decision=deny` |
+| B4 | reply with an unknown decision string | no allow; return HTTP 400; send `deny` |
+| B5 | reply for an unknown `reqID` | HTTP 404; no frame sent |
+| B6 | a second reply for the same request | HTTP 404 (it was removed from the pending map after the first reply); no second frame |
+| B7 | the child already timed out (600 s) or the request was interrupted | the child's `input_ack` is `unknown_request`; the adapter emits `permission.replied` with an error and the UI shows denied |
+| B8 | the child's `input_ack` for our answer is `rejected` (for example `no_human_channel`) | surface it as `session.execution.failed`-style error text; never retry it as an allow |
+| B9 | bind config is `0.0.0.0` or `::` | the process refuses to start |
+| B10 | the child exits mid-turn | SSE emits `session.execution.failed`; pending permissions are dropped (no answer can be sent) |
+| B11 | `auth_init` is not acked within 10 s, or the child prints `process_end startup_failed` | the adapter exits non-zero with the cause; the UI shows the server as unreachable |
+
+### D1: Pending-map keyed by chela request id (adapter-owned id = chela id)
+
+Invariant: the same as above.
+
+| Boundary case | Handled how | Test |
+|---|---|---|
+| B1–B3 | `match decision { "once"=>Allow, "always"=>AllowSession, "reject"=>Deny }`; look up `pending.remove(reqID)` to get `action_hash` | `approval_maps_once/always/reject` |
+| B4 | the `_ =>` arm sends Deny and returns 400 | `approval_unknown_decision_denies` |
+| B5 | `remove` returns None, so 404 | `approval_unknown_id_404` |
+| B6 | the entry was already removed, so 404 | `approval_double_reply_404` |
+| B7/B8 | the ack watcher maps rejected acks to an SSE error | `approval_ack_rejected_surfaces` |
+| B9 | `SocketAddr::ip().is_loopback()` is checked before bind | `bind_refuses_non_loopback` |
+| B10 | child-exit task clears the map and emits failed | `child_exit_clears_pending` |
+| B11 | startup timeout | `startup_timeout_exits` |
+
+Est. changed lines: ~620 · Files: Cargo.toml, src/{main,wire,frame,map,api,sse}.rs, tests/{approval,bind,frame}.rs, FINDINGS.md, README.md
+Covers all boundary cases: yes
+Channels trusted: the child's stdout (chela, same uid) and the UI's HTTP (loopback). That makes 2.
+
+### D2: Adapter mints its own permission ids and keeps an id→(chela id, hash) table
+
+The same handling as D1, plus one translation table.
+
+Est. changed lines: ~680 · Files: the same files plus src/ids.rs
+Covers all boundary cases: yes
+Channels trusted: 2 (the same)
+
+SELECTED: D1. Step 3 decided (fewer lines; rules 1 and 2 tie).
+REJECTED: D2. Step 3: it adds an id layer with no benefit. chela ids are already unique per process, and opencode treats a permission id as an opaque string.
+
+## Metadata
+
+| Field | Value |
+|---|---|
+| Type | NEW_CAPABILITY (spike) |
+| Complexity | MEDIUM: one new crate; crosses a process boundary; no DB |
+| Systems | gobikom/chela-app (new `spike/` dir), chela binary (read-only consumer, v1.49.1 on host), opencode checkout (read-only, untrusted) |
+| Runner | `~/.cargo/bin/cargo` (cargo 1.98.1). `cargo` is not on PATH on goko, so use the full path or `source ~/.cargo/env` |
+| Type Check | `cd spike/opencode-adapter && ~/.cargo/bin/cargo check` |
+| Lint | `cd spike/opencode-adapter && ~/.cargo/bin/cargo clippy -- -D warnings` |
+| Test | `cd spike/opencode-adapter && ~/.cargo/bin/cargo test` |
+| Build | `cd spike/opencode-adapter && ~/.cargo/bin/cargo build --release` |
+| UI build | in the opencode checkout copy: `bun install --frozen-lockfile && bun run --cwd packages/app build` (see Task 7 for isolation) |
+| Tier | normal. No `.github/**`, no gate or policy files. chela-app has no CI; the documented tests (above) must pass at the head before the merger ping |
+| Size | ~620 counted lines plus FINDINGS.md (docs), under 800 |
+
+## UX Design
+
+```
+BEFORE                                   AFTER (spike)
+mockup only (static, sample data)        browser :3000 (opencode app, unmodified)
+no real UI touches chela                      │  HTTP /api/* + SSE /api/event
+                                              ▼
+                                         opencode-adapter 127.0.0.1:4096
+                                              │  stdin: auth_init, then HMAC frames
+                                              │  stdout: seq-framed events
+                                              ▼
+                                         chela --input-format stream-json
+                                               --output-format stream-json
+                                               --approval-channel  (cwd = sandbox dir)
+```
+
+| Location | Before | After | User action | Impact |
+|---|---|---|---|---|
+| opencode session view | n/a | chela turns stream as text and tool cards | type a prompt | we see real chela output in a mature UI |
+| permission dock | n/a | `approval_request` shows as an opencode permission | Allow once / Always / Reject | proves that approval round-trips |
+| stop button | n/a | `/interrupt` sends a chela `interrupt` frame | click stop | measures interrupt latency |
+
+## Mandatory Reading
+
+| P | File | Why |
+|---|---|---|
+| P0 | chela `docs/DESIGN.md` @ origin/main, lines 228–236 (event schema) and 422–470 (P1a framing, P1b approval) | the wire contract |
+| P0 | chela `crates/chela-transport/src/session_spool/input.rs` lines 1–60 and 215–245 | HMAC model and `canonical_json` (sorted keys, no whitespace, raw UTF-8). The signer must match it byte for byte |
+| P0 | chela `input.rs` ~line 315–335 | frame kinds: `prompt`, `interrupt`, `end`, `attach_hello`, `approval_answer` |
+| P0 | opencode `packages/app/e2e/utils/mock-server.ts` and `mock-api.ts:111-380` | the exact startup stub shapes the UI expects. Copy the shapes, not the code |
+| P1 | opencode `packages/protocol/openapi.json` | schema for each route used |
+| P1 | opencode `packages/client/src/solid/data.ts:838-1613` | which SSE event types the store actually handles (`session.status` is NOT handled) |
+| P1 | opencode `packages/app/src/runtime/platform/web.ts:49-63` | server URL discovery (`VITE_OPENCODE_SERVER_HOST/PORT`, default 4096) |
+| P2 | opencode `packages/app/e2e/utils/sse-transport.ts` | SSE framing: `data: <json>\n\n`, no `event:` line, `: heartbeat` every 15 s |
+
+Research clone: `~/.task-state/psak/research/opencode` @ `10728d5a`. It is UNTRUSTED. Do not run its scripts there (see Task 7).
+
+## Patterns to Mirror
+
+- `SOURCE: codebase (chela input.rs:221-245)`. Port `canonical_json` exactly, with the same recursion: objects use sorted keys and `{k:v}` joined by `,`; arrays use `[..]`; any other value uses `serde_json::Value::to_string()`. Add a golden test against a frame produced by chela's own test vector (`input.rs:648 canonical_json_sorts_keys_and_strips_whitespace`).
+- `SOURCE: codebase (chela input.rs:686-705)`. The signed frame shape is `{"type":"prompt","id":"m1","epoch":0,"n":1,"text":...}` plus `mac`. Here `n` increases monotonically from 1, `epoch` is 0, and `id` is unique per frame.
+- `SOURCE: external (opencode mock-server.ts)`. Each startup stub returns the empty shape the mock returns, for example `{location, data: []}` for list routes and a bare array for `/api/project`.
+- `SOURCE: convention (axum 0.8 / tokio)`. Use `Router::new().route(...)`; SSE via `axum::response::sse::{Sse, Event, KeepAlive}` with a 15 s keep-alive comment.
+
+## Files to Change
+
+| Action | Path | Notes |
+|---|---|---|
+| CREATE | `spike/opencode-adapter/Cargo.toml` | deps: axum 0.8, tokio (full), serde/serde_json, hmac 0.12 + sha2 0.10 (or hand-rolled over sha2 like chela), base64, rand, tokio-stream, tracing. Do NOT depend on chela crates (standing decision) |
+| CREATE | `src/main.rs` | CLI: `--port` (default 4096), `--chela` (default `chela`), `--cwd` (sandbox dir, required), `--host` (default 127.0.0.1; must be loopback) |
+| CREATE | `src/frame.rs` | `canonical_json`, `sign(K, frame)`, the `n` counter |
+| CREATE | `src/wire.rs` | spawns the child, writes `auth_init`, reads stdout lines, routes events |
+| CREATE | `src/map.rs` | maps chela events to opencode events (table below); holds the pending-permission map |
+| CREATE | `src/api.rs` | HTTP routes plus startup stubs |
+| CREATE | `src/sse.rs` | broadcast channel to `/api/event` |
+| CREATE | `tests/{frame,approval,bind}.rs` | one test per boundary case |
+| CREATE | `spike/README.md` | how to run (two terminals) |
+| CREATE | `spike/FINDINGS.md` | the deliverable (template in Task 8) |
+
+## Wire mapping (core of the spike)
+
+| chela out → | opencode SSE |
+|---|---|
+| `process_start` (seq 0) | `server.connected` (sent on SSE connect) plus `/api/info.version` = `chela <version>` |
+| `turn_start` / `task_start {model}` | `session.execution.started`, then `session.step.started {sessionID, assistantMessageID, agent:"chela", model}` |
+| `thinking` | `session.reasoning.started/delta/ended` (one delta) |
+| `message {text}` | `session.text.started`, ONE `session.text.delta {ordinal:0, delta:text}`, then `session.text.ended`. **Finding: no streaming deltas** |
+| `tool_call {id,name,input}` | `session.tool.input.started {id,name}`, then `session.tool.called {id,input}` |
+| `tool_result {id,output,is_error}` | `session.tool.success {id,content}` or `.failed {id,error}` |
+| `approval_request {id,tool,action,action_hash,tier,rule,reason,action_display?,reason_display?}` | `permission.asked {id, sessionID, action: tool, resources:[action_display ?? action], metadata:{tier,rule,reason}}`; store `{id → action_hash}` |
+| `policy_block {policy_id,reason}` | `session.tool.failed` with reason text |
+| `turn_end {stop_reason,cost_usd,usage}` | `session.step.ended {finish:stop_reason, cost, tokens}`, then `session.execution.succeeded` |
+| `error {code,fatal}` | `session.execution.failed` |
+| `input_ack rejected` | log, plus an SSE error for approval acks (B7/B8) |
+| `process_end` | `session.execution.failed` if it is mid-turn; mark the server as gone |
+
+| opencode in → | chela frame |
+|---|---|
+| `POST /api/session/{id}/prompt {text}` | `prompt {id, epoch:0, n, text}`; reply 200 `{data: <Inbox.User shape from openapi>}` |
+| `POST /api/session/{id}/interrupt` | `interrupt {id, epoch, n}` |
+| `POST /api/session/{id}/permission/{reqID}/reply {decision}` | `approval_answer {request_id:reqID, action_hash, decision}`; once→allow, always→allow_session, reject→deny; anything else → deny + 400. Reply 204 |
+| `GET /api/session/{id}/permission` | the list of pending entries |
+| `GET /api/model`, `/api/model/default`, `/api/provider` | ONE static model from `task_start.model` (**finding: chela has no model list on the wire**) |
+| `POST /api/session/{id}/model` | 501-style error plus a FINDINGS entry (no structured `/model` switch frame) |
+
+Session model: exactly ONE session id (`ses_chela`) backed by the one child. `GET /api/session` returns that one session. A new session is out of scope.
+
+## NOT Building
+
+- Multi-session support, session persistence and history replay (messages are kept in memory only, for `GET .../message`).
+- Login, OAuth, provider keys. chela uses whatever auth the host user already has.
+- Tauri, packaging, mac/win. P0/P2 of #1178 are still ON HOLD.
+- Any patch to opencode. If the UI needs a change to work, write it down as a finding and stop. Do not fork it.
+- `user_shell`, `read_file`, `share`, plan mode, `edit` decision. Each gets a FINDINGS line, not code.
+- CI for chela-app. That is a separate request once P2a is planned.
+
+## Step-by-Step Tasks
+
+1. **CREATE crate skeleton plus bind guard.**
+   - IMPLEMENT: `main.rs` arg parsing; refuse a non-loopback `--host` (B9).
+   - VALIDATE: `~/.cargo/bin/cargo test --test bind`
+2. **CREATE `frame.rs`.**
+   - IMPLEMENT: `canonical_json`, HMAC-SHA256 sign, base64 key. The key is generated from the OS RNG and kept in a struct whose `Debug` is redacted.
+   - GOTCHA: non-ASCII must be raw UTF-8. `serde_json::to_string` on a `Value::String` already does that. Keep integers as integers.
+   - VALIDATE: `~/.cargo/bin/cargo test --test frame`, using a golden vector computed by hand from chela's test.
+3. **CREATE `wire.rs`.**
+   - IMPLEMENT: spawn chela with the 3 flags plus `--cwd <sandbox>`; first line `{"type":"auth_init","key":<b64>}` within 10 s; reader task parses JSON lines; check `seq` 0 is `process_start`; startup-failure path (B11).
+   - GOTCHA: `--approval-channel` needs `kernel.yama.ptrace_scope` ≥ 1 (it is 1 on goko; measured 2026-11-30).
+   - VALIDATE: `~/.cargo/bin/cargo test` plus a manual run, `RUST_LOG=debug ./target/release/opencode-adapter --cwd /tmp/s0-sandbox`, which logs `process_start`.
+4. **CREATE `map.rs`.**
+   - IMPLEMENT: the mapping table above as a pure function `chela_event → Vec<OpencodeEvent>`; the pending map (D1).
+   - VALIDATE: `~/.cargo/bin/cargo test --test approval` (B1–B8, B10)
+5. **CREATE `api.rs` plus `sse.rs`.**
+   - IMPLEMENT: core routes plus every startup stub listed in the mock (info, location, session/active, project, config, agent, command, skill, reference, integration, mcp, mcp/resource, plugin, vcs, experimental/flag, usage/limits, websearch/provider, experimental/job, permission/request, form, session/{id}/form, inbox, shell, session list, worktree, config/shell, experimental/automation); `/api/event` sends `data: <json>\n\n` with a 15 s heartbeat.
+   - GOTCHA: a 401 must not include `WWW-Authenticate`. CORS allows only `http://localhost:3000` and `http://127.0.0.1:3000`.
+   - VALIDATE: `curl -s 127.0.0.1:4096/api/info` and `curl -N 127.0.0.1:4096/api/event | head -2`
+6. **Clippy plus tests clean.**
+   - VALIDATE: `~/.cargo/bin/cargo clippy -- -D warnings && ~/.cargo/bin/cargo test`
+7. **Build the opencode UI in isolation (untrusted code).**
+   - Copy the checkout to a fresh dir: `git -C ~/.task-state/psak/research/opencode worktree add ~/.task-state/dev/s0-opencode 10728d5a` (or `git clone --no-hardlinks`).
+   - Run `bun install --frozen-lockfile --ignore-scripts`, then `bun run --cwd packages/app dev` with `VITE_OPENCODE_SERVER_HOST=127.0.0.1 VITE_OPENCODE_SERVER_PORT=4096`.
+   - If `--ignore-scripts` breaks the build, record it in FINDINGS and ask psak before allowing scripts.
+   - Never run it as root. Never give it secrets in env.
+   - VALIDATE: the browser at `http://127.0.0.1:3000` loads with no "server unreachable" banner.
+8. **End-to-end run plus FINDINGS.md.**
+   - Scenarios:
+     - S1: plain prompt → text.
+     - S2: a prompt that reads a file → tool card.
+     - S3: a prompt that needs `bash` approval → permission dock → once, then always, then reject.
+     - S4: stop mid-turn.
+     - S5: kill the child → UI error.
+   - Take a screenshot of each one into `spike/screens/`.
+   - FINDINGS.md sections: (1) Maps 1:1, (2) Synthesised or faked (with code refs), (3) Missing in chela wire, as issue-ready bullets (model list, model_switched, streaming deltas, skill list, file-level events, session list), (4) opencode UI behaviours worth copying into React and ones to avoid, (5) latency notes (first token, interrupt).
+   - VALIDATE: `test -s spike/FINDINGS.md && ls spike/screens/*.png | wc -l` ≥ 5.
+
+## Testing Strategy
+
+| Test | Covers |
+|---|---|
+| `frame::canonical_matches_chela_vector` | signer byte-equality |
+| `frame::mac_roundtrip` | HMAC over the canonical form without `mac` |
+| `approval::*` (8) | B1–B8 |
+| `bind::refuses_non_loopback` | B9 |
+| `wire::child_exit_clears_pending` | B10 (uses a fake child: a small script that prints scripted lines) |
+| `wire::startup_timeout_exits` | B11 (the fake child never reads stdin) |
+
+The fake child is a test-only binary or shell script under `tests/fixtures/`. It prints canned chela lines. The real chela is used only in Task 8.
+
+## Docs Impact
+
+`spike/README.md` (run steps) and `spike/FINDINGS.md` (the deliverable). No `packages/docs/` exists in chela-app, and the spike is not user-facing, so translations are N/A.
+
+## Gate Compliance
+
+Gate Compliance: N/A. I checked each of these and none applies:
+
+- no product web pages (the opencode UI is a dev-only harness);
+- no deployed `/api` routes (the adapter is localhost-only and never deployed);
+- no schema or entities;
+- no feature flags or billing;
+- chela-app has no `/gate` rules file yet.
+
+Post-ship: the spike is never deployed. The branch merges only to keep FINDINGS on main.
+
+## Validation Commands
+
+1. Static: `cd spike/opencode-adapter && ~/.cargo/bin/cargo check && ~/.cargo/bin/cargo clippy -- -D warnings`
+2. Unit: `cd spike/opencode-adapter && ~/.cargo/bin/cargo test`
+3. Full suite: same as 2 (single crate)
+4. Database: N/A (no DB)
+5. Browser: Task 8 scenarios S1–S5 with screenshots in `spike/screens/`
+6. Manual: `ss -ltnp | grep 4096` shows only `127.0.0.1:4096`
+
+## Acceptance Criteria
+
+- [ ] AC1: the opencode UI boots against the adapter with no unreachable or error banner (screenshot).
+- [ ] AC2: S1–S5 run end to end against the real chela 1.49.x (screenshots).
+- [ ] AC3: approval once/always/reject produce allow/allow_session/deny frames that echo `request_id` + `action_hash` (tests plus a debug log line showing the decision only, never the key).
+- [ ] AC4: all 11 boundary-case tests pass; clippy is clean.
+- [ ] AC5: it binds loopback only (B9 test plus `ss` output).
+- [ ] AC6: FINDINGS.md has all 5 sections, and every "missing in wire" item is issue-ready (title plus one-line why).
+- [ ] AC7: opencode source is unmodified (`git -C <opencode copy> status --short` is empty apart from `node_modules`/`dist`).
+- [ ] AC8: unit tests cover ≥ 90% of `frame.rs` and `map.rs`, the logic files. Measure with `cargo llvm-cov` if it is installed; otherwise list the tested functions.
+
+## Completion Checklist
+
+- [ ] Level 1–2 commands green at head
+- [ ] Level 5 screenshots committed
+- [ ] Level 6 `ss` output pasted in the PR body
+- [ ] PR from `spike/s0-opencode-adapter` to main; never push main
+- [ ] `/prp-core:prp-review-agents <PR> --l2-comments`, run by the dev
+
+## Risks and Mitigations
+
+| Risk | L | I | Mitigation |
+|---|---|---|---|
+| The opencode UI needs routes beyond the mock list | M | M | log every 404 path in the adapter at warn; add the empty stub and record it in FINDINGS |
+| The canonical JSON bytes differ from chela's, so every frame is dropped silently (no per-line ack) | M | H | golden test first (Task 2); watch for the aggregated `input_rejected` event |
+| opencode build scripts run untrusted code | L | H | separate worktree, `--ignore-scripts`, no secrets in env |
+| `bun` dev server binds 0.0.0.0 | M | M | pass `--host 127.0.0.1` to vite and check with `ss` |
+| The spike grows into the product | M | M | NOT Building list; React stays the product stack (นุด 2026-11-30) |
+
+## Threat model / Out of scope
+
+- **Inputs and who controls them:** browser HTTP on loopback (the local user); chela stdout (the same-uid kernel the adapter spawned); opencode source (third party, untrusted, run only to build and serve the UI).
+- **Defended:** another local process forging approvals. chela already requires the HMAC key, and the adapter never exposes K. Remote access is blocked by the loopback bind.
+- **Not defended:** a malicious same-uid process that can ptrace or read adapter memory. chela's own threat model already excludes it, and `ptrace_scope` ≥ 1 limits it. Browser-extension XSS on localhost is also out of scope.
+- **Note:** `Channels trusted` = 2 (child stdout, loopback HTTP).
+
+## Baseline
+
+- chela-app main @ `3c37b7f` contains README.md only. There is no suite yet, so the baseline is 0 tests (0 pass / 0 fail).
+- No existing symbols change, so there are no callers. The chela binary is consumed read-only: `chela 1.49.1` at `~/ops/bin/chela`.
+- Host prerequisites were measured 2026-11-30: `kernel.yama.ptrace_scope` = 1; cargo 1.98.1 is at `~/.cargo/bin` (not on PATH); bun at `~/.bun/bin/bun`.
+
+## Confidence Score
+
+8/10 (P:2 G:2 I:2 V:1 T:1). Validation depends on a manual browser run, and the fake-child test harness is new.
