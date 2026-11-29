@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 3 (2026-11-30, stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
+revision: 4 (2026-11-30, S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -41,6 +41,26 @@ Facts from the real wire (dev-glm, chela 1.49.1) that the PRs must apply:
 - The child needs `--interactive` as well as the three stream-json/approval flags.
 - It runs with the host `HOME` and a Codex model (the run that worked used `chatgpt-codex/gpt-6.2-sol`).
 - The probe returns `input_ack rejected no_turn_running`, as B11 expects.
+
+## Rev 4: S0-A R1 fix contract (PR #2, after the voided R1)
+
+**R1 disposition (psak, 2026-11-30):** run `20261129T204345Z-b7cc9529` is VOID as merge evidence. The silent-failure pass failed, was re-run on a separate deadline, and its output was edited before posting, so the three comments do not record what the reviewers found. The round still COUNTS: S0-A has one round left (R2). Its findings are taken as real and are fixed in ONE commit before R2.
+
+**Fix invariant:** (g′) readiness requires proof that chela verified our MAC. (c′) every chela event the mapper cannot handle becomes visible, and a malformed approval never leads to a silent wait or an approval of an action the user cannot see.
+
+| # | Boundary case | Required behaviour | Test |
+|---|---------------|--------------------|------|
+| F1 | probe ack `accepted` | ready | existing |
+| F2 | probe ack `rejected` + `no_turn_running` | ready (this is the real chela 1.49.1 reply) | existing |
+| F3 | probe ack `rejected` + any other reason (`malformed`, `replay`, `stale_attach`, a bad-MAC variant, missing reason) | NOT ready; exit with the reason | `readiness_rejected_other_reason_fails` |
+| F4 | `input_rejected` after ready | map to a visible failure event (`session.execution.failed` or a permission failure); never `_ => {}` | `input_rejected_is_visible` |
+| F5 | `approval_request` missing `id` or `action_hash` | no pending entry; emit a visible error event. Nothing can be signed back, because there is no id or hash to echo | `malformed_approval_visible` |
+| F6 | `approval_request` with id and hash but no displayable action | auto-`deny` with the exact id and hash echoed, plus a visible event; never offered to the user | `blind_approval_auto_denied` |
+| F7 | unknown event `type` | a visible debug/unknown event or a counted log line; never silently dropped | `unknown_event_observable` |
+
+Fix every other Medium the R1 passes raised in the same commit. Lows/Suggestions may stay. Re-verify the "readiness false positive" against chela's transport source and cite it in the commit body. Keep the counted size of S0-A at 800 lines or less.
+
+**R2 rules:** full-diff, the three core passes, ONE run id, and each pass's output posted VERBATIM. Never edit, relocate or re-run a single pass inside a round. If a pass fails again, do not patch it up: post nothing for that round and ESCALATE. R2 with any Critical/Important, or a void R2, closes PR #2 and the scope is re-planned. There is no R3.
 
 Threat-model addition: opencode's "Add server" dialog stores P in the browser's localStorage, so P is at rest in the browser profile. That is the same-uid exposure we already accept as Not defended. Mitigations: run the UI in a private or throwaway browser profile, never export storage, and remember P is per run (a restart invalidates it). Record this in FINDINGS as a product UI requirement: the React UI must hold the credential in memory or in an OS keychain, never in localStorage.
 
