@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 8 (2026-11-30, B1 R1 re-plan, partial-failure invariant c″; rev 7 = S0-B re-cut into B1/B2/B3 after 1298-line fix; rev 6 = S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
+revision: 9 (2026-11-30, D-relay redesign after PR #5 R2; rev 8 = B1 R1 re-plan, partial-failure invariant c″; rev 7 = S0-B re-cut into B1/B2/B3 after 1298-line fix; rev 6 = S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -135,6 +135,30 @@ Size: B1 is 442 counted lines now. The fix may bring it to ≤ 520. That is stil
 **Round accounting:** the unposted R1 counts as round 1 (it was run, and its result drives this re-plan). The R1 evidence must be put on the PR as a record comment: the summary file plus a sentence that it is not review evidence. A round that is not void is NEVER withheld. "Post nothing" applies to a void pass only. R2 is the last round: full-diff, the three core passes, one run id, posted verbatim whatever the result. Post it first, then signal. R2 0C/0I → DELEGATE-DONE. A new-family Important → the accepted route. A Critical, or c′/c″ a third time → ESCALATE (psak closes the PR and takes it back to design).
 
 Threat-model addition: opencode's "Add server" dialog stores P in the browser's localStorage, so P is at rest in the browser profile. That is the same-uid exposure we already accept as Not defended. Mitigations: run the UI in a private or throwaway browser profile, never export storage, and remember P is per run (a restart invalidates it). Record this in FINDINGS as a product UI requirement: the React UI must hold the credential in memory or in an OS keychain, never in localStorage.
+
+
+## Rev 9: back to design (PR #5 closed at R2, 0C/15I, family c′/c″ a third time)
+
+R2 run 20261129T222013Z-f733db8d found 15 Importants. Almost all are the same root cause:
+- the adapter reports outcomes when it writes to the pipe, not when chela acks them;
+- it runs its own clock and batch (expiry, auto-deny queue) alongside chela's;
+- one `error` path is treated as terminal for everything.
+Patching each arm produced new arms. Three rounds of the same family means the design is wrong, not the code.
+
+**Design decision, D-relay:** the adapter is a stateless, ack-driven relay. It owns no clock and keeps no queue.
+1. **chela owns time.** Remove the adapter-side expiry, the sweep and the auto-deny queue entirely. chela's 600 s timeout (DESIGN.md:445) is the only expiry, and it arrives as a deny with reason `timeout`, which the adapter just relays. This closes #3's expiry item *by design*: the accepted Important on S0-A asked for a signed deny on expiry, and chela already supplies one.
+2. **Outcomes come only from acks.** Every frame the adapter sends carries an id and is held in one map, `inflight: id → (kind, session, request?)`. Its UI event (`permission.replied`, a prompt failure, interrupt done) is emitted only when chela's `input_ack` or a terminal event for that id arrives. A pipe write error is the single case where the adapter emits on its own: one visible failure for that id, then the entry is removed. There is no batch, so there are no partial batches.
+3. **Errors are scoped.** A request-level failure (a rejected or unknown ack) touches only its own request. It never ends a running turn and never disables Stop. Only `process_end` or a child exit is terminal for the session. Other `error` events are surfaced and the step continues.
+4. **Redaction.** UI and logs show only `action_display`, `reason_display` and `hidden_parts`, never raw `action`, `edited_command` or `raw` bytes of an `approval_request`. Raw bytes of any malformed line are logged as length + sha256 + the first 64 bytes, never echoed to SSE.
+5. **policy_block and tool failures** map to the pinned UI's failed-tool shape, with the reason in the field that UI reads. Cite opencode @10728d5a file:line.
+
+Invariant (r): each frame id the adapter sends has at most one UI outcome, and that outcome is derived from chela's ack, chela's terminal event, or that frame's own write error. Nothing else produces it.
+Verified by: a table test that drives each ack kind (accepted, rejected, unknown_request, none-then-process_end, write_error) through the relay and asserts exactly one outcome per id. Plus: a rejected prompt during a live turn leaves the turn running, and an approval_request with secrets in `action` never appears in captured stderr or SSE.
+
+**Scope and size:** S0-B1 (new PR, from spike/s0-a) contains only the relay core in `map.rs` + `wire.rs` and its tests. The removed code (expiry, queue, batch) is what pays for the size. Target ≤450. PR #5's R1 and R2 findings are its input checklist. Each one is either fixed or "removed by D-relay", and the PR body says which.
+B2 and B3 keep the rev 7 cut. Remember the spike's goal: whatever the relay cannot express because the chela wire lacks it (for example an ack that tells "delivered to the gate" apart from "ran") goes in FINDINGS as a kernel gap. Don't work around it in the adapter.
+
+Review: fresh R1, cap 2. psak reads R1's findings before any fix. If a c-family Important repeats in R2, the spike stops at FINDINGS, and B1 is not merged.
 
 ## User Story
 
