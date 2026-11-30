@@ -60,9 +60,15 @@ impl Input {
             .stdin
             .take()
             .ok_or_else(|| error("chela stdin closed"))?;
-        stdin
-            .write_all(self.signer.line(kind, id, body).as_bytes())
-            .await?;
+        let line = self.signer.line(kind, id, body);
+        if line.len() > 65_537 {
+            self.stdin = Some(stdin);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Chela frame exceeds 64 KiB",
+            ));
+        }
+        tokio::time::timeout(Duration::from_secs(2), stdin.write_all(line.as_bytes())).await??;
         self.stdin = Some(stdin);
         Ok(())
     }
