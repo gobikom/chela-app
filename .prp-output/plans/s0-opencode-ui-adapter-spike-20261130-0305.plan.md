@@ -1,6 +1,6 @@
 ---
 status: pending
-revision: 9 (2026-11-30, D-relay redesign after PR #5 R2; rev 8 = B1 R1 re-plan, partial-failure invariant c″; rev 7 = S0-B re-cut into B1/B2/B3 after 1298-line fix; rev 6 = S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
+revision: 10 (2026-11-30, spike-lite: นุด ก; rev 9 = D-relay redesign after PR #5 R2; rev 8 = B1 R1 re-plan, partial-failure invariant c″; rev 7 = S0-B re-cut into B1/B2/B3 after 1298-line fix; rev 6 = S0-B R1 fix contract, family c′; rev 5 = S0-B absorbs #3 + CI; rev 4 = S0-A R1 fix contract; rev 3 = stacked cut after dev-glm size escalation; rev 2 = auth + readiness)
 runner: cargo (adapter) + bun (opencode app build, read-only checkout)
 mode: full
 issue: gobikom/chela#1178 (epic ON HOLD — this spike only, นุด GO 2026-11-30)
@@ -494,6 +494,14 @@ Post-ship: the spike is never deployed. The branch merges only to keep FINDINGS 
 - chela-app main @ `3c37b7f` contains README.md only. There is no suite yet, so the baseline is 0 tests (0 pass / 0 fail).
 - No existing symbols change, so there are no callers. The chela binary is consumed read-only: `chela 1.49.1` at `~/ops/bin/chela`.
 - Host prerequisites were measured 2026-11-30: `kernel.yama.ptrace_scope` = 1; cargo 1.98.1 is at `~/.cargo/bin` (not on PATH); bun at `~/.bun/bin/bun`.
+
+## Rev 10: spike-lite (นุด chose ก, 2026-11-30 ~11:00)
+
+The spike's output is FINDINGS, not the adapter. From here on:
+- B1 (PR #6), and B2+B3, are **draft PRs only**: no prp-review-agents rounds, no L2 marker, no merge. Rev 6/7/8 review rules no longer apply.
+- B2 and B3 go in **one draft PR** (`spike/s0-b23`, base `spike/s0-b1r`), with the rev 7 contents of both. The ≤450/≤600 size targets were there for merging; this PR is not merged, so they do not apply. The cut invariant still holds: every route goes through the auth middleware.
+- psak self-checks each draft once: cargo test and clippy `-D warnings`, secrets and redaction, the 127.0.0.1 bind (`tests/bind.rs`), and the invariant (r) table test. Then psak runs the opencode UI against chela live and writes FINDINGS.
+- PR #6 self-check: PASS at b229d9c (gobikom/chela-app#6 issuecomment-7268763336).
 
 ## Confidence Score
 
