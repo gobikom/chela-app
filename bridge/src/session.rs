@@ -26,11 +26,14 @@ fn s(v: &Value, key: &str) -> String {
 }
 
 fn shown<'a>(v: &'a Value, display: &str, plain: &str) -> Option<&'a str> {
-    // B10: display fields are absent when chela runs unmasked, so fall back.
-    [display, plain]
-        .into_iter()
-        .filter_map(|k| v[k].as_str())
-        .find(|t| !t.trim().is_empty())
+    // B10: the plain field is used only when the display key is absent/null
+    // (chela unmasked). A present display value, even blank, never falls back
+    // to the raw text, which may hold what masking hid.
+    let field = match v.get(display) {
+        Some(d) if !d.is_null() => d,
+        _ => &v[plain],
+    };
+    field.as_str().filter(|t| !t.trim().is_empty())
 }
 
 impl Session {

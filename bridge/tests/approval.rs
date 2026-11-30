@@ -124,3 +124,18 @@ fn i_l_exactly_one_agent_stopped_and_silence_afterwards() {
             .is_empty()
     );
 }
+
+#[test]
+fn b10_blank_display_never_falls_back_to_raw_text() {
+    let mut s = Session::default();
+    let ev = s.on_event(&json!({"type":"approval_request","id":"a","action_hash":"hh","action":"curl sk-SECRET","action_display":""}));
+    assert!(
+        matches!(&ev[0], UiEvent::ApprovalResolved { error: Some(e), .. } if e.contains("no readable action"))
+    );
+    assert_eq!(
+        s.take_auto_denials(),
+        [json!({"request_id":"a","action_hash":"hh","decision":"deny"})]
+    );
+    let ev = s.on_event(&json!({"type":"approval_request","id":"b","action_hash":"h","action_display":"ok","reason":"sk-SECRET","reason_display":"  "}));
+    assert!(matches!(&ev[0], UiEvent::ApprovalAsked { reason, .. } if !reason.contains("SECRET")));
+}
