@@ -51,25 +51,61 @@ async fn readiness_rejected_other_reason_fails() {
 }
 
 #[tokio::test]
-async fn blind_approval_auto_denied() {
-    let blind = r#"{"type":"approval_request","id":"exact-id","action_hash":"exact-hash","action_display":" "}"#;
-    let ack = r#"{"type":"input_ack","input_id":"probe-0","status":"accepted"}"#;
-    let mut wire = run(&format!("{START}\n{blind}\n{ack}")).await.unwrap();
-    let event = wire.events.next_event().await.unwrap();
-    let (tx, mut rx) = tokio::sync::broadcast::channel(2);
-    let mut map = opencode_adapter::map::Map::default();
-    map.apply(&event, &tx, &mut wire.input).await.unwrap();
-    assert_eq!(rx.try_recv().unwrap()["type"], "session.execution.failed");
-    assert!(map.pending().is_empty());
-    let answer = wire.events.next_event().await.unwrap();
-    assert_eq!(answer["type"], "approval_answer");
-    assert_eq!(answer["request_id"], "exact-id");
-    assert_eq!(answer["action_hash"], "exact-hash");
-    assert_eq!(answer["decision"], "deny");
-    assert!(answer["mac"].is_string());
-    let closed = wire.events.next_event().await.unwrap();
-    assert_eq!(closed["type"], "process_end");
-    assert!(wire.events.next_event().await.is_none());
+async fn relay_outcomes() {
+    use opencode_adapter::map::{Frame, Map};
+    use serde_json::json;
+    let ready = r#"{"type":"input_ack","input_id":"probe-0","status":"accepted"}"#;
+    for (status, reason, expected) in [
+        ("accepted", "", None),
+        ("rejected", "queue_full", Some("rejected")),
+        ("rejected", "unknown_request", Some("unknown_request")),
+        ("", "", Some("child_exit")),
+        ("", "", Some("write_error")),
+    ] {
+        let mut wire = run(&format!("{START}\n{ready}")).await.unwrap();
+        let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+        let mut map = Map::default();
+        map.on_event(&json!({"type":"turn_start"}), &tx);
+        while rx.try_recv().is_ok() {}
+        if expected == Some("write_error") {
+            wire.child.kill().await.unwrap();
+        }
+        let frame = Frame::Prompt {
+            inbox: "inbox-1".into(),
+        };
+        let write = map
+            .send(frame, json!({"text":"test"}), &tx, &mut wire.input)
+            .await;
+        let id = if write.is_ok() {
+            assert!(rx.try_recv().is_err(), "write is not an outcome");
+            wire.events.next_event().await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            assert_eq!(expected, Some("write_error"));
+            "relay-3".into()
+        };
+        let ack = json!({"type":"input_ack","input_id":id,"status":status,"reason":reason});
+        let end = json!({"type":"process_end"});
+        if !status.is_empty() {
+            map.on_event(&ack, &tx);
+            assert!(map.active && !map.gone);
+        } else if write.is_ok() {
+            map.on_event(&end, &tx);
+        }
+        map.on_event(&ack, &tx);
+        map.on_event(&end, &tx);
+        let mut events =
+            std::iter::from_fn(|| rx.try_recv().ok()).filter(|v| v["data"]["inputID"] == id);
+        let outcome = events.next().unwrap();
+        assert_eq!(outcome["data"]["error"], json!(expected));
+        if expected.is_some() {
+            assert_eq!(outcome["type"], "session.inbox.cancelled");
+            assert_eq!(outcome["data"]["inboxID"], "inbox-1");
+        }
+        assert!(events.next().is_none());
+    }
 }
 
 #[tokio::test]

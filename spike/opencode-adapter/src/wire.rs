@@ -1,5 +1,6 @@
 use crate::{Result, error, frame::Signer};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
@@ -28,9 +29,17 @@ impl Events {
             event
         } else {
             match self.lines.next_line().await {
-                Ok(Some(line)) => {
-                    serde_json::from_str(&line).unwrap_or_else(|_| json!({"type":"invalid_json"}))
-                }
+                Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
+                    Ok(event) => event,
+                    Err(_) => {
+                        eprintln!(
+                            "malformed chela event: bytes={} sha256={:x}",
+                            line.len(),
+                            Sha256::digest(line.as_bytes())
+                        );
+                        json!({"type":"invalid_json"})
+                    }
+                },
                 Ok(None) | Err(_) => json!({"type":"process_end","reason":"chela stdout closed"}),
             }
         };
@@ -40,15 +49,22 @@ impl Events {
 }
 
 pub struct Input {
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     signer: Signer,
 }
 
 impl Input {
     pub async fn send(&mut self, kind: &str, id: Option<&str>, body: Value) -> std::io::Result<()> {
-        self.stdin
+        // On I/O failure or cancellation, drop stdin rather than append to a partial frame.
+        let mut stdin = self
+            .stdin
+            .take()
+            .ok_or_else(|| error("chela stdin closed"))?;
+        stdin
             .write_all(self.signer.line(kind, id, body).as_bytes())
-            .await
+            .await?;
+        self.stdin = Some(stdin);
+        Ok(())
     }
 }
 
@@ -75,7 +91,7 @@ pub async fn start(executable: &Path, cwd: &Path) -> Result<Wire> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?;
     let mut input = Input {
-        stdin: child.stdin.take().unwrap(),
+        stdin: child.stdin.take(),
         signer: Signer::new(random),
     };
     let mut events = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -84,6 +100,8 @@ pub async fn start(executable: &Path, cwd: &Path) -> Result<Wire> {
     let start = tokio::time::timeout(Duration::from_secs(10), async {
         input
             .stdin
+            .as_mut()
+            .unwrap()
             .write_all(input.signer.auth_init().as_bytes())
             .await?;
         input.send("interrupt", Some("probe-0"), json!({})).await?;

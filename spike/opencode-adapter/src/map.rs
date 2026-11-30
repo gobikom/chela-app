@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::broadcast;
 
@@ -22,13 +22,23 @@ pub fn tokens(v: &Value) -> Value {
 struct Pending {
     hash: String,
     data: Value,
-    expires: Instant,
 }
+
+pub enum Frame {
+    Approval {
+        request: String,
+        reply: &'static str,
+    },
+    Prompt {
+        inbox: String,
+    },
+    Interrupt,
+}
+
 #[derive(Default)]
 pub struct Map {
     pending: BTreeMap<String, Pending>,
-    answered: BTreeMap<String, (String, &'static str, Instant)>,
-    auto_denials: Vec<Value>,
+    inflight: BTreeMap<String, Frame>,
     pub active: bool,
     pub gone: bool,
     pub model: String,
@@ -55,17 +65,10 @@ impl Map {
         json!({"type":kind,"data":data,"created":now(),"id":format!("evt_chela{}",self.serial)})
     }
     pub fn pending(&self) -> Vec<&Value> {
-        self.pending
-            .values()
-            .filter(|p| Instant::now() < p.expires)
-            .map(|p| &p.data)
-            .collect()
+        self.pending.values().map(|p| &p.data).collect()
     }
     pub fn reply(&mut self, request: &str, decision: &str) -> Option<(Value, bool, &'static str)> {
         if self.gone {
-            return None;
-        }
-        if Instant::now() >= self.pending.get(request)?.expires {
             return None;
         }
         let p = self.pending.remove(request)?;
@@ -82,39 +85,51 @@ impl Map {
             decision.2,
         ))
     }
-    pub async fn apply(
+    pub async fn send(
         &mut self,
-        event: &Value,
+        frame: Frame,
+        body: Value,
         tx: &broadcast::Sender<Value>,
         input: &mut crate::wire::Input,
-    ) -> crate::Result<()> {
-        self.on_event(event, tx);
-        for body in std::mem::take(&mut self.auto_denials) {
-            input.send("approval_answer", None, body).await?;
+    ) -> std::io::Result<()> {
+        if self.gone {
+            return Err(std::io::Error::other("chela has exited"));
         }
-        Ok(())
+        let kind = match &frame {
+            Frame::Approval { .. } => "approval_answer",
+            Frame::Prompt { .. } => "prompt",
+            Frame::Interrupt => "interrupt",
+        };
+        self.serial += 1;
+        let id = format!("relay-{}", self.serial);
+        self.inflight.insert(id.clone(), frame);
+        let result = input.send(kind, Some(&id), body).await;
+        if result.is_err() {
+            tx.send(self.settle(&id, Some("write_error")).unwrap()).ok();
+        }
+        result
     }
-    pub fn correlate(&mut self, frame: String, request: String, decision: &'static str) {
-        self.answered
-            .insert(frame, (request, decision, Instant::now()));
+    fn settle(&mut self, id: &str, error: Option<&str>) -> Option<Value> {
+        let frame = self.inflight.remove(id)?;
+        if let Some(reason) = error {
+            eprintln!("chela input {id}: {reason}");
+        }
+        let (kind, mut data) = match frame {
+            Frame::Approval { request, reply } => (
+                "permission.replied",
+                json!({"requestID":request,"reply":if error.is_some() {"reject"} else {reply}}),
+            ),
+            Frame::Prompt { inbox } if error.is_some() => {
+                ("session.inbox.cancelled", json!({"inboxID":inbox}))
+            }
+            _ => ("chela.input.outcome", json!({})),
+        };
+        data["inputID"] = json!(id);
+        data["error"] = json!(error);
+        Some(self.event(kind, data))
     }
     pub fn on_event(&mut self, v: &Value, tx: &broadcast::Sender<Value>) {
         let mut out = Vec::new();
-        self.answered
-            .retain(|_, (_, _, sent)| sent.elapsed() < Duration::from_secs(600));
-        let expired: Vec<_> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| Instant::now() >= p.expires)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            self.pending.remove(&id);
-            out.push(self.event(
-                "permission.replied",
-                json!({"requestID":id,"decision":"reject","error":"approval expired"}),
-            ));
-        }
         let id = &v["id"];
         let kind = field(v, "type");
         let detail = |key, fallback| {
@@ -166,51 +181,70 @@ impl Map {
             }
             "tool_call" | "tool_result" | "policy_block" => {
                 let reason = v["reason"].as_str();
-                if let Some(a) = &mut self.assistant {
+                let policy = kind == "policy_block";
+                let synthetic = json!(format!("policy-{}", self.serial));
+                let id = if policy { &synthetic } else { id };
+                if let Some(mut a) = self.assistant.take() {
                     let aid = a["id"].clone();
-                    let parts = a["content"].as_array_mut().unwrap();
-                    if v["type"] == "tool_call" {
-                        let input: Value = serde_json::from_str(field(v, "input"))
-                            .unwrap_or_else(|_| json!({"raw":v["input"]}));
-                        parts.push(json!({"type":"tool","id":id,"name":v["name"],"time":{"created":now(),"ran":now()},"state":{"status":"running","input":input,"metadata":{}}}));
+                    if kind == "tool_call" || policy {
+                        let input: Value =
+                            serde_json::from_str(field(v, "input")).unwrap_or_else(|_| json!({}));
+                        let name = if policy {
+                            json!("policy")
+                        } else {
+                            v["name"].clone()
+                        };
+                        a["content"].as_array_mut().unwrap().push(json!({"type":"tool","id":id,"name":name,"time":{"created":now(),"ran":now()},"state":{"status":"running","input":input,"metadata":{}}}));
                         out.push(self.event(
                             "session.tool.input.started",
-                            json!({"assistantMessageID":aid,"id":id,"name":v["name"]}),
+                            json!({"assistantMessageID":aid,"id":id,"name":name}),
                         ));
                         out.push(self.event(
                             "session.tool.called",
                             json!({"assistantMessageID":aid,"id":id,"input":input}),
                         ));
-                    } else if let Some(part) = parts.iter_mut().rev().find(|p| {
-                        if v["type"] == "policy_block" {
-                            p["type"] == "tool" && p["state"]["status"] == "running"
-                        } else {
-                            p.get("id") == Some(id)
-                        }
-                    }) {
-                        let text = if v["type"] == "policy_block" {
-                            &v["reason"]
-                        } else {
-                            &v["output"]
-                        };
-                        let failed = v["type"] == "policy_block"
-                            || v["is_error"] == true
-                            || part["state"]["status"] == "error";
-                        let content = json!([{"type":"text","text":text}]);
-                        let input = part["state"]["input"].clone();
-                        part["time"]["completed"] = json!(now());
-                        part["state"] = if failed {
-                            json!({"status":"error","input":input,"error":text,"metadata":{}})
-                        } else {
-                            json!({"status":"completed","input":input,"content":content,"metadata":{}})
-                        };
-                        let id = part["id"].clone();
-                        out.push(self.event(if failed { "session.tool.failed" } else { "session.tool.success" },json!({"assistantMessageID":aid,"id":id,"error":if failed {text.clone()} else {Value::Null},"content":content,"metadata":{}})));
-                    } else {
-                        out.push(
-                            self.diagnostic(reason.unwrap_or("tool result has no matching call")),
-                        );
                     }
+                    if kind != "tool_call" {
+                        if let Some(part) = a["content"]
+                            .as_array_mut()
+                            .unwrap()
+                            .iter_mut()
+                            .rev()
+                            .find(|p| p.get("id") == Some(id))
+                        {
+                            let text = if policy {
+                                field(v, "reason")
+                            } else {
+                                field(v, "output")
+                            };
+                            let failed = policy || v["is_error"] == true;
+                            let content = json!([{"type":"text","text":text}]);
+                            let input = part["state"]["input"].clone();
+                            let error = json!({"type":"unknown","message":text});
+                            part["time"]["completed"] = json!(now());
+                            part["state"] = if failed {
+                                json!({"status":"error","input":input,"error":error,"metadata":{}})
+                            } else {
+                                json!({"status":"completed","input":input,"content":content,"metadata":{}})
+                            };
+                            // The wire does not attest execution on failure.
+                            let (event, data) = if failed {
+                                (
+                                    "session.tool.failed",
+                                    json!({"assistantMessageID":aid,"id":id,"error":error,"executed":false}),
+                                )
+                            } else {
+                                (
+                                    "session.tool.success",
+                                    json!({"assistantMessageID":aid,"id":id,"content":content,"executed":true}),
+                                )
+                            };
+                            out.push(self.event(event, data));
+                        } else {
+                            out.push(self.diagnostic("tool result has no matching call"));
+                        }
+                    }
+                    self.assistant = Some(a);
                 } else {
                     out.push(
                         self.diagnostic(reason.unwrap_or("tool event without an active step")),
@@ -218,47 +252,32 @@ impl Map {
                 }
             }
             "approval_request" if !self.gone => {
-                let display = |key| v[key].as_str().filter(|s| !s.trim().is_empty());
-                if let (Some(id), Some(hash)) = (display("id"), display("action_hash")) {
-                    let action = v
-                        .get("action_display")
-                        .filter(|a| !a.is_null())
-                        .unwrap_or(&v["action"]);
-                    if let Some(action) = action.as_str().filter(|s| !s.trim().is_empty()) {
-                        let data = json!({"id":id,"sessionID":SID,"action":v["tool"],"resources":[action],"save":[action],"metadata":{"tier":v["tier"],"rule":v["rule"],"reason":v.get("reason_display").unwrap_or(&v["reason"])}});
-                        self.pending.insert(
-                            id.into(),
-                            Pending {
-                                hash: hash.into(),
-                                data: data.clone(),
-                                expires: Instant::now() + Duration::from_secs(600),
-                            },
-                        );
-                        out.push(self.event("permission.asked", data));
-                    } else {
-                        self.pending.remove(id);
-                        self.auto_denials
-                            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
-                        out.push(self.failure("approval auto-denied: no displayable action"));
-                    }
+                let id = field(v, "id");
+                let hash = field(v, "action_hash");
+                let action = field(v, "action_display");
+                if id.trim().is_empty() || hash.trim().is_empty() || action.trim().is_empty() {
+                    out.push(
+                        self.diagnostic("approval withheld: missing id, hash or display copy"),
+                    );
                 } else {
-                    out.push(self.failure("malformed approval: missing id or action_hash"));
+                    let data = json!({"id":id,"sessionID":SID,"action":v["tool"],"resources":[action],"save":[action],"metadata":{"reason":field(v,"reason_display"),"hidden_parts":v["hidden_parts"].as_u64()}});
+                    self.pending.insert(
+                        id.into(),
+                        Pending {
+                            hash: hash.into(),
+                            data: data.clone(),
+                        },
+                    );
+                    out.push(self.event("permission.asked", data));
                 }
             }
             "input_ack" => {
-                if let Some((id, decision, _)) = self.answered.remove(field(v, "input_id")) {
-                    let rejected = v["status"] != "accepted";
-                    let reason = detail("reason", "chela rejected approval");
-                    out.push(self.event("permission.replied",json!({"requestID":id,"decision":if rejected {"reject"} else {decision},"error":if rejected {Some(reason)} else {None}})));
-                    if rejected && reason != "unknown_request" {
-                        out.push(self.failure(reason));
-                        // An approval's delivery failure does not itself end the turn.
-                    }
-                } else if v["status"] != "accepted" {
-                    out.push(
-                        self.diagnostic(v["reason"].as_str().unwrap_or("chela rejected input")),
-                    );
-                }
+                let reason = match (field(v, "status"), field(v, "reason")) {
+                    ("accepted", _) => None,
+                    ("unknown_request", _) | (_, "unknown_request") => Some("unknown_request"),
+                    _ => Some("rejected"),
+                };
+                out.extend(self.settle(field(v, "input_id"), reason));
             }
             "turn_end" => {
                 if let Some(mut a) = self.assistant.take() {
@@ -282,23 +301,16 @@ impl Map {
                 }
                 self.active = false;
             }
-            "input_rejected" => out.push(self.failure("chela rejected input")),
-            "error" => {
-                out.push(self.failure(detail("code", "chela reported an error")));
-                self.finish_failed_step(&mut out);
-                self.active = false;
-            }
+            "input_rejected" => out.push(self.diagnostic("chela rejected input")),
+            "error" => out.push(self.diagnostic(detail("code", "chela reported an error"))),
+            "invalid_json" => {}
             "process_end" if !self.gone => {
                 out.push(self.failure(detail("reason", "chela child exited")));
                 self.finish_failed_step(&mut out);
-                for id in std::mem::take(&mut self.pending).into_keys() {
-                    out.push(self.event(
-                        "permission.replied",
-                        json!({"requestID":id,"decision":"reject","error":"child exited"}),
-                    ));
+                while let Some(id) = self.inflight.keys().next().cloned() {
+                    out.extend(self.settle(&id, Some("child_exit")));
                 }
-                self.answered.clear();
-                self.auto_denials.clear();
+                self.pending.clear();
                 self.active = false;
                 self.gone = true;
             }
