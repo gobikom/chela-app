@@ -1,0 +1,5 @@
+{"type":"error","fatal":false,"code":"policy_waived"}
+{"type":"provider_usage","tokens":3}
+{"type":"policy_evaluated","rule":"r"}
+{"type":"input_ack","input_id":"zz","status":"rejected","reason":"no_turn_running"}
+{"type":"error","code":"provider_auth"}

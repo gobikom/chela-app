@@ -1,0 +1,2 @@
+{"type":"turn_start"}
+{"type":"approval_request","id":"a1","action_hash":"h1","tool":"bash","action":"rm -rf /home/u","action_display":"delete a folder","reason":"raw","reason_display":"removes files","hidden_parts":1}

@@ -1,0 +1,22 @@
+name: bridge
+on:
+  pull_request:
+    paths: ["bridge/**", "contract/**", ".github/workflows/bridge.yml"]
+  push:
+    branches: [main]
+    paths: ["bridge/**", "contract/**", ".github/workflows/bridge.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

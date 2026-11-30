@@ -1,0 +1,83 @@
+use chela_bridge::wire::{self, SUPPORTED};
+use serde_json::json;
+use std::{os::unix::fs::PermissionsExt, path::Path};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+// Writes a fake chela (a sh script) that insists on `--model m1`, then plays `output`.
+async fn run(output: &str) -> Result<wire::Wire> {
+    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
+    let dir = tempfile::tempdir()?;
+    let child = dir.path().join("fake-chela");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *'--model m1'*'--approval-channel'*|*'--approval-channel'*'--model m1'*) ;; *) exit 3 ;; esac\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\ncat <<'EOT'\n{output}\nEOT\n"
+    );
+    std::fs::write(&child, script)?;
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
+    wire::start(&child, Path::new("/tmp"), "m1").await
+}
+
+fn start(version: Option<&str>) -> String {
+    json!({"type":"process_start","seq":0,"version":version}).to_string()
+}
+const ACK: &str =
+    r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#;
+
+#[tokio::test]
+async fn ready_with_a_supported_version_and_the_model_flag() {
+    let wire = run(&format!("{}\n{ACK}", start(Some("1.49.1"))))
+        .await
+        .unwrap();
+    assert_eq!(wire.start["version"], "1.49.1");
+}
+
+#[tokio::test]
+async fn b14_unsupported_or_missing_version_is_refused() {
+    for v in [Some("1.48.9"), Some("2.0.0"), Some("garbage"), None] {
+        let err = run(&format!("{}\n{ACK}", start(v)))
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("unsupported chela version") && err.contains(SUPPORTED),
+            "{err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn b12_non_fatal_error_does_not_fail_readiness_but_a_fatal_one_does() {
+    let soft = r#"{"type":"error","fatal":false,"code":"policy_waived"}"#;
+    assert!(
+        run(&format!("{}\n{soft}\n{ACK}", start(Some("1.49.1"))))
+            .await
+            .is_ok()
+    );
+    let hard = r#"{"type":"error","code":"provider_auth"}"#;
+    let err = run(&format!("{}\n{hard}\n{ACK}", start(Some("1.49.1"))))
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains("provider_auth"), "{err}");
+}
+
+#[tokio::test]
+async fn b15_bad_json_is_dropped_and_an_oversized_line_ends_the_stream() {
+    let mut w = run(&format!(
+        "{}\n{ACK}\nnot json\n{}",
+        start(Some("1.49.1")),
+        "x".repeat(wire::MAX_LINE + 10)
+    ))
+    .await
+    .unwrap();
+    assert_eq!(w.events.next_event().await.unwrap()["type"], "invalid_json");
+    let end = w.events.next_event().await.unwrap();
+    assert_eq!(
+        (end["type"].clone(), end["reason"].clone()),
+        (json!("process_end"), json!("chela line too long"))
+    );
+    assert!(w.events.next_event().await.is_none());
+}
