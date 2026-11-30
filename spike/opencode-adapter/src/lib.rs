@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod frame;
 pub mod map;
 pub mod wire;
