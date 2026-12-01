@@ -1,0 +1,141 @@
+use chela_bridge::{
+    protocol::UiEvent,
+    session::{ReplyError, Session},
+};
+use serde_json::json;
+
+fn ask(session: &mut Session, id: &str, hash: &str) {
+    let events = session.on_event(
+        &json!({"type":"approval_request","id":id,"action_hash":hash,"tool":"bash","action":"ls"}),
+    );
+    assert!(matches!(events[0], UiEvent::ApprovalAsked { .. }));
+}
+
+#[test]
+fn reply_maps_decisions_with_the_recorded_hash() {
+    for (ui, wire) in [
+        ("once", "allow"),
+        ("always", "allow_session"),
+        ("reject", "deny"),
+    ] {
+        let mut s = Session::default();
+        ask(&mut s, "p", "exact");
+        let body = s.reply("p", ui).unwrap();
+        assert_eq!(
+            body,
+            json!({"request_id":"p","action_hash":"exact","decision":wire})
+        );
+    }
+}
+
+#[test]
+fn b7_unknown_answered_and_pre_restart_ids_are_rejected() {
+    let mut s = Session::default();
+    ask(&mut s, "p", "h");
+    assert_eq!(s.reply("absent", "once"), Err(ReplyError::UnknownApproval));
+    s.reply("p", "once").unwrap();
+    assert_eq!(s.reply("p", "once"), Err(ReplyError::UnknownApproval));
+    ask(&mut s, "q", "h");
+    s.on_event(&json!({"type":"process_end","reason":"x"}));
+    assert_eq!(s.reply("q", "once"), Err(ReplyError::UnknownApproval));
+}
+
+#[test]
+fn b8_bad_decision_is_rejected_and_keeps_the_approval_pending() {
+    let mut s = Session::default();
+    ask(&mut s, "p", "h");
+    assert_eq!(s.reply("p", "yes"), Err(ReplyError::BadDecision));
+    assert_eq!(s.pending_ids(), ["p"]);
+    assert!(s.reply("p", "reject").is_ok());
+}
+
+#[test]
+fn b9_blank_action_is_auto_denied_with_chelas_hash() {
+    let mut s = Session::default();
+    let ev = s.on_event(&json!({"type":"approval_request","id":"a","action_hash":"hh","action":" ","action_display":""}));
+    assert!(
+        matches!(&ev[0], UiEvent::ApprovalResolved { error: Some(e), .. } if e.contains("no readable action"))
+    );
+    assert_eq!(
+        s.take_auto_denials(),
+        [json!({"request_id":"a","action_hash":"hh","decision":"deny"})]
+    );
+    assert!(s.pending_ids().is_empty());
+}
+
+#[test]
+fn b10_display_fields_win_when_present_and_plain_fields_when_absent() {
+    let mut s = Session::default();
+    let ev = s.on_event(&json!({"type":"approval_request","id":"a","action_hash":"h","action":"raw","action_display":"shown"}));
+    assert!(matches!(&ev[0], UiEvent::ApprovalAsked { action, .. } if action == "shown"));
+    let ev = s.on_event(&json!({"type":"approval_request","id":"b","action_hash":"h","action":"raw","reason":"why"}));
+    assert!(
+        matches!(&ev[0], UiEvent::ApprovalAsked { action, reason, .. } if action == "raw" && reason == "why")
+    );
+}
+
+#[test]
+fn b11_turn_end_after_interrupt_clears_pending() {
+    let mut s = Session::default();
+    ask(&mut s, "p", "h");
+    let ev = s.on_event(&json!({"type":"turn_end","stop_reason":"interrupted"}));
+    assert!(matches!(ev[0], UiEvent::ApprovalResolved { .. }));
+    assert!(s.pending_ids().is_empty());
+    assert_eq!(s.reply("p", "once"), Err(ReplyError::UnknownApproval));
+}
+
+#[test]
+fn ack_resolves_the_answered_approval_and_a_stale_ack_reports_rejection() {
+    for (status, reason, decision, err) in [
+        ("accepted", "", "once", None),
+        (
+            "rejected",
+            "unknown_request",
+            "reject",
+            Some("unknown_request"),
+        ),
+    ] {
+        let mut s = Session::default();
+        ask(&mut s, "p", "h");
+        s.reply("p", "once").unwrap();
+        s.correlate("f1", "p", "once");
+        let ev = s
+            .on_event(&json!({"type":"input_ack","input_id":"f1","status":status,"reason":reason}));
+        let want = UiEvent::ApprovalResolved {
+            id: "p".into(),
+            decision: decision.into(),
+            error: err.map(Into::into),
+        };
+        assert_eq!(ev, [want]);
+    }
+}
+
+#[test]
+fn i_l_exactly_one_agent_stopped_and_silence_afterwards() {
+    let mut s = Session::default();
+    let first = s.on_event(&json!({"type":"process_end","reason":"a"}));
+    assert_eq!(first, [UiEvent::AgentStopped { reason: "a".into() }]);
+    assert!(
+        s.on_event(&json!({"type":"process_end","reason":"b"}))
+            .is_empty()
+    );
+    assert!(
+        s.on_event(&json!({"type":"message","text":"late"}))
+            .is_empty()
+    );
+}
+
+#[test]
+fn b10_blank_display_never_falls_back_to_raw_text() {
+    let mut s = Session::default();
+    let ev = s.on_event(&json!({"type":"approval_request","id":"a","action_hash":"hh","action":"curl sk-SECRET","action_display":""}));
+    assert!(
+        matches!(&ev[0], UiEvent::ApprovalResolved { error: Some(e), .. } if e.contains("no readable action"))
+    );
+    assert_eq!(
+        s.take_auto_denials(),
+        [json!({"request_id":"a","action_hash":"hh","decision":"deny"})]
+    );
+    let ev = s.on_event(&json!({"type":"approval_request","id":"b","action_hash":"h","action_display":"ok","reason":"sk-SECRET","reason_display":"  "}));
+    assert!(matches!(&ev[0], UiEvent::ApprovalAsked { reason, .. } if !reason.contains("SECRET")));
+}

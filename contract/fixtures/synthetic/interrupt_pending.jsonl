@@ -1,0 +1,3 @@
+{"type":"turn_start"}
+{"type":"approval_request","id":"a1","action_hash":"h1","tool":"bash","action":"ls"}
+{"type":"turn_end","stop_reason":"interrupted"}

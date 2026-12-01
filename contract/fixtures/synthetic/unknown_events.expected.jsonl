@@ -1,0 +1,5 @@
+{"type":"diagnostic","message":"chela: policy_waived"}
+{"type":"diagnostic","message":"unhandled chela event: \"provider_usage\""}
+{"type":"diagnostic","message":"unhandled chela event: \"policy_evaluated\""}
+{"type":"diagnostic","message":"chela rejected input: no_turn_running"}
+{"type":"error","code":"provider_auth"}

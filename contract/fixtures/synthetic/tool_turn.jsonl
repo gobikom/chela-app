@@ -1,0 +1,6 @@
+{"type":"turn_start"}
+{"type":"tool_call","id":"t1","name":"read_file","input":"{\"path\":\"a.txt\"}"}
+{"type":"tool_result","id":"t1","output":"data","is_error":false}
+{"type":"tool_call","id":"t2","name":"bash","input":"{\"cmd\":\"x\"}"}
+{"type":"policy_block","reason":"blocked by tier"}
+{"type":"turn_end","stop_reason":"done"}

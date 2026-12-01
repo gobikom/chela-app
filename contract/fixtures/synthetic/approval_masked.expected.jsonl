@@ -1,0 +1,2 @@
+{"type":"turn_started"}
+{"type":"approval_asked","id":"a1","tool":"bash","action":"delete a folder","reason":"removes files"}

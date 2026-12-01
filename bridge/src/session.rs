@@ -1,0 +1,197 @@
+//! chela event -> UiEvent + session state. Approval rules: B7-B11, B16.
+use crate::protocol::UiEvent;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ReplyError {
+    #[error("unknown_approval")]
+    UnknownApproval,
+    #[error("bad_decision")]
+    BadDecision,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pending: BTreeMap<String, String>, // approval id -> recorded action_hash
+    answered: BTreeMap<String, (String, String)>, // frame id -> (approval id, UI decision)
+    auto_denials: Vec<Value>,
+    last_tool: String,
+    active: bool,
+    gone: bool,
+}
+
+fn s(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or_default().to_owned()
+}
+
+fn shown<'a>(v: &'a Value, display: &str, plain: &str) -> Option<&'a str> {
+    // B10: the plain field is used only when the display key is absent/null
+    // (chela unmasked). A present display value, even blank, never falls back
+    // to the raw text, which may hold what masking hid.
+    let field = match v.get(display) {
+        Some(d) if !d.is_null() => d,
+        _ => &v[plain],
+    };
+    field.as_str().filter(|t| !t.trim().is_empty())
+}
+
+impl Session {
+    pub fn pending_ids(&self) -> Vec<&str> {
+        self.pending.keys().map(String::as_str).collect()
+    }
+
+    /// Bodies of `approval_answer` frames the bridge must send itself (B9).
+    pub fn take_auto_denials(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.auto_denials)
+    }
+
+    /// Answer a RECORDED pending approval with its RECORDED hash (Invariant c).
+    /// A bad decision leaves the approval pending so the UI bug surfaces (B8).
+    pub fn reply(&mut self, id: &str, decision: &str) -> Result<Value, ReplyError> {
+        if self.gone || !self.pending.contains_key(id) {
+            return Err(ReplyError::UnknownApproval);
+        }
+        let wire = match decision {
+            "once" => "allow",
+            "always" => "allow_session",
+            "reject" => "deny",
+            _ => return Err(ReplyError::BadDecision),
+        };
+        let hash = self.pending.remove(id).unwrap_or_default();
+        Ok(json!({"request_id":id,"action_hash":hash,"decision":wire}))
+    }
+
+    /// Remember which frame carried the answer so its `input_ack` can resolve it.
+    pub fn correlate(&mut self, frame: &str, id: &str, decision: &str) {
+        self.answered
+            .insert(frame.into(), (id.into(), decision.into()));
+    }
+
+    fn clear_pending(&mut self, why: &str, out: &mut Vec<UiEvent>) {
+        for id in std::mem::take(&mut self.pending).into_keys() {
+            let error = Some(why.to_owned());
+            out.push(UiEvent::ApprovalResolved {
+                id,
+                decision: "reject".into(),
+                error,
+            });
+        }
+    }
+
+    pub fn on_event(&mut self, v: &Value) -> Vec<UiEvent> {
+        let mut out = Vec::new();
+        let kind = v["type"].as_str().unwrap_or_default();
+        if self.gone && kind != "process_end" {
+            return out; // I-L: nothing after agent_stopped
+        }
+        match kind {
+            "task_start" | "turn_start" if !self.active => {
+                self.active = true;
+                out.push(UiEvent::TurnStarted);
+            }
+            "task_start" | "turn_start" => {}
+            "thinking" => out.push(UiEvent::Thinking { text: s(v, "text") }),
+            "message" => out.push(UiEvent::Text { text: s(v, "text") }),
+            "tool_call" => {
+                self.last_tool = s(v, "id");
+                let (id, name, input) = (s(v, "id"), s(v, "name"), s(v, "input"));
+                out.push(UiEvent::ToolStarted { id, name, input });
+            }
+            "tool_result" => {
+                let (id, ok, output) = (s(v, "id"), v["is_error"] != true, s(v, "output"));
+                out.push(UiEvent::ToolFinished { id, ok, output });
+            }
+            "policy_block" => {
+                let id = v["id"]
+                    .as_str()
+                    .map_or_else(|| self.last_tool.clone(), str::to_owned);
+                out.push(UiEvent::ToolFinished {
+                    id,
+                    ok: false,
+                    output: s(v, "reason"),
+                });
+            }
+            "approval_request" => self.on_approval(v, &mut out),
+            "input_ack" => {
+                if let Some((id, decision)) = self.answered.remove(&s(v, "input_id")) {
+                    let rejected = v["status"] != "accepted";
+                    let error = rejected.then(|| s(v, "reason"));
+                    let decision = if rejected { "reject".into() } else { decision };
+                    out.push(UiEvent::ApprovalResolved {
+                        id,
+                        decision,
+                        error,
+                    });
+                } else if v["status"] != "accepted" {
+                    out.push(UiEvent::Diagnostic {
+                        message: format!("chela rejected input: {}", s(v, "reason")),
+                    });
+                }
+            }
+            "turn_end" => {
+                // B11: an interrupt can leave an approval pending; no card survives the turn.
+                self.clear_pending("turn ended", &mut out);
+                self.active = false;
+                out.push(UiEvent::TurnEnded {
+                    stop_reason: s(v, "stop_reason"),
+                });
+            }
+            "input_rejected" => out.push(UiEvent::Error {
+                code: "input_rejected".into(),
+            }),
+            "error" if v["fatal"] == false => {
+                out.push(UiEvent::Diagnostic {
+                    message: format!("chela: {}", s(v, "code")),
+                });
+            }
+            "error" => {
+                self.active = false;
+                out.push(UiEvent::Error { code: s(v, "code") });
+            }
+            "process_end" if !self.gone => {
+                self.clear_pending("chela stopped", &mut out);
+                self.answered.clear();
+                self.auto_denials.clear();
+                self.active = false;
+                self.gone = true;
+                out.push(UiEvent::AgentStopped {
+                    reason: s(v, "reason"),
+                });
+            }
+            "process_end" => {} // idempotent after the first stop (I-L: exactly one agent_stopped)
+            other => out.push(UiEvent::Diagnostic {
+                message: format!("unhandled chela event: {other:?}"),
+            }), // B16
+        }
+        out
+    }
+
+    fn on_approval(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
+        let (id, hash) = (s(v, "id"), s(v, "action_hash"));
+        if id.trim().is_empty() || hash.trim().is_empty() {
+            out.push(UiEvent::Error {
+                code: "malformed_approval".into(),
+            });
+        } else if let Some(action) = shown(v, "action_display", "action") {
+            let reason = shown(v, "reason_display", "reason").unwrap_or_default();
+            self.pending.insert(id.clone(), hash);
+            out.push(UiEvent::ApprovalAsked {
+                id,
+                tool: s(v, "tool"),
+                action: action.into(),
+                reason: reason.into(),
+            });
+        } else {
+            // B9: never show a blank card; deny with the hash chela sent.
+            self.auto_denials
+                .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
+            let error = Some("auto-denied: chela sent no readable action".to_owned());
+            out.push(UiEvent::ApprovalResolved {
+                id,
+                decision: "reject".into(),
+                error,
+            });
+        }
+    }
+}

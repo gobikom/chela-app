@@ -1,0 +1,4 @@
+{"type":"turn_started"}
+{"type":"thinking","text":"plan"}
+{"type":"text","text":"hello"}
+{"type":"turn_ended","stop_reason":"done"}
