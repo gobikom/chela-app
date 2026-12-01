@@ -60,10 +60,33 @@ async fn run() -> Result<()> {
     let app = server::router(&handle, auth::Guard::new(token.clone(), port), args.ui_dir);
     println!("http://127.0.0.1:{port}/#t={token}");
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    tokio::select! {
-        served = axum::serve(listener, app) => served?,
-        _ = tokio::signal::ctrl_c() => {}
-    }
-    handle.shutdown().await;
-    Ok(())
+    let served = tokio::select! {
+        served = axum::serve(listener, app) => served,
+        () = shutdown_signal() => Ok(()),
+    };
+    handle.shutdown().await; // kills chela on every path, including a server error
+    Ok(served?)
+}
+
+/// Resolves on Ctrl-C or SIGTERM (systemd stop); a handler that cannot be installed is logged.
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let term = async {
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                term.recv().await;
+            }
+            Err(e) => {
+                tracing::error!("cannot install the SIGTERM handler: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    let int = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::error!("cannot install the Ctrl-C handler: {e}");
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! { () = term => {}, () = int => {} }
 }

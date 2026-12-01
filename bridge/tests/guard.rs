@@ -42,7 +42,13 @@ async fn b1_b2_b3_rejected_upgrades_write_nothing() {
     }
     send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
     let frames = rig.recorded_count(1).await;
+    // The one frame must be the control prompt itself: a rejected upgrade that wrote
+    // something would otherwise satisfy the count and pass.
     assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(
+        (&frames[0]["type"], &frames[0]["text"]),
+        (&"prompt".into(), &"control".into())
+    );
 }
 
 #[tokio::test]
@@ -65,7 +71,8 @@ async fn b4_a_second_controller_is_409_until_the_first_leaves() {
 #[test]
 fn b18_only_loopback_may_be_bound() {
     use chela_bridge::server::bind;
-    for addr in ["0.0.0.0", "::", "not-an-ip"] {
+    // `::1` and `127.0.0.2` are loopback but the Host/Origin guard names 127.0.0.1 only.
+    for addr in ["0.0.0.0", "::", "::1", "127.0.0.2", "not-an-ip"] {
         assert!(bind(addr, 0).is_err(), "{addr}");
     }
     assert!(bind("127.0.0.1", 0).is_ok());

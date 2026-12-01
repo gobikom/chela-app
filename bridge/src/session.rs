@@ -64,6 +64,22 @@ impl Session {
         Ok(json!({"request_id":id,"action_hash":hash,"decision":wire}))
     }
 
+    /// The write that carried `body` failed, so chela is still waiting on this approval:
+    /// put it back (answerable again, with its recorded hash) and drop the frame's entry.
+    pub fn restore(&mut self, frame: &str, id: &str, body: &Value) {
+        self.answered.remove(frame);
+        if !self.gone
+            && let Some(hash) = body["action_hash"].as_str()
+        {
+            self.pending.insert(id.into(), hash.into());
+        }
+    }
+
+    /// Drop a frame whose write failed, so no `input_ack` can ever resolve it.
+    pub fn forget(&mut self, frame: &str) {
+        self.answered.remove(frame);
+    }
+
     /// Remember which frame carried the answer so its `input_ack` can resolve it.
     pub fn correlate(&mut self, frame: &str, id: &str, decision: &str) {
         self.answered
@@ -172,6 +188,8 @@ impl Session {
     fn on_approval(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
         let (id, hash) = (s(v, "id"), s(v, "action_hash"));
         if id.trim().is_empty() {
+            // chela cannot be answered without an id, so there is nothing to deny.
+            tracing::warn!("approval_request without an id dropped");
             out.push(UiEvent::Error {
                 code: "malformed_approval".into(),
             });

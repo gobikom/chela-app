@@ -63,11 +63,64 @@ async fn approval_replies_are_checked_against_the_recorded_approval() {
     );
     assert_eq!(ask(&mut ws, ONCE).await, err("unknown_approval"));
     send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
+    // Frame 2 must be the control prompt: had the duplicate reply written, it would
+    // be frame 2 and the control frame would not be there yet.
+    let frames = rig.recorded_count(2).await;
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert_eq!(frames[0]["type"], "approval_answer");
     assert_eq!(
-        rig.recorded_count(2).await.len(),
-        2,
-        "the duplicate reply wrote nothing"
+        (&frames[1]["type"], &frames[1]["text"]),
+        (&json!("prompt"), &json!("control"))
     );
+}
+
+/// The fake closes its stdin before it asks, so every write to it fails (EPIPE).
+const DEAF: &str = "read -r go; exec 0<&-; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; sleep 30";
+
+#[tokio::test]
+async fn a_failed_write_keeps_the_approval_answerable() {
+    let rig = rig(DEAF).await;
+    let mut ws = rig.connect().await;
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"interrupt"}"#).await["type"],
+        "approval_asked"
+    );
+    // Both replies fail to write; the second must not become `unknown_approval`,
+    // because chela is still waiting for this answer.
+    assert_eq!(ask(&mut ws, ONCE).await, err("write_failed"));
+    assert_eq!(ask(&mut ws, ONCE).await, err("write_failed"));
+}
+
+#[tokio::test]
+async fn a_controller_that_joins_after_the_stop_is_told() {
+    // The fake exits right after the handshake: the stop may fire before anyone connects.
+    let rig = rig("exit 0").await;
+    let mut ws = rig.connect().await;
+    assert_eq!(next(&mut ws).await["type"], "agent_stopped");
+}
+
+#[tokio::test]
+async fn a_prompt_full_of_escapes_is_not_cut_off_by_the_frame_cap() {
+    use chela_bridge::protocol::MAX_TEXT;
+    let rig = rig(support::RECORD).await;
+    let mut ws = rig.connect().await;
+    // MAX_TEXT quotes escape to twice the bytes on the wire: valid, and must arrive.
+    let text = "\"".repeat(MAX_TEXT);
+    send(&mut ws, &json!({"type":"prompt","text":text}).to_string()).await;
+    let frames = rig.recorded_count(1).await;
+    assert_eq!(frames[0]["text"].as_str().map(str::len), Some(MAX_TEXT));
+    // One byte over the limit gets `bad_command` over the wire, not a closed socket.
+    let over = json!({"type":"prompt","text":"\"".repeat(MAX_TEXT + 1)}).to_string();
+    assert_eq!(ask(&mut ws, &over).await, err("bad_command"));
+    send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
+    let frames = rig.recorded_count(2).await;
+    assert_eq!(
+        frames.len(),
+        2,
+        "{:?}",
+        frames.iter().map(|f| &f["type"]).collect::<Vec<_>>()
+    );
+    assert_eq!(frames[1]["text"], "control");
 }
 
 const DENY: &str = "read -r go; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"a\",\"action_hash\":\"ha\",\"action\":\" \"}' '{\"type\":\"approval_request\",\"id\":\"b\",\"action_hash\":\" \",\"action\":\"ls\"}'; cat >> \"$REC\"";
@@ -101,7 +154,13 @@ async fn auto_denials_are_sent_with_stable_codes() {
 
 #[tokio::test]
 async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_written() {
-    let rig = rig("read -r go; exit 0").await;
+    // The fake announces the end but stays alive and keeps recording stdin, so a frame
+    // the bridge wrongly wrote after the stop would land in the record (the recorder is
+    // the same `cat >> $REC` the other tests prove live).
+    let rig = rig(
+        "read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"",
+    )
+    .await;
     let mut ws = rig.connect().await;
     assert_eq!(
         ask(&mut ws, r#"{"type":"interrupt"}"#).await["type"],
@@ -109,5 +168,6 @@ async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_wri
     );
     let late = ask(&mut ws, r#"{"type":"prompt","text":"late"}"#).await;
     assert_eq!(late, err("agent_stopped"));
-    assert!(rig.recorded().is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
 }
