@@ -42,6 +42,8 @@ impl Session {
     }
 
     /// Bodies of `approval_answer` frames the bridge must send itself (B9).
+    /// Contract: the driver calls this after EVERY `on_event` and sends each body
+    /// (then `correlate`s its frame as `reject`); a denial left queued is never sent.
     pub fn take_auto_denials(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.auto_denials)
     }
@@ -169,10 +171,12 @@ impl Session {
 
     fn on_approval(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
         let (id, hash) = (s(v, "id"), s(v, "action_hash"));
-        if id.trim().is_empty() || hash.trim().is_empty() {
+        if id.trim().is_empty() {
             out.push(UiEvent::Error {
                 code: "malformed_approval".into(),
             });
+        } else if hash.trim().is_empty() {
+            self.auto_deny(id, hash, "malformed_approval", out);
         } else if let Some(action) = shown(v, "action_display", "action") {
             let reason = shown(v, "reason_display", "reason").unwrap_or_default();
             self.pending.insert(id.clone(), hash);
@@ -184,14 +188,17 @@ impl Session {
             });
         } else {
             // B9: never show a blank card; deny with the hash chela sent.
-            self.auto_denials
-                .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
-            let error = Some("auto-denied: chela sent no readable action".to_owned());
-            out.push(UiEvent::ApprovalResolved {
-                id,
-                decision: "reject".into(),
-                error,
-            });
+            self.auto_deny(id, hash, "no_readable_action", out);
         }
+    }
+
+    fn auto_deny(&mut self, id: String, hash: String, code: &str, out: &mut Vec<UiEvent>) {
+        tracing::warn!(approval = %id, code, "auto-denied an approval request");
+        self.auto_denials
+            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
+        out.push(UiEvent::ApprovalAutoDenied {
+            id,
+            code: code.to_owned(),
+        });
     }
 }

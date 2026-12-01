@@ -1,0 +1,146 @@
+//! Test rig: a fake chela (sh script) that records every stdin line after the
+//! handshake into a file, behind the real driver and server on a random port.
+#![allow(dead_code)]
+use chela_bridge::{auth, lifecycle, server, wire};
+use serde_json::Value;
+use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{self, Message, client::IntoClientRequest},
+};
+
+pub type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+pub const RECORD: &str = "cat >> \"$REC\"";
+
+pub struct Rig {
+    pub port: u16,
+    pub token: String,
+    rec: PathBuf,
+    _dir: tempfile::TempDir,
+    _handle: lifecycle::Handle,
+}
+
+/// `body` is shell run after chela's handshake; `$REC` is the recording file.
+pub async fn rig(body: &str) -> Rig {
+    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
+    let dir = tempfile::tempdir().unwrap();
+    let rec = dir.path().join("stdin.rec");
+    let script = format!(
+        "#!/bin/sh\nREC='{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
+        rec.display(),
+        r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#,
+        r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,
+    );
+    let child = dir.path().join("fake-chela");
+    std::fs::write(&child, script).unwrap();
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let wire = wire::start(&child, std::path::Path::new("/tmp"), "m1")
+        .await
+        .unwrap();
+    let handle = lifecycle::spawn(wire);
+    let listener = server::bind("127.0.0.1", 0).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let token = auth::new_token().unwrap();
+    let app = server::router(&handle, auth::Guard::new(token.clone(), port), None);
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Rig {
+        port,
+        token,
+        rec,
+        _dir: dir,
+        _handle: handle,
+    }
+}
+
+impl Rig {
+    /// Connect with the correct Host, Origin and subprotocol except where `over`
+    /// replaces a header; an empty value omits it.
+    pub async fn connect_with(
+        &self,
+        path: &str,
+        over: &[(&str, &str)],
+    ) -> Result<Ws, tungstenite::Error> {
+        let port = self.port;
+        let mut request = format!("ws://127.0.0.1:{port}{path}")
+            .into_client_request()
+            .unwrap();
+        let defaults = [
+            ("host", format!("127.0.0.1:{port}")),
+            ("origin", format!("http://127.0.0.1:{port}")),
+            ("sec-websocket-protocol", format!("chela.v1.{}", self.token)),
+        ];
+        for (name, default) in defaults {
+            let value = over
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(default.as_str(), |(_, v)| v);
+            request.headers_mut().remove(name);
+            if !value.is_empty() {
+                request.headers_mut().insert(name, value.parse().unwrap());
+            }
+        }
+        connect_async(request).await.map(|(ws, _)| ws)
+    }
+
+    pub async fn connect(&self) -> Ws {
+        self.connect_with("/ws", &[]).await.unwrap()
+    }
+
+    pub fn recorded(&self) -> Vec<Value> {
+        let text = std::fs::read_to_string(&self.rec).unwrap_or_default();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// Wait until the fake has recorded `n` frames (a positive control proving
+    /// that anything sent earlier was either written by now or never will be).
+    pub async fn recorded_count(&self, n: usize) -> Vec<Value> {
+        for _ in 0..100 {
+            if self.recorded().len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.recorded()
+    }
+}
+
+pub fn status(result: Result<Ws, tungstenite::Error>) -> u16 {
+    match result {
+        Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
+        Err(other) => panic!("expected an HTTP rejection, got {other}"),
+        Ok(_) => panic!("expected the upgrade to be rejected"),
+    }
+}
+
+pub async fn send(ws: &mut Ws, text: &str) {
+    use futures_util::SinkExt;
+    ws.send(Message::text(text)).await.unwrap();
+}
+
+pub async fn next(ws: &mut Ws) -> Value {
+    use futures_util::StreamExt;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for a UI event")
+            .expect("socket closed")
+            .unwrap();
+        if let Message::Text(text) = frame {
+            return serde_json::from_str(text.as_str()).unwrap();
+        }
+    }
+}
+
+/// Send one command and return the next UI event.
+pub async fn ask(ws: &mut Ws, text: &str) -> Value {
+    send(ws, text).await;
+    next(ws).await
+}
+
+pub fn err(code: &str) -> Value {
+    serde_json::json!({"type":"error","code":code})
+}

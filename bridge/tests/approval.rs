@@ -53,9 +53,7 @@ fn b8_bad_decision_is_rejected_and_keeps_the_approval_pending() {
 fn b9_blank_action_is_auto_denied_with_chelas_hash() {
     let mut s = Session::default();
     let ev = s.on_event(&json!({"type":"approval_request","id":"a","action_hash":"hh","action":" ","action_display":""}));
-    assert!(
-        matches!(&ev[0], UiEvent::ApprovalResolved { error: Some(e), .. } if e.contains("no readable action"))
-    );
+    assert_eq!(ev, [denied("a", "no_readable_action")]);
     assert_eq!(
         s.take_auto_denials(),
         [json!({"request_id":"a","action_hash":"hh","decision":"deny"})]
@@ -129,13 +127,36 @@ fn i_l_exactly_one_agent_stopped_and_silence_afterwards() {
 fn b10_blank_display_never_falls_back_to_raw_text() {
     let mut s = Session::default();
     let ev = s.on_event(&json!({"type":"approval_request","id":"a","action_hash":"hh","action":"curl sk-SECRET","action_display":""}));
-    assert!(
-        matches!(&ev[0], UiEvent::ApprovalResolved { error: Some(e), .. } if e.contains("no readable action"))
-    );
+    assert_eq!(ev, [denied("a", "no_readable_action")]);
     assert_eq!(
         s.take_auto_denials(),
         [json!({"request_id":"a","action_hash":"hh","decision":"deny"})]
     );
     let ev = s.on_event(&json!({"type":"approval_request","id":"b","action_hash":"h","action_display":"ok","reason":"sk-SECRET","reason_display":"  "}));
     assert!(matches!(&ev[0], UiEvent::ApprovalAsked { reason, .. } if !reason.contains("SECRET")));
+}
+
+#[test]
+fn malformed_approval_with_an_id_is_denied_and_one_without_is_an_error() {
+    let mut s = Session::default();
+    let ev =
+        s.on_event(&json!({"type":"approval_request","id":"m","action_hash":"","action":"ls"}));
+    assert_eq!(ev, [denied("m", "malformed_approval")]);
+    assert_eq!(s.take_auto_denials().len(), 1);
+    assert!(s.take_auto_denials().is_empty(), "the drain empties it");
+    let ev = s.on_event(&json!({"type":"approval_request","action_hash":"h","action":"ls"}));
+    assert_eq!(
+        ev,
+        [UiEvent::Error {
+            code: "malformed_approval".into()
+        }]
+    );
+    assert!(s.take_auto_denials().is_empty());
+}
+
+fn denied(id: &str, code: &str) -> UiEvent {
+    UiEvent::ApprovalAutoDenied {
+        id: id.into(),
+        code: code.into(),
+    }
 }

@@ -80,7 +80,12 @@ pub struct Input {
 }
 
 impl Input {
-    pub async fn send(&mut self, kind: &str, id: Option<&str>, body: Value) -> std::io::Result<()> {
+    pub(crate) async fn send(
+        &mut self,
+        kind: &str,
+        id: Option<&str>,
+        body: Value,
+    ) -> std::io::Result<()> {
         self.stdin
             .write_all(self.signer.line(kind, id, body).as_bytes())
             .await
