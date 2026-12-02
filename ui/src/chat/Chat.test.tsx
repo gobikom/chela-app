@@ -100,12 +100,12 @@ describe("Chat", () => {
     expect(screen.getByText("That message was not sent. Try again.")).toBeInTheDocument();
   });
 
-  it("B6: shows send_failed when the interrupt cannot be sent", async () => {
+  it("B6: shows interrupt_failed when the interrupt cannot be sent", async () => {
     render(<Chat client={client} />);
     act(() => useStore.getState().apply({ type: "turn_started" }));
     client.send.mockReturnValueOnce(false);
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
-    expect(useStore.getState().error).toBe("send_failed");
+    expect(useStore.getState().error).toBe("interrupt_failed");
   });
 
   it("marks an incomplete reply and exposes a labelled log and composer", () => {
@@ -129,5 +129,45 @@ describe("Chat", () => {
     expect(live()).toHaveTextContent("Reply finished.");
     act(() => useStore.getState().apply({ type: "turn_started" }));
     expect(live()).toHaveTextContent("");
+  });
+
+  describe("live region says how the reply ended", () => {
+    const live = () => document.querySelector('[aria-live="polite"]');
+    const ends: [string, (s: ReturnType<typeof useStore.getState>) => void, string][] = [
+      ["E1", (s) => s.apply({ type: "turn_ended", stop_reason: "done" }), "Reply finished."],
+      ["E3", (s) => s.apply({ type: "turn_ended", stop_reason: "interrupted" }), "Reply interrupted."],
+      ["E6", (s) => s.apply({ type: "agent_stopped", reason: "x" }), "Reply interrupted."],
+      ["E7", (s) => s.apply({ type: "error", code: "events_lost" }), "Reply interrupted."],
+      ["E8", (s) => s.setConnection("closed"), "Reply interrupted."],
+    ];
+    it.each(ends)("%s", (_id, end, text) => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      expect(live()).toHaveTextContent("");
+      act(() => end(useStore.getState()));
+      expect(live()).toHaveTextContent(text);
+    });
+
+    it("E9: an end while idle announces nothing", () => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().setConnection("closed"));
+      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "x" }));
+      expect(live()).toHaveTextContent("");
+    });
+
+    it("says the stop could not be sent in its own words", async () => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      client.send.mockReturnValueOnce(false);
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      expect(useStore.getState().error).toBe("interrupt_failed");
+      expect(screen.getByText("Stop could not be sent. The agent may still be working.")).toBeInTheDocument();
+    });
+
+    it("explains events_lost in plain words", () => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().apply({ type: "error", code: "events_lost" }));
+      expect(screen.getByText("Some updates were missed.")).toBeInTheDocument();
+    });
   });
 });

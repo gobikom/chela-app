@@ -25,5 +25,8 @@
   "chat.incomplete": "คำตอบอาจไม่ครบ",
   "chat.log": "บทสนทนา",
   "chat.input_label": "ข้อความถึง chela",
-  "chat.reply_done": "ตอบเสร็จแล้ว"
+  "chat.reply_done": "ตอบเสร็จแล้ว",
+  "chat.reply_interrupted": "คำตอบถูกขัดจังหวะ",
+  "error.events_lost": "พลาดการอัปเดตบางส่วน",
+  "error.interrupt_failed": "ส่งคำสั่งหยุดไม่สำเร็จ เอเจนต์อาจยังทำงานอยู่"
 }

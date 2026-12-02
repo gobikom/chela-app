@@ -25,5 +25,8 @@
   "chat.incomplete": "Reply may be incomplete.",
   "chat.log": "Conversation",
   "chat.input_label": "Message to chela",
-  "chat.reply_done": "Reply finished."
+  "chat.reply_done": "Reply finished.",
+  "chat.reply_interrupted": "Reply interrupted.",
+  "error.events_lost": "Some updates were missed.",
+  "error.interrupt_failed": "Stop could not be sent. The agent may still be working."
 }

@@ -57,7 +57,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
 
 export function Chat({ client }: { client: Pick<Client, "send"> }) {
   const { t } = useTranslation();
-  const { messages, running, turnStartedAt, stopped, error, connection } = useStore();
+  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection } = useStore();
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // An empty assistant placeholder would render an empty bubble: hide it until text arrives.
@@ -81,18 +81,16 @@ export function Chat({ client }: { client: Pick<Client, "send"> }) {
       useStore.getState().addUser(text);
     },
     onCancel: async () => {
-      if (!client.send({ type: "interrupt" })) useStore.getState().fail("send_failed");
+      if (!client.send({ type: "interrupt" })) useStore.getState().fail("interrupt_failed");
     },
   });
 
-  // Polite one-shot announcement when a reply finishes; streamed chunks are never live.
-  const wasRunning = useRef(false);
+  // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
+  // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
   const [announce, setAnnounce] = useState("");
   useEffect(() => {
-    if (wasRunning.current && !running) setAnnounce(t("chat.reply_done"));
-    if (running) setAnnounce("");
-    wasRunning.current = running;
-  }, [running, t]);
+    setAnnounce(lastEnd === null ? "" : t(lastEnd === "clean" ? "chat.reply_done" : "chat.reply_interrupted"));
+  }, [lastEnd, t]);
 
   const note =
     stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
