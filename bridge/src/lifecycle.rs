@@ -104,7 +104,7 @@ async fn drive(
         }
     });
     let (mut session, mut stopped, mut n) = (Session::default(), false, 0u64);
-    let mut reader_done = false;
+    let (mut reader_done, mut write_failed) = (false, false);
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = &event {
             state.send_replace(Some(reason.clone())); // before the broadcast: late joiners read it
@@ -114,7 +114,7 @@ async fn drive(
     let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
     loop {
         tokio::select! {
-            event = lines.recv(), if !reader_done => {
+            event = lines.recv(), if !reader_done && !stopped => {
                 let event = match event {
                     Some(event) => event,
                     None => {
@@ -138,7 +138,8 @@ async fn drive(
                     if let Err(e) = input.send("approval_answer", Some(&frame), body).await {
                         tracing::warn!("auto-deny not delivered: {e}");
                         session.forget(&frame);
-                        fail("write_failed");
+                        write_failed = true;
+                        break;
                     }
                 }
             }
@@ -175,9 +176,22 @@ async fn drive(
                 };
                 if let Err(e) = sent {
                     tracing::warn!("write to chela failed: {e}");
-                    fail("write_failed");
+                    write_failed = true;
                 }
             }
+        }
+        if write_failed {
+            // A failed or timed-out write is terminal: `Input` is poisoned (a partial line
+            // may be in the pipe), so the agent stops instead of failing every later command.
+            fail("write_failed");
+            for ui in session.stop("could not write to chela") {
+                emit(ui); // resolves pending approvals, then exactly one agent_stopped
+            }
+            stopped = true;
+            if let Err(e) = child.kill().await {
+                tracing::debug!("chela already gone after a write failure: {e}");
+            }
+            write_failed = false;
         }
     }
     if let Err(e) = child.kill().await {

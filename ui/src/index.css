@@ -1,0 +1,19 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: 40 20% 98%;
+  --panel: 0 0% 100%;
+  --fg: 220 25% 14%;
+  --muted: 220 10% 45%;
+  --line: 220 15% 88%;
+  --control-border: 220 10% 50%;
+  --accent: 172 60% 28%;
+  --accent-fg: 0 0% 100%;
+  --warn: 28 90% 38%;
+}
+
+body {
+  @apply bg-bg font-sans text-fg antialiased;
+}

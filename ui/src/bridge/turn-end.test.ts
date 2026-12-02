@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { UiEvent } from "../protocol";
+import { useStore, type State } from "./store";
+
+beforeEach(() => useStore.setState(useStore.getInitialState(), true));
+
+type Exit = (s: State) => void;
+const ev =
+  (e: UiEvent): Exit =>
+  (s) =>
+    s.apply(e);
+
+// Every way a running turn can end. `clean` is the only cause that leaves the reply unmarked.
+const causes: { id: string; exit: Exit; clean: boolean }[] = [
+  { id: "E1 turn_ended done", exit: ev({ type: "turn_ended", stop_reason: "done" }), clean: true },
+  { id: "E2 turn_ended end_turn", exit: ev({ type: "turn_ended", stop_reason: "end_turn" }), clean: true },
+  { id: "E2 turn_ended assistant_stopped (real chela, normal reply)", exit: ev({ type: "turn_ended", stop_reason: "assistant_stopped" }), clean: true },
+  { id: "E5 turn_ended done_failure", exit: ev({ type: "turn_ended", stop_reason: "done_failure" }), clean: false },
+  { id: "E5 turn_ended context_exhausted", exit: ev({ type: "turn_ended", stop_reason: "context_exhausted" }), clean: false },
+  { id: "E5 turn_ended duplicate_skipped", exit: ev({ type: "turn_ended", stop_reason: "duplicate_skipped" }), clean: false },
+  { id: "E3 turn_ended interrupted", exit: ev({ type: "turn_ended", stop_reason: "interrupted" }), clean: false },
+  { id: "E4 turn_ended error", exit: ev({ type: "turn_ended", stop_reason: "error" }), clean: false },
+  { id: "E5 turn_ended max_tokens", exit: ev({ type: "turn_ended", stop_reason: "max_tokens" }), clean: false },
+  { id: "E5 turn_ended exhausted", exit: ev({ type: "turn_ended", stop_reason: "exhausted" }), clean: false },
+  { id: "E6 agent_stopped", exit: ev({ type: "agent_stopped", reason: "x" }), clean: false },
+  { id: "E7 events_lost", exit: ev({ type: "error", code: "events_lost" }), clean: false },
+  { id: "E8 socket closed", exit: (s) => s.setConnection("closed"), clean: false },
+  { id: "E8 socket connecting", exit: (s) => s.setConnection("connecting"), clean: false },
+];
+
+describe("one turn-end path", () => {
+  it.each(causes)("$id while running", ({ exit, clean }) => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    s.apply({ type: "turn_started" });
+    s.apply({ type: "text", text: "part" });
+    exit(useStore.getState());
+    const now = useStore.getState();
+    expect(now.running).toBe(false);
+    expect(now.turnStartedAt).toBeNull();
+    expect(now.lastEnd).toBe(clean ? "clean" : "interrupted");
+    expect(now.messages.at(-1)?.incomplete).toBe(clean ? undefined : true);
+  });
+
+  it.each(causes)("E9 $id while not running changes nothing", ({ exit }) => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    s.addUser("hi");
+    const before = useStore.getState();
+    exit(before);
+    const now = useStore.getState();
+    expect(now.lastEnd).toBeNull();
+    expect(now.messages).toEqual(before.messages);
+    expect(now.running).toBe(false);
+  });
+
+  it("E10 turn_started resets lastEnd", () => {
+    const s = useStore.getState();
+    s.apply({ type: "turn_started" });
+    s.apply({ type: "turn_ended", stop_reason: "done" });
+    expect(useStore.getState().lastEnd).toBe("clean");
+    s.apply({ type: "turn_started" });
+    expect(useStore.getState().lastEnd).toBeNull();
+    expect(useStore.getState().running).toBe(true);
+  });
+
+  it("events_lost still shows its error while ending the turn", () => {
+    const s = useStore.getState();
+    s.apply({ type: "turn_started" });
+    s.apply({ type: "error", code: "events_lost" });
+    expect(useStore.getState().error).toBe("events_lost");
+  });
+
+  it("a reconnect and a send clear a stale error", () => {
+    const s = useStore.getState();
+    s.fail("send_failed");
+    s.setConnection("open");
+    expect(useStore.getState().error).toBeNull();
+    s.fail("send_failed");
+    s.addUser("again");
+    expect(useStore.getState().error).toBeNull();
+  });
+
+  it("structure: `running: false` appears only in the initial state and inside endTurn", () => {
+    const src = readFileSync(resolve(process.cwd(), "src/bridge/store.ts"), "utf8");
+    expect(src.match(/running:\s*false/g)).toHaveLength(2);
+    expect(src).toMatch(/function endTurn\(/);
+  });
+});

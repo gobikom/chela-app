@@ -22,6 +22,11 @@ pub struct Rig {
 
 /// `body` is shell run after chela's handshake; `$REC` is the recording file.
 pub async fn rig(body: &str) -> Rig {
+    rig_with(body, wire::WRITE_TIMEOUT).await
+}
+
+/// `rig` with a chosen stdin write timeout.
+pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
     static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir().unwrap();
@@ -35,7 +40,7 @@ pub async fn rig(body: &str) -> Rig {
     let child = dir.path().join("fake-chela");
     std::fs::write(&child, script).unwrap();
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let wire = wire::start(&child, std::path::Path::new("/tmp"), "m1")
+    let wire = wire::start_with(&child, std::path::Path::new("/tmp"), "m1", write_timeout)
         .await
         .unwrap();
     let handle = lifecycle::spawn(wire);
@@ -90,7 +95,10 @@ impl Rig {
 
     pub fn recorded(&self) -> Vec<Value> {
         let text = std::fs::read_to_string(&self.rec).unwrap_or_default();
-        text.lines()
+        // The fake may be mid-write: a line without its newline is not recorded yet.
+        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+        whole
+            .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     }

@@ -1,0 +1,151 @@
+import {
+  AssistantRuntimeProvider,
+  ComposerPrimitive,
+  MessagePrimitive,
+  ThreadPrimitive,
+  useExternalStoreRuntime,
+  useAui,
+  useAuiState,
+  type AppendMessage,
+  type ThreadMessageLike,
+} from "@assistant-ui/react";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { Client } from "../bridge/client";
+import { useStore, type Message } from "../bridge/store";
+import { AgentStopped } from "../status/AgentStopped";
+import { Button } from "../ui/Button";
+import { Thinking } from "./Thinking";
+
+const convert = (m: Message): ThreadMessageLike => ({
+  id: m.id,
+  role: m.role,
+  content: [{ type: "text", text: m.text }],
+  metadata: { custom: { incomplete: m.incomplete === true } },
+});
+
+const textOf = (message: AppendMessage) =>
+  message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+
+function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
+  const { t } = useTranslation();
+  const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
+  const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
+  return (
+    <MessagePrimitive.Root className="mb-3">
+      <p className="text-xs font-semibold text-muted">{t(who)}</p>
+      <div className="whitespace-pre-wrap rounded-md bg-panel p-3 text-sm">
+        <MessagePrimitive.Parts />
+      </div>
+      {incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+    </MessagePrimitive.Root>
+  );
+}
+const UserMessage = () => <Bubble who="chat.you" />;
+const AssistantMessage = () => <Bubble who="chat.chela" />;
+
+/** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
+function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
+  const aui = useAui();
+  useEffect(() => {
+    keep.current = (text) => aui.composer().setText(text);
+    return () => {
+      keep.current = null;
+    };
+  }, [aui, keep]);
+  return null;
+}
+
+export function Chat({ client }: { client: Pick<Client, "send"> }) {
+  const { t } = useTranslation();
+  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection } = useStore();
+  const last = messages[messages.length - 1];
+  const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
+  // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
+  // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
+  const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
+
+  const restoreDraft = useRef<((text: string) => void) | null>(null);
+  const runtime = useExternalStoreRuntime<Message>({
+    messages: shown,
+    isRunning: running,
+    isDisabled: stopped !== null || connection !== "open",
+    convertMessage: convert,
+    onNew: async (message) => {
+      const text = textOf(message).trim();
+      if (!text) return;
+      if (!client.send({ type: "prompt", text })) {
+        useStore.getState().fail("send_failed");
+        // assistant-ui clears the composer even when onNew rejects, so put the draft back.
+        setTimeout(() => restoreDraft.current?.(text), 0);
+        throw new Error("send_failed");
+      }
+      useStore.getState().addUser(text);
+    },
+    onCancel: async () => {
+      if (!client.send({ type: "interrupt" })) useStore.getState().fail("interrupt_failed");
+    },
+  });
+
+  // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
+  // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
+  const [announce, setAnnounce] = useState("");
+  useEffect(() => {
+    setAnnounce(lastEnd === null ? "" : t(lastEnd === "clean" ? "chat.reply_done" : "chat.reply_interrupted"));
+  }, [lastEnd, t]);
+
+  const note =
+    stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <DraftKeeper keep={restoreDraft} />
+      <ThreadPrimitive.Root className="flex h-full flex-col">
+        <ThreadPrimitive.Viewport
+          role="log"
+          aria-label={t("chat.log")}
+          aria-live="off"
+          aria-busy={running}
+          className="flex-1 overflow-y-auto p-4"
+        >
+          <ThreadPrimitive.Empty>
+            <p className="text-sm text-muted">{t("chat.empty")}</p>
+          </ThreadPrimitive.Empty>
+          <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+          {silent && <Thinking since={turnStartedAt} />}
+          {stopped !== null && <AgentStopped reason={stopped} />}
+        </ThreadPrimitive.Viewport>
+        {note && (
+          <p role="status" className="px-4 pb-1 text-sm text-warn">
+            {note}
+          </p>
+        )}
+        <div aria-live="polite" className="sr-only">
+          {announce}
+        </div>
+        <ComposerPrimitive.Root className="flex gap-2 border-t border-line p-3">
+          <label htmlFor="composer-input" className="sr-only">
+            {t("chat.input_label")}
+          </label>
+          <ComposerPrimitive.Input
+            id="composer-input"
+            rows={1}
+            placeholder={t("chat.placeholder")}
+            className="flex-1 resize-none rounded-md border border-control bg-panel p-2 text-sm placeholder:text-muted"
+          />
+          {running ? (
+            <ThreadPrimitive.If running>
+              <ComposerPrimitive.Cancel asChild>
+                <Button variant="ghost">{t("chat.interrupt")}</Button>
+              </ComposerPrimitive.Cancel>
+            </ThreadPrimitive.If>
+          ) : (
+            <ComposerPrimitive.Send asChild>
+              <Button>{t("chat.send")}</Button>
+            </ComposerPrimitive.Send>
+          )}
+        </ComposerPrimitive.Root>
+      </ThreadPrimitive.Root>
+    </AssistantRuntimeProvider>
+  );
+}

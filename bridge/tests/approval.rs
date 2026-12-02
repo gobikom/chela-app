@@ -160,3 +160,51 @@ fn denied(id: &str, code: &str) -> UiEvent {
         code: code.into(),
     }
 }
+
+fn kinds(events: &[UiEvent]) -> Vec<&'static str> {
+    events
+        .iter()
+        .map(|e| match e {
+            UiEvent::Error { .. } => "error",
+            UiEvent::TurnEnded { .. } => "turn_ended",
+            UiEvent::AgentStopped { .. } => "agent_stopped",
+            UiEvent::ApprovalResolved { .. } => "approval_resolved",
+            _ => "other",
+        })
+        .collect()
+}
+
+#[test]
+fn b2_fatal_error_mid_turn_ends_turn_then_one_stop() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    let mut all = s.on_event(&json!({"type":"error","code":"boom","fatal":true}));
+    all.extend(s.on_event(&json!({"type":"process_end","reason":"x"})));
+    all.extend(s.on_event(&json!({"type":"process_end","reason":"x"})));
+    assert_eq!(kinds(&all), ["error", "turn_ended", "agent_stopped"]);
+}
+
+#[test]
+fn b3_fatal_error_mid_turn_without_process_end_resolves_pending() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "p", "h");
+    let ev = s.on_event(&json!({"type":"error","code":"boom","fatal":true}));
+    assert_eq!(kinds(&ev), ["approval_resolved", "error", "turn_ended"]);
+    assert!(s.pending_ids().is_empty());
+}
+
+#[test]
+fn b4_fatal_error_while_idle_emits_error_only() {
+    let mut s = Session::default();
+    let ev = s.on_event(&json!({"type":"error","code":"boom","fatal":true}));
+    assert_eq!(kinds(&ev), ["error"]);
+}
+
+#[test]
+fn stop_twice_emits_one_agent_stopped() {
+    let mut s = Session::default();
+    ask(&mut s, "p", "h");
+    assert_eq!(kinds(&s.stop("a")), ["approval_resolved", "agent_stopped"]);
+    assert!(s.stop("b").is_empty());
+}

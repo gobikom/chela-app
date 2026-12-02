@@ -1,7 +1,7 @@
 //! B5, B6, B8, the approval path, I-L, and #11: what reaches chela's stdin.
 mod support;
 use serde_json::json;
-use support::{ask, err, next, rig, send};
+use support::{ask, err, next, rig, rig_with, send};
 
 const AUTH: &str = "read -r go; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; cat >> \"$REC\"";
 
@@ -78,17 +78,61 @@ async fn approval_replies_are_checked_against_the_recorded_approval() {
 const DEAF: &str = "read -r go; exec 0<&-; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; sleep 30";
 
 #[tokio::test]
-async fn a_failed_write_keeps_the_approval_answerable() {
+async fn a_failed_write_is_terminal() {
     let rig = rig(DEAF).await;
     let mut ws = rig.connect().await;
     assert_eq!(
         ask(&mut ws, r#"{"type":"interrupt"}"#).await["type"],
         "approval_asked"
     );
-    // Both replies fail to write; the second must not become `unknown_approval`,
-    // because chela is still waiting for this answer.
+    // The write fails (EPIPE): the UI is told once, then the agent is stopped for good.
     assert_eq!(ask(&mut ws, ONCE).await, err("write_failed"));
-    assert_eq!(ask(&mut ws, ONCE).await, err("write_failed"));
+    // B1: the pending approval is resolved before the stop, so no card stays answerable.
+    let resolved = next(&mut ws).await;
+    assert_eq!(resolved["type"], "approval_resolved");
+    assert_eq!(resolved["id"], "p");
+    let stopped = next(&mut ws).await;
+    assert_eq!(stopped["type"], "agent_stopped");
+    // Later commands are refused as stopped, not retried into a poisoned stream.
+    assert_eq!(ask(&mut ws, ONCE).await, err("agent_stopped"));
+    // A late controller learns the stop from state.
+    drop(ws); // the single controller slot (B4) frees once the socket is gone
+    let mut late = loop {
+        match rig.connect_with("/ws", &[]).await {
+            Ok(ws) => break ws,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    };
+    assert_eq!(next(&mut late).await, stopped);
+}
+
+/// The fake stops reading stdin but keeps it open, so writes block once the pipe is full.
+const STALLED: &str = "read -r go; sleep 30";
+
+#[tokio::test]
+async fn a_write_that_times_out_is_terminal_and_never_poisons_later_frames() {
+    let rig = rig_with(STALLED, std::time::Duration::from_millis(300)).await;
+    let mut ws = rig.connect().await;
+    // Each prompt is ~64 KiB; a Linux pipe holds 64 KiB, so the third write must block.
+    let big =
+        json!({"type":"prompt","text":"a".repeat(chela_bridge::protocol::MAX_TEXT)}).to_string();
+    for _ in 0..4 {
+        send(&mut ws, &big).await;
+    }
+    let mut seen = Vec::new();
+    loop {
+        let event = next(&mut ws).await;
+        let kind = event["type"].as_str().unwrap_or_default().to_owned();
+        seen.push(kind.clone());
+        if kind == "agent_stopped" {
+            break;
+        }
+    }
+    assert_eq!(seen, ["error", "agent_stopped"], "{seen:?}");
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"prompt","text":"after"}"#).await,
+        err("agent_stopped")
+    );
 }
 
 #[tokio::test]

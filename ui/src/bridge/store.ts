@@ -1,0 +1,100 @@
+import { create } from "zustand";
+import type { UiEvent } from "../protocol";
+
+export type Message = { id: string; role: "user" | "assistant"; text: string; incomplete?: boolean };
+export type Connection = "connecting" | "open" | "closed";
+
+export type State = {
+  connection: Connection;
+  messages: Message[];
+  running: boolean;
+  turnStartedAt: number | null;
+  /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
+  lastEnd: "clean" | "interrupted" | null;
+  /** Plain reason once the agent has stopped; null while it is alive. */
+  stopped: string | null;
+  /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
+  error: string | null;
+  setConnection: (connection: Connection) => void;
+  addUser: (text: string) => void;
+  /** Show a stable refusal code (e.g. a command that could not be sent). */
+  fail: (code: string) => void;
+  apply: (event: UiEvent, now?: number) => void;
+};
+
+function markLastAssistant(messages: Message[]): Message[] {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant") return messages;
+  return [...messages.slice(0, -1), { ...last, incomplete: true }];
+}
+
+/**
+ * `stop_reason` values that mean the reply is whole. Real chela (`stop_reason_for` in main.rs) sends
+ * done, assistant_stopped (a normal reply), done_failure, context_exhausted, duplicate_skipped and
+ * interrupted; the bridge adds error. Anything not listed fails closed (marked incomplete).
+ */
+const CLEAN = new Set(["done", "assistant_stopped", "end_turn"]);
+
+/**
+ * The ONLY code that clears `running`. Marking the reply and the announcement both follow `lastEnd`,
+ * so a new way for a turn to end cannot forget either. No-op when no turn is running.
+ */
+function endTurn(s: State, clean: boolean): Partial<State> {
+  if (!s.running) return {};
+  return {
+    running: false,
+    turnStartedAt: null,
+    lastEnd: clean ? "clean" : "interrupted",
+    messages: clean ? s.messages : markLastAssistant(s.messages),
+  };
+}
+
+let counter = 0;
+const nextId = () => `m${++counter}`;
+
+/** The store is fed only by protocol events and by the user's own sent prompts. */
+export const useStore = create<State>()((set) => ({
+  connection: "connecting",
+  messages: [],
+  running: false,
+  turnStartedAt: null,
+  lastEnd: null,
+  stopped: null,
+  error: null,
+  // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
+  // yet), so a dropped socket ends the running state; the conversation itself is kept.
+  // A drop mid-turn may have lost events, so the last reply is marked incomplete.
+  setConnection: (connection) =>
+    set((s) => (connection === "open" ? { connection, error: null } : { connection, ...endTurn(s, false) })),
+  addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }], error: null })),
+  fail: (code) => set({ error: code }),
+  apply: (event, now = Date.now()) =>
+    set((s) => {
+      switch (event.type) {
+        case "turn_started":
+          return {
+            running: true,
+            turnStartedAt: now,
+            lastEnd: null,
+            error: null,
+            messages: [...s.messages, { id: nextId(), role: "assistant", text: "" }],
+          };
+        case "text": {
+          const last = s.messages[s.messages.length - 1];
+          if (!last || last.role !== "assistant") {
+            return { messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
+          }
+          return { messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }] };
+        }
+        case "turn_ended":
+          return endTurn(s, CLEAN.has(event.stop_reason));
+        case "agent_stopped":
+          return { ...endTurn(s, false), stopped: event.reason };
+        case "error":
+          // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
+          return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
+        default:
+          return {}; // thinking, tools, approvals, diagnostics: PR-3
+      }
+    }),
+}));

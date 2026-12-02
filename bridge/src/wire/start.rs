@@ -37,6 +37,16 @@ async fn startup_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R) -> Result<O
 }
 
 pub async fn start(executable: &Path, cwd: &Path, model: &str) -> Result<Wire> {
+    start_with(executable, cwd, model, super::WRITE_TIMEOUT).await
+}
+
+/// `start` with an explicit stdin write timeout (tests shorten it).
+pub async fn start_with(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    write_timeout: Duration,
+) -> Result<Wire> {
     let mut child = Command::new(executable)
         .args(["--interactive", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--approval-channel"])
@@ -48,10 +58,11 @@ pub async fn start(executable: &Path, cwd: &Path, model: &str) -> Result<Wire> {
         .spawn()?;
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?;
-    let mut input = Input {
-        stdin: child.stdin.take().unwrap(),
-        signer: Signer::new(random),
-    };
+    let mut input = Input::new(
+        child.stdin.take().unwrap(),
+        Signer::new(random),
+        write_timeout,
+    );
     let mut lines = BufReader::new(child.stdout.take().unwrap());
     let mut buffered = VecDeque::new();
     let mut cause = None;

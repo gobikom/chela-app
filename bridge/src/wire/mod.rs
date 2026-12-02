@@ -9,13 +9,13 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
 };
 
-pub use start::{SUPPORTED, start};
+pub use start::{SUPPORTED, start, start_with};
 
 /// One chela stdout line may not exceed this (B15).
 pub const MAX_LINE: usize = 1 << 20;
 
 /// A write to chela's stdin that takes longer than this has failed.
-const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub struct Wire {
     pub child: Child,
@@ -84,21 +84,51 @@ impl Events {
 pub struct Input {
     pub(crate) stdin: ChildStdin,
     pub(crate) signer: Signer,
+    pub(crate) write_timeout: std::time::Duration,
+    /// Set by the first failed write and never cleared: a cancelled `write_all` can leave a
+    /// partial line in the pipe and the signer has already advanced `n`, so nothing more
+    /// may follow on this stream.
+    poisoned: bool,
 }
 
 impl Input {
+    pub(crate) fn new(
+        stdin: ChildStdin,
+        signer: Signer,
+        write_timeout: std::time::Duration,
+    ) -> Self {
+        Self {
+            stdin,
+            signer,
+            write_timeout,
+            poisoned: false,
+        }
+    }
+
     pub(crate) async fn send(
         &mut self,
         kind: &str,
         id: Option<&str>,
         body: Value,
     ) -> std::io::Result<()> {
+        if self.poisoned {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "chela input is closed after an earlier write failed",
+            ));
+        }
         let line = self.signer.line(kind, id, body);
         // A chela that stops reading stdin must not wedge the driver forever.
-        tokio::time::timeout(WRITE_TIMEOUT, self.stdin.write_all(line.as_bytes()))
-            .await
-            .map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::TimedOut, "write to chela timed out")
-            })?
+        let written =
+            tokio::time::timeout(self.write_timeout, self.stdin.write_all(line.as_bytes()))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "write to chela timed out",
+                    ))
+                });
+        self.poisoned = written.is_err();
+        written
     }
 }
