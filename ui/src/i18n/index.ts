@@ -20,4 +20,10 @@ void i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 
+const syncLang = (lang: string) => {
+  if (typeof document !== "undefined") document.documentElement.lang = lang;
+};
+syncLang(i18n.language);
+i18n.on("languageChanged", syncLang);
+
 export default i18n;

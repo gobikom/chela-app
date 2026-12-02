@@ -20,5 +20,10 @@
   "error.agent_stopped": "The agent has stopped.",
   "error.bad_command": "That message could not be sent.",
   "error.unknown": "Something went wrong ({{code}}).",
-  "status.no_token": "Open chela from the link it printed in the terminal."
+  "status.no_token": "Open chela from the link it printed in the terminal.",
+  "error.send_failed": "That message was not sent. Try again.",
+  "chat.incomplete": "Reply may be incomplete.",
+  "chat.log": "Conversation",
+  "chat.input_label": "Message to chela",
+  "chat.reply_done": "Reply finished."
 }

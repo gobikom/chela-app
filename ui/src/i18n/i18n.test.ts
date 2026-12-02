@@ -23,4 +23,11 @@ describe("i18n", () => {
     expect(main).toContain("@fontsource/noto-sans-thai");
     expect(html).not.toMatch(/fonts\.(googleapis|gstatic)\.com/);
   });
+  it("keeps <html lang> in step with the language", async () => {
+    const { default: i18n } = await import("./index");
+    await i18n.changeLanguage("th");
+    expect(document.documentElement.lang).toBe("th");
+    await i18n.changeLanguage("en");
+    expect(document.documentElement.lang).toBe("en");
+  });
 });

@@ -87,4 +87,47 @@ describe("Chat", () => {
     act(() => useStore.getState().setConnection("closed"));
     expect(screen.getByText("Connection lost. Trying again…")).toBeInTheDocument();
   });
+
+  it("B5: keeps the draft and shows send_failed when the prompt cannot be sent", async () => {
+    client.send.mockReturnValueOnce(false);
+    render(<Chat client={client} />);
+    const box = screen.getByRole("textbox");
+    await userEvent.type(box, "keep me");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(useStore.getState().error).toBe("send_failed");
+    expect(useStore.getState().messages).toEqual([]);
+    expect(screen.getByRole("textbox")).toHaveValue("keep me");
+    expect(screen.getByText("That message was not sent. Try again.")).toBeInTheDocument();
+  });
+
+  it("B6: shows send_failed when the interrupt cannot be sent", async () => {
+    render(<Chat client={client} />);
+    act(() => useStore.getState().apply({ type: "turn_started" }));
+    client.send.mockReturnValueOnce(false);
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(useStore.getState().error).toBe("send_failed");
+  });
+
+  it("marks an incomplete reply and exposes a labelled log and composer", () => {
+    render(<Chat client={client} />);
+    act(() => {
+      useStore.getState().apply({ type: "turn_started" });
+      useStore.getState().apply({ type: "text", text: "part" });
+      useStore.getState().setConnection("closed");
+    });
+    expect(screen.getByText("Reply may be incomplete.")).toBeInTheDocument();
+    expect(screen.getByRole("log", { name: "Conversation" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Message to chela")).toBe(screen.getByRole("textbox"));
+  });
+
+  it("announces completion politely once the turn ends", () => {
+    render(<Chat client={client} />);
+    const live = () => document.querySelector('[aria-live="polite"]');
+    act(() => useStore.getState().apply({ type: "turn_started" }));
+    expect(live()).toHaveTextContent("");
+    act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "end_turn" }));
+    expect(live()).toHaveTextContent("Reply finished.");
+    act(() => useStore.getState().apply({ type: "turn_started" }));
+    expect(live()).toHaveTextContent("");
+  });
 });

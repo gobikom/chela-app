@@ -11,6 +11,7 @@ export default {
         fg: "hsl(var(--fg))",
         muted: "hsl(var(--muted))",
         line: "hsl(var(--line))",
+        control: "hsl(var(--control-border))",
         accent: "hsl(var(--accent))",
         "accent-fg": "hsl(var(--accent-fg))",
         warn: "hsl(var(--warn))",

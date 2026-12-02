@@ -4,9 +4,12 @@ import {
   MessagePrimitive,
   ThreadPrimitive,
   useExternalStoreRuntime,
+  useAui,
+  useAuiState,
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { useStore, type Message } from "../bridge/store";
@@ -18,6 +21,7 @@ const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.text }],
+  metadata: { custom: { incomplete: m.incomplete === true } },
 });
 
 const textOf = (message: AppendMessage) =>
@@ -25,17 +29,31 @@ const textOf = (message: AppendMessage) =>
 
 function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
   const { t } = useTranslation();
+  const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   return (
     <MessagePrimitive.Root className="mb-3">
       <p className="text-xs font-semibold text-muted">{t(who)}</p>
       <div className="whitespace-pre-wrap rounded-md bg-panel p-3 text-sm">
         <MessagePrimitive.Parts />
       </div>
+      {incomplete && <p className="text-xs text-warn">{t("chat.incomplete")}</p>}
     </MessagePrimitive.Root>
   );
 }
 const UserMessage = () => <Bubble who="chat.you" />;
 const AssistantMessage = () => <Bubble who="chat.chela" />;
+
+/** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
+function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
+  const aui = useAui();
+  useEffect(() => {
+    keep.current = (text) => aui.composer().setText(text);
+    return () => {
+      keep.current = null;
+    };
+  }, [aui, keep]);
+  return null;
+}
 
 export function Chat({ client }: { client: Pick<Client, "send"> }) {
   const { t } = useTranslation();
@@ -45,6 +63,7 @@ export function Chat({ client }: { client: Pick<Client, "send"> }) {
   // An empty assistant placeholder would render an empty bubble: hide it until text arrives.
   const shown = last && last.role === "assistant" && last.text === "" ? messages.slice(0, -1) : messages;
 
+  const restoreDraft = useRef<((text: string) => void) | null>(null);
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: running,
@@ -52,20 +71,43 @@ export function Chat({ client }: { client: Pick<Client, "send"> }) {
     convertMessage: convert,
     onNew: async (message) => {
       const text = textOf(message).trim();
-      if (text && client.send({ type: "prompt", text })) useStore.getState().addUser(text);
+      if (!text) return;
+      if (!client.send({ type: "prompt", text })) {
+        useStore.getState().fail("send_failed");
+        // assistant-ui clears the composer even when onNew rejects, so put the draft back.
+        setTimeout(() => restoreDraft.current?.(text), 0);
+        throw new Error("send_failed");
+      }
+      useStore.getState().addUser(text);
     },
     onCancel: async () => {
-      client.send({ type: "interrupt" });
+      if (!client.send({ type: "interrupt" })) useStore.getState().fail("send_failed");
     },
   });
+
+  // Polite one-shot announcement when a reply finishes; streamed chunks are never live.
+  const wasRunning = useRef(false);
+  const [announce, setAnnounce] = useState("");
+  useEffect(() => {
+    if (wasRunning.current && !running) setAnnounce(t("chat.reply_done"));
+    if (running) setAnnounce("");
+    wasRunning.current = running;
+  }, [running, t]);
 
   const note =
     stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <DraftKeeper keep={restoreDraft} />
       <ThreadPrimitive.Root className="flex h-full flex-col">
-        <ThreadPrimitive.Viewport className="flex-1 overflow-y-auto p-4">
+        <ThreadPrimitive.Viewport
+          role="log"
+          aria-label={t("chat.log")}
+          aria-live="off"
+          aria-busy={running}
+          className="flex-1 overflow-y-auto p-4"
+        >
           <ThreadPrimitive.Empty>
             <p className="text-sm text-muted">{t("chat.empty")}</p>
           </ThreadPrimitive.Empty>
@@ -78,12 +120,18 @@ export function Chat({ client }: { client: Pick<Client, "send"> }) {
             {note}
           </p>
         )}
+        <div aria-live="polite" className="sr-only">
+          {announce}
+        </div>
         <ComposerPrimitive.Root className="flex gap-2 border-t border-line p-3">
+          <label htmlFor="composer-input" className="sr-only">
+            {t("chat.input_label")}
+          </label>
           <ComposerPrimitive.Input
+            id="composer-input"
             rows={1}
             placeholder={t("chat.placeholder")}
-            aria-label={t("chat.placeholder")}
-            className="flex-1 resize-none rounded-md border border-line bg-panel p-2 text-sm"
+            className="flex-1 resize-none rounded-md border border-control bg-panel p-2 text-sm placeholder:text-muted"
           />
           {running ? (
             <ThreadPrimitive.If running>

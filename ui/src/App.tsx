@@ -1,24 +1,25 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { connect, takeToken, type Client } from "./bridge/client";
+import { connect, type Client } from "./bridge/client";
 import { Chat } from "./chat/Chat";
 import { TaskTabs } from "./layout/TaskTabs";
 import { Workspace } from "./layout/Workspace";
 
-export function App() {
+type Props = { token: string | null; open?: (url: string, protocols: string[]) => WebSocket };
+
+export function App({ token, open }: Props) {
   const { t } = useTranslation();
   const [client, setClient] = useState<Client | null>(null);
-  const [missing, setMissing] = useState(false);
+  const missing = token === null || token === "";
   useEffect(() => {
-    const token = takeToken();
-    if (!token) {
-      setMissing(true);
-      return;
-    }
-    const live = connect({ token });
+    if (missing) return;
+    const live = connect({ token, socket: open });
     setClient(live);
-    return () => live.close();
-  }, []);
+    return () => {
+      live.close();
+      setClient(null);
+    };
+  }, [token, open, missing]);
 
   return (
     <div className="flex h-screen flex-col">

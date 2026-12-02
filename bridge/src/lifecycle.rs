@@ -184,9 +184,9 @@ async fn drive(
             // A failed or timed-out write is terminal: `Input` is poisoned (a partial line
             // may be in the pipe), so the agent stops instead of failing every later command.
             fail("write_failed");
-            emit(UiEvent::AgentStopped {
-                reason: "could not write to chela".into(),
-            });
+            for ui in session.stop("could not write to chela") {
+                emit(ui); // resolves pending approvals, then exactly one agent_stopped
+            }
             stopped = true;
             if let Err(e) = child.kill().await {
                 tracing::debug!("chela already gone after a write failure: {e}");

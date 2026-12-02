@@ -97,6 +97,24 @@ impl Session {
         }
     }
 
+    /// The one terminal transition: resolve pending approvals, drop queued work, and emit
+    /// exactly one `AgentStopped` (I-L). Empty once the agent is already gone.
+    pub fn stop(&mut self, reason: &str) -> Vec<UiEvent> {
+        let mut out = Vec::new();
+        if self.gone {
+            return out;
+        }
+        self.clear_pending("chela stopped", &mut out);
+        self.answered.clear();
+        self.auto_denials.clear();
+        self.active = false;
+        self.gone = true;
+        out.push(UiEvent::AgentStopped {
+            reason: reason.to_owned(),
+        });
+        out
+    }
+
     pub fn on_event(&mut self, v: &Value) -> Vec<UiEvent> {
         let mut out = Vec::new();
         let kind = v["type"].as_str().unwrap_or_default();
@@ -164,19 +182,21 @@ impl Session {
                 });
             }
             "error" => {
+                // A fatal error ends the turn even if no turn_end/process_end follows: no
+                // card survives it and the UI must stop showing "running".
+                let was_active = self.active;
+                if was_active {
+                    self.clear_pending("chela error", &mut out);
+                }
                 self.active = false;
                 out.push(UiEvent::Error { code: s(v, "code") });
+                if was_active {
+                    out.push(UiEvent::TurnEnded {
+                        stop_reason: "error".into(),
+                    });
+                }
             }
-            "process_end" if !self.gone => {
-                self.clear_pending("chela stopped", &mut out);
-                self.answered.clear();
-                self.auto_denials.clear();
-                self.active = false;
-                self.gone = true;
-                out.push(UiEvent::AgentStopped {
-                    reason: s(v, "reason"),
-                });
-            }
+            "process_end" if !self.gone => out.extend(self.stop(&s(v, "reason"))),
             "process_end" => {} // idempotent after the first stop (I-L: exactly one agent_stopped)
             other => out.push(UiEvent::Diagnostic {
                 message: format!("unhandled chela event: {other:?}"),

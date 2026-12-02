@@ -87,6 +87,10 @@ async fn a_failed_write_is_terminal() {
     );
     // The write fails (EPIPE): the UI is told once, then the agent is stopped for good.
     assert_eq!(ask(&mut ws, ONCE).await, err("write_failed"));
+    // B1: the pending approval is resolved before the stop, so no card stays answerable.
+    let resolved = next(&mut ws).await;
+    assert_eq!(resolved["type"], "approval_resolved");
+    assert_eq!(resolved["id"], "p");
     let stopped = next(&mut ws).await;
     assert_eq!(stopped["type"], "agent_stopped");
     // Later commands are refused as stopped, not retried into a poisoned stream.

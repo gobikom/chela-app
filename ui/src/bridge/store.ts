@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { UiEvent } from "../protocol";
 
-export type Message = { id: string; role: "user" | "assistant"; text: string };
+export type Message = { id: string; role: "user" | "assistant"; text: string; incomplete?: boolean };
 export type Connection = "connecting" | "open" | "closed";
 
 export type State = {
@@ -16,8 +16,16 @@ export type State = {
   setConnection: (connection: Connection) => void;
   addUser: (text: string) => void;
   clearError: () => void;
+  /** Show a stable refusal code (e.g. a command that could not be sent). */
+  fail: (code: string) => void;
   apply: (event: UiEvent, now?: number) => void;
 };
+
+function markLastAssistant(messages: Message[]): Message[] {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== "assistant") return messages;
+  return [...messages.slice(0, -1), { ...last, incomplete: true }];
+}
 
 let counter = 0;
 const nextId = () => `m${++counter}`;
@@ -32,10 +40,21 @@ export const useStore = create<State>()((set) => ({
   error: null,
   // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
   // yet), so a dropped socket ends the running state; the conversation itself is kept.
+  // A drop mid-turn may have lost events, so the last reply is marked incomplete.
   setConnection: (connection) =>
-    set(() => (connection === "open" ? { connection } : { connection, running: false, turnStartedAt: null })),
+    set((s) =>
+      connection === "open"
+        ? { connection }
+        : {
+            connection,
+            running: false,
+            turnStartedAt: null,
+            messages: s.running ? markLastAssistant(s.messages) : s.messages,
+          },
+    ),
   addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }] })),
   clearError: () => set({ error: null }),
+  fail: (code) => set({ error: code }),
   apply: (event, now = Date.now()) =>
     set((s) => {
       switch (event.type) {
