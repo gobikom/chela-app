@@ -1,0 +1,186 @@
+//! Owns the chela child: one driver task is the only writer to chela's stdin.
+//! I-L: after the child exits, UI commands get `error{agent_stopped}`; no auto-restart.
+//! Terminal state is state, not an event: `Handle::stopped` holds the reason once chela
+//! is gone, so a controller that connects late or lags still learns it.
+use crate::{
+    protocol::{UiCommand, UiEvent},
+    session::{ReplyError, Session},
+    wire::{Events, Input, Wire},
+};
+use serde_json::{Value, json};
+use tokio::{
+    process::Child,
+    sync::{broadcast, mpsc, watch},
+    task::JoinHandle,
+};
+
+pub struct Handle {
+    pub commands: mpsc::Sender<UiCommand>,
+    pub events: broadcast::Sender<UiEvent>,
+    /// `Some(reason)` once chela is gone (or the driver died). Never reset.
+    pub stopped: watch::Sender<Option<String>>,
+    task: JoinHandle<()>,
+}
+
+impl Handle {
+    /// Stop the driver; dropping its `Child` kills chela (`kill_on_drop`). Open sockets
+    /// still hold command senders, so waiting for the channel to close would hang.
+    pub async fn shutdown(self) {
+        self.task.abort();
+        let _ = self.task.await;
+    }
+}
+
+pub fn spawn(wire: Wire) -> Handle {
+    let (commands, rx) = mpsc::channel(32);
+    let (events, _) = broadcast::channel(256);
+    let (stopped, _) = watch::channel(None);
+    let task = tokio::spawn(supervise(
+        wire.child,
+        wire.events,
+        wire.input,
+        rx,
+        events.clone(),
+        stopped.clone(),
+    ));
+    Handle {
+        commands,
+        events,
+        stopped,
+        task,
+    }
+}
+
+/// Aborts the wrapped task when dropped, so aborting the supervisor also kills chela.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A panicking driver is reported as `agent_stopped`, never a bare socket close.
+async fn supervise(
+    child: Child,
+    chela: Events,
+    input: Input,
+    commands: mpsc::Receiver<UiCommand>,
+    out: broadcast::Sender<UiEvent>,
+    state: watch::Sender<Option<String>>,
+) {
+    let mut driver = AbortOnDrop(tokio::spawn(drive(
+        child,
+        chela,
+        input,
+        commands,
+        out.clone(),
+        state.clone(),
+    )));
+    if let Err(e) = (&mut driver.0).await
+        && e.is_panic()
+    {
+        tracing::error!("driver task panicked: {e}");
+        let reason = "driver failed".to_owned();
+        state.send_replace(Some(reason.clone()));
+        let _ = out.send(UiEvent::AgentStopped { reason });
+    }
+}
+
+async fn drive(
+    mut child: Child,
+    mut chela: Events,
+    mut input: Input,
+    mut commands: mpsc::Receiver<UiCommand>,
+    out: broadcast::Sender<UiEvent>,
+    state: watch::Sender<Option<String>>,
+) {
+    let (tx, mut lines) = mpsc::channel::<Value>(64);
+    tokio::spawn(async move {
+        while let Some(event) = chela.next_event().await {
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+    let (mut session, mut stopped, mut n) = (Session::default(), false, 0u64);
+    let mut reader_done = false;
+    let emit = |event: UiEvent| {
+        if let UiEvent::AgentStopped { reason } = &event {
+            state.send_replace(Some(reason.clone())); // before the broadcast: late joiners read it
+        }
+        let _ = out.send(event); // no listener = no controller connected; `state` still holds a stop
+    };
+    let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
+    loop {
+        tokio::select! {
+            event = lines.recv(), if !reader_done => {
+                let event = match event {
+                    Some(event) => event,
+                    None => {
+                        // The reader ended (after `process_end` it always does); if it
+                        // ended without one it died, which must still stop the agent.
+                        reader_done = true;
+                        if !stopped {
+                            tracing::error!("chela event reader ended without process_end");
+                        }
+                        json!({"type":"process_end","reason":"chela reader stopped"})
+                    }
+                };
+                for ui in session.on_event(&event) {
+                    stopped |= matches!(ui, UiEvent::AgentStopped { .. });
+                    emit(ui);
+                }
+                for body in session.take_auto_denials() {
+                    n += 1;
+                    let frame = format!("bridge-deny-{n}");
+                    session.correlate(&frame, body["request_id"].as_str().unwrap_or_default(), "reject");
+                    if let Err(e) = input.send("approval_answer", Some(&frame), body).await {
+                        tracing::warn!("auto-deny not delivered: {e}");
+                        session.forget(&frame);
+                        fail("write_failed");
+                    }
+                }
+            }
+            command = commands.recv() => {
+                let Some(command) = command else { break };
+                if stopped {
+                    fail("agent_stopped");
+                    continue;
+                }
+                n += 1;
+                let sent = match command {
+                    UiCommand::Prompt { text } => input.send("prompt", None, json!({"text": text})).await,
+                    UiCommand::Interrupt {} => input.send("interrupt", None, json!({})).await,
+                    UiCommand::ApprovalReply { id, decision } => match session.reply(&id, &decision) {
+                        Ok(body) => {
+                            let frame = format!("bridge-answer-{n}");
+                            session.correlate(&frame, &id, &decision);
+                            let sent = input.send("approval_answer", Some(&frame), body.clone()).await;
+                            if sent.is_err() {
+                                // chela is still waiting on this approval: keep it answerable.
+                                session.restore(&frame, &id, &body);
+                            }
+                            sent
+                        }
+                        Err(e) => {
+                            let code = match e {
+                                ReplyError::UnknownApproval => "unknown_approval",
+                                ReplyError::BadDecision => "bad_decision",
+                            };
+                            fail(code);
+                            Ok(())
+                        }
+                    },
+                };
+                if let Err(e) = sent {
+                    tracing::warn!("write to chela failed: {e}");
+                    fail("write_failed");
+                }
+            }
+        }
+    }
+    if let Err(e) = child.kill().await {
+        tracing::debug!("chela already gone at shutdown: {e}");
+    }
+}

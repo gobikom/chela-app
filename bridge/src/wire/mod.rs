@@ -14,6 +14,9 @@ pub use start::{SUPPORTED, start};
 /// One chela stdout line may not exceed this (B15).
 pub const MAX_LINE: usize = 1 << 20;
 
+/// A write to chela's stdin that takes longer than this has failed.
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub struct Wire {
     pub child: Child,
     pub events: Events,
@@ -66,7 +69,11 @@ impl Events {
                     json!({"type":"invalid_json"})
                 }),
                 Ok(Some(Err(()))) => json!({"type":"process_end","reason":"chela line too long"}),
-                Ok(None) | Err(_) => json!({"type":"process_end","reason":"chela stdout closed"}),
+                Ok(None) => json!({"type":"process_end","reason":"chela stdout closed"}),
+                Err(e) => {
+                    tracing::warn!("reading chela stdout failed: {e}");
+                    json!({"type":"process_end","reason":"chela stdout read failed"})
+                }
             }
         };
         self.ended = event["type"] == "process_end";
@@ -80,9 +87,18 @@ pub struct Input {
 }
 
 impl Input {
-    pub async fn send(&mut self, kind: &str, id: Option<&str>, body: Value) -> std::io::Result<()> {
-        self.stdin
-            .write_all(self.signer.line(kind, id, body).as_bytes())
+    pub(crate) async fn send(
+        &mut self,
+        kind: &str,
+        id: Option<&str>,
+        body: Value,
+    ) -> std::io::Result<()> {
+        let line = self.signer.line(kind, id, body);
+        // A chela that stops reading stdin must not wedge the driver forever.
+        tokio::time::timeout(WRITE_TIMEOUT, self.stdin.write_all(line.as_bytes()))
             .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "write to chela timed out")
+            })?
     }
 }

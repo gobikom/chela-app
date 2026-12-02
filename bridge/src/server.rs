@@ -1,0 +1,172 @@
+//! axum front: `/ws` (guarded, one controller), `/healthz`, static UI fallback.
+use crate::{
+    Result,
+    auth::Guard,
+    error,
+    lifecycle::Handle,
+    protocol::{MAX_TEXT, UiCommand, UiEvent, parse_command},
+};
+use axum::{
+    Router,
+    extract::{
+        State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::{broadcast, mpsc, watch};
+use tower_http::services::ServeDir;
+
+struct App {
+    guard: Guard,
+    busy: AtomicBool,
+    commands: mpsc::Sender<UiCommand>,
+    events: broadcast::Sender<UiEvent>,
+    stopped: watch::Sender<Option<String>>,
+}
+
+/// B18: only `127.0.0.1` may be bound. Other loopback addresses (`::1`, `127.0.0.2`)
+/// are refused too: the Host/Origin guard and the printed URL name `127.0.0.1` only.
+pub fn bind(addr: &str, port: u16) -> Result<std::net::TcpListener> {
+    let ip: IpAddr = addr
+        .parse()
+        .map_err(|_| error(&format!("invalid bind address {addr:?}")))?;
+    if ip != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+        return Err(error(&format!(
+            "refusing non-loopback bind address {ip} (only 127.0.0.1 is accepted)"
+        ))
+        .into());
+    }
+    let listener = std::net::TcpListener::bind(SocketAddr::new(ip, port))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router {
+    let app = Arc::new(App {
+        guard,
+        busy: AtomicBool::new(false),
+        commands: handle.commands.clone(),
+        events: handle.events.clone(),
+        stopped: handle.stopped.clone(),
+    });
+    let router = Router::new()
+        .route("/ws", get(ws))
+        .route("/healthz", get(|| async { "ok" }))
+        .with_state(app);
+    match ui_dir {
+        Some(dir) => router.fallback_service(ServeDir::new(dir)),
+        None => router,
+    }
+}
+
+/// Releases the single controller slot when the socket task ends.
+struct Slot(Arc<App>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Widest frame that can still decode to a `MAX_TEXT` prompt: JSON escaping grows a
+/// character up to six bytes (`\u00XX`), so a smaller cap would close the socket on a
+/// legitimate prompt before `parse_command` could answer `bad_command`.
+const MAX_FRAME: usize = MAX_TEXT * 6 + 1024;
+
+async fn ws(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let protocol = match app.guard.check(&headers) {
+        Ok(protocol) => protocol,
+        Err(status) => {
+            tracing::warn!(%status, "rejected /ws upgrade");
+            return status.into_response();
+        }
+    };
+    if app.busy.swap(true, Ordering::SeqCst) {
+        tracing::warn!("rejected /ws upgrade: a controller is already connected");
+        return StatusCode::CONFLICT.into_response(); // B4: one controller
+    }
+    let slot = Slot(app.clone());
+    upgrade
+        .protocols([protocol])
+        .max_message_size(MAX_FRAME)
+        .on_upgrade(move |socket| control(socket, slot))
+}
+
+/// The stop frame for a controller that missed the live `agent_stopped` event.
+fn stop_frame(app: &App) -> Option<String> {
+    let reason = app.stopped.borrow().clone()?;
+    Some(to_json(&UiEvent::AgentStopped { reason }))
+}
+
+async fn control(mut socket: WebSocket, slot: Slot) {
+    let mut events = slot.0.events.subscribe();
+    // Subscribe first, then read the state: a stop is seen either way (a duplicate
+    // `agent_stopped` is harmless, a missing one is not).
+    if let Some(json) = stop_frame(&slot.0)
+        && socket.send(Message::text(json)).await.is_err()
+    {
+        return;
+    }
+    loop {
+        let replies: Vec<String> = tokio::select! {
+            frame = socket.recv() => match frame {
+                Some(Ok(Message::Text(raw))) => match parse_command(raw.as_str()) {
+                    Ok(command) => match slot.0.commands.send(command).await {
+                        Ok(()) => vec![],
+                        Err(_) => vec![error_json("agent_stopped")], // the driver is gone
+                    },
+                    Err(code) => vec![error_json(code)],
+                },
+                Some(Ok(Message::Binary(_))) => vec![error_json("bad_command")],
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Err(e)) => {
+                    tracing::warn!("control socket error: {e}");
+                    break;
+                }
+                Some(Ok(_)) => vec![], // ping/pong are answered by axum
+            },
+            event = events.recv() => match event {
+                Ok(event) => vec![to_json(&event)],
+                Err(broadcast::error::RecvError::Lagged(lost)) => {
+                    tracing::warn!(lost, "controller lagged; events dropped");
+                    // The dropped events may have held the stop: resend it from state.
+                    let mut replies = vec![error_json("events_lost")];
+                    replies.extend(stop_frame(&slot.0));
+                    replies
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+        };
+        for json in replies {
+            if socket.send(Message::text(json)).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn to_json(event: &UiEvent) -> String {
+    serde_json::to_string(event).unwrap_or_else(|e| {
+        tracing::error!("cannot serialize a UI event: {e}");
+        error_json("serialize_failed")
+    })
+}
+
+fn error_json(code: &str) -> String {
+    serde_json::json!({"type":"error","code":code}).to_string()
+}
