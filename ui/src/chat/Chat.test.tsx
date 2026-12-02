@@ -21,11 +21,11 @@ describe("Chat", () => {
     vi.setSystemTime(1_000_000);
     render(<Chat client={client} />);
     act(() => useStore.getState().apply({ type: "turn_started" }, Date.now()));
-    expect(screen.getByRole("status")).toHaveTextContent("thinking… 0s");
+    expect(screen.getByText("thinking…").closest("p")).toHaveTextContent("thinking… 0s");
     act(() => {
       vi.advanceTimersByTime(3000);
     });
-    expect(screen.getByRole("status")).toHaveTextContent("thinking… 3s");
+    expect(screen.getByText("thinking…").closest("p")).toHaveTextContent("thinking… 3s");
   });
 
   it("replaces thinking… with the streamed text", async () => {
@@ -41,7 +41,8 @@ describe("Chat", () => {
     await i18n.changeLanguage("th");
     render(<Chat client={client} />);
     act(() => useStore.getState().apply({ type: "turn_started" }));
-    expect(screen.getByRole("status")).toHaveTextContent("กำลังคิด… 0 วินาที");
+    expect(screen.getByRole("status")).toHaveTextContent("กำลังคิด…");
+    expect(screen.getByRole("status").closest("p")).toHaveTextContent("กำลังคิด… 0 วินาที");
   });
 
   it("sends a typed prompt as a prompt command and records it", async () => {
@@ -146,6 +147,29 @@ describe("Chat", () => {
       expect(live()).toHaveTextContent("");
       act(() => end(useStore.getState()));
       expect(live()).toHaveTextContent(text);
+    });
+
+    const emptyEnds: [string, (s: ReturnType<typeof useStore.getState>) => void][] = [
+      ["interrupted", (s) => s.apply({ type: "turn_ended", stop_reason: "interrupted" })],
+      ["agent_stopped", (s) => s.apply({ type: "agent_stopped", reason: "x" })],
+      ["events_lost", (s) => s.apply({ type: "error", code: "events_lost" })],
+      ["socket drop", (s) => s.setConnection("closed")],
+    ];
+    it.each(emptyEnds)("E11: a %s before any text leaves a visible interrupted reply", (_id, end) => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      act(() => end(useStore.getState()));
+      expect(screen.getByText("No reply \u2014 interrupted before any text.")).toBeInTheDocument();
+      expect(live()).toHaveTextContent("Reply interrupted.");
+    });
+
+    it("E12: a clean end with no text shows no empty bubble", () => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
+      expect(screen.queryByText(/No reply/)).toBeNull();
+      expect(screen.queryByText("Reply may be incomplete.")).toBeNull();
+      expect(live()).toHaveTextContent("Reply finished.");
     });
 
     it("E9: an end while idle announces nothing", () => {

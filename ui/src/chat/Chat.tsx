@@ -30,13 +30,14 @@ const textOf = (message: AppendMessage) =>
 function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
   const { t } = useTranslation();
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
+  const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
   return (
     <MessagePrimitive.Root className="mb-3">
       <p className="text-xs font-semibold text-muted">{t(who)}</p>
       <div className="whitespace-pre-wrap rounded-md bg-panel p-3 text-sm">
         <MessagePrimitive.Parts />
       </div>
-      {incomplete && <p className="text-xs text-warn">{t("chat.incomplete")}</p>}
+      {incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
     </MessagePrimitive.Root>
   );
 }
@@ -60,8 +61,9 @@ export function Chat({ client }: { client: Pick<Client, "send"> }) {
   const { messages, running, turnStartedAt, lastEnd, stopped, error, connection } = useStore();
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
-  // An empty assistant placeholder would render an empty bubble: hide it until text arrives.
-  const shown = last && last.role === "assistant" && last.text === "" ? messages.slice(0, -1) : messages;
+  // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
+  // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
+  const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
 
   const restoreDraft = useRef<((text: string) => void) | null>(null);
   const runtime = useExternalStoreRuntime<Message>({
