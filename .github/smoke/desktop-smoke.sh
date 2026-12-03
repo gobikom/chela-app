@@ -67,7 +67,11 @@ scan() {
   done
   local rc=0
   grep -raEo '[A-Za-z0-9_-]{43}' "${targets[@]}" >/dev/null || rc=$?
-  [ "$rc" = 1 ] || fail "$1: token-shaped string check (grep rc $rc; 1 = clean)"
+  if [ "$rc" != 1 ]; then
+    # Names only, never the matched text: a real token must not reach the CI log.
+    grep -raEl '[A-Za-z0-9_-]{43}' "${targets[@]}" 2>/dev/null | sed 's|^.*/digital.goko.chela-app|<app-dir>|' >&2
+    fail "$1: token-shaped string check (grep rc $rc; 1 = clean)"
+  fi
 }
 
 # graceful <tag> <close|quit>: act, then the app exits <=10 s with 0 and chela is removed.
