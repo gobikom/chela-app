@@ -235,8 +235,10 @@ pub fn stop_blocking(handle: &AppHandle) {
             Phase::Starting | Phase::Idle => {}
         }
     };
-    // The workers that run `shutdown` do not need this (main) thread.
-    if tauri::async_runtime::block_on(tokio::time::timeout(EXIT_WAIT, wait)).is_err() {
+    // The workers that run `shutdown` do not need this (main) thread. `timeout` needs the
+    // runtime context, so it is created inside the future, not in the `block_on` argument.
+    let bounded = async { tokio::time::timeout(EXIT_WAIT, wait).await };
+    if tauri::async_runtime::block_on(bounded).is_err() {
         eprintln!("chela-app: chela did not stop within 5 s");
     }
 }
