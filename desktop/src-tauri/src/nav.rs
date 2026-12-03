@@ -11,11 +11,10 @@ fn is_bridge(target: &Url, bridge: &Url) -> bool {
 
 /// The bundled setup page origins (Tauri's custom protocol per platform).
 fn is_setup(target: &Url) -> bool {
-    match (target.scheme(), target.host_str()) {
-        ("tauri", Some("localhost")) => true,
-        ("http" | "https", Some("tauri.localhost")) => true,
-        _ => false,
-    }
+    matches!(
+        (target.scheme(), target.host_str()),
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+    )
 }
 
 /// Everything else (other ports, `localhost`, https, file, data, blob, about) is denied.
