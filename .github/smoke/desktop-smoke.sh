@@ -34,6 +34,9 @@ trap cleanup EXIT
 export CHELA_APP_CWD=$T CHELA_APP_MODEL=smoke-model
 export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port CHELA_APP_SMOKE_ACT_FILE=$T/act CHELA_APP_SMOKE_TOKEN_FILE=$T/tok
 export CHELA_APP_CHELA=$HERE/fake-chela.sh
+export XDG_CONFIG_HOME=$T/config
+unset CHELA_APP_UI_DIR
+mkdir -p "$XDG_CONFIG_HOME/digital.goko.chela-app" "$T/reload-ui" || fail "prepare fixtures"
 
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
 Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
@@ -77,6 +80,7 @@ probe() {
 # WebKit HSTS sqlite, where a shape regex only matches random bytes).
 scan() {
   local targets=("$T/stderr-$1.log") d rc
+  targets+=("$XDG_CONFIG_HOME/digital.goko.chela-app")
   for d in .config .local/share .cache; do
     [ -d "$HOME/$d/digital.goko.chela-app" ] && targets+=("$HOME/$d/digital.goko.chela-app")
   done
@@ -177,4 +181,32 @@ alive "$ns" || fail "nostatus: app exited"
 grep -qF "set CHELA_APP_CHELA" "$D.fallback" 2>/dev/null || fail "nostatus: the reason did not reach the body fallback"
 kill -TERM "$ns"; wait "$ns" 2>/dev/null
 echo "smoke nostatus ok (eval ran; no #status -> no rendered record, reason in the body fallback)"
+# Launch from saved settings with a synthetic page. Its first load removes only the
+# fragment and reloads; the second must see it synchronously, just as the chat client does.
+cat > "$T/reload-ui/index.html" <<'HTML'
+<!doctype html><meta charset="utf-8"><title>chela-smoke-loading</title>
+<script>
+  if (/^#t=[A-Za-z0-9_-]{43}$/.test(location.hash)) {
+    if (location.search === '?reload') document.title = 'chela-smoke-reloaded';
+    else {
+      history.replaceState(null, '', '?reload');
+      location.reload();
+    }
+  }
+</script>
+HTML
+reload_from_settings() {
+  unset CHELA_APP_CHELA
+  export CHELA_APP_UI_DIR=$T/reload-ui CHELA_APP_SMOKE_RELOADED_FILE=$T/reloaded
+  rm -f "$CHELA_APP_SMOKE_RELOADED_FILE"
+  jq -n --arg chela "$HERE/fake-chela.sh" --arg cwd "$T" \
+    '{chela:$chela,cwd:$cwd,model:"smoke-model"}' > "$XDG_CONFIG_HOME/digital.goko.chela-app/settings.json" || fail "write synthetic settings"
+  start reload; probe reload
+  waitfor "$CHELA_APP_SMOKE_RELOADED_FILE" "ok" 30 || { kill -TERM "$APP"; fail "reload: fragment missing at document startup"; }
+  echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
+  gone "$APP" 100 && wait "$APP" && gone "$CPID" 50 || fail "reload: graceful shutdown failed"
+  scan reload
+  echo "smoke reload ok (saved-settings launch; fragment restored before the page script)"
+}
+reload_from_settings
 echo "smoke all ok"

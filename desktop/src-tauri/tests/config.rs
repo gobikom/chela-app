@@ -13,6 +13,10 @@ fn only_the_local_setup_window_is_declared() {
     let windows = conf["app"]["windows"].as_array().unwrap();
     assert_eq!(windows.len(), 1);
     assert_eq!(windows[0]["label"], "setup");
+    assert_eq!(
+        windows[0]["create"], false,
+        "setup must use the native navigation guard"
+    );
     let url = windows[0]["url"].as_str().unwrap();
     assert!(
         !url.contains("://"),

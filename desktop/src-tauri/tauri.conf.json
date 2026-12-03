@@ -6,9 +6,9 @@
   "build": { "frontendDist": "../setup" },
   "app": {
     "windows": [
-      { "label": "setup", "title": "chela-app", "url": "index.html", "width": 520, "height": 420 }
+      { "label": "setup", "create": false, "title": "chela-app", "url": "index.html", "width": 540, "height": 500 }
     ],
-    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'" }
+    "security": { "csp": "default-src 'self'; style-src 'self'; connect-src 'self' ipc: http://ipc.localhost; form-action 'none'; object-src 'none'" }
   },
   "bundle": {
     "active": false,

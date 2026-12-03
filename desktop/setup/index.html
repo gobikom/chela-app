@@ -2,14 +2,29 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>chela-app</title>
+    <title>Chela App — Settings</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <style>
-      body { font: 16px system-ui, sans-serif; margin: 0; display: grid; place-items: center; height: 100vh; }
-    </style>
+    <link rel="stylesheet" href="setup.css" />
+    <script defer src="setup.js"></script>
   </head>
   <body>
-    <p>chela-app: starting…</p>
-    <p id="status" role="alert"></p>
+    <main>
+      <label for="language">Language / ภาษา</label>
+      <select id="language"><option value="en">English</option><option value="th">ไทย</option></select>
+      <h1 data-copy="title">Set up Chela App</h1>
+      <p data-copy="intro">Choose the local executable, working folder, and model.</p>
+      <form id="settings">
+        <fieldset id="fields" disabled>
+          <label for="chela" data-copy="executable">Chela executable</label>
+          <div class="path"><input id="chela" required /><button type="button" data-pick="chela" data-copy="browseFile">Browse file…</button></div>
+          <label for="cwd" data-copy="directory">Working folder</label>
+          <div class="path"><input id="cwd" required /><button type="button" data-pick="cwd" data-copy="browseFolder">Browse folder…</button></div>
+          <label for="model" data-copy="model">Model ID</label>
+          <input id="model" required maxlength="200" />
+          <button type="submit" data-copy="start">Save and start</button>
+        </fieldset>
+      </form>
+      <p id="status" role="alert"></p>
+    </main>
   </body>
 </html>

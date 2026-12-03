@@ -7,20 +7,13 @@ use crate::{
     diag::{self, Notice},
     life::{Life, Phase},
     nav,
+    settings::{self, Settings},
 };
 use chela_bridge::app::{self, Config, Running};
-use std::{
-    ffi::OsString,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{ffi::OsString, sync::Mutex, time::Duration};
 use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
-    async_runtime::JoinHandle,
-    webview::{NewWindowResponse, PageLoadEvent},
+    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, async_runtime::JoinHandle,
+    webview::NewWindowResponse,
 };
 use url::Url;
 
@@ -33,11 +26,33 @@ pub struct Setup(Mutex<Notice>);
 /// Why `diag::init` failed, if it did: the app then shows it and never starts the bridge.
 pub struct Diag(pub Option<String>);
 
-const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
+const MISSING: &str =
+    "Choose settings here or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL.";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
-pub fn launch_config() -> Result<Config, String> {
-    launch_config_from(|k| std::env::var_os(k))
+impl Bridge {
+    pub fn startup_failed(&self) {
+        self.0.failed();
+    }
+}
+
+fn config_dir(handle: &AppHandle) -> Result<std::path::PathBuf, &'static str> {
+    handle
+        .path()
+        .app_config_dir()
+        .map_err(|_| "invalidSettings")
+}
+
+fn config(settings: Settings) -> Config {
+    Config {
+        chela: settings.chela,
+        cwd: settings.cwd,
+        model: settings.model,
+        port: 0,
+        ui_dir: std::env::var_os("CHELA_APP_UI_DIR")
+            .filter(|v| !v.is_empty())
+            .map(Into::into),
+    }
 }
 
 fn launch_config_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Config, String> {
@@ -58,20 +73,141 @@ fn launch_config_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Config, 
     })
 }
 
-pub fn start(handle: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let result = match launch_config() {
-            Ok(cfg) => app::start(cfg).await.map_err(|e| e.to_string()),
-            Err(msg) => Err(msg),
-        };
-        match result {
-            Ok(running) => {
-                if let Err(msg) = open_chat(&handle, running).await {
-                    show_error(&handle, &msg);
-                }
-            }
-            Err(msg) => show_error(&handle, &msg),
+pub fn startup(handle: AppHandle) {
+    let result: Result<Config, String> =
+        launch_config_from(|key| std::env::var_os(key)).or_else(|_| {
+            let saved = config_dir(&handle)
+                .and_then(|dir| settings::load(&dir))
+                .map_err(str::to_owned)?;
+            let saved = saved.ok_or_else(|| MISSING.to_owned())?;
+            saved.validate().map_err(str::to_owned)?;
+            Ok(config(saved))
+        });
+    match result {
+        Ok(cfg) => launch(handle, cfg),
+        Err(msg) => {
+            handle.state::<Bridge>().startup_failed();
+            report_start_error(&handle, &msg);
         }
+    }
+}
+
+fn setup_only(window: &tauri::WebviewWindow) -> Result<(), &'static str> {
+    if window.label() == "setup" && window.url().is_ok_and(|address| nav::is_setup(&address)) {
+        Ok(())
+    } else {
+        Err("notAllowed")
+    }
+}
+
+#[tauri::command]
+pub async fn settings_form(window: tauri::WebviewWindow) -> Result<Settings, &'static str> {
+    setup_only(&window)?;
+    Ok(config_dir(window.app_handle())
+        .and_then(|dir| settings::load(&dir))
+        .ok()
+        .flatten()
+        .unwrap_or_else(settings::defaults))
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    window: tauri::WebviewWindow,
+    settings: Settings,
+) -> Result<(), &'static str> {
+    setup_only(&window)?;
+    settings::save(&config_dir(window.app_handle())?, &settings)
+}
+
+#[tauri::command]
+pub async fn start(window: tauri::WebviewWindow) -> Result<(), &'static str> {
+    setup_only(&window)?;
+    let handle = window.app_handle();
+    if handle.state::<Diag>().0.is_some() {
+        return Err("diagnosticsRequired");
+    }
+    let saved = settings::load(&config_dir(handle)?)?.ok_or("invalidSettings")?;
+    saved.validate()?;
+    if handle.get_webview_window("chat").is_some() || !handle.state::<Bridge>().0.begin() {
+        return Err("busy");
+    }
+    launch(handle.clone(), config(saved));
+    Ok(())
+}
+
+fn report_start_error(handle: &AppHandle, msg: &str) {
+    // Localized keys are not diagnostics. Existing smoke/error delivery retains fixed copy.
+    let message = match msg {
+        "invalidSettings" => "Saved settings could not be read. Review the fields and save again.",
+        "invalidExecutable" => "Choose a valid Chela executable.",
+        "invalidDirectory" => "Choose an existing working directory.",
+        "invalidModel" => "Enter a model ID of up to 200 characters.",
+        other => other,
+    };
+    show_error(handle, message);
+}
+
+fn launch(handle: AppHandle, cfg: Config) {
+    tauri::async_runtime::spawn(async move {
+        let result = match app::start(cfg).await {
+            Ok(running) => open_chat(&handle, running).await,
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(msg) = result {
+            handle.state::<Bridge>().startup_failed();
+            report_start_error(&handle, &msg);
+        }
+    });
+}
+
+pub fn build_setup(handle: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(handle, "setup", WebviewUrl::App("index.html".into()))
+        .title("chela-app")
+        .inner_size(540., 500.)
+        .on_navigation(nav::is_setup)
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()
+}
+
+pub fn open_settings(handle: &AppHandle) {
+    if let Some(setup) = handle.get_webview_window("setup") {
+        if setup.set_focus().is_err() {
+            eprintln!("chela-app: could not focus setup");
+        }
+        return;
+    }
+    let Some(chat) = handle.get_webview_window("chat") else {
+        return;
+    };
+    let life = &handle.state::<Bridge>().0;
+    let Some(running) = life.begin_settings() else {
+        return;
+    };
+    // Shutdown only waits for bridge workers, not the UI thread. Finish before the
+    // event loop can process exit, which otherwise cannot await this taken bridge.
+    tauri::async_runtime::block_on(running.shutdown());
+    let handle = handle.clone();
+    // Create the replacement webview off the menu thread (WebView2 can deadlock there).
+    tauri::async_runtime::spawn(async move {
+        let life = &handle.state::<Bridge>().0;
+        *handle
+            .state::<Setup>()
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Notice::default();
+        if build_setup(&handle).is_err() {
+            life.failed();
+            eprintln!("chela-app: could not reopen setup");
+            return;
+        }
+        // Keep chat alive until setup exists so closing chat cannot trigger app exit.
+        if chat.destroy().is_err() {
+            show_error(
+                &handle,
+                "Could not close the previous chat. Restart the app before starting again.",
+            );
+        }
+        life.failed();
     });
 }
 
@@ -92,9 +228,8 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
         late.shutdown().await;
         return Ok(());
     }
+    let restore = nav::restore_script(&launch);
     let origin = launch.clone();
-    let reload = launch.clone();
-    let injected = Arc::new(AtomicBool::new(false));
     let built = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch))
         .title("chela-app")
         // The token sits in this URL; keep the webview profile non-persistent so history and
@@ -102,21 +237,18 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
         .incognito(true)
         .on_navigation(move |target| nav::allow_navigation(target, &origin))
         .on_new_window(|_, _| NewWindowResponse::Deny)
-        .on_page_load(move |window, payload| {
-            if payload.event() != PageLoadEvent::Finished {
-                return;
-            }
-            if !nav::needs_token(payload.url(), &reload) {
-                injected.store(false, Ordering::SeqCst);
-            } else if !injected.swap(true, Ordering::SeqCst)
-                && window.navigate(reload.clone()).is_err()
-            {
-                injected.store(false, Ordering::SeqCst);
-                eprintln!("chela-app: could not restore the chat page");
+        .initialization_script(restore);
+    #[cfg(debug_assertions)]
+    let built = if let Some(path) = std::env::var_os("CHELA_APP_SMOKE_RELOADED_FILE") {
+        built.on_document_title_changed(move |_, title| {
+            if title == "chela-smoke-reloaded" && std::fs::write(&path, b"ok").is_err() {
+                eprintln!("chela-app: smoke could not write the reload marker");
             }
         })
-        .build();
-    if built.is_err() {
+    } else {
+        built
+    };
+    if built.build().is_err() {
         // Fixed text: the build error may echo the launch address.
         if let Some(r) = life.rollback() {
             r.shutdown().await;
@@ -203,7 +335,7 @@ pub fn smoke_rendered(
     text: Option<String>,
     fallback: Option<String>,
 ) {
-    if window.label() != "setup" {
+    if setup_only(&window).is_err() {
         return;
     }
     let Some(path) = std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE") else {
@@ -278,7 +410,7 @@ fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
     };
     format!(
         "(function(){{{drop}var s=document.getElementById('status');var r=null,f=null;\
-if(s){{s.textContent={text_json};r=s.textContent;}}\
+if(s){{s.textContent={text_json};r=s.textContent;document.dispatchEvent(new Event('setup-start-failed'));}}\
 else if(document.body){{document.body.textContent={text_json};f=document.body.textContent;}}{report}}})()"
     )
 }

@@ -23,6 +23,35 @@ impl<R, J> Life<R, J> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn begin(&self) -> bool {
+        let mut p = self.lock();
+        if matches!(*p, Phase::Idle) {
+            *p = Phase::Starting;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn failed(&self) {
+        let mut p = self.lock();
+        if matches!(*p, Phase::Starting) {
+            *p = Phase::Idle;
+        }
+    }
+
+    /// Take the bridge for Settings, blocking new starts until shutdown finishes.
+    pub fn begin_settings(&self) -> Option<R> {
+        let mut p = self.lock();
+        if matches!(*p, Phase::Running(_))
+            && let Phase::Running(r) = std::mem::replace(&mut *p, Phase::Starting)
+        {
+            Some(r)
+        } else {
+            None
+        }
+    }
+
     /// Starting -> Running. In any other phase an exit already began: `r` comes back and the
     /// caller shuts it down instead of opening a window.
     pub fn publish(&self, r: R) -> Result<(), R> {
@@ -35,10 +64,10 @@ impl<R, J> Life<R, J> {
         }
     }
 
-    /// Running -> Idle after a failed window build; the caller shuts the value down.
+    /// Keep starts blocked after a failed window build until the caller shuts the value down.
     pub fn rollback(&self) -> Option<R> {
         let mut p = self.lock();
-        match std::mem::replace(&mut *p, Phase::Idle) {
+        match std::mem::replace(&mut *p, Phase::Starting) {
             Phase::Running(r) => Some(r),
             other => {
                 *p = other;
@@ -98,8 +127,25 @@ mod tests {
         l.publish(3).unwrap();
         assert_eq!(l.rollback(), Some(3));
         assert_eq!(l.rollback(), None);
-        assert!(l.publish(4).is_err()); // idle is terminal
+        assert!(!l.begin());
+        l.failed();
+        assert!(l.publish(4).is_err());
     }
+    #[test]
+    fn settings_shutdown_excludes_another_start_until_complete() {
+        let l = L::default();
+        l.publish(1).unwrap();
+        assert_eq!(l.begin_settings(), Some(1));
+        assert_eq!(l.begin_settings(), None);
+        assert!(!l.begin());
+        l.stopping(|_| "unexpected shutdown");
+        l.failed();
+        assert!(l.begin());
+        assert!(!l.begin());
+        l.publish(2).unwrap();
+        assert!(matches!(l.close(), Phase::Running(2)));
+    }
+
     #[test]
     fn poisoned_lock_still_closes() {
         let l = std::sync::Arc::new(L::default());

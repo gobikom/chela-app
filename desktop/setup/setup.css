@@ -1,0 +1,7 @@
+body { font: 1rem system-ui, sans-serif; color-scheme: light dark; margin: 0; }
+main { max-width: 32rem; padding: 1rem; margin: auto; }
+fieldset { display: grid; gap: .55rem; padding: 0; border: 0; min-width: 0; }
+.path { display: flex; flex-wrap: wrap; gap: .4rem; }
+.path input { flex: 1 1 12rem; min-width: 0; }
+input, select, button { font: inherit; padding: .35rem; }
+#status { overflow-wrap: anywhere; }

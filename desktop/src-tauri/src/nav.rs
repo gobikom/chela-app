@@ -11,7 +11,7 @@ fn is_bridge(target: &Url, bridge: &Url) -> bool {
 
 /// The packaged setup page: exactly this platform's origin, default port, no credentials.
 /// (Windows serves it as `http://tauri.localhost`; macOS and Linux as `tauri://localhost`.)
-fn is_setup(target: &Url) -> bool {
+pub fn is_setup(target: &Url) -> bool {
     let (scheme, host) = if cfg!(windows) {
         ("http", "tauri.localhost")
     } else {
@@ -29,10 +29,14 @@ pub fn allow_navigation(target: &Url, bridge: &Url) -> bool {
     is_bridge(target, bridge) || is_setup(target)
 }
 
-/// A bridge page loaded without the `#t=` token fragment (a reload drops it): the caller
-/// navigates back to the launch URL once.
-pub fn needs_token(target: &Url, bridge: &Url) -> bool {
-    is_bridge(target, bridge) && !target.fragment().is_some_and(|f| f.starts_with("t="))
+/// Restore the fragment before the bridge app reads it once at document startup.
+/// replaceState preserves the path/query, triggers no navigation, and sends nothing to the server.
+pub fn restore_script(bridge: &Url) -> String {
+    let origin = serde_json::json!(bridge.origin().ascii_serialization());
+    let fragment = serde_json::json!(bridge.fragment().unwrap_or_default());
+    format!(
+        "(() => {{ if (location.origin !== {origin} || !{fragment}.startsWith('t=') || location.hash === '#' + {fragment}) return; history.replaceState(history.state, '', location.href.split('#', 1)[0] + '#' + {fragment}); }})()"
+    )
 }
 
 #[cfg(test)]
@@ -107,14 +111,9 @@ mod tests {
         }
     }
     #[test]
-    fn needs_token_without_fragment() {
-        assert!(needs_token(&p("http://127.0.0.1:4321/"), &bridge()));
-        assert!(needs_token(&p("http://127.0.0.1:4321/#other"), &bridge()));
-    }
-    #[test]
-    fn needs_token_false_with_fragment_or_other_origin() {
-        assert!(!needs_token(&p("http://127.0.0.1:4321/#t=abc"), &bridge()));
-        assert!(!needs_token(&p("http://127.0.0.1:4322/"), &bridge()));
-        assert!(!needs_token(&p("https://example.com/"), &bridge()));
+    fn reload_script_with_synthetic_fragment_checks_origin_and_preserves_route() {
+        let script = restore_script(&bridge());
+        assert!(script.contains("location.origin !== \"http://127.0.0.1:4321\""));
+        assert!(script.contains("history.replaceState(history.state, '', location.href.split('#', 1)[0] + '#' + \"t=x\")"));
     }
 }

@@ -20,6 +20,16 @@ fn remote_has_no_ipc() {
         for w in cap["windows"].as_array().expect("windows array") {
             assert_eq!(w, "setup", "{path:?} grants IPC to window {w}");
         }
+        assert_eq!(
+            cap["permissions"],
+            serde_json::json!([
+                "dialog:allow-open",
+                "allow-settings-form",
+                "allow-save-settings",
+                "allow-start",
+                "allow-smoke-rendered"
+            ])
+        );
         assert!(
             cap.get("webviews").is_none(),
             "{path:?} must not scope by webview"
