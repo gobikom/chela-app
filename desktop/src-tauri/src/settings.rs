@@ -29,7 +29,20 @@ pub(crate) enum SettingsError {
     InvalidModel,
     Read(io::ErrorKind),
     Inspect(io::ErrorKind),
-    Write(io::ErrorKind),
+    Stage(io::ErrorKind),
+    /// The primary operation failed. `cleanup` is the secondary error, if removal failed.
+    Staged {
+        phase: SavePhase,
+        primary: io::ErrorKind,
+        cleanup: Option<io::ErrorKind>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SavePhase {
+    Write,
+    Sync,
+    Persist,
 }
 
 /// The caller supplies an absolute file path. Construction neither resolves nor opens it.
@@ -146,16 +159,26 @@ impl SettingsStore {
     }
 
     /// The caller creates the parent directory. Stage and sync a complete record in that
-    /// directory before atomically replacing the destination. This is not a promise of
-    /// directory-entry durability across sudden power loss.
+    /// directory before atomically replacing the destination. A failed write, sync, or
+    /// replacement explicitly attempts to remove the staged file, not the destination.
+    /// This is not a promise of directory-entry durability across sudden power loss.
     pub(crate) fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
-        self.save_with(settings, replace)
+        self.save_with(
+            settings,
+            File::write_all,
+            File::sync_all,
+            |staged, destination| staged.persist(destination),
+            close_stage,
+        )
     }
 
     fn save_with(
         &self,
         settings: &Settings,
-        commit: impl FnOnce(NamedTempFile, &Path) -> Result<(), SettingsError>,
+        write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+        persist: impl FnOnce(NamedTempFile, &Path) -> Result<File, tempfile::PersistError>,
+        cleanup: impl FnOnce(NamedTempFile) -> io::Result<()>,
     ) -> Result<(), SettingsError> {
         settings.validate()?;
         let bytes = serde_json::to_vec(settings).map_err(|_| SettingsError::InvalidRecord)?;
@@ -163,20 +186,30 @@ impl SettingsStore {
             return Err(SettingsError::InvalidRecord);
         }
         let mut staged = NamedTempFile::new_in(self.0.parent().expect("absolute file path"))
-            .map_err(|err| SettingsError::Write(err.kind()))?;
-        staged
-            .write_all(&bytes)
-            .and_then(|()| staged.as_file().sync_all())
-            .map_err(|err| SettingsError::Write(err.kind()))?;
-        commit(staged, &self.0)
+            .map_err(|err| SettingsError::Stage(err.kind()))?;
+        let failed = |staged, phase, primary: io::Error| SettingsError::Staged {
+            phase,
+            primary: primary.kind(),
+            cleanup: cleanup(staged).err().map(|err| err.kind()),
+        };
+        if let Err(err) = write(staged.as_file_mut(), &bytes) {
+            return Err(failed(staged, SavePhase::Write, err));
+        }
+        if let Err(err) = sync(staged.as_file()) {
+            return Err(failed(staged, SavePhase::Sync, err));
+        }
+        match persist(staged, &self.0) {
+            Ok(_) => Ok(()),
+            Err(failure) => Err(failed(failure.file, SavePhase::Persist, failure.error)),
+        }
     }
 }
 
-fn replace(staged: NamedTempFile, destination: &Path) -> Result<(), SettingsError> {
-    staged
-        .persist(destination)
-        .map(|_| ())
-        .map_err(|failure| SettingsError::Write(failure.error.kind()))
+fn close_stage(staged: NamedTempFile) -> io::Result<()> {
+    // Release the handle before unlinking so cleanup does not depend on open-file semantics.
+    let (file, path) = staged.into_parts();
+    drop(file);
+    path.close()
 }
 
 #[cfg(test)]
