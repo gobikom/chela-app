@@ -9,6 +9,7 @@
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
 #                within 5 s. This is the fallback only; it says nothing about graceful wiring.
 #  bad chela path: the app stays up without a panic (chela spawns lazily; no error is expected).
+#  missing config: the app stays up and reports the sanitized "set CHELA_APP_CHELA..." line on stderr.
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -106,19 +107,32 @@ kill -KILL "$APP"; wait "$APP" 2>/dev/null
 gone "$CPID" 50 || fail "hardkill: chela still alive 5 s after SIGKILL to the app (EOF fallback)"
 echo "smoke hardkill ok (EOF fallback; no claim about graceful shutdown)"
 
-# A bad chela path never takes the app down.
-errcase() { # <tag> <expected text> <env assignments...>
-  local tag=$1 want=$2; shift 2
-  env "$@" "$BIN" 2>"$T/stderr-$tag.log" &
+# Errors stay on screen as a sanitized stderr line and never take the app down.
+errcase() { # <tag> <expected stderr text> <expected delivered text> <env assignments...>
+  local tag=$1 want=$2 dwant=$3; shift 3
+  rm -f "$T/delivered-$tag.txt"
+  env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$T/delivered-$tag.txt" "$BIN" 2>"$T/stderr-$tag.log" &
   local pid=$!; PIDS+=("$pid")
-  sleep 5
+  # Startup under xvfb can take tens of seconds (the port-file wait above allows 60 s), so wait
+  # for the expected line instead of a fixed sleep; with no expected text, give it 5 s and check it stays up.
+  if [ -n "$want" ]; then
+    for _ in $(seq 60); do grep -q "chela-app: .*$want" "$T/stderr-$tag.log" && break; sleep 1; done
+  else
+    sleep 5
+  fi
+  # The page receives the error only after it loaded: wait for the delivered-text file too.
+  if [ -n "$dwant" ]; then
+    for _ in $(seq 60); do grep -qF "$dwant" "$T/delivered-$tag.txt" 2>/dev/null && break; sleep 1; done
+  fi
   alive "$pid" || fail "$tag: app exited"
   # An empty <expected text> means "stays up, no panic" only: the old bare 'chela-app:' match
   # was satisfied by the GTK "(chela-app:PID)" prefix, so it proved nothing.
   [ -z "$want" ] || grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
+  [ -z "$dwant" ] || grep -qF "$dwant" "$T/delivered-$tag.txt" 2>/dev/null || fail "$tag: '$dwant' was not delivered to the setup page"
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
   kill -TERM "$pid"; wait "$pid" 2>/dev/null
   echo "smoke $tag ok"
 }
-errcase badchela "" CHELA_APP_CHELA=/nonexistent
+errcase badchela "" "" CHELA_APP_CHELA=/nonexistent
+errcase noconfig "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" -u CHELA_APP_CHELA
 echo "smoke all ok"
