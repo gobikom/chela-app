@@ -231,9 +231,9 @@ async fn stop_reason_carries_the_exit_status() {
     assert!(reason.contains("exit status: 3"), "{reason}");
 }
 
-/// The fake ends at once and then idles: the stop is already queued when a command arrives.
+/// The fake ends at once and then idles: a command that arrives after the stop is refused.
 #[tokio::test]
-async fn queued_process_end_wins_over_a_command() {
+async fn a_command_after_the_stop_is_refused() {
     let rig =
         rig("printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"").await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;

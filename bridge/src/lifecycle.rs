@@ -116,6 +116,7 @@ async fn drive(
     let (mut reader_done, mut write_failed) = (false, false);
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = &event {
+            tracing::warn!(%reason, "chela stopped");
             state.send_replace(Some(reason.clone())); // before the broadcast: late joiners read it
         }
         let _ = out.send(event); // no listener = no controller connected; `state` still holds a stop
@@ -123,7 +124,6 @@ async fn drive(
     let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
     loop {
         tokio::select! {
-            biased; // a queued process_end wins over a command
             event = lines.recv(), if !reader_done && !stopped => {
                 let mut event = match event {
                     Some(event) => event,
@@ -151,7 +151,14 @@ async fn drive(
                             event["reason"] = json!(format!("{reason} ({status})"));
                         }
                         Ok(Err(e)) => tracing::warn!("cannot reap chela: {e}"),
-                        Err(_) => tracing::warn!("chela announced process_end but was still running after 500 ms"), // keep the reason
+                        Err(_) => {
+                            // Still running after it announced the end: stop it, so an
+                            // agent declared stopped is never left running.
+                            tracing::warn!("chela announced process_end but was still running after 500 ms; killing it");
+                            if let Err(e) = child.start_kill() {
+                                tracing::error!("cannot kill chela: {e}");
+                            }
+                        }
                     }
                 }
                 for ui in session.on_event(&event) {
