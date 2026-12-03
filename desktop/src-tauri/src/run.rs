@@ -27,6 +27,19 @@ use url::Url;
 pub struct Bridge {
     cycle: Mutex<Cycle<Running>>,
     changed: Notify,
+    // Only Tauri's event loop reads/writes the deferred request and arms its replay.
+    deferred: Mutex<Option<DeferredExit>>,
+}
+
+struct DeferredExit {
+    code: i32,
+    replay: bool,
+}
+
+impl DeferredExit {
+    fn allows(&self, code: Option<i32>) -> bool {
+        self.replay && code == Some(self.code)
+    }
 }
 
 impl Bridge {
@@ -148,17 +161,34 @@ async fn open_chat(handle: &AppHandle, attempt: Attempt, running: Running) {
     .await;
     match built {
         Ok(Some(Ok(window))) => {
-            if !bridge.cycle().is_running(attempt) {
-                if window.close().is_err() {
-                    eprintln!("chela-app: could not close the cancelled chat window");
-                }
-                return;
-            }
-            smoke_port(port);
-            if let Some(setup) = handle.get_webview_window("setup")
-                && setup.close().is_err()
+            let main = handle.clone();
+            if handle
+                .run_on_main_thread(move || {
+                    if !main.state::<Bridge>().cycle().is_running(attempt) {
+                        if window.close().is_err() {
+                            eprintln!("chela-app: could not close the cancelled chat window");
+                        }
+                        return;
+                    }
+                    if window.show().is_err() {
+                        close(&main, attempt);
+                        if window.close().is_err() {
+                            eprintln!("chela-app: could not close the hidden chat window");
+                        }
+                        show_error(&main, "could not open the chat window");
+                        return;
+                    }
+                    if let Some(setup) = main.get_webview_window("setup")
+                        && setup.close().is_err()
+                    {
+                        eprintln!("chela-app: could not close the setup window");
+                    }
+                    smoke_port(port);
+                })
+                .is_err()
             {
-                eprintln!("chela-app: could not close the setup window");
+                eprintln!("chela-app: could not dispatch chat activation");
+                close(handle, attempt);
             }
         }
         Ok(Some(Err(()))) | Err(_) => {
@@ -186,6 +216,7 @@ fn build_chat(
     let injected = Arc::new(AtomicBool::new(false));
     WebviewWindowBuilder::new(handle, label, WebviewUrl::External(launch))
         .title("chela-app")
+        .visible(false)
         // The token sits in this URL; keep the webview profile non-persistent so history and
         // caches never store it (WebView2 InPrivate, WebKit ephemeral context).
         .incognito(true)
@@ -217,8 +248,15 @@ fn smoke_check_value(secret: Option<&str>) {
     // The smoke scans app/profile/log dirs for this exact session token afterwards. The file
     // is mode 600 and lives outside those dirs; the value is never printed.
     if let (Some(path), Some(secret)) = (std::env::var_os("CHELA_APP_SMOKE_TOKEN_FILE"), secret) {
-        let wrote = write_private(&path, secret.as_bytes());
-        if wrote.is_err() {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        if options
+            .open(path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, secret.as_bytes()))
+            .is_err()
+        {
             eprintln!("chela-app: smoke could not write the check file");
         }
     }
@@ -432,38 +470,66 @@ pub fn request_exit(handle: &AppHandle, code: Option<i32>, api: ExitRequestApi) 
         return;
     }
     let bridge = handle.state::<Bridge>();
-    let (first, stop) = {
+    let (code, stop) = {
+        let mut deferred = bridge
+            .deferred
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut cycle = bridge.cycle();
-        let first = !cycle.is_exiting();
+        if let Some(request) = deferred.as_ref() {
+            if request.allows(code) {
+                return;
+            }
+            api.prevent_exit();
+            return;
+        }
         let stop = cycle.exit();
         if cycle.is_exited() {
             return;
         }
         api.prevent_exit();
-        (first, stop)
+        let code = code.unwrap_or(0);
+        *deferred = Some(DeferredExit {
+            code,
+            replay: false,
+        });
+        (code, stop)
     };
     schedule_stop(handle, stop);
-    if first {
-        if cfg!(debug_assertions)
-            && let Some(path) = std::env::var_os("CHELA_APP_SMOKE_HELD_EXIT_FILE")
-            && write_private(&path, b"held").is_err()
-        {
-            eprintln!("chela-app: smoke could not mark the held exit");
-        }
-        let h = handle.clone();
-        tauri::async_runtime::spawn(async move {
-            h.state::<Bridge>().drained().await;
-            // Queue the reissue rather than calling exit from this worker: after a terminal
-            // event (e.g. restart) a closed loop must not trigger AppHandle::exit's direct
-            // process-exit fallback and bypass Tauri's terminal handling.
-            let main = h.clone();
-            if h.run_on_main_thread(move || main.exit(code.unwrap_or(0)))
-                .is_err()
-            {
-                eprintln!("chela-app: could not dispatch the drained exit");
-            }
-        });
+    if cfg!(debug_assertions)
+        && let Some(path) = std::env::var_os("CHELA_APP_SMOKE_HELD_EXIT_FILE")
+        && write_private(&path, b"held").is_err()
+    {
+        eprintln!("chela-app: smoke could not mark the held exit");
     }
+    let h = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        // The bridge handshake can take 10 s. Missing acknowledgements must not make Quit hang
+        // forever; terminal exit makes one final bounded attempt without claiming success.
+        if tokio::time::timeout(Duration::from_secs(15), h.state::<Bridge>().drained())
+            .await
+            .is_err()
+        {
+            eprintln!("chela-app: timed out waiting for bridge drain; attempting terminal exit");
+        }
+        let main = h.clone();
+        if h.run_on_main_thread(move || {
+            let bridge = main.state::<Bridge>();
+            if let Some(request) = bridge
+                .deferred
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+            {
+                request.replay = true;
+            }
+            main.exit(code);
+        })
+        .is_err()
+        {
+            eprintln!("chela-app: could not dispatch the drained exit");
+        }
+    });
 }
 
 /// Terminal exit (including restart) cannot be prevented. Only bridge work is awaited:
@@ -488,6 +554,20 @@ pub fn terminal_exit(handle: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_deferred_code_is_allowed_after_replay_is_armed() {
+        let mut request = DeferredExit {
+            code: 7,
+            replay: false,
+        };
+        assert!(!request.allows(Some(7)));
+        assert!(!request.allows(Some(9)));
+        request.replay = true;
+        assert!(request.allows(Some(7)));
+        assert!(!request.allows(Some(9)));
+        assert!(!request.allows(None));
+    }
 
     #[test]
     fn terminal_wait_times_out_without_acknowledging_pending_startup() {
