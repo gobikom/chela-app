@@ -127,9 +127,7 @@ impl Drop for UrlFile {
                     tracing::warn!(%path, "cannot remove the launch URL file: {e}");
                 }
             }
-            Ok(_) => {
-                tracing::warn!(%path, "the launch URL file is not the one created here; leaving it")
-            }
+            Ok(_) => tracing::warn!(%path, "{NOT_REMOVED}"),
             Err(e) => {
                 tracing::warn!(%path, "cannot inspect the launch URL handle; leaving the file: {e}")
             }
@@ -137,7 +135,15 @@ impl Drop for UrlFile {
     }
 }
 
-/// (dev, ino) identity. Elsewhere identity cannot be proven, so the file is left in place.
+/// Logged when the file is left in place.
+#[cfg(unix)]
+const NOT_REMOVED: &str = "the launch URL file is not the one created here; leaving it";
+#[cfg(not(unix))]
+const NOT_REMOVED: &str =
+    "file identity cannot be checked on this platform; leaving the launch URL file";
+
+/// (dev, ino) identity. Elsewhere identity cannot be proven (`same_file` is always false and
+/// nothing is removed), so the file is left in place.
 #[cfg(unix)]
 fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;

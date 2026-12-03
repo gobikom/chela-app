@@ -36,6 +36,12 @@ impl Handle {
         // process does) can beat the kill and orphan chela.
         let _ = self.driver_gone.await;
     }
+
+    /// Sync, best effort: the kill lands when the runtime next polls the aborted tasks.
+    /// Use [`Handle::shutdown`] to wait for it.
+    pub fn abort(&self) {
+        self.task.abort();
+    }
 }
 
 pub fn spawn(wire: Wire) -> Handle {

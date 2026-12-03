@@ -97,22 +97,92 @@ async fn two_starts_distinct_port_and_token() {
     b.shutdown().await;
 }
 
-#[tokio::test]
-async fn shutdown_kills_child() {
-    let dir = tempfile::tempdir().unwrap();
-    let pidfile = dir.path().join("pid");
-    let body = format!("echo $$ > '{}'\ncat > /dev/null", pidfile.display());
-    let running = start_with(dir.path(), &body).await;
-    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
-    assert!(alive(&pid), "the child runs before shutdown");
-    running.shutdown().await;
+/// Body for a fake chela that records its pid atomically (tmp + mv), so a poller never
+/// reads a half-written file, then idles on stdin.
+fn pid_body(dir: &std::path::Path) -> (String, std::path::PathBuf) {
+    let (tmp, pidfile) = (dir.join("pid.tmp"), dir.join("pid"));
+    let body = format!(
+        "echo $$ > '{}' && mv '{}' '{}'\ncat > /dev/null",
+        tmp.display(),
+        tmp.display(),
+        pidfile.display()
+    );
+    (body, pidfile)
+}
+
+/// Polls up to 5 s for a non-empty pid file: the fake chela writes it after the handshake.
+async fn read_pid(pidfile: &std::path::Path) -> String {
     for _ in 0..100 {
-        if !alive(&pid) {
+        if let Ok(pid) = std::fs::read_to_string(pidfile)
+            && !pid.trim().is_empty()
+        {
+            return pid.trim().to_owned();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no pid file at {} after 5 s", pidfile.display());
+}
+
+async fn assert_dies(pid: &str, what: &str) {
+    for _ in 0..100 {
+        if !alive(pid) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("chela pid {pid} still alive 5 s after shutdown");
+    panic!("chela pid {pid} still alive 5 s after {what}");
+}
+
+#[tokio::test]
+async fn shutdown_kills_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let (body, pidfile) = pid_body(dir.path());
+    let running = start_with(dir.path(), &body).await;
+    let pid = read_pid(&pidfile).await;
+    assert!(alive(&pid), "the child runs before shutdown");
+    running.shutdown().await;
+    assert_dies(&pid, "shutdown").await;
+}
+
+/// R1 Medium: a `Running` dropped without `shutdown` must not leak chela or the server.
+#[tokio::test]
+async fn drop_kills_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let (body, pidfile) = pid_body(dir.path());
+    let running = start_with(dir.path(), &body).await;
+    let (pid, port) = (read_pid(&pidfile).await, running.port());
+    assert!(alive(&pid), "the child runs before the drop");
+    drop(running);
+    assert_dies(&pid, "drop").await;
+    assert_refuses(port).await;
+}
+
+#[tokio::test]
+async fn port_refuses_after_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with(dir.path(), "cat > /dev/null").await;
+    let port = running.port();
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+    );
+    running.shutdown().await;
+    assert_refuses(port).await;
+}
+
+/// The listener is dropped when the aborted serve task is, which can lag the abort a tick.
+async fn assert_refuses(port: u16) {
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("port {port} still accepts connections 5 s after the bridge stopped");
 }
 
 /// True while `pid` exists and is not a zombie (a zombie has already been killed).

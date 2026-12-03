@@ -32,10 +32,13 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: .
         run: |
-          if grep -rniE '(print|println|eprint|eprintln|dbg|format_args|trace|debug|info|warn|error)!\(.*(url|token)' desktop/src-tauri/src; then
-            echo "desktop sources must not print or log a url or token" >&2
-            exit 1
-          fi
+          rc=0
+          grep -rniE '(print|println|eprint|eprintln|dbg|format_args|trace|debug|info|warn|error)!\(.*(url|token)' desktop/src-tauri/src || rc=$?
+          case "$rc" in
+            0) echo "desktop sources must not print or log a url or token" >&2; exit 1 ;;
+            1) ;; # no match: pass
+            *) echo "grep failed (exit $rc): the check did not run" >&2; exit 1 ;;
+          esac
       - run: cargo fmt --check
         if: runner.os != 'Windows'
       - run: cargo clippy --locked --all-targets -- -D warnings
