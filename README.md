@@ -23,7 +23,7 @@ Bridge flags:
 - `--cwd <dir>`: default is the current directory.
 - `--port <n>`: default is a free port.
 - `--ui-dir <dir>`: the built UI to serve; without it only `/ws` and `/healthz` are served.
-- `--url-file <path>`: write the launch URL to this new file (mode 0600) instead of stdout. Required when stdout is not a terminal (systemd, pipes), so the token never reaches a log.
+- `--url-file <path>`: write the launch URL to this new file (mode 0600) instead of stdout. Required when stdout is not a terminal (systemd, pipes), so the token never reaches a log. The bridge removes the file on exit; a file left by a crash must be deleted before the next start.
 - `--bind <addr>`: only `127.0.0.1` is accepted (the default).
 
 ## Checks

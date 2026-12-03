@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
     process::Child,
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -21,6 +21,8 @@ pub struct Handle {
     /// `Some(reason)` once chela is gone (or the driver died). Never reset.
     pub stopped: watch::Sender<Option<String>>,
     task: JoinHandle<()>,
+    /// Resolves (as `Err`) once the driver future is dropped, i.e. once chela's `Child` is.
+    driver_gone: oneshot::Receiver<()>,
 }
 
 impl Handle {
@@ -29,6 +31,10 @@ impl Handle {
     pub async fn shutdown(self) {
         self.task.abort();
         let _ = self.task.await;
+        // Aborting the supervisor only schedules the abort of the driver task that owns the
+        // child; wait until it has been dropped, or a caller that exits right after (the
+        // process does) can beat the kill and orphan chela.
+        let _ = self.driver_gone.await;
     }
 }
 
@@ -36,7 +42,9 @@ pub fn spawn(wire: Wire) -> Handle {
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
+    let (driver_done, driver_gone) = oneshot::channel();
     let task = tokio::spawn(supervise(
+        driver_done,
         wire.child,
         wire.events,
         wire.input,
@@ -49,6 +57,7 @@ pub fn spawn(wire: Wire) -> Handle {
         events,
         stopped,
         task,
+        driver_gone,
     }
 }
 
@@ -63,6 +72,7 @@ impl Drop for AbortOnDrop {
 
 /// A panicking driver is reported as `agent_stopped`, never a bare socket close.
 async fn supervise(
+    driver_done: oneshot::Sender<()>,
     child: Child,
     chela: Events,
     input: Input,
@@ -70,14 +80,11 @@ async fn supervise(
     out: broadcast::Sender<UiEvent>,
     state: watch::Sender<Option<String>>,
 ) {
-    let mut driver = AbortOnDrop(tokio::spawn(drive(
-        child,
-        chela,
-        input,
-        commands,
-        out.clone(),
-        state.clone(),
-    )));
+    let (drive_out, drive_state) = (out.clone(), state.clone());
+    let mut driver = AbortOnDrop(tokio::spawn(async move {
+        let _done = driver_done; // dropped with the driver future, however it ends
+        drive(child, chela, input, commands, drive_out, drive_state).await;
+    }));
     if let Err(e) = (&mut driver.0).await
         && e.is_panic()
     {
@@ -144,7 +151,7 @@ async fn drive(
                             event["reason"] = json!(format!("{reason} ({status})"));
                         }
                         Ok(Err(e)) => tracing::warn!("cannot reap chela: {e}"),
-                        Err(_) => {} // announced the end but still alive: keep the reason
+                        Err(_) => tracing::warn!("chela announced process_end but was still running after 500 ms"), // keep the reason
                     }
                 }
                 for ui in session.on_event(&event) {

@@ -75,59 +75,119 @@ async fn run() -> Result<()> {
     let listener = server::bind(&args.bind, args.port)?; // B18 before anything is spawned
     let port = listener.local_addr()?.port();
     let handle = lifecycle::spawn(wire::start(&args.chela, &args.cwd, &args.model).await?);
-    let token = auth::new_token()?;
-    let app = server::router(&handle, auth::Guard::new(token.clone(), port), args.ui_dir);
-    announce(
-        &format!("http://127.0.0.1:{port}/#t={token}"),
+    let served = serve(
+        &handle,
+        listener,
+        port,
+        args.ui_dir,
         args.url_file.as_deref(),
-    )?;
+    )
+    .await;
+    handle.shutdown().await; // kills chela on every path, including an announce or server error
+    served
+}
+
+/// Everything after chela is spawned; any failure here returns to `run`, which stops chela.
+async fn serve(
+    handle: &lifecycle::Handle,
+    listener: std::net::TcpListener,
+    port: u16,
+    ui_dir: Option<PathBuf>,
+    url_file: Option<&Path>,
+) -> Result<()> {
+    let shutdown = shutdown_signal(); // before the announce: see its doc
+    let token = auth::new_token()?;
+    let app = server::router(handle, auth::Guard::new(token.clone(), port), ui_dir);
+    let _url_file = announce(&format!("http://127.0.0.1:{port}/#t={token}"), url_file)?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    let served = tokio::select! {
-        served = axum::serve(listener, app) => served,
-        () = shutdown_signal() => Ok(()),
-    };
-    handle.shutdown().await; // kills chela on every path, including a server error
-    Ok(served?)
+    tokio::select! {
+        served = axum::serve(listener, app) => Ok(served?),
+        () = shutdown => Ok(()),
+    }
+}
+
+/// Removes the launch URL file when dropped, so a restart can create it again. Built only
+/// after `create_new` succeeded: a file this process did not create is never removed.
+struct UrlFile(PathBuf);
+
+impl Drop for UrlFile {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %self.0.display(), "cannot remove the launch URL file: {e}");
+        }
+    }
 }
 
 /// B1/B2/B4/B5: the launch URL goes to `--url-file` (new file, mode 0600) when given,
 /// else to a terminal stdout. The file path is the only thing ever printed for a file.
-fn announce(url: &str, url_file: Option<&Path>) -> Result<()> {
+/// The returned guard removes the file again on every exit, including a failed write here.
+fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
     let Some(path) = url_file else {
         println!("{url}");
-        return Ok(());
+        return Ok(None);
     };
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true) // never follows a symlink, never truncates
         .mode(0o600)
         .open(path)
-        .map_err(|e| error(&format!("cannot create --url-file {}: {e}", path.display())))?;
-    file.write_all(format!("{url}\n").as_bytes())?;
-    file.sync_all()?;
-    println!("launch URL written to {}", path.display());
-    Ok(())
+        .map_err(|e| {
+            let hint = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                " (left by an earlier run? remove it and retry)"
+            } else {
+                ""
+            };
+            error(&format!(
+                "cannot create --url-file {}: {e}{hint}",
+                path.display()
+            ))
+        })?;
+    let guard = UrlFile(path.to_owned()); // from here every failure removes the file again
+    file.write_all(format!("{url}\n").as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| error(&format!("cannot write --url-file {}: {e}", path.display())))?;
+    if let Err(e) = writeln!(
+        std::io::stdout(),
+        "launch URL written to {}",
+        path.display()
+    ) {
+        tracing::warn!("cannot print the launch URL file path: {e}"); // a closed stdout is not fatal
+    }
+    Ok(Some(guard))
 }
 
-/// Resolves on Ctrl-C or SIGTERM (systemd stop); a handler that cannot be installed is logged.
-async fn shutdown_signal() {
+/// Resolves on Ctrl-C or SIGTERM. The handlers are installed when this is CALLED, not when
+/// the future is first polled: `serve` calls it before the launch URL is announced, so a
+/// signal sent as soon as the url file appears is handled, not fatal with the file left.
+fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     use tokio::signal::unix::{SignalKind, signal};
-    let term = async {
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                term.recv().await;
+    let term = signal(SignalKind::terminate());
+    let int = signal(SignalKind::interrupt());
+    async move {
+        let term = async {
+            match term {
+                Ok(mut term) => {
+                    term.recv().await;
+                }
+                Err(e) => {
+                    tracing::error!("cannot install the SIGTERM handler: {e}");
+                    std::future::pending::<()>().await;
+                }
             }
-            Err(e) => {
-                tracing::error!("cannot install the SIGTERM handler: {e}");
-                std::future::pending::<()>().await;
+        };
+        let int = async {
+            match int {
+                Ok(mut int) => {
+                    int.recv().await;
+                }
+                Err(e) => {
+                    tracing::error!("cannot install the Ctrl-C handler: {e}");
+                    std::future::pending::<()>().await;
+                }
             }
-        }
-    };
-    let int = async {
-        if let Err(e) = tokio::signal::ctrl_c().await {
-            tracing::error!("cannot install the Ctrl-C handler: {e}");
-            std::future::pending::<()>().await;
-        }
-    };
-    tokio::select! { () = term => {}, () = int => {} }
+        };
+        tokio::select! { () = term => {}, () = int => {} }
+    }
 }

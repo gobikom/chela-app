@@ -108,9 +108,111 @@ fn existing_url_file_is_refused() {
         assert_eq!(out.status.code(), Some(1), "{}", path.display());
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(&path.display().to_string()), "{stderr}");
+        assert!(stderr.contains("remove it and retry"), "{stderr}");
         assert!(!stdout_text(&out).contains("#t="));
         assert!(!stderr.contains("#t="), "{stderr}");
     }
     assert_eq!(std::fs::read_to_string(&existing).unwrap(), "orig");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "orig");
+}
+
+/// True while `pid` exists and is not a zombie (a zombie has already been killed).
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+    })
+}
+
+/// A wrapper that records chela's pid before the handshake, then execs the fake. Its stderr
+/// is dropped so an orphan cannot hold the bridge's stderr pipe open and stall `output()`.
+fn pid_recording_chela(dir: &Path, fake: &Path, pidfile: &Path) -> std::path::PathBuf {
+    let wrapper = dir.join("wrapper");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec '{}' 2>/dev/null\n",
+        pidfile.display(),
+        fake.display()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    wrapper
+}
+
+#[test]
+fn a_refused_url_file_does_not_leave_chela_running() {
+    let dir = tempfile::tempdir().unwrap();
+    // `exec sleep` ignores stdin: only an explicit kill ends it, so a closed pipe cannot hide an orphan.
+    let fake = support::fake_chela(dir.path(), &dir.path().join("rec"), "exec sleep 30");
+    let pidfile = dir.path().join("chela.pid");
+    let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
+    let existing = dir.path().join("exists.url");
+    std::fs::write(&existing, "orig").unwrap();
+    let out = base(&chela)
+        .arg("--url-file")
+        .arg(&existing)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+    let mut gone = false;
+    for _ in 0..100 {
+        if !alive(&pid) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !gone {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status(); // do not leak it from a failing test
+    }
+    assert!(gone, "chela {pid} survived a refused --url-file");
+}
+
+#[test]
+fn url_file_is_removed_on_exit_so_a_restart_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = working_chela(dir.path());
+    let url_file = dir.path().join("launch.url");
+    for run in 1..=2 {
+        let mut child = base(&chela)
+            .arg("--url-file")
+            .arg(&url_file)
+            .spawn()
+            .unwrap();
+        let mut content = String::new();
+        for _ in 0..100 {
+            content = std::fs::read_to_string(&url_file).unwrap_or_default();
+            if content.ends_with('\n') {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(is_launch_url(&content), "run {run}: {content:?}");
+        let pid = child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut status = None;
+        for _ in 0..100 {
+            status = child.try_wait().unwrap();
+            if status.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let Some(status) = status else {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("run {run}: the bridge ignored SIGTERM");
+        };
+        assert!(status.success(), "run {run}: {status}");
+        assert!(
+            !url_file.exists(),
+            "run {run}: the url file was left behind"
+        );
+    }
 }
