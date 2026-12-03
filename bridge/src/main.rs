@@ -86,7 +86,9 @@ async fn run() -> Result<()> {
     let url_file = match announce(running.url(), args.url_file.as_deref()) {
         Ok(guard) => guard,
         Err(e) => {
-            running.shutdown().await;
+            if let Err(cleanup) = running.shutdown().await {
+                return Err(error(&format!("{e}; {cleanup}")).into());
+            }
             return Err(e);
         }
     };
@@ -95,8 +97,11 @@ async fn run() -> Result<()> {
         () = shutdown => Ok(()),
     };
     drop(url_file);
-    running.shutdown().await; // kills chela on every path, including a server error
-    served
+    match (served, running.shutdown().await) {
+        (Err(e), Err(cleanup)) => Err(error(&format!("{e}; {cleanup}")).into()),
+        (Ok(()), Err(cleanup)) => Err(cleanup.into()),
+        (served, Ok(())) => served,
+    }
 }
 
 /// Removes the launch URL file when dropped, so a restart can create it again. It holds the

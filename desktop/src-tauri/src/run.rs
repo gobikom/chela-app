@@ -77,7 +77,7 @@ pub fn start(handle: AppHandle) {
 
 async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
     let Ok(launch) = Url::parse(running.url()) else {
-        running.shutdown().await;
+        shutdown_bridge(running).await;
         return Err("the bridge returned an invalid address".into());
     };
     let port = running.port();
@@ -89,7 +89,7 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
     // Publish before the window exists: an exit or close from here on finds and stops it. If
     // an exit already began, this late bridge is shut down instead of published.
     if let Err(late) = life.publish(running) {
-        late.shutdown().await;
+        shutdown_bridge(late).await;
         return Ok(());
     }
     let origin = launch.clone();
@@ -119,7 +119,7 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
     if built.is_err() {
         // Fixed text: the build error may echo the launch address.
         if let Some(r) = life.rollback() {
-            r.shutdown().await;
+            shutdown_bridge(r).await;
         }
         return Err("could not open the chat window".into());
     }
@@ -303,13 +303,19 @@ fn deliver(handle: &AppHandle, msg: &str) {
     }
 }
 
+async fn shutdown_bridge(running: Running) {
+    if let Err(error) = running.shutdown().await {
+        eprintln!("chela-app: {error}");
+    }
+}
+
 /// The chat window closed: shut down in the background; exit awaits the same job.
 pub fn stop(handle: &AppHandle) {
     if !skip_stop() {
         handle
             .state::<Bridge>()
             .0
-            .stopping(|r| tauri::async_runtime::spawn(r.shutdown()));
+            .stopping(|r| tauri::async_runtime::spawn(shutdown_bridge(r)));
     }
 }
 
@@ -322,7 +328,7 @@ pub fn stop_blocking(handle: &AppHandle) {
     let owned = handle.state::<Bridge>().0.close();
     let wait = async move {
         match owned {
-            Phase::Running(r) => r.shutdown().await,
+            Phase::Running(r) => shutdown_bridge(r).await,
             Phase::Stopping(job) => {
                 if job.await.is_err() {
                     eprintln!("chela-app: the shutdown task failed");

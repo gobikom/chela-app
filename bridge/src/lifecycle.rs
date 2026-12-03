@@ -1,17 +1,16 @@
-//! Owns the chela child: one driver task is the only writer to chela's stdin.
+//! A supervisor owns the child process; one driver is the only writer to chela's stdin.
 //! I-L: after the child exits, UI commands get `error{agent_stopped}`; no auto-restart.
-//! Terminal state is state, not an event: `Handle::stopped` holds the reason once chela
-//! is gone, so a controller that connects late or lags still learns it.
+//! `Handle::stopped` serves late controllers; it is not proof of OS exit.
 use crate::{
     protocol::{UiCommand, UiEvent},
     session::{ReplyError, Session},
     wire::{Events, Input, Wire},
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{process::ExitStatus, sync::Arc, time::Duration};
 use tokio::{
     process::Child,
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{Notify, broadcast, mpsc, watch},
     task::JoinHandle,
 };
 
@@ -20,27 +19,52 @@ pub struct Handle {
     pub events: broadcast::Sender<UiEvent>,
     /// `Some(reason)` once chela is gone (or the driver died). Never reset.
     pub stopped: watch::Sender<Option<String>>,
-    task: JoinHandle<()>,
-    /// Resolves (as `Err`) once the driver future is dropped, i.e. once chela's `Child` is.
-    driver_gone: oneshot::Receiver<()>,
+    driver: tokio::task::AbortHandle,
+    stop: Arc<Notify>,
+    reaped: watch::Receiver<Option<ReapResult>>,
+}
+
+const REAP_WAIT: Duration = Duration::from_secs(3);
+type ReapResult = Result<ExitStatus, CleanupError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CleanupError {
+    #[error("chela cleanup unconfirmed: child wait failed")]
+    Wait,
+    #[error("chela cleanup unconfirmed: child kill or wait failed")]
+    Kill,
+    #[error("chela cleanup unconfirmed: child shutdown timed out")]
+    Timeout,
+    #[error("chela cleanup unconfirmed: process supervisor disappeared")]
+    Supervisor,
 }
 
 impl Handle {
-    /// Stop the driver; dropping its `Child` kills chela (`kill_on_drop`). Open sockets
-    /// still hold command senders, so waiting for the channel to close would hang.
-    pub async fn shutdown(self) {
-        self.task.abort();
-        let _ = self.task.await;
-        // Aborting the supervisor only schedules the abort of the driver task that owns the
-        // child; wait until it has been dropped, or a caller that exits right after (the
-        // process does) can beat the kill and orphan chela.
-        let _ = self.driver_gone.await;
+    /// Stop the driver even if command senders are open, then await the process owner's result.
+    pub async fn shutdown(mut self) -> Result<ExitStatus, CleanupError> {
+        self.abort();
+        tokio::time::timeout(REAP_WAIT, observed(&mut self.reaped))
+            .await
+            .unwrap_or(Err(CleanupError::Timeout))
     }
 
-    /// Sync, best effort: the kill lands when the runtime next polls the aborted tasks.
-    /// Use [`Handle::shutdown`] to wait for it.
+    /// Best effort only: the supervisor must still run to observe OS exit.
     pub fn abort(&self) {
-        self.task.abort();
+        self.stop.notify_one();
+        self.driver.abort();
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+async fn observed(reaped: &mut watch::Receiver<Option<ReapResult>>) -> ReapResult {
+    match reaped.wait_for(Option::is_some).await {
+        Ok(result) => result.expect("wait_for matched a result"),
+        Err(_) => Err(CleanupError::Supervisor),
     }
 }
 
@@ -48,13 +72,23 @@ pub fn spawn(wire: Wire) -> Handle {
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
-    let (driver_done, driver_gone) = oneshot::channel();
-    let task = tokio::spawn(supervise(
-        driver_done,
-        wire.child,
+    let (result, reaped) = watch::channel(None);
+    let stop = Arc::new(Notify::new());
+    let task = tokio::spawn(drive(
         wire.events,
         wire.input,
         rx,
+        events.clone(),
+        stopped.clone(),
+        stop.clone(),
+        reaped.clone(),
+    ));
+    let driver = task.abort_handle();
+    tokio::spawn(supervise(
+        wire.child,
+        task,
+        stop.clone(),
+        result,
         events.clone(),
         stopped.clone(),
     ));
@@ -62,12 +96,12 @@ pub fn spawn(wire: Wire) -> Handle {
         commands,
         events,
         stopped,
-        task,
-        driver_gone,
+        driver,
+        stop,
+        reaped,
     }
 }
 
-/// Aborts the wrapped task when dropped, so aborting the supervisor also kills chela.
 struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -76,38 +110,68 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// A panicking driver is reported as `agent_stopped`, never a bare socket close.
 async fn supervise(
-    driver_done: oneshot::Sender<()>,
-    child: Child,
-    chela: Events,
-    input: Input,
-    commands: mpsc::Receiver<UiCommand>,
+    mut child: Child,
+    mut driver: JoinHandle<()>,
+    stop: Arc<Notify>,
+    result: watch::Sender<Option<ReapResult>>,
     out: broadcast::Sender<UiEvent>,
     state: watch::Sender<Option<String>>,
 ) {
-    let (drive_out, drive_state) = (out.clone(), state.clone());
-    let mut driver = AbortOnDrop(tokio::spawn(async move {
-        let _done = driver_done; // dropped with the driver future, however it ends
-        drive(child, chela, input, commands, drive_out, drive_state).await;
-    }));
-    if let Err(e) = (&mut driver.0).await
-        && e.is_panic()
+    let mut driver_result = None;
+    let reaped = tokio::select! {
+        status = child.wait() => status.map_err(|_| CleanupError::Wait),
+        () = stop.notified() => kill_and_wait(&mut child).await,
+        joined = &mut driver => {
+            driver_result = Some(joined);
+            kill_and_wait(&mut child).await
+        }
+    };
+    drop(child); // keep kill-on-drop fallback independent of the driver's remaining work
+    result.send_replace(Some(reaped));
+    if let Err(error) = reaped {
+        tracing::warn!("{error}");
+    }
+    if match driver_result {
+        Some(joined) => joined,
+        None => driver.await,
+    }
+    .is_err()
     {
-        tracing::error!("driver task panicked: {e}");
-        let reason = "driver failed".to_owned();
-        state.send_replace(Some(reason.clone()));
+        signal_driver_failure(&out, &state);
+    }
+}
+
+fn signal_driver_failure(out: &broadcast::Sender<UiEvent>, state: &watch::Sender<Option<String>>) {
+    let reason = "driver failed".to_owned();
+    if state.send_if_modified(|current| {
+        if current.is_some() {
+            return false;
+        }
+        *current = Some(reason.clone());
+        true
+    }) {
         let _ = out.send(UiEvent::AgentStopped { reason });
     }
 }
 
+async fn kill_and_wait(child: &mut Child) -> ReapResult {
+    tokio::time::timeout(REAP_WAIT, async {
+        child.start_kill().map_err(|_| CleanupError::Kill)?;
+        child.wait().await.map_err(|_| CleanupError::Kill)
+    })
+    .await
+    .unwrap_or(Err(CleanupError::Timeout))
+}
+
 async fn drive(
-    mut child: Child,
     mut chela: Events,
     mut input: Input,
     mut commands: mpsc::Receiver<UiCommand>,
     out: broadcast::Sender<UiEvent>,
     state: watch::Sender<Option<String>>,
+    stop: Arc<Notify>,
+    mut reaped: watch::Receiver<Option<ReapResult>>,
 ) {
     let (tx, mut lines) = mpsc::channel::<Value>(64);
     // Abort-on-drop: if the driver is dropped the reader dies with it.
@@ -150,20 +214,15 @@ async fn drive(
                     }
                 };
                 if event["type"] == "process_end" {
-                    // Reap chela so the stop reason can carry its exit status.
-                    match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+                    match tokio::time::timeout(Duration::from_millis(500), observed(&mut reaped)).await {
                         Ok(Ok(status)) => {
                             let reason = event["reason"].as_str().unwrap_or_default();
                             event["reason"] = json!(format!("{reason} ({status})"));
                         }
-                        Ok(Err(e)) => tracing::warn!("cannot reap chela: {e}"),
+                        Ok(Err(error)) => tracing::warn!("{error}"),
                         Err(_) => {
-                            // Still running after it announced the end: stop it, so an
-                            // agent declared stopped is never left running.
-                            tracing::warn!("chela announced process_end but was still running after 500 ms; killing it");
-                            if let Err(e) = child.start_kill() {
-                                tracing::error!("cannot kill chela: {e}");
-                            }
+                            tracing::warn!("chela did not exit within 500 ms of process_end; requesting stop");
+                            stop.notify_one();
                         }
                     }
                 }
@@ -228,13 +287,54 @@ async fn drive(
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
             stopped = true;
-            if let Err(e) = child.kill().await {
-                tracing::debug!("chela already gone after a write failure: {e}");
-            }
+            stop.notify_one();
             write_failed = false;
         }
     }
-    if let Err(e) = child.kill().await {
-        tracing::debug!("chela already gone at shutdown: {e}");
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{os::unix::process::ExitStatusExt, process::Stdio};
+
+    #[tokio::test]
+    async fn driver_cancellation_reaps_child_and_result_is_sticky() {
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "read -r unused"])
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let _stdin = child.stdin.take().unwrap();
+        let driver = tokio::spawn(std::future::pending());
+        let abort = driver.abort_handle();
+        let stop = Arc::new(Notify::new());
+        let (result, mut reaped) = watch::channel(None);
+        let (out, _events) = broadcast::channel(1);
+        let (state, _stopped) = watch::channel(None);
+        let owner = tokio::spawn(supervise(child, driver, stop.clone(), result, out, state));
+        assert!(
+            tokio::time::timeout(Duration::ZERO, observed(&mut reaped))
+                .await
+                .is_err()
+        );
+        abort.abort();
+        let status = tokio::time::timeout(REAP_WAIT, observed(&mut reaped))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.signal(), Some(9));
+        stop.notify_one();
+        stop.notify_one();
+        owner.await.unwrap();
+        assert_eq!(observed(&mut reaped).await, Ok(status));
+    }
+
+    #[tokio::test]
+    async fn missing_supervisor_result_is_not_success() {
+        let (result, mut reaped) = watch::channel(None);
+        drop(result);
+        assert_eq!(observed(&mut reaped).await, Err(CleanupError::Supervisor));
     }
 }

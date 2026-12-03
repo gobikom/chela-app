@@ -64,7 +64,7 @@ async fn start_binds_loopback_and_guards() {
         (200, "ok".into())
     );
     assert_eq!(upgrade(port, Some(&token)).await, Ok(()));
-    running.shutdown().await;
+    running.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -80,7 +80,7 @@ async fn no_token_is_401() {
             .0,
         421
     );
-    running.shutdown().await;
+    running.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -93,8 +93,8 @@ async fn two_starts_distinct_port_and_token() {
     // BC11: neither token opens the other instance.
     assert_eq!(upgrade(a.port(), Some(&token_of(&b))).await, Err(401));
     assert_eq!(upgrade(b.port(), Some(&token_of(&a))).await, Err(401));
-    a.shutdown().await;
-    b.shutdown().await;
+    a.shutdown().await.unwrap();
+    b.shutdown().await.unwrap();
 }
 
 /// Body for a fake chela that records its pid atomically (tmp + mv), so a poller never
@@ -140,8 +140,29 @@ async fn shutdown_kills_child() {
     let running = start_with(dir.path(), &body).await;
     let pid = read_pid(&pidfile).await;
     assert!(alive(&pid), "the child runs before shutdown");
-    running.shutdown().await;
-    assert_dies(&pid, "shutdown").await;
+    running.shutdown().await.expect("OS child exit confirmed");
+    assert!(
+        !alive(&pid),
+        "child already gone when shutdown reports success"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_reaps_with_command_senders_open() {
+    let _spawn = SPAWN.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (body, pidfile) = pid_body(dir.path());
+    let executable = support::fake_chela(dir.path(), &dir.path().join("rec"), &body);
+    let wire = chela_bridge::wire::start(&executable, dir.path(), "m1")
+        .await
+        .unwrap();
+    let handle = chela_bridge::lifecycle::spawn(wire);
+    let commands = handle.commands.clone();
+    let pid = read_pid(&pidfile).await;
+    assert!(alive(&pid));
+    handle.shutdown().await.expect("OS child exit confirmed");
+    assert!(!alive(&pid));
+    drop(commands);
 }
 
 /// R1 Medium: a `Running` dropped without `shutdown` must not leak chela or the server.
@@ -167,7 +188,7 @@ async fn port_refuses_after_shutdown() {
             .await
             .is_ok()
     );
-    running.shutdown().await;
+    running.shutdown().await.unwrap();
     assert_refuses(port).await;
 }
 
@@ -220,5 +241,5 @@ async fn running_debug_redacts_url() {
     let token = token_of(&running);
     let shown = format!("{running:?}");
     assert!(!shown.contains(&token) && !shown.contains("#t="), "{shown}");
-    running.shutdown().await;
+    running.shutdown().await.unwrap();
 }

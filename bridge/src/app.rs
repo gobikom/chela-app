@@ -64,25 +64,20 @@ impl Running {
         }
     }
 
-    /// Stops the server, then chela. Returns once chela's `Child` has been dropped (killed).
-    pub async fn shutdown(mut self) {
+    /// Requests server cancellation and confirms that the OS reported the child exited.
+    pub async fn shutdown(mut self) -> std::result::Result<(), lifecycle::CleanupError> {
         if let Some(serve) = self.serve.take() {
             serve.abort();
-            if let Err(e) = serve.await
-                && e.is_panic()
-            {
-                tracing::warn!("the bridge server task panicked: {e}");
-            }
         }
-        if let Some(handle) = self.handle.take() {
-            handle.shutdown().await;
+        match self.handle.take() {
+            Some(handle) => handle.shutdown().await.map(|_| ()),
+            None => Ok(()), // only used by server-only test fixtures
         }
     }
 }
 
-/// Best effort and never blocking (no `block_on`, no await): aborting the serve task drops
-/// the listener, and `Handle::abort` makes the driver drop chela's `Child` (`kill_on_drop`).
-/// If the runtime is already being torn down, dropping its tasks drops the `Child` too.
+/// Best effort and never blocking: abort the server and request child cleanup without
+/// waiting for the supervisor to observe OS exit.
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(serve) = self.serve.take() {
@@ -109,7 +104,9 @@ pub async fn start(config: Config) -> Result<Running> {
             handle: Some(handle),
         }),
         Err(e) => {
-            handle.shutdown().await; // kills chela on every failure path
+            if let Err(cleanup) = handle.shutdown().await {
+                return Err(crate::error(&format!("{e}; {cleanup}")).into());
+            }
             Err(e)
         }
     }
@@ -146,7 +143,7 @@ mod tests {
             handle: None,
         };
         running.wait().await.unwrap();
-        running.shutdown().await;
+        running.shutdown().await.unwrap();
     }
 
     #[tokio::test]
