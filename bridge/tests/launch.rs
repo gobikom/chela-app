@@ -1,5 +1,6 @@
 //! B2-B4: the launch token never reaches a non-terminal stdout. Runs the real binary
 //! with stdout piped (so not a TTY) against a fake chela.
+#![cfg(unix)]
 mod support;
 use std::{
     io::{BufRead, BufReader},

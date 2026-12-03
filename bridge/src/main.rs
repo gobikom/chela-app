@@ -1,7 +1,6 @@
-use chela_bridge::{Result, auth, error, lifecycle, server, wire};
+use chela_bridge::{Result, app, error, server};
 use std::{
     io::{IsTerminal, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -74,39 +73,30 @@ async fn run() -> Result<()> {
     }
     // Invariant (d): chela is never spawned unless the signal handlers are installed.
     let shutdown = shutdown_signal()?;
-    let listener = server::bind(&args.bind, args.port)?; // B18 before anything is spawned
-    let port = listener.local_addr()?.port();
-    let handle = lifecycle::spawn(wire::start(&args.chela, &args.cwd, &args.model).await?);
-    let served = serve(
-        &handle,
-        listener,
-        port,
-        args.ui_dir,
-        args.url_file.as_deref(),
-        shutdown,
-    )
-    .await;
-    handle.shutdown().await; // kills chela on every path, including an announce or server error
-    served
-}
-
-/// Everything after chela is spawned; any failure here returns to `run`, which stops chela.
-async fn serve(
-    handle: &lifecycle::Handle,
-    listener: std::net::TcpListener,
-    port: u16,
-    ui_dir: Option<PathBuf>,
-    url_file: Option<&Path>,
-    shutdown: impl std::future::Future<Output = ()>,
-) -> Result<()> {
-    let token = auth::new_token()?;
-    let app = server::router(handle, auth::Guard::new(token.clone(), port), ui_dir);
-    let _url_file = announce(&format!("http://127.0.0.1:{port}/#t={token}"), url_file)?;
-    let listener = tokio::net::TcpListener::from_std(listener)?;
-    tokio::select! {
-        served = axum::serve(listener, app) => Ok(served?),
+    server::check_bind_addr(&args.bind)?; // B18 before anything is spawned
+    let mut running = app::start(app::Config {
+        chela: args.chela,
+        cwd: args.cwd,
+        model: args.model,
+        port: args.port,
+        ui_dir: args.ui_dir,
+    })
+    .await?;
+    // A failed announce stops chela again; the guard removes the url file when it drops.
+    let url_file = match announce(running.url(), args.url_file.as_deref()) {
+        Ok(guard) => guard,
+        Err(e) => {
+            running.shutdown().await;
+            return Err(e);
+        }
+    };
+    let served = tokio::select! {
+        served = running.wait() => served,
         () = shutdown => Ok(()),
-    }
+    };
+    drop(url_file);
+    running.shutdown().await; // kills chela on every path, including a server error
+    served
 }
 
 /// Removes the launch URL file when dropped, so a restart can create it again. It holds the
@@ -130,19 +120,39 @@ impl Drop for UrlFile {
             }
         };
         match self.file.metadata() {
-            Ok(mine) if (mine.dev(), mine.ino()) == (on_disk.dev(), on_disk.ino()) => {
+            Ok(mine) if same_file(&mine, &on_disk) => {
                 if let Err(e) = std::fs::remove_file(&self.path)
                     && e.kind() != std::io::ErrorKind::NotFound
                 {
                     tracing::warn!(%path, "cannot remove the launch URL file: {e}");
                 }
             }
-            Ok(_) => tracing::warn!(%path, "the launch URL file was replaced; leaving it"),
+            Ok(_) => tracing::warn!(%path, "{NOT_REMOVED}"),
             Err(e) => {
                 tracing::warn!(%path, "cannot inspect the launch URL handle; leaving the file: {e}")
             }
         }
     }
+}
+
+/// Logged when the file is left in place.
+#[cfg(unix)]
+const NOT_REMOVED: &str = "the launch URL file is not the one created here; leaving it";
+#[cfg(not(unix))]
+const NOT_REMOVED: &str =
+    "file identity cannot be checked on this platform; leaving the launch URL file";
+
+/// (dev, ino) identity. Elsewhere identity cannot be proven (`same_file` is always false and
+/// nothing is removed), so the file is left in place.
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// B1/B2/B4/B5: the launch URL goes to `--url-file` (new file, mode 0600) when given,
@@ -153,12 +163,11 @@ fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
         println!("{url}");
         return Ok(None);
     };
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true) // never follows a symlink, never truncates
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true); // never follows a symlink, never truncates
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path).map_err(|e| {
             let hint = if e.kind() == std::io::ErrorKind::AlreadyExists {
                 " (already exists: another bridge may be serving it, or a crashed run left it; remove it only if no bridge uses it)"
             } else {
@@ -190,6 +199,7 @@ fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
 /// Resolves on Ctrl-C or SIGTERM. The handlers are installed when this is CALLED, first in
 /// `run`, before anything is bound or spawned: an install failure is an error that stops the
 /// bridge with no chela and no url file, and a later signal is always handled.
+#[cfg(unix)]
 fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate())
@@ -198,5 +208,15 @@ fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
         .map_err(|e| error(&format!("cannot install the SIGTERM/SIGINT handler: {e}")))?;
     Ok(async move {
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+    })
+}
+
+/// Windows has no SIGTERM: Ctrl-C only, installed when called (same invariant as unix).
+#[cfg(not(unix))]
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
+    let mut ctrl_c = tokio::signal::windows::ctrl_c()
+        .map_err(|e| error(&format!("cannot install the Ctrl-C handler: {e}")))?;
+    Ok(async move {
+        ctrl_c.recv().await;
     })
 }
