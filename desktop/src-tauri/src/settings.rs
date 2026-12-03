@@ -23,16 +23,24 @@ pub(crate) struct Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsError {
     InvalidRecord,
+    /// The JSON record exceeds the shared 64 KiB load/save limit.
+    TooLarge,
     UnsupportedPath,
     InvalidExecutable,
     InvalidWorkingDirectory,
     InvalidModel,
     Read(io::ErrorKind),
     Inspect(io::ErrorKind),
+    Serialize,
+    Stage(io::ErrorKind),
     Write(io::ErrorKind),
+    Sync(io::ErrorKind),
+    Persist(io::ErrorKind),
 }
 
-/// The caller supplies an absolute file path. Construction neither resolves nor opens it.
+/// The caller supplies an absolute local UTF-8 file path. This is the store's
+/// portable path policy, independently of the JSON record's UTF-8 path fields.
+/// Construction neither resolves nor opens the path.
 pub(crate) struct SettingsStore(PathBuf);
 
 fn local_syntax(path: &Path) -> bool {
@@ -71,7 +79,11 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, SettingsError> {
 
 impl Settings {
     fn check_fields(&self) -> Result<(), SettingsError> {
-        if !local_syntax(&self.executable) || !local_syntax(&self.working_directory) {
+        if self.executable.to_str().is_none()
+            || self.working_directory.to_str().is_none()
+            || !local_syntax(&self.executable)
+            || !local_syntax(&self.working_directory)
+        {
             return Err(SettingsError::UnsupportedPath);
         }
         if self.model.trim().is_empty()
@@ -87,6 +99,10 @@ impl Settings {
     /// either path; mapped drives, mounts and links still follow OS filesystem policy.
     pub(crate) fn validate(&self) -> Result<(), SettingsError> {
         self.check_fields()?;
+        self.inspect_paths()
+    }
+
+    fn inspect_paths(&self) -> Result<(), SettingsError> {
         #[cfg(windows)]
         if !self
             .executable
@@ -116,7 +132,7 @@ impl Settings {
 
 impl SettingsStore {
     pub(crate) fn new(path: PathBuf) -> Result<Self, SettingsError> {
-        if !local_syntax(&path) || path.file_name().is_none() {
+        if path.to_str().is_none() || !local_syntax(&path) || path.file_name().is_none() {
             return Err(SettingsError::UnsupportedPath);
         }
         Ok(Self(path))
@@ -135,7 +151,7 @@ impl SettingsStore {
             .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
             .map_err(|err| SettingsError::Read(err.kind()))?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err(SettingsError::InvalidRecord);
+            return Err(SettingsError::TooLarge);
         }
         let record: Settings =
             serde_json::from_slice(&bytes).map_err(|_| SettingsError::InvalidRecord)?;
@@ -149,34 +165,41 @@ impl SettingsStore {
     /// directory before atomically replacing the destination. This is not a promise of
     /// directory-entry durability across sudden power loss.
     pub(crate) fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
-        self.save_with(settings, replace)
+        self.save_with(settings, File::write_all, File::sync_all, replace)
     }
 
     fn save_with(
         &self,
         settings: &Settings,
-        commit: impl FnOnce(NamedTempFile, &Path) -> Result<(), SettingsError>,
+        write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+        persist: impl FnOnce(NamedTempFile, &Path) -> io::Result<()>,
     ) -> Result<(), SettingsError> {
-        settings.validate()?;
-        let bytes = serde_json::to_vec(settings).map_err(|_| SettingsError::InvalidRecord)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(SettingsError::InvalidRecord);
-        }
+        settings.check_fields()?;
+        // Enforce the record limit before OS path-length checks or staging.
+        let bytes = encode(settings)?;
+        settings.inspect_paths()?;
         let mut staged = NamedTempFile::new_in(self.0.parent().expect("absolute file path"))
-            .map_err(|err| SettingsError::Write(err.kind()))?;
-        staged
-            .write_all(&bytes)
-            .and_then(|()| staged.as_file().sync_all())
-            .map_err(|err| SettingsError::Write(err.kind()))?;
-        commit(staged, &self.0)
+            .map_err(|err| SettingsError::Stage(err.kind()))?;
+        write(staged.as_file_mut(), &bytes).map_err(|err| SettingsError::Write(err.kind()))?;
+        sync(staged.as_file()).map_err(|err| SettingsError::Sync(err.kind()))?;
+        persist(staged, &self.0).map_err(|err| SettingsError::Persist(err.kind()))
     }
 }
 
-fn replace(staged: NamedTempFile, destination: &Path) -> Result<(), SettingsError> {
+fn encode(settings: &Settings) -> Result<Vec<u8>, SettingsError> {
+    let bytes = serde_json::to_vec(settings).map_err(|_| SettingsError::Serialize)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(SettingsError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+fn replace(staged: NamedTempFile, destination: &Path) -> io::Result<()> {
     staged
         .persist(destination)
         .map(|_| ())
-        .map_err(|failure| SettingsError::Write(failure.error.kind()))
+        .map_err(|failure| failure.error)
 }
 
 #[cfg(test)]
