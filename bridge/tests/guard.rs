@@ -1,4 +1,5 @@
 //! B1-B4, B18: every rejected upgrade leaves chela's stdin untouched.
+#![cfg(unix)]
 mod support;
 use support::{RECORD, ask, err, get, next, rig, rig_full, send, status};
 

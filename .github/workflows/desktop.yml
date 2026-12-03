@@ -1,0 +1,42 @@
+name: desktop
+on:
+  pull_request:
+    paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml"]
+  push:
+    branches: [main]
+    paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux webview packages
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      # Invariant (iii): the launch URL and token are never logged by the desktop sources.
+      - name: No url or token in output or logs
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          if grep -rniE '(print|println|eprint|eprintln|dbg|format_args|trace|debug|info|warn|error)!\(.*(url|token)' desktop/src-tauri/src; then
+            echo "desktop sources must not print or log a url or token" >&2
+            exit 1
+          fi
+      - run: cargo fmt --check
+        if: runner.os != 'Windows'
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

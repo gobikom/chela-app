@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use chela_bridge::wire::{self, SUPPORTED};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, path::Path};

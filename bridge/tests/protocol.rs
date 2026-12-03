@@ -1,4 +1,5 @@
 //! B5, B6, B8, the approval path, I-L, and #11: what reaches chela's stdin.
+#![cfg(unix)]
 mod support;
 use serde_json::json;
 use support::{ask, err, next, rig, rig_with, send};

@@ -38,7 +38,7 @@ struct App {
 
 /// B18: only `127.0.0.1` may be bound. Other loopback addresses (`::1`, `127.0.0.2`)
 /// are refused too: the Host/Origin guard and the printed URL name `127.0.0.1` only.
-pub fn bind(addr: &str, port: u16) -> Result<std::net::TcpListener> {
+pub fn check_bind_addr(addr: &str) -> Result<IpAddr> {
     let ip: IpAddr = addr
         .parse()
         .map_err(|_| error(&format!("invalid bind address {addr:?}")))?;
@@ -48,6 +48,11 @@ pub fn bind(addr: &str, port: u16) -> Result<std::net::TcpListener> {
         ))
         .into());
     }
+    Ok(ip)
+}
+
+pub fn bind(addr: &str, port: u16) -> Result<std::net::TcpListener> {
+    let ip = check_bind_addr(addr)?;
     let listener = std::net::TcpListener::bind(SocketAddr::new(ip, port))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
