@@ -7,7 +7,14 @@ use crate::{
     wire::{Events, Input, Wire},
 };
 use serde_json::{Value, json};
-use std::{process::ExitStatus, sync::Arc, time::Duration};
+use std::{
+    process::ExitStatus,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     process::Child,
     sync::{Notify, broadcast, mpsc, watch},
@@ -21,10 +28,11 @@ pub struct Handle {
     pub stopped: watch::Sender<Option<String>>,
     driver: tokio::task::AbortHandle,
     stop: Arc<Notify>,
+    requested: Arc<AtomicBool>,
     reaped: watch::Receiver<Option<ReapResult>>,
 }
 
-const REAP_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const REAP_WAIT: Duration = Duration::from_secs(3);
 type ReapResult = Result<ExitStatus, CleanupError>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -50,6 +58,7 @@ impl Handle {
 
     /// Best effort only: the supervisor must still run to observe OS exit.
     pub fn abort(&self) {
+        self.requested.store(true, Ordering::Release);
         self.stop.notify_one();
         self.driver.abort();
     }
@@ -84,10 +93,12 @@ pub fn spawn(wire: Wire) -> Handle {
         reaped.clone(),
     ));
     let driver = task.abort_handle();
+    let requested = Arc::new(AtomicBool::new(false));
     tokio::spawn(supervise(
         wire.child,
         task,
         stop.clone(),
+        requested.clone(),
         result,
         events.clone(),
         stopped.clone(),
@@ -98,6 +109,7 @@ pub fn spawn(wire: Wire) -> Handle {
         stopped,
         driver,
         stop,
+        requested,
         reaped,
     }
 }
@@ -114,6 +126,7 @@ async fn supervise(
     mut child: Child,
     mut driver: JoinHandle<()>,
     stop: Arc<Notify>,
+    requested: Arc<AtomicBool>,
     result: watch::Sender<Option<ReapResult>>,
     out: broadcast::Sender<UiEvent>,
     state: watch::Sender<Option<String>>,
@@ -132,12 +145,15 @@ async fn supervise(
     if let Err(error) = reaped {
         tracing::warn!("{error}");
     }
-    if match driver_result {
+    if let Err(error) = match driver_result {
         Some(joined) => joined,
         None => driver.await,
-    }
-    .is_err()
+    } && (error.is_panic() || !requested.load(Ordering::Acquire))
     {
+        tracing::warn!(
+            panicked = error.is_panic(),
+            "the bridge driver stopped unexpectedly"
+        );
         signal_driver_failure(&out, &state);
     }
 }
@@ -311,9 +327,17 @@ mod tests {
         let abort = driver.abort_handle();
         let stop = Arc::new(Notify::new());
         let (result, mut reaped) = watch::channel(None);
-        let (out, _events) = broadcast::channel(1);
-        let (state, _stopped) = watch::channel(None);
-        let owner = tokio::spawn(supervise(child, driver, stop.clone(), result, out, state));
+        let (out, _) = broadcast::channel(1);
+        let (state, stopped) = watch::channel(None);
+        let owner = tokio::spawn(supervise(
+            child,
+            driver,
+            stop.clone(),
+            Arc::new(AtomicBool::new(false)),
+            result,
+            out,
+            state,
+        ));
         assert!(
             tokio::time::timeout(Duration::ZERO, observed(&mut reaped))
                 .await
@@ -328,7 +352,28 @@ mod tests {
         stop.notify_one();
         stop.notify_one();
         owner.await.unwrap();
+        assert_eq!(stopped.borrow().as_deref(), Some("driver failed"));
         assert_eq!(observed(&mut reaped).await, Ok(status));
+    }
+
+    #[tokio::test]
+    async fn silent_supervisor_times_out() {
+        let (_result, reaped) = watch::channel(None);
+        let (commands, _rx) = mpsc::channel(1);
+        let (events, _) = broadcast::channel(1);
+        let (stopped, _) = watch::channel(None);
+        let driver = tokio::spawn(std::future::pending::<()>());
+        let handle = Handle {
+            commands,
+            events,
+            stopped,
+            driver: driver.abort_handle(),
+            stop: Arc::new(Notify::new()),
+            requested: Arc::new(AtomicBool::new(false)),
+            reaped,
+        };
+        let result = tokio::time::timeout(REAP_WAIT * 2, handle.shutdown()).await;
+        assert_eq!(result.unwrap(), Err(CleanupError::Timeout));
     }
 
     #[tokio::test]

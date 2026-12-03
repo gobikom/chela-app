@@ -98,11 +98,11 @@ async fn two_starts_distinct_port_and_token() {
 }
 
 /// Body for a fake chela that records its pid atomically (tmp + mv), so a poller never
-/// reads a half-written file, then idles on stdin.
+/// reads a half-written file, then idles even if its stdin is closed.
 fn pid_body(dir: &std::path::Path) -> (String, std::path::PathBuf) {
     let (tmp, pidfile) = (dir.join("pid.tmp"), dir.join("pid"));
     let body = format!(
-        "echo $$ > '{}' && mv '{}' '{}'\ncat > /dev/null",
+        "echo $$ > '{}' && mv '{}' '{}'\nread -r unused || :\nexec sleep 60",
         tmp.display(),
         tmp.display(),
         pidfile.display()
@@ -142,8 +142,8 @@ async fn shutdown_kills_child() {
     assert!(alive(&pid), "the child runs before shutdown");
     running.shutdown().await.expect("OS child exit confirmed");
     assert!(
-        !alive(&pid),
-        "child already gone when shutdown reports success"
+        process_state(&pid).is_empty(),
+        "child already reaped when shutdown reports success"
     );
 }
 
@@ -158,10 +158,18 @@ async fn shutdown_reaps_with_command_senders_open() {
         .unwrap();
     let handle = chela_bridge::lifecycle::spawn(wire);
     let commands = handle.commands.clone();
+    let mut events = handle.events.subscribe();
     let pid = read_pid(&pidfile).await;
     assert!(alive(&pid));
     handle.shutdown().await.expect("OS child exit confirmed");
-    assert!(!alive(&pid));
+    assert!(process_state(&pid).is_empty());
+    assert!(
+        matches!(
+            tokio::time::timeout(Duration::from_secs(1), events.recv()).await,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed))
+        ),
+        "intentional shutdown must not emit a driver failure"
+    );
     drop(commands);
 }
 
@@ -179,20 +187,15 @@ async fn drop_kills_child() {
 }
 
 #[tokio::test]
-async fn port_refuses_after_shutdown() {
+async fn port_released_at_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let running = start_with(dir.path(), "cat > /dev/null").await;
     let port = running.port();
-    assert!(
-        tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-    );
     running.shutdown().await.unwrap();
-    assert_refuses(port).await;
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
 }
 
-/// The listener is dropped when the aborted serve task is, which can lag the abort a tick.
+/// Best-effort drop aborts the server without awaiting listener release.
 async fn assert_refuses(port: u16) {
     for _ in 0..100 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
@@ -207,14 +210,19 @@ async fn assert_refuses(port: u16) {
 }
 
 /// True while `pid` exists and is not a zombie (a zombie has already been killed).
-/// `ps` is on both linux and macOS, unlike /proc.
 fn alive(pid: &str) -> bool {
+    let stat = process_state(pid);
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+/// Read-only inspection of the synthetic fixture PID; includes zombie entries.
+fn process_state(pid: &str) -> String {
     let out = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", pid])
         .output()
         .unwrap();
-    let stat = String::from_utf8_lossy(&out.stdout);
-    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    assert!(out.stderr.is_empty(), "fixture process inspection failed");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
 #[tokio::test]

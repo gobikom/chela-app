@@ -14,12 +14,8 @@ pub struct Config {
     pub ui_dir: Option<PathBuf>,
 }
 
-/// A running bridge. Call [`Running::shutdown`] to stop it: that kills chela. Dropping it
-/// without `shutdown` also stops both (best effort, never blocks); `shutdown` additionally
-/// waits until chela is gone.
-///
-/// Invariant: a `Running` owns the serve task and the chela child exactly once. The fields
-/// are `Option` so `wait`/`shutdown` can consume them and `Drop` can take what is left.
+/// A running bridge. Explicit shutdown confirms child reaping; drop only requests it.
+/// `Option` lets `wait` and `shutdown` consume the tasks without double polling.
 #[must_use = "dropping Running stops the bridge"]
 pub struct Running {
     url: String,
@@ -36,6 +32,27 @@ impl fmt::Debug for Running {
             .field("url", &"<redacted>")
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ShutdownError {
+    #[error(transparent)]
+    Child(#[from] lifecycle::CleanupError),
+    #[error(transparent)]
+    Server(#[from] ServerShutdownError),
+    #[error("{child}; {server}")]
+    Both {
+        child: lifecycle::CleanupError,
+        server: ServerShutdownError,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ServerShutdownError {
+    #[error("bridge server task failed during shutdown")]
+    Failed,
+    #[error("bridge cleanup unconfirmed: server shutdown timed out")]
+    Timeout,
 }
 
 impl Running {
@@ -64,14 +81,32 @@ impl Running {
         }
     }
 
-    /// Requests server cancellation and confirms that the OS reported the child exited.
-    pub async fn shutdown(mut self) -> std::result::Result<(), lifecycle::CleanupError> {
-        if let Some(serve) = self.serve.take() {
+    /// Confirm server task completion and OS child exit, waiting up to three seconds
+    /// for both concurrently. Report either failure without masking the other.
+    pub async fn shutdown(mut self) -> std::result::Result<(), ShutdownError> {
+        if let Some(serve) = &self.serve {
             serve.abort();
         }
-        match self.handle.take() {
-            Some(handle) => handle.shutdown().await.map(|_| ()),
-            None => Ok(()), // only used by server-only test fixtures
+        let handle = self.handle.take();
+        let (child, server) = tokio::join!(
+            async {
+                match handle {
+                    Some(handle) => handle.shutdown().await.map(|_| ()),
+                    None => Ok(()), // only used by server-only test fixtures
+                }
+            },
+            tokio::time::timeout(lifecycle::REAP_WAIT, self.wait())
+        );
+        let server = match server {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(ServerShutdownError::Failed),
+            Err(_) => Err(ServerShutdownError::Timeout),
+        };
+        match (child, server) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(child), Ok(())) => Err(child.into()),
+            (Ok(()), Err(server)) => Err(server.into()),
+            (Err(child), Err(server)) => Err(ShutdownError::Both { child, server }),
         }
     }
 }
@@ -144,6 +179,26 @@ mod tests {
         };
         running.wait().await.unwrap();
         running.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_reports_server_panic() {
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let serve = tokio::spawn(async move {
+            started.send(()).unwrap();
+            panic!("synthetic server failure");
+        });
+        ready.await.unwrap();
+        let running = Running {
+            url: String::new(),
+            port: 0,
+            serve: Some(serve),
+            handle: None,
+        };
+        assert_eq!(
+            running.shutdown().await,
+            Err(ShutdownError::Server(ServerShutdownError::Failed))
+        );
     }
 
     #[tokio::test]

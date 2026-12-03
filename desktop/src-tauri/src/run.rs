@@ -8,7 +8,7 @@ use crate::{
     life::{Life, Phase},
     nav,
 };
-use chela_bridge::app::{self, Config, Running};
+use chela_bridge::app::{self, Config, Running, ShutdownError};
 use std::{
     ffi::OsString,
     sync::{
@@ -24,8 +24,10 @@ use tauri::{
 };
 use url::Url;
 
+type ShutdownJob = JoinHandle<Result<(), ShutdownError>>;
+
 #[derive(Default)]
-pub struct Bridge(Life<Running, JoinHandle<()>>);
+pub struct Bridge(Life<Running, ShutdownJob>);
 
 #[derive(Default)]
 pub struct Setup(Mutex<Notice>);
@@ -77,8 +79,10 @@ pub fn start(handle: AppHandle) {
 
 async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
     let Ok(launch) = Url::parse(running.url()) else {
-        shutdown_bridge(running).await;
-        return Err("the bridge returned an invalid address".into());
+        return Err(with_shutdown_error(
+            "the bridge returned an invalid address",
+            running.shutdown().await,
+        ));
     };
     let port = running.port();
     let secret = launch
@@ -89,8 +93,7 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
     // Publish before the window exists: an exit or close from here on finds and stops it. If
     // an exit already began, this late bridge is shut down instead of published.
     if let Err(late) = life.publish(running) {
-        shutdown_bridge(late).await;
-        return Ok(());
+        return late.shutdown().await.map_err(|error| error.to_string());
     }
     let origin = launch.clone();
     let reload = launch.clone();
@@ -118,10 +121,14 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
         .build();
     if built.is_err() {
         // Fixed text: the build error may echo the launch address.
-        if let Some(r) = life.rollback() {
-            shutdown_bridge(r).await;
-        }
-        return Err("could not open the chat window".into());
+        let cleanup = match life.rollback() {
+            Some(running) => running.shutdown().await,
+            None => Ok(()),
+        };
+        return Err(with_shutdown_error(
+            "could not open the chat window",
+            cleanup,
+        ));
     }
     smoke_hooks(handle, port, secret.as_deref());
     if let Some(setup) = handle.get_webview_window("setup")
@@ -303,51 +310,79 @@ fn deliver(handle: &AppHandle, msg: &str) {
     }
 }
 
-async fn shutdown_bridge(running: Running) {
-    if let Err(error) = running.shutdown().await {
-        eprintln!("chela-app: {error}");
+fn with_shutdown_error(message: &str, cleanup: Result<(), ShutdownError>) -> String {
+    match cleanup {
+        Ok(()) => message.to_owned(),
+        Err(error) => format!("{message}; {error}"),
+    }
+}
+
+async fn wait_for_shutdown(
+    phase: Phase<Running, ShutdownJob>,
+) -> tauri::Result<Result<(), ShutdownError>> {
+    match phase {
+        Phase::Running(running) => Ok(running.shutdown().await),
+        Phase::Stopping(job) => job.await,
+        Phase::Starting | Phase::Idle => Ok(Ok(())),
     }
 }
 
 /// The chat window closed: shut down in the background; exit awaits the same job.
 pub fn stop(handle: &AppHandle) {
     if !skip_stop() {
-        handle
-            .state::<Bridge>()
-            .0
-            .stopping(|r| tauri::async_runtime::spawn(shutdown_bridge(r)));
+        handle.state::<Bridge>().0.stopping(|running| {
+            tauri::async_runtime::spawn(async move {
+                let cleanup = running.shutdown().await;
+                if let Err(error) = &cleanup {
+                    // A window-close job can fail before the user ever requests app exit.
+                    eprintln!("chela-app: background bridge shutdown failed: {error}");
+                }
+                cleanup
+            })
+        });
     }
 }
 
-/// App exiting (main thread run loop): wait, bounded, until chela is gone. Idempotent:
+/// App exiting (main thread run loop): await the typed shutdown outcome for up to 5 s.
 /// `ExitRequested` and `Exit` both call it, and the second finds nothing left.
 pub fn stop_blocking(handle: &AppHandle) {
     if skip_stop() {
         return;
     }
     let owned = handle.state::<Bridge>().0.close();
-    let wait = async move {
-        match owned {
-            Phase::Running(r) => shutdown_bridge(r).await,
-            Phase::Stopping(job) => {
-                if job.await.is_err() {
-                    eprintln!("chela-app: the shutdown task failed");
-                }
-            }
-            Phase::Starting | Phase::Idle => {}
-        }
-    };
-    // The workers that run `shutdown` do not need this (main) thread. `timeout` needs the
-    // runtime context, so it is created inside the future, not in the `block_on` argument.
-    let bounded = async { tokio::time::timeout(EXIT_WAIT, wait).await };
-    if tauri::async_runtime::block_on(bounded).is_err() {
-        eprintln!("chela-app: chela did not stop within 5 s");
+    // The workers do not need the main thread. Create the timeout inside the runtime.
+    let bounded = async { tokio::time::timeout(EXIT_WAIT, wait_for_shutdown(owned)).await };
+    match tauri::async_runtime::block_on(bounded) {
+        Ok(Ok(Ok(()))) => (),
+        Ok(Ok(Err(error))) => eprintln!("chela-app: exit bridge shutdown failed: {error}"),
+        Ok(Err(_)) => eprintln!("chela-app: bridge cleanup unconfirmed: shutdown task failed"),
+        Err(_) => eprintln!("chela-app: bridge cleanup unconfirmed after 5 s"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_close_job_preserves_typed_cleanup_failure_for_exit() {
+        tauri::async_runtime::block_on(async {
+            let job = tauri::async_runtime::spawn(async {
+                Err(chela_bridge::lifecycle::CleanupError::Timeout.into())
+            });
+            let outcome = wait_for_shutdown(Phase::Stopping(job)).await.unwrap();
+            assert_eq!(
+                outcome,
+                Err(ShutdownError::Child(
+                    chela_bridge::lifecycle::CleanupError::Timeout
+                ))
+            );
+            assert_eq!(
+                with_shutdown_error("could not open the chat window", outcome),
+                "could not open the chat window; chela cleanup unconfirmed: child shutdown timed out"
+            );
+        });
+    }
 
     #[test]
     fn missing_config_names_the_variables() {

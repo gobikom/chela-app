@@ -2,6 +2,7 @@ use chela_bridge::{Result, app, error, server};
 use std::{
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 struct Args {
@@ -52,14 +53,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .init();
     if let Err(e) = run().await {
         eprintln!("chela-bridge: {e}");
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
 async fn run() -> Result<()> {
