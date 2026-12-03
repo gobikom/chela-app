@@ -6,6 +6,9 @@ mod diag;
 mod life;
 mod nav;
 mod run;
+// T3b will add callers; T3a deliberately has no runtime integration.
+#[cfg_attr(not(test), allow(dead_code))]
+mod settings;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 
