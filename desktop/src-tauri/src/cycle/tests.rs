@@ -1,5 +1,30 @@
 use super::*;
 
+#[test]
+fn chat_window_identity_is_bound_to_its_attempt() {
+    let mut cycle = Model::default();
+    let old = cycle.start().unwrap();
+    assert!(cycle.start_failed(old));
+    let current = cycle.start().unwrap();
+    assert_ne!(old.window_label(), current.window_label());
+    assert_eq!(Attempt::from_window_label(&old.window_label()), Some(old));
+    for invalid in ["setup", "chat", "chat-0", "chat-01", "chat-+1"] {
+        assert_eq!(Attempt::from_window_label(invalid), None);
+    }
+    assert!(cycle.is_starting(current));
+    assert!(!cycle.is_starting(old));
+    assert!(matches!(
+        cycle.publish(current, Box::new(1)),
+        Publish::Accepted
+    ));
+    assert!(cycle.close(old).is_none());
+    assert!(cycle.is_running(current));
+    let (_, ticket) = cycle.close(current).unwrap().into_parts();
+    assert!(!cycle.is_running(current));
+    assert_eq!(cycle.start(), Err(StartError::Busy));
+    assert!(cycle.stopped(ticket));
+}
+
 type Model = Cycle<Box<u8>>;
 
 #[test]

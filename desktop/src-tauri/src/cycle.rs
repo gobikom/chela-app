@@ -1,9 +1,21 @@
-//! Pure, single-owner lifecycle contract for a future reusable desktop launch.
+//! Pure, single-owner lifecycle contract for the desktop launch.
 //! No I/O or waits: the caller performs shutdown outside the model and acknowledges it
 //! only after disposal completes. Attempts and tickets belong to this model instance.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Attempt(u64);
+
+impl Attempt {
+    pub(super) fn window_label(self) -> String {
+        format!("chat-{}", self.0)
+    }
+
+    pub(super) fn from_window_label(label: &str) -> Option<Self> {
+        let id = label.strip_prefix("chat-")?.parse::<u64>().ok()?;
+        let attempt = Self(id);
+        (id != 0 && attempt.window_label() == label).then_some(attempt)
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum StartError {
@@ -140,6 +152,18 @@ impl<R> Cycle<R> {
             Phase::Starting(id) | Phase::Running(id, _) => self.close(id),
             _ => None,
         }
+    }
+
+    pub(super) fn is_starting(&self, attempt: Attempt) -> bool {
+        matches!(self.phase, Phase::Starting(id) if id == attempt)
+    }
+
+    pub(super) fn is_running(&self, attempt: Attempt) -> bool {
+        matches!(self.phase, Phase::Running(id, _) if id == attempt)
+    }
+
+    pub(super) fn is_exiting(&self) -> bool {
+        self.exiting
     }
 
     pub(super) fn is_exited(&self) -> bool {

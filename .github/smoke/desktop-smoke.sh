@@ -25,10 +25,17 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=${RUNNER_TEMP:-$(mktemp -d)}
+umask 077
+HOME=$(mktemp -d "$T/desktop-home.XXXXXX") || exit 1
+export HOME XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
 BIN=target/debug/chela-app
 PIDS=()
+CHILD=
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
-cleanup() { for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done; }
+cleanup() {
+  if [ -n "$CHILD" ]; then kill -KILL "$CHILD" 2>/dev/null; fi
+  for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done
+}
 trap cleanup EXIT
 
 export CHELA_APP_CWD=$T CHELA_APP_MODEL=smoke-model
@@ -57,7 +64,7 @@ start() {
   PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE")
   for _ in $(seq 50); do [ -s "$PIDFILE" ] && break; sleep 0.1; done
   [ -s "$PIDFILE" ] || fail "$1: fake chela never wrote its pid"
-  CPID=$(cat "$PIDFILE")
+  CPID=$(cat "$PIDFILE"); CHILD=$CPID
   alive "$CPID" || fail "$1: fake chela not running"
 }
 
@@ -95,6 +102,7 @@ graceful() {
   wait "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$1: app exited with $rc after '$2'"
   gone "$CPID" 50 || fail "$1: chela still alive 5 s after the app exited gracefully"
+  CHILD=
   scan "$1"
   echo "smoke $1 ok"
 }
@@ -110,12 +118,14 @@ wait "$APP" 2>/dev/null
 sleep 2
 alive "$CPID" || fail "negative: chela exited WITHOUT the stop wiring; the graceful check cannot tell"
 kill -KILL "$CPID" 2>/dev/null
+CHILD=
 echo "smoke negative ok (chela survived with the stop wiring skipped)"
 
 # Hard kill is a separate claim: the EOF fallback only.
 FAKE_EXIT_ON_EOF=1 start hardkill
 kill -KILL "$APP"; wait "$APP" 2>/dev/null
 gone "$CPID" 50 || fail "hardkill: chela still alive 5 s after SIGKILL to the app (EOF fallback)"
+CHILD=
 echo "smoke hardkill ok (EOF fallback; no claim about graceful shutdown)"
 
 # Errors stay on screen as a sanitized stderr line and never take the app down.
@@ -161,6 +171,52 @@ errcase() {
   kill -TERM "$pid"; wait "$pid" 2>/dev/null
   echo "smoke $tag ok"
 }
+# The child has read both startup messages but has not sent process_start. Keep it
+# gated until the actual Tauri ExitRequested callback confirms it deferred exit.
+startup_exit() {
+  local tag=$1 action=$2 gate="$T/gate-$1" held="$T/held-$1"
+  rm -f "$gate" "$held" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
+  FAKE_HANDSHAKE_GATE="$gate" CHELA_APP_SMOKE_HELD_EXIT_FILE="$held" "$BIN" 2>"$T/stderr-$tag.log" &
+  local app=$!; PIDS+=("$app")
+  waitfor "$PIDFILE" "" 60 || fail "$tag: startup never reached the handshake gate"
+  CHILD=$(cat "$PIDFILE")
+  printf '%s\n' "$action" > "$CHELA_APP_SMOKE_ACT_FILE"
+  for _ in $(seq 50); do [ -s "$held" ] && break; sleep 0.1; done
+  [ -s "$held" ] || fail "$tag: Tauri did not defer the exit"
+  if ! alive "$app" || ! alive "$CHILD"; then fail "$tag: exit was not held during startup"; fi
+  touch "$gate"
+  gone "$app" 100 || fail "$tag: app did not exit after releasing startup"
+  wait "$app" || fail "$tag: app exited nonzero"
+  gone "$CHILD" 50 || fail "$tag: late startup left chela alive"
+  CHILD=
+  [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: cancelled startup opened chat"
+  scan "$tag"
+  echo "smoke $tag ok (held during startup, late child stopped)"
+}
+startup_exit startup-close close-setup
+startup_exit startup-quit quit
+
+# Trigger an actual Tauri window-label collision after the bridge started.
+badchat() {
+  local tag=badchat rendered="$T/delivered-badchat.txt"
+  rm -f "$rendered" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
+  CHELA_APP_SMOKE_FAIL_CHAT=1 CHELA_APP_SMOKE_DELIVERED_FILE="$rendered" "$BIN" 2>"$T/stderr-$tag.log" &
+  local app=$!; PIDS+=("$app")
+  waitfor "$PIDFILE" "" 60 || fail "$tag: no child was started"
+  CHILD=$(cat "$PIDFILE")
+  waitfor "$rendered" "could not open the chat window" 60 || fail "$tag: Setup did not render the failure"
+  alive "$app" || fail "$tag: app did not stay open on Setup"
+  gone "$CHILD" 50 || fail "$tag: chat build failure left chela alive"
+  CHILD=
+  [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: chat reported success"
+  printf '%s\n' quit > "$CHELA_APP_SMOKE_ACT_FILE"
+  gone "$app" 100 || fail "$tag: app did not quit after rollback"
+  wait "$app" || fail "$tag: app exited nonzero"
+  scan "$tag"
+  echo "smoke $tag ok (Setup rendered failure, bridge stopped)"
+}
+badchat
+
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
 errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
 errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
