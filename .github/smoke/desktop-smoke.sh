@@ -8,13 +8,19 @@
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
 #                within 5 s. This is the fallback only; it says nothing about graceful wiring.
-#  bad chela path: the app stays up without a panic (chela spawns lazily; no error is expected).
-#  missing config: the app stays up and reports the sanitized "set CHELA_APP_CHELA..." line on stderr.
-#  nodiag        diag::init forced to fail (CHELA_APP_SMOKE_FAIL_DIAG): the app stays up, the reason is
-#                RENDERED on the setup page (read back from #status by the page itself), and chela is
-#                never spawned (no pid file).
-#  no #status    negative control: with #status removed before delivery no rendered file may appear, so
-#                the rendered-text assertions above depend on real rendering, not on a dispatched eval.
+#  bad chela path: the bridge spawns chela at start, so the spawn fails: "cannot start chela ..." is
+#                reported on stderr and RENDERED; the app stays alive for 10 s, no bridge port file, no
+#                pid file, no panic.
+#  missing config: the app stays up, reports the sanitized "set CHELA_APP_CHELA..." line on stderr and
+#                RENDERS it (the page reads it back from #status).
+#  nodiag        diag::init forced to fail (CHELA_APP_SMOKE_FAIL_DIAG): the reason is RENDERED; after
+#                that readiness signal and a 5 s settle, while the app is still running, neither the
+#                chela pid file nor the bridge port file exists (the bridge never started).
+#  no #status    negative control: #status removed before delivery. Waits for the page's "eval ran"
+#                marker (missing marker = FAIL), then asserts no rendered file exists and the reason
+#                appeared in the body fallback instead.
+# Rule: every assertion of ABSENCE runs only after a positive readiness signal from the code path under
+# test, in the same run, and before the app is killed.
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -113,46 +119,62 @@ gone "$CPID" 50 || fail "hardkill: chela still alive 5 s after SIGKILL to the ap
 echo "smoke hardkill ok (EOF fallback; no claim about graceful shutdown)"
 
 # Errors stay on screen as a sanitized stderr line and never take the app down.
-errcase() { # <tag> <expected stderr text> <expected delivered text> <env assignments...>
-  local tag=$1 want=$2 dwant=$3; shift 3
-  rm -f "$T/delivered-$tag.txt"
-  env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$T/delivered-$tag.txt" "$BIN" 2>"$T/stderr-$tag.log" &
+# waitfor <file> <fixed text|""> <seconds>: poll until the file exists (and contains the text).
+waitfor() {
+  for _ in $(seq "$3"); do
+    if [ -n "$2" ]; then grep -qF "$2" "$1" 2>/dev/null && return 0; else [ -s "$1" ] && return 0; fi
+    sleep 1
+  done
+  return 1
+}
+# keepalive <tag> <pid> <tenths>: the app must stay up for the whole window.
+keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; sleep 0.1; done; }
+
+# errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart> <env...>
+#  ready=rendered  wait for the page's rendered readback (the error reached the visible page)
+#  ready=port      wait for the bridge port file (the bridge started and the chat window was built)
+#                  (no scenario uses it today; kept so a started-bridge case can be added)
+#  absence=nostart after readiness + settle, still running: no chela pid file and no port file
+errcase() {
+  local tag=$1 ready=$2 want=$3 dwant=$4 settle=$5 absence=$6; shift 6
+  local D="$T/delivered-$tag.txt"
+  rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE"
+  env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-$tag.log" &
   local pid=$!; PIDS+=("$pid")
-  # Startup under xvfb can take tens of seconds (the port-file wait above allows 60 s), so wait
-  # for the expected line instead of a fixed sleep; with no expected text, give it 5 s and check it stays up.
-  if [ -n "$want" ]; then
-    for _ in $(seq 60); do grep -q "chela-app: .*$want" "$T/stderr-$tag.log" && break; sleep 1; done
-  else
-    sleep 5
-  fi
-  # The page reports the RENDERED #status text (read back after writing it) only after it loaded: wait for that file.
-  if [ -n "$dwant" ]; then
-    for _ in $(seq 60); do grep -qF "$dwant" "$T/delivered-$tag.txt" 2>/dev/null && break; sleep 1; done
-  fi
-  alive "$pid" || fail "$tag: app exited"
-  # An empty <expected text> means "stays up, no panic" only: the old bare 'chela-app:' match
-  # was satisfied by the GTK "(chela-app:PID)" prefix, so it proved nothing.
+  # Startup under xvfb can take tens of seconds, so wait for the readiness signal, not a fixed sleep.
+  case "$ready" in
+    rendered) waitfor "$D" "$dwant" 60 || fail "$tag: '$dwant' was never rendered on the setup page" ;;
+    port) waitfor "$CHELA_APP_SMOKE_PORT_FILE" "" 60 || fail "$tag: the bridge never started (no port file within 60 s)" ;;
+    *) fail "$tag: bad ready mode" ;;
+  esac
+  [ -z "$want" ] || waitfor "$T/stderr-$tag.log" "chela-app: " 5 || true
+  # The bare 'chela-app:' prefix is also the GTK "(chela-app:PID)" prefix, so match the real text.
   [ -z "$want" ] || grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
-  [ -z "$dwant" ] || grep -qF "$dwant" "$T/delivered-$tag.txt" 2>/dev/null || fail "$tag: '$dwant' was not rendered on the setup page"
+  keepalive "$tag" "$pid" "$settle"
+  case "$absence" in
+    nostart)
+      [ ! -e "$PIDFILE" ] || fail "$tag: chela was spawned although startup was refused"
+      [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the bridge started although startup was refused"
+      ;;
+  esac
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
   kill -TERM "$pid"; wait "$pid" 2>/dev/null
   echo "smoke $tag ok"
 }
-errcase badchela "" "" CHELA_APP_CHELA=/nonexistent
-errcase noconfig "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" -u CHELA_APP_CHELA
-rm -f "$PIDFILE"
-errcase nodiag "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" CHELA_APP_SMOKE_FAIL_DIAG=1
-[ ! -e "$PIDFILE" ] || fail "nodiag: chela was spawned although redaction could not be installed"
+errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
+errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
+errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
 
-# Negative control: no #status on the page, so nothing is rendered and no rendered file may exist.
-rm -f "$T/delivered-nostatus.txt"
-env -u CHELA_APP_CHELA CHELA_APP_SMOKE_DROP_STATUS=1 CHELA_APP_SMOKE_DELIVERED_FILE="$T/delivered-nostatus.txt" "$BIN" 2>"$T/stderr-nostatus.log" &
+# Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only
+# then may "no rendered file" count. The reason must show up in the body fallback instead.
+D=$T/delivered-nostatus.txt
+rm -f "$D" "$D.ran" "$D.fallback"
+env -u CHELA_APP_CHELA CHELA_APP_SMOKE_DROP_STATUS=1 CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-nostatus.log" &
 ns=$!; PIDS+=("$ns")
-for _ in $(seq 60); do grep -q 'chela-app: .*set CHELA_APP_CHELA' "$T/stderr-nostatus.log" && break; sleep 1; done
-grep -q 'chela-app: .*set CHELA_APP_CHELA' "$T/stderr-nostatus.log" || fail "nostatus: the error never reached stderr, so the control ran nothing"
-sleep 10 # the setup page loads and the eval runs well inside this
+waitfor "$D.ran" "" 60 || fail "nostatus: the page never reported that its eval ran, so the control proved nothing"
 alive "$ns" || fail "nostatus: app exited"
-[ ! -e "$T/delivered-nostatus.txt" ] || fail "nostatus: a rendered file exists although #status was removed (the assertion does not depend on rendering)"
+[ ! -e "$D" ] || fail "nostatus: a rendered file exists although #status was removed (the assertion does not depend on rendering)"
+grep -qF "set CHELA_APP_CHELA" "$D.fallback" 2>/dev/null || fail "nostatus: the reason did not reach the body fallback"
 kill -TERM "$ns"; wait "$ns" 2>/dev/null
-echo "smoke nostatus ok (no #status -> no rendered record)"
+echo "smoke nostatus ok (eval ran; no #status -> no rendered record, reason in the body fallback)"
 echo "smoke all ok"

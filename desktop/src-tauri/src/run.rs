@@ -183,18 +183,42 @@ fn write_private(path: &std::ffi::OsStr, bytes: &[u8]) -> std::io::Result<()> {
         .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
 }
 
-/// Debug builds only: the setup page calls this after it rendered the status text, with the
-/// text it read back from `#status`. A missing `#status` never calls it, so no file appears.
+/// `<path>.<ext>`: a sidecar of the smoke's rendered-text file.
+#[cfg(debug_assertions)]
+fn sidecar(path: &std::ffi::OsStr, ext: &str) -> OsString {
+    let mut p = path.to_owned();
+    p.push(".");
+    p.push(ext);
+    p
+}
+
+/// Debug builds only: the setup page calls this once its eval has run. `text` is what it read back
+/// from `#status` (None when there is no `#status`); `fallback` is the body text it wrote instead.
+/// Files: `<f>` (text), `<f>.fallback` (fallback), then `<f>.ran` LAST: it proves the eval ran, so
+/// an absence assertion on the others is only valid once it exists.
 #[cfg(debug_assertions)]
 #[tauri::command]
-pub fn smoke_rendered(window: tauri::WebviewWindow, text: String) {
+pub fn smoke_rendered(
+    window: tauri::WebviewWindow,
+    text: Option<String>,
+    fallback: Option<String>,
+) {
     if window.label() != "setup" {
         return;
     }
-    if let Some(path) = std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE")
-        && write_private(&path, text.as_bytes()).is_err()
-    {
-        eprintln!("chela-app: smoke could not write the rendered file");
+    let Some(path) = std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE") else {
+        return;
+    };
+    let mut ok = true;
+    if let Some(t) = text {
+        ok &= write_private(&path, t.as_bytes()).is_ok();
+    }
+    if let Some(f) = fallback {
+        ok &= write_private(&sidecar(&path, "fallback"), f.as_bytes()).is_ok();
+    }
+    ok &= write_private(&sidecar(&path, "ran"), b"ran").is_ok();
+    if !ok {
+        eprintln!("chela-app: smoke could not write the rendered files");
     }
 }
 
@@ -237,9 +261,10 @@ fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
     win.ok_or(NO_SETUP)
 }
 
-/// The script run on the setup page. Debug builds with the smoke file set read `#status` back
-/// after writing it and report that text; no `#status` means no report. `CHELA_APP_SMOKE_DROP_STATUS`
-/// (debug only) removes `#status` first, the smoke's negative control.
+/// The script run on the setup page. The text goes into `#status`; if the page has no `#status`
+/// it goes into the body instead, so an error is never invisible. Debug builds with the smoke file
+/// set then report what was rendered where (`smoke_rendered`). `CHELA_APP_SMOKE_DROP_STATUS` (debug
+/// only) removes `#status` first, the smoke's negative control.
 fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
     let drop = if drop_status {
         "var d=document.getElementById('status');if(d){d.remove();}"
@@ -247,12 +272,14 @@ fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
         ""
     };
     let report = if smoke {
-        "window.__TAURI_INTERNALS__.invoke('smoke_rendered',{text:s.textContent});"
+        "window.__TAURI_INTERNALS__.invoke('smoke_rendered',{text:r,fallback:f});"
     } else {
         ""
     };
     format!(
-        "(function(){{{drop}var s=document.getElementById('status');if(!s){{return;}}s.textContent={text_json};{report}}})()"
+        "(function(){{{drop}var s=document.getElementById('status');var r=null,f=null;\
+if(s){{s.textContent={text_json};r=s.textContent;}}\
+else if(document.body){{document.body.textContent={text_json};f=document.body.textContent;}}{report}}})()"
     )
 }
 
@@ -339,6 +366,22 @@ mod tests {
         assert!(!plain.contains("smoke_rendered") && !plain.contains("remove()"));
         let armed = render_script("\"x\"", true, true);
         assert!(armed.contains("smoke_rendered") && armed.contains("d.remove()"));
-        assert!(armed.contains("if(!s){return;}"));
+    }
+
+    #[test]
+    fn a_missing_status_falls_back_to_the_body() {
+        for smoke in [false, true] {
+            let js = render_script("\"x\"", smoke, false);
+            assert!(js.contains("else if(document.body){document.body.textContent=\"x\""));
+        }
+    }
+
+    #[test]
+    fn the_setup_page_has_the_status_element() {
+        let html = include_str!("../../setup/index.html");
+        assert!(
+            html.contains("id=\"status\""),
+            "render_script targets #status"
+        );
     }
 }
