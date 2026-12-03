@@ -28,8 +28,11 @@ code=$(curl -s -o /dev/null -w '%{http_code}' \
   "http://127.0.0.1:$PORT/ws")
 [ "$code" = 401 ] || fail "upgrade without a token returned $code, want 401"
 
+# The config dir may not exist (the app writes nothing yet); scan only what is there.
+scan=("$T/stderr.log")
+[ -d "$HOME/.config/digital.goko.chela-app" ] && scan+=("$HOME/.config/digital.goko.chela-app")
 rc=0
-grep -rEo '[A-Za-z0-9_-]{43}' "$T/stderr.log" "$HOME/.config/digital.goko.chela-app" >/dev/null 2>&1 || rc=$?
+grep -rEo '[A-Za-z0-9_-]{43}' "${scan[@]}" >/dev/null || rc=$?
 [ "$rc" = 1 ] || fail "token-shaped string check (grep rc $rc; 1 = clean)"
 
 [ -s "$PIDFILE" ] || fail "fake chela never wrote its pid"
