@@ -4,13 +4,15 @@
 //! Invariant (vi): startup, window close and exit all go through `Life`, so a bridge is shut
 //! down exactly once and exit awaits that same shutdown.
 use crate::{
+    diag::{self, Notice},
     life::{Life, Phase},
     nav,
 };
 use chela_bridge::app::{self, Config, Running};
 use std::{
+    ffi::OsString,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -25,11 +27,18 @@ use url::Url;
 #[derive(Default)]
 pub struct Bridge(Life<Running, JoinHandle<()>>);
 
+#[derive(Default)]
+pub struct Setup(Mutex<Notice>);
+
 const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 pub fn launch_config() -> Result<Config, String> {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    launch_config_from(|k| std::env::var_os(k))
+}
+
+fn launch_config_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Config, String> {
+    let var = |k: &str| get(k).filter(|v| !v.is_empty());
     let (Some(chela), Some(cwd), Some(model)) = (
         var("CHELA_APP_CHELA"),
         var("CHELA_APP_CWD"),
@@ -155,15 +164,46 @@ fn skip_stop() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SKIP_STOP").is_some()
 }
 
-fn show_error(handle: &AppHandle, msg: &str) {
+fn show_error(handle: &AppHandle, raw: &str) {
+    let msg = diag::scrub(raw);
     eprintln!("chela-app: {msg}");
-    if let (Some(w), Ok(text)) = (
+    let now = handle
+        .state::<Setup>()
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .set(msg);
+    if let Some(m) = now {
+        deliver(handle, &m);
+    }
+}
+
+/// The setup page finished loading: show an error that arrived before it.
+pub fn setup_ready(handle: &AppHandle) {
+    let pending = handle
+        .state::<Setup>()
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .page_ready();
+    if let Some(m) = pending {
+        deliver(handle, &m);
+    }
+}
+
+fn deliver(handle: &AppHandle, msg: &str) {
+    let (Some(w), Ok(text)) = (
         handle.get_webview_window("setup"),
         serde_json::to_string(msg),
-    ) {
-        let _ = w.eval(format!(
-            "document.getElementById('status').textContent={text}"
-        ));
+    ) else {
+        return;
+    };
+    if w.eval(format!(
+        "document.getElementById('status').textContent={text}"
+    ))
+    .is_err()
+    {
+        eprintln!("chela-app: could not show the error on the setup page");
     }
 }
 
@@ -198,5 +238,20 @@ pub fn stop_blocking(handle: &AppHandle) {
     // The workers that run `shutdown` do not need this (main) thread.
     if tauri::async_runtime::block_on(tokio::time::timeout(EXIT_WAIT, wait)).is_err() {
         eprintln!("chela-app: chela did not stop within 5 s");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_config_names_the_variables() {
+        let none = |_: &str| None;
+        assert_eq!(launch_config_from(none).unwrap_err(), MISSING);
+        let some_empty = |k: &str| (k != "CHELA_APP_MODEL").then(|| OsString::from("x"));
+        assert!(launch_config_from(some_empty).is_err());
+        let all = |_: &str| Some(OsString::from("x"));
+        assert!(launch_config_from(all).is_ok());
     }
 }

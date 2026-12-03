@@ -8,7 +8,7 @@
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
 #                within 5 s. This is the fallback only; it says nothing about graceful wiring.
-#  bad chela: the app stays up and reports the error on stderr (no panic).
+#  bad chela / missing config: the app stays up and reports a sanitized error on stderr.
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -101,7 +101,7 @@ kill -KILL "$APP"; wait "$APP" 2>/dev/null
 gone "$CPID" 50 || fail "hardkill: chela still alive 5 s after SIGKILL to the app (EOF fallback)"
 echo "smoke hardkill ok (EOF fallback; no claim about graceful shutdown)"
 
-# A bad chela path never takes the app down.
+# Errors stay on screen as a sanitized stderr line and never take the app down.
 errcase() { # <tag> <expected text> <env assignments...>
   local tag=$1 want=$2; shift 2
   env "$@" "$BIN" 2>"$T/stderr-$tag.log" &
@@ -114,4 +114,5 @@ errcase() { # <tag> <expected text> <env assignments...>
   echo "smoke $tag ok"
 }
 errcase badchela "" CHELA_APP_CHELA=/nonexistent
+errcase noconfig "set CHELA_APP_CHELA" -u CHELA_APP_CHELA
 echo "smoke all ok"

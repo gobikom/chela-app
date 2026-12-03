@@ -1,0 +1,131 @@
+//! Diagnostics that cannot leak (invariant (iii)). Bridge `tracing` events reach stderr as
+//! level, target and the fixed `message` only: structured fields (child-supplied reasons,
+//! paths) are dropped by construction, and `scrub` removes addresses and token-shaped runs
+//! from whatever text remains. Errors shown to the user go through `scrub` too.
+use std::fmt::Debug;
+use tracing::{
+    Event, Subscriber,
+    field::{Field, Visit},
+};
+use tracing_subscriber::{Layer, filter::LevelFilter, layer::Context, prelude::*};
+
+const MAX_LEN: usize = 300;
+const TOKEN_RUN: usize = 32;
+
+/// Replaces addresses and token-shaped runs, and bounds the length.
+pub fn scrub(text: &str) -> String {
+    let words: Vec<String> = text.split_whitespace().map(word).collect();
+    words.join(" ").chars().take(MAX_LEN).collect()
+}
+
+fn word(w: &str) -> String {
+    if w.contains("://") || w.contains("#t=") {
+        return "<address>".into();
+    }
+    let (mut out, mut run) = (String::new(), String::new());
+    for c in w.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            run.push(c);
+            continue;
+        }
+        out.push_str(if run.len() >= TOKEN_RUN {
+            "<redacted>"
+        } else {
+            &run
+        });
+        run.clear();
+        if c != ' ' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+struct Message(String);
+
+impl Visit for Message {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+struct Redacted;
+
+impl<S: Subscriber> Layer<S> for Redacted {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut m = Message(String::new());
+        event.record(&mut m);
+        let meta = event.metadata();
+        eprintln!(
+            "chela-app: {} {}: {}",
+            meta.level(),
+            meta.target(),
+            scrub(&m.0)
+        );
+    }
+}
+
+/// Warnings and errors only, to stderr, redacted. Idempotent.
+pub fn init() {
+    let _ = tracing_subscriber::registry()
+        .with(LevelFilter::WARN)
+        .with(Redacted)
+        .try_init();
+}
+
+/// The setup page's status line: a message that arrives before the page is ready waits for it.
+#[derive(Default)]
+pub struct Notice {
+    loaded: bool,
+    pending: Option<String>,
+}
+
+impl Notice {
+    /// Returns the text to show now, or keeps it until `page_ready`.
+    pub fn set(&mut self, msg: String) -> Option<String> {
+        if self.loaded {
+            Some(msg)
+        } else {
+            self.pending = Some(msg);
+            None
+        }
+    }
+    pub fn page_ready(&mut self) -> Option<String> {
+        self.loaded = true;
+        self.pending.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrub_removes_addresses_and_token_runs() {
+        let tok = "A".repeat(43);
+        assert_eq!(
+            scrub("open http://127.0.0.1:1/#t=abc failed"),
+            "open <address> failed"
+        );
+        assert_eq!(scrub(&format!("bad {tok} here")), "bad <redacted> here");
+        assert_eq!(scrub(&format!("x={tok}.")), "x=<redacted>.");
+        assert_eq!(scrub("short-token_ok stays"), "short-token_ok stays");
+    }
+    #[test]
+    fn scrub_bounds_length() {
+        assert_eq!(scrub(&"ab ".repeat(500)).chars().count(), MAX_LEN);
+    }
+    #[test]
+    fn notice_waits_for_the_page() {
+        let mut n = Notice::default();
+        assert_eq!(n.set("boom".into()), None);
+        assert_eq!(n.page_ready(), Some("boom".into()));
+        assert_eq!(n.set("later".into()), Some("later".into()));
+    }
+    #[test]
+    fn notice_without_error_shows_nothing() {
+        assert_eq!(Notice::default().page_ready(), None);
+    }
+}
