@@ -1,0 +1,6 @@
+{
+  "identifier": "setup",
+  "description": "IPC for the bundled setup window only. The chat window loads a remote origin and gets none.",
+  "windows": ["setup"],
+  "permissions": ["core:default"]
+}

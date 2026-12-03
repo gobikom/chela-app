@@ -1,10 +1,10 @@
 name: desktop
 on:
   pull_request:
-    paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml", ".github/smoke/**"]
   push:
     branches: [main]
-    paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml", ".github/smoke/**"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
         working-directory: .
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf xvfb
       # Invariant (iii): the launch URL and token are never logged by the desktop sources.
       - name: No url or token in output or logs
         if: runner.os == 'Linux'
@@ -43,3 +43,17 @@ jobs:
         if: runner.os != 'Windows'
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Smoke (bridge embedded, xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked
+          bash ../../.github/smoke/desktop-smoke.sh
+      - name: Upload smoke stderr on failure
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-stderr
+          path: |
+            ${{ runner.temp }}/stderr*.log
+            ${{ runner.temp }}/xvfb.log
+          if-no-files-found: ignore
