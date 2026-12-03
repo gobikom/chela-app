@@ -122,7 +122,26 @@ fn unsupported_syntax_is_classified_before_any_probe() {
 }
 
 #[test]
-fn failed_replace_keeps_previous_record_and_cleans_staging_file() {
+fn stage_failure_never_attempts_cleanup() {
+    let dir = tempdir().unwrap();
+    let settings = fixture(dir.path());
+    let missing = dir.path().join("missing");
+    let store = SettingsStore::new(missing.join("settings.json")).unwrap();
+    assert_eq!(
+        store.save_with(
+            &settings,
+            |_, _| panic!("no write"),
+            |_| panic!("no sync"),
+            |_, _| panic!("no persist"),
+            |_| panic!("no cleanup")
+        ),
+        Err(SettingsError::Stage(io::ErrorKind::NotFound))
+    );
+    assert!(!missing.exists());
+}
+
+#[test]
+fn failed_staged_operations_preserve_record_and_report_cleanup_outcome() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let store = SettingsStore::new(path.clone()).unwrap();
@@ -130,16 +149,85 @@ fn failed_replace_keeps_previous_record_and_cleans_staging_file() {
     store.save(&settings).unwrap();
     let before = fs::read(&path).unwrap();
     settings.model = "replacement".into();
-    let result = store.save_with(&settings, |staged, destination| {
-        assert_eq!(destination, path);
-        assert_eq!(staged.path().parent(), destination.parent());
-        assert!(fs::read(staged.path()).unwrap() != before);
-        Err(SettingsError::Write(io::ErrorKind::PermissionDenied))
-    });
-    assert_eq!(
-        result,
-        Err(SettingsError::Write(io::ErrorKind::PermissionDenied))
-    );
-    assert_eq!(fs::read(path).unwrap(), before);
+    let blocked = dir.path().join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    let sentinel = blocked.join("keep");
+    fs::write(&sentinel, b"untouched").unwrap();
+
+    for phase in [SavePhase::Write, SavePhase::Sync, SavePhase::Persist] {
+        for cleanup in [None, Some(io::ErrorKind::PermissionDenied)] {
+            let injected = || io::Error::other("synthetic private diagnostic");
+            let mut primary = io::ErrorKind::Other;
+            let mut cleanup_calls = 0;
+            let result = store.save_with(
+                &settings,
+                |file, bytes| {
+                    if phase == SavePhase::Write {
+                        file.write_all(&bytes[..1])?;
+                        return Err(injected());
+                    }
+                    file.write_all(bytes)
+                },
+                |file| {
+                    assert_ne!(phase, SavePhase::Write);
+                    if phase == SavePhase::Sync {
+                        Err(injected())
+                    } else {
+                        file.sync_all()
+                    }
+                },
+                |staged, destination| {
+                    assert_eq!(phase, SavePhase::Persist);
+                    assert_eq!(destination, path);
+                    assert_eq!(staged.path().parent(), destination.parent());
+                    let failure = staged.persist(&blocked).unwrap_err();
+                    primary = failure.error.kind();
+                    Err(failure)
+                },
+                |staged| {
+                    cleanup_calls += 1;
+                    let name = staged.path().to_owned();
+                    assert!(name.is_file());
+                    close_stage(staged)?;
+                    assert!(!name.exists());
+                    cleanup.map_or(Ok(()), |kind| {
+                        Err(io::Error::new(kind, "private cleanup error"))
+                    })
+                },
+            );
+            assert_eq!(
+                result,
+                Err(SettingsError::Staged {
+                    phase,
+                    primary,
+                    cleanup
+                })
+            );
+            assert_eq!(cleanup_calls, 1);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+        }
+    }
+}
+
+#[test]
+fn real_persist_failure_does_not_remove_destination() {
+    let dir = tempdir().unwrap();
+    let settings = fixture(dir.path());
+    let path = dir.path().join("settings.json");
+    fs::create_dir(&path).unwrap();
+    let sentinel = path.join("keep");
+    fs::write(&sentinel, b"untouched").unwrap();
+    let store = SettingsStore::new(path).unwrap();
+    assert!(matches!(
+        store.save(&settings),
+        Err(SettingsError::Staged {
+            phase: SavePhase::Persist,
+            cleanup: None,
+            ..
+        })
+    ));
+    assert_eq!(fs::read(sentinel).unwrap(), b"untouched");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
