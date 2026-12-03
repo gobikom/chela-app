@@ -4,13 +4,15 @@
 //! Invariant (vi): startup, window close and exit all go through `Life`, so a bridge is shut
 //! down exactly once and exit awaits that same shutdown.
 use crate::{
+    diag::{self, Notice},
     life::{Life, Phase},
     nav,
 };
 use chela_bridge::app::{self, Config, Running};
 use std::{
+    ffi::OsString,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -25,11 +27,21 @@ use url::Url;
 #[derive(Default)]
 pub struct Bridge(Life<Running, JoinHandle<()>>);
 
+#[derive(Default)]
+pub struct Setup(Mutex<Notice>);
+
+/// Why `diag::init` failed, if it did: the app then shows it and never starts the bridge.
+pub struct Diag(pub Option<String>);
+
 const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 pub fn launch_config() -> Result<Config, String> {
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    launch_config_from(|k| std::env::var_os(k))
+}
+
+fn launch_config_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Config, String> {
+    let var = |k: &str| get(k).filter(|v| !v.is_empty());
     let (Some(chela), Some(cwd), Some(model)) = (
         var("CHELA_APP_CHELA"),
         var("CHELA_APP_CWD"),
@@ -135,13 +147,7 @@ fn smoke_hooks(handle: &AppHandle, port: u16, secret: Option<&str>) {
     // The smoke scans app/profile/log dirs for this exact session token afterwards. The file
     // is mode 600 and lives outside those dirs; the value is never printed.
     if let (Some(path), Some(secret)) = (std::env::var_os("CHELA_APP_SMOKE_TOKEN_FILE"), secret) {
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let wrote = o
-            .open(path)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, secret.as_bytes()));
+        let wrote = write_private(&path, secret.as_bytes());
         if wrote.is_err() {
             eprintln!("chela-app: smoke could not write the check file");
         }
@@ -167,21 +173,133 @@ fn smoke_hooks(handle: &AppHandle, port: u16, secret: Option<&str>) {
     }
 }
 
+/// Writes a file readable by the owner only (mode 600 on unix), replacing any earlier content.
+fn write_private(path: &std::ffi::OsStr, bytes: &[u8]) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
+}
+
+/// `<path>.<ext>`: a sidecar of the smoke's rendered-text file.
+#[cfg(debug_assertions)]
+fn sidecar(path: &std::ffi::OsStr, ext: &str) -> OsString {
+    let mut p = path.to_owned();
+    p.push(".");
+    p.push(ext);
+    p
+}
+
+/// Debug builds only: the setup page calls this once its eval has run. `text` is what it read back
+/// from `#status` (None when there is no `#status`); `fallback` is the body text it wrote instead.
+/// Files: `<f>` (text), `<f>.fallback` (fallback), then `<f>.ran` LAST: it proves the eval ran, so
+/// an absence assertion on the others is only valid once it exists.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn smoke_rendered(
+    window: tauri::WebviewWindow,
+    text: Option<String>,
+    fallback: Option<String>,
+) {
+    if window.label() != "setup" {
+        return;
+    }
+    let Some(path) = std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE") else {
+        return;
+    };
+    let mut ok = true;
+    if let Some(t) = text {
+        ok &= write_private(&path, t.as_bytes()).is_ok();
+    }
+    if let Some(f) = fallback {
+        ok &= write_private(&sidecar(&path, "fallback"), f.as_bytes()).is_ok();
+    }
+    ok &= write_private(&sidecar(&path, "ran"), b"ran").is_ok();
+    if !ok {
+        eprintln!("chela-app: smoke could not write the rendered files");
+    }
+}
+
 /// Negative control for the smoke: with this set (debug builds) the stop wiring is skipped,
 /// so the smoke can show that its "chela is gone" check really depends on that wiring.
 fn skip_stop() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SKIP_STOP").is_some()
 }
 
-fn show_error(handle: &AppHandle, msg: &str) {
+pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
+    let msg = diag::scrub(raw);
     eprintln!("chela-app: {msg}");
-    if let (Some(w), Ok(text)) = (
-        handle.get_webview_window("setup"),
-        serde_json::to_string(msg),
-    ) {
-        let _ = w.eval(format!(
-            "document.getElementById('status').textContent={text}"
-        ));
+    let now = handle
+        .state::<Setup>()
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .set(msg);
+    if let Some(m) = now {
+        deliver(handle, &m);
+    }
+}
+
+/// The setup page finished loading: show an error that arrived before it.
+pub fn setup_ready(handle: &AppHandle) {
+    let pending = handle
+        .state::<Setup>()
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .page_ready();
+    if let Some(m) = pending {
+        deliver(handle, &m);
+    }
+}
+
+const NO_SETUP: &str = "setup window missing, error not shown";
+
+fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
+    win.ok_or(NO_SETUP)
+}
+
+/// The script run on the setup page. The text goes into `#status`; if the page has no `#status`
+/// it goes into the body instead, so an error is never invisible. Debug builds with the smoke file
+/// set then report what was rendered where (`smoke_rendered`). `CHELA_APP_SMOKE_DROP_STATUS` (debug
+/// only) removes `#status` first, the smoke's negative control.
+fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
+    let drop = if drop_status {
+        "var d=document.getElementById('status');if(d){d.remove();}"
+    } else {
+        ""
+    };
+    let report = if smoke {
+        "window.__TAURI_INTERNALS__.invoke('smoke_rendered',{text:r,fallback:f});"
+    } else {
+        ""
+    };
+    format!(
+        "(function(){{{drop}var s=document.getElementById('status');var r=null,f=null;\
+if(s){{s.textContent={text_json};r=s.textContent;}}\
+else if(document.body){{document.body.textContent={text_json};f=document.body.textContent;}}{report}}})()"
+    )
+}
+
+fn deliver(handle: &AppHandle, msg: &str) {
+    let w = match deliver_target(handle.get_webview_window("setup")) {
+        Ok(w) => w,
+        Err(m) => {
+            eprintln!("chela-app: {m}");
+            return;
+        }
+    };
+    let Ok(text) = serde_json::to_string(msg) else {
+        eprintln!("chela-app: could not encode the error for the setup page");
+        return;
+    };
+    let smoke =
+        cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
+    let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
+    if w.eval(render_script(&text, smoke, drop)).is_err() {
+        eprintln!("chela-app: could not show the error on the setup page");
     }
 }
 
@@ -218,5 +336,52 @@ pub fn stop_blocking(handle: &AppHandle) {
     let bounded = async { tokio::time::timeout(EXIT_WAIT, wait).await };
     if tauri::async_runtime::block_on(bounded).is_err() {
         eprintln!("chela-app: chela did not stop within 5 s");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_config_names_the_variables() {
+        let none = |_: &str| None;
+        assert_eq!(launch_config_from(none).err().as_deref(), Some(MISSING));
+        let some_empty = |k: &str| (k != "CHELA_APP_MODEL").then(|| OsString::from("x"));
+        assert!(launch_config_from(some_empty).is_err());
+        let all = |_: &str| Some(OsString::from("x"));
+        assert!(launch_config_from(all).is_ok());
+    }
+
+    #[test]
+    fn a_missing_setup_window_is_reported() {
+        assert_eq!(deliver_target::<u8>(None), Err(NO_SETUP));
+        assert_eq!(deliver_target(Some(1)), Ok(1));
+    }
+
+    #[test]
+    fn render_script_reads_back_only_when_armed() {
+        let plain = render_script("\"x\"", false, false);
+        assert!(plain.contains("s.textContent=\"x\""));
+        assert!(!plain.contains("smoke_rendered") && !plain.contains("remove()"));
+        let armed = render_script("\"x\"", true, true);
+        assert!(armed.contains("smoke_rendered") && armed.contains("d.remove()"));
+    }
+
+    #[test]
+    fn a_missing_status_falls_back_to_the_body() {
+        for smoke in [false, true] {
+            let js = render_script("\"x\"", smoke, false);
+            assert!(js.contains("else if(document.body){document.body.textContent=\"x\""));
+        }
+    }
+
+    #[test]
+    fn the_setup_page_has_the_status_element() {
+        let html = include_str!("../../setup/index.html");
+        assert!(
+            html.contains("id=\"status\""),
+            "render_script targets #status"
+        );
     }
 }
