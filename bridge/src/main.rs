@@ -1,5 +1,9 @@
 use chela_bridge::{Result, auth, error, lifecycle, server, wire};
-use std::path::PathBuf;
+use std::{
+    io::{IsTerminal, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 
 struct Args {
     chela: PathBuf,
@@ -8,6 +12,7 @@ struct Args {
     bind: String,
     port: u16,
     ui_dir: Option<PathBuf>,
+    url_file: Option<PathBuf>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
@@ -18,6 +23,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         bind: "127.0.0.1".into(),
         port: 0,
         ui_dir: None,
+        url_file: None,
     };
     while let Some(flag) = args.next() {
         let mut value = || {
@@ -29,8 +35,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
             "--cwd" => parsed.cwd = value()?.into(),
             "--model" => parsed.model = value()?,
             "--bind" => parsed.bind = value()?,
-            "--port" => parsed.port = value()?.parse()?,
+            "--port" => {
+                let raw = value()?;
+                parsed.port = raw
+                    .parse()
+                    .map_err(|e| error(&format!("invalid --port {raw:?}: {e}")))?;
+            }
             "--ui-dir" => parsed.ui_dir = Some(value()?.into()),
+            "--url-file" => parsed.url_file = Some(value()?.into()),
             other => return Err(error(&format!("unknown argument {other:?}")).into()),
         }
     }
@@ -53,12 +65,22 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args = parse(std::env::args().skip(1))?;
+    // B3: refuse before anything is bound, spawned or minted, so no token can reach a log.
+    if args.url_file.is_none() && !std::io::stdout().is_terminal() {
+        return Err(error(
+            "stdout is not a terminal; pass --url-file <path> to receive the launch URL",
+        )
+        .into());
+    }
     let listener = server::bind(&args.bind, args.port)?; // B18 before anything is spawned
     let port = listener.local_addr()?.port();
     let handle = lifecycle::spawn(wire::start(&args.chela, &args.cwd, &args.model).await?);
     let token = auth::new_token()?;
     let app = server::router(&handle, auth::Guard::new(token.clone(), port), args.ui_dir);
-    println!("http://127.0.0.1:{port}/#t={token}");
+    announce(
+        &format!("http://127.0.0.1:{port}/#t={token}"),
+        args.url_file.as_deref(),
+    )?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let served = tokio::select! {
         served = axum::serve(listener, app) => served,
@@ -66,6 +88,25 @@ async fn run() -> Result<()> {
     };
     handle.shutdown().await; // kills chela on every path, including a server error
     Ok(served?)
+}
+
+/// B1/B2/B4/B5: the launch URL goes to `--url-file` (new file, mode 0600) when given,
+/// else to a terminal stdout. The file path is the only thing ever printed for a file.
+fn announce(url: &str, url_file: Option<&Path>) -> Result<()> {
+    let Some(path) = url_file else {
+        println!("{url}");
+        return Ok(());
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true) // never follows a symlink, never truncates
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| error(&format!("cannot create --url-file {}: {e}", path.display())))?;
+    file.write_all(format!("{url}\n").as_bytes())?;
+    file.sync_all()?;
+    println!("launch URL written to {}", path.display());
+    Ok(())
 }
 
 /// Resolves on Ctrl-C or SIGTERM (systemd stop); a handler that cannot be installed is logged.

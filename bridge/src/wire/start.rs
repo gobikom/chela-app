@@ -55,7 +55,8 @@ pub async fn start_with(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
-        .spawn()?;
+        .spawn()
+        .map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?;
     let mut input = Input::new(

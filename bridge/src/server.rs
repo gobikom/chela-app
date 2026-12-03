@@ -9,10 +9,11 @@ use crate::{
 use axum::{
     Router,
     extract::{
-        State,
+        Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -60,13 +61,37 @@ pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router 
         events: handle.events.clone(),
         stopped: handle.stopped.clone(),
     });
+    if let Some(dir) = &ui_dir
+        && !dir.is_dir()
+    {
+        tracing::warn!(dir = %dir.display(), "--ui-dir is not a directory; static UI will 404");
+    }
     let router = Router::new()
         .route("/ws", get(ws))
-        .route("/healthz", get(|| async { "ok" }))
-        .with_state(app);
-    match ui_dir {
+        .route("/healthz", get(healthz))
+        .with_state(app.clone());
+    let router = match ui_dir {
         Some(dir) => router.fallback_service(ServeDir::new(dir)),
         None => router,
+    };
+    // After the fallback, so it wraps every route including the static files.
+    router.layer(middleware::from_fn_with_state(app, host_only))
+}
+
+/// Every route answers only a loopback Host (DNS rebinding); `/ws` re-checks it in `Guard`.
+async fn host_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
+    if !app.guard.host_ok(req.headers()) {
+        tracing::warn!("rejected request: bad Host");
+        return StatusCode::MISDIRECTED_REQUEST.into_response();
+    }
+    next.run(req).await
+}
+
+async fn healthz(State(app): State<Arc<App>>) -> Response {
+    if app.stopped.borrow().is_some() {
+        (StatusCode::SERVICE_UNAVAILABLE, "stopped").into_response()
+    } else {
+        (StatusCode::OK, "ok").into_response()
     }
 }
 

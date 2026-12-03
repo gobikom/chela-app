@@ -208,3 +208,10 @@ fn stop_twice_emits_one_agent_stopped() {
     assert_eq!(kinds(&s.stop("a")), ["approval_resolved", "agent_stopped"]);
     assert!(s.stop("b").is_empty());
 }
+
+#[test]
+fn provider_usage_is_silent() {
+    let mut s = Session::default();
+    let events = s.on_event(&json!({"type":"provider_usage","input_tokens":1}));
+    assert!(events.is_empty(), "{events:?}");
+}

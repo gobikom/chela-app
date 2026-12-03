@@ -15,19 +15,25 @@ impl Guard {
         Self { token, port }
     }
 
+    fn loopback(&self, value: Option<&str>, prefix: &str) -> bool {
+        let port = self.port;
+        ["127.0.0.1", "localhost"]
+            .iter()
+            .any(|h| value == Some(&format!("{prefix}{h}:{port}")))
+    }
+
+    /// The Host check alone, applied to every route (DNS rebinding, B2/B6/B7).
+    pub fn host_ok(&self, headers: &HeaderMap) -> bool {
+        self.loopback(headers.get(header::HOST).and_then(|v| v.to_str().ok()), "")
+    }
+
     /// Checked in order Host -> Origin -> token; returns the subprotocol to echo.
     pub fn check(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
-        let port = self.port;
         let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
-        let loopback = |value: Option<&str>, prefix: &str| {
-            ["127.0.0.1", "localhost"]
-                .iter()
-                .any(|h| value == Some(&format!("{prefix}{h}:{port}")))
-        };
-        if !loopback(text(header::HOST), "") {
+        if !self.host_ok(headers) {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
-        if !loopback(text(header::ORIGIN), "http://") {
+        if !self.loopback(text(header::ORIGIN), "http://") {
             return Err(StatusCode::FORBIDDEN);
         }
         let offered = text(header::SEC_WEBSOCKET_PROTOCOL).unwrap_or_default();

@@ -8,6 +8,7 @@ use crate::{
     wire::{Events, Input, Wire},
 };
 use serde_json::{Value, json};
+use std::time::Duration;
 use tokio::{
     process::Child,
     sync::{broadcast, mpsc, watch},
@@ -96,13 +97,14 @@ async fn drive(
     state: watch::Sender<Option<String>>,
 ) {
     let (tx, mut lines) = mpsc::channel::<Value>(64);
-    tokio::spawn(async move {
+    // Abort-on-drop: if the driver is dropped the reader dies with it.
+    let mut reader = AbortOnDrop(tokio::spawn(async move {
         while let Some(event) = chela.next_event().await {
             if tx.send(event).await.is_err() {
                 break;
             }
         }
-    });
+    }));
     let (mut session, mut stopped, mut n) = (Session::default(), false, 0u64);
     let (mut reader_done, mut write_failed) = (false, false);
     let emit = |event: UiEvent| {
@@ -114,19 +116,37 @@ async fn drive(
     let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
     loop {
         tokio::select! {
+            biased; // a queued process_end wins over a command
             event = lines.recv(), if !reader_done && !stopped => {
-                let event = match event {
+                let mut event = match event {
                     Some(event) => event,
                     None => {
                         // The reader ended (after `process_end` it always does); if it
                         // ended without one it died, which must still stop the agent.
                         reader_done = true;
+                        // It has finished, so this returns at once; name a panic.
+                        if let Err(e) = (&mut reader.0).await
+                            && e.is_panic()
+                        {
+                            tracing::error!("chela event reader panicked: {e}");
+                        }
                         if !stopped {
                             tracing::error!("chela event reader ended without process_end");
                         }
                         json!({"type":"process_end","reason":"chela reader stopped"})
                     }
                 };
+                if event["type"] == "process_end" {
+                    // Reap chela so the stop reason can carry its exit status.
+                    match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+                        Ok(Ok(status)) => {
+                            let reason = event["reason"].as_str().unwrap_or_default();
+                            event["reason"] = json!(format!("{reason} ({status})"));
+                        }
+                        Ok(Err(e)) => tracing::warn!("cannot reap chela: {e}"),
+                        Err(_) => {} // announced the end but still alive: keep the reason
+                    }
+                }
                 for ui in session.on_event(&event) {
                     stopped |= matches!(ui, UiEvent::AgentStopped { .. });
                     emit(ui);
