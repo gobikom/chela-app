@@ -48,24 +48,136 @@ fn saves_exact_schema_and_replaces_record() {
 }
 
 #[test]
-fn invalid_records_are_not_missing_or_io_errors() {
+fn strict_schema_requires_an_object_with_exactly_three_string_fields() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("settings.json");
     let store = SettingsStore::new(path.clone()).unwrap();
-    for bad in [
-        b"{\"executable\":".as_slice(),
-        br#"{"executable":"x","working_directory":"y"}"#,
-        br#"{"executable":"x","working_directory":"y","model":"z","extra":true}"#,
-        br#"{"executable":"x","working_directory":"y","model":"z","model":"w"}"#,
-    ] {
-        fs::write(&path, bad).unwrap();
-        assert!(matches!(store.load(), Err(SettingsError::InvalidRecord)));
+    let settings = fixture(dir.path());
+    assert_eq!(settings.validate(), Ok(()));
+    let exe = serde_json::to_string(&settings.executable).unwrap();
+    let cwd = serde_json::to_string(&settings.working_directory).unwrap();
+    let fields = [
+        format!(r#""executable":{exe}"#),
+        format!(r#""working_directory":{cwd}"#),
+        r#""model":"synthetic-model""#.to_owned(),
+    ];
+    let all = fields.join(",");
+    fs::write(&path, format!(" \n\t{{{all}}}\r\n")).unwrap();
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .is_some_and(|record| record == settings)
+    );
+    let mut invalid = vec![
+        ("truncated JSON", "{\"executable\":".to_owned()),
+        (
+            "positional array",
+            format!(r#"[{exe},{cwd},"synthetic-model"]"#),
+        ),
+        ("unknown field", format!(r#"{{{all},"extra":true}}"#)),
+    ];
+    for (i, name) in ["executable", "working_directory", "model"]
+        .into_iter()
+        .enumerate()
+    {
+        invalid.push(("duplicate field", format!("{{{all},{}}}", fields[i])));
+        let mut missing = fields.to_vec();
+        missing.remove(i);
+        invalid.push(("missing field", format!("{{{}}}", missing.join(","))));
+        let mut wrong_type = fields.clone();
+        wrong_type[i] = format!(r#""{name}":42"#);
+        invalid.push(("wrong field type", format!("{{{}}}", wrong_type.join(","))));
     }
-    fs::write(&path, vec![b' '; MAX_BYTES as usize + 1]).unwrap();
-    assert!(matches!(store.load(), Err(SettingsError::InvalidRecord)));
+    for (case, bytes) in invalid {
+        fs::write(&path, bytes).unwrap();
+        assert!(
+            matches!(store.load(), Err(SettingsError::InvalidRecord)),
+            "{case}"
+        );
+    }
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
     assert!(matches!(store.load(), Err(SettingsError::Read(_))));
+}
+
+#[test]
+fn escaped_json_obeys_the_inclusive_save_and_load_size_limit() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let store = SettingsStore::new(path.clone()).unwrap();
+    let mut record = fixture(dir.path());
+    store.save(&record).unwrap();
+    let before = fs::read(&path).unwrap();
+    let room = MAX_BYTES - before.len();
+    // Backslashes are one native code unit but two JSON bytes on all supported hosts.
+    record
+        .working_directory
+        .as_mut_os_string()
+        .push("\\".repeat(room / 2));
+    record
+        .working_directory
+        .as_mut_os_string()
+        .push("x".repeat(room % 2));
+    assert_eq!(encode(&record).unwrap().len(), MAX_BYTES);
+    record.working_directory.as_mut_os_string().push("x");
+    assert_eq!(store.save(&record), Err(SettingsError::TooLarge));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+
+    let mut padded = before;
+    padded.resize(MAX_BYTES, b' ');
+    fs::write(&path, &padded).unwrap();
+    assert!(matches!(store.load(), Ok(Some(_))));
+    padded.push(b' ');
+    fs::write(&path, padded).unwrap();
+    assert!(matches!(store.load(), Err(SettingsError::TooLarge)));
+}
+
+#[test]
+fn native_non_utf8_paths_are_supported_only_for_the_store_location() {
+    #[cfg(unix)]
+    let native = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(b"native-\xff".to_vec())
+    };
+    #[cfg(windows)]
+    let native = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[b'n' as u16, 0xd800])
+    };
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(&native);
+    assert!(path.to_str().is_none());
+    assert!(SettingsStore::new(path.clone()).is_ok());
+    let dest = dir.path().join("settings.json");
+    let store = SettingsStore::new(dest.clone()).unwrap();
+    let mut record = fixture(dir.path());
+    store.save(&record).unwrap();
+    let before = fs::read(&dest).unwrap();
+    // Linux filesystems used by CI support byte-oriented filenames. Elsewhere the
+    // constructor contract is still tested without assuming native filesystem acceptance.
+    #[cfg(target_os = "linux")]
+    {
+        let native_store = SettingsStore::new(path.clone()).unwrap();
+        native_store.save(&record).unwrap();
+        assert!(
+            native_store
+                .load()
+                .unwrap()
+                .is_some_and(|saved| saved == record)
+        );
+    }
+    let executable = record.executable.clone();
+    record.executable = path.with_extension("exe");
+    assert_eq!(record.validate(), Err(SettingsError::UnsupportedPath));
+    assert_eq!(store.save(&record), Err(SettingsError::UnsupportedPath));
+    // A missing executable would win if inspection happened before checking cwd encoding.
+    record.executable = executable.with_file_name("absent.exe");
+    record.working_directory = path;
+    assert_eq!(record.validate(), Err(SettingsError::UnsupportedPath));
+    assert_eq!(store.save(&record), Err(SettingsError::UnsupportedPath));
+    assert_eq!(fs::read(dest).unwrap(), before);
 }
 
 #[test]
