@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn missing_config_names_the_variables() {
         let none = |_: &str| None;
-        assert_eq!(launch_config_from(none).unwrap_err(), MISSING);
+        assert_eq!(launch_config_from(none).err().as_deref(), Some(MISSING));
         let some_empty = |k: &str| (k != "CHELA_APP_MODEL").then(|| OsString::from("x"));
         assert!(launch_config_from(some_empty).is_err());
         let all = |_: &str| Some(OsString::from("x"));
