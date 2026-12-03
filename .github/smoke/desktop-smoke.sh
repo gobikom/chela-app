@@ -10,6 +10,11 @@
 #                within 5 s. This is the fallback only; it says nothing about graceful wiring.
 #  bad chela path: the app stays up without a panic (chela spawns lazily; no error is expected).
 #  missing config: the app stays up and reports the sanitized "set CHELA_APP_CHELA..." line on stderr.
+#  nodiag        diag::init forced to fail (CHELA_APP_SMOKE_FAIL_DIAG): the app stays up, the reason is
+#                RENDERED on the setup page (read back from #status by the page itself), and chela is
+#                never spawned (no pid file).
+#  no #status    negative control: with #status removed before delivery no rendered file may appear, so
+#                the rendered-text assertions above depend on real rendering, not on a dispatched eval.
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -120,7 +125,7 @@ errcase() { # <tag> <expected stderr text> <expected delivered text> <env assign
   else
     sleep 5
   fi
-  # The page receives the error only after it loaded: wait for the delivered-text file too.
+  # The page reports the RENDERED #status text (read back after writing it) only after it loaded: wait for that file.
   if [ -n "$dwant" ]; then
     for _ in $(seq 60); do grep -qF "$dwant" "$T/delivered-$tag.txt" 2>/dev/null && break; sleep 1; done
   fi
@@ -128,11 +133,26 @@ errcase() { # <tag> <expected stderr text> <expected delivered text> <env assign
   # An empty <expected text> means "stays up, no panic" only: the old bare 'chela-app:' match
   # was satisfied by the GTK "(chela-app:PID)" prefix, so it proved nothing.
   [ -z "$want" ] || grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
-  [ -z "$dwant" ] || grep -qF "$dwant" "$T/delivered-$tag.txt" 2>/dev/null || fail "$tag: '$dwant' was not delivered to the setup page"
+  [ -z "$dwant" ] || grep -qF "$dwant" "$T/delivered-$tag.txt" 2>/dev/null || fail "$tag: '$dwant' was not rendered on the setup page"
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
   kill -TERM "$pid"; wait "$pid" 2>/dev/null
   echo "smoke $tag ok"
 }
 errcase badchela "" "" CHELA_APP_CHELA=/nonexistent
 errcase noconfig "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" -u CHELA_APP_CHELA
+rm -f "$PIDFILE"
+errcase nodiag "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" CHELA_APP_SMOKE_FAIL_DIAG=1
+[ ! -e "$PIDFILE" ] || fail "nodiag: chela was spawned although redaction could not be installed"
+
+# Negative control: no #status on the page, so nothing is rendered and no rendered file may exist.
+rm -f "$T/delivered-nostatus.txt"
+env -u CHELA_APP_CHELA CHELA_APP_SMOKE_DROP_STATUS=1 CHELA_APP_SMOKE_DELIVERED_FILE="$T/delivered-nostatus.txt" "$BIN" 2>"$T/stderr-nostatus.log" &
+ns=$!; PIDS+=("$ns")
+for _ in $(seq 60); do grep -q 'chela-app: .*set CHELA_APP_CHELA' "$T/stderr-nostatus.log" && break; sleep 1; done
+grep -q 'chela-app: .*set CHELA_APP_CHELA' "$T/stderr-nostatus.log" || fail "nostatus: the error never reached stderr, so the control ran nothing"
+sleep 10 # the setup page loads and the eval runs well inside this
+alive "$ns" || fail "nostatus: app exited"
+[ ! -e "$T/delivered-nostatus.txt" ] || fail "nostatus: a rendered file exists although #status was removed (the assertion does not depend on rendering)"
+kill -TERM "$ns"; wait "$ns" 2>/dev/null
+echo "smoke nostatus ok (no #status -> no rendered record)"
 echo "smoke all ok"

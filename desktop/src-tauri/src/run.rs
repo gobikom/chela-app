@@ -30,6 +30,9 @@ pub struct Bridge(Life<Running, JoinHandle<()>>);
 #[derive(Default)]
 pub struct Setup(Mutex<Notice>);
 
+/// Why `diag::init` failed, if it did: the app then shows it and never starts the bridge.
+pub struct Diag(pub Option<String>);
+
 const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -180,16 +183,18 @@ fn write_private(path: &std::ffi::OsStr, bytes: &[u8]) -> std::io::Result<()> {
         .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
 }
 
-/// Debug builds only: records the text handed to the setup page (already scrubbed), so the
-/// smoke can assert that a startup error reaches the page, not only stderr.
-fn smoke_delivered(msg: &str) {
-    if !cfg!(debug_assertions) {
+/// Debug builds only: the setup page calls this after it rendered the status text, with the
+/// text it read back from `#status`. A missing `#status` never calls it, so no file appears.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn smoke_rendered(window: tauri::WebviewWindow, text: String) {
+    if window.label() != "setup" {
         return;
     }
     if let Some(path) = std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE")
-        && write_private(&path, msg.as_bytes()).is_err()
+        && write_private(&path, text.as_bytes()).is_err()
     {
-        eprintln!("chela-app: smoke could not write the delivered file");
+        eprintln!("chela-app: smoke could not write the rendered file");
     }
 }
 
@@ -199,7 +204,7 @@ fn skip_stop() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SKIP_STOP").is_some()
 }
 
-fn show_error(handle: &AppHandle, raw: &str) {
+pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
     let msg = diag::scrub(raw);
     eprintln!("chela-app: {msg}");
     let now = handle
@@ -226,21 +231,48 @@ pub fn setup_ready(handle: &AppHandle) {
     }
 }
 
+const NO_SETUP: &str = "setup window missing, error not shown";
+
+fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
+    win.ok_or(NO_SETUP)
+}
+
+/// The script run on the setup page. Debug builds with the smoke file set read `#status` back
+/// after writing it and report that text; no `#status` means no report. `CHELA_APP_SMOKE_DROP_STATUS`
+/// (debug only) removes `#status` first, the smoke's negative control.
+fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
+    let drop = if drop_status {
+        "var d=document.getElementById('status');if(d){d.remove();}"
+    } else {
+        ""
+    };
+    let report = if smoke {
+        "window.__TAURI_INTERNALS__.invoke('smoke_rendered',{text:s.textContent});"
+    } else {
+        ""
+    };
+    format!(
+        "(function(){{{drop}var s=document.getElementById('status');if(!s){{return;}}s.textContent={text_json};{report}}})()"
+    )
+}
+
 fn deliver(handle: &AppHandle, msg: &str) {
-    let (Some(w), Ok(text)) = (
-        handle.get_webview_window("setup"),
-        serde_json::to_string(msg),
-    ) else {
+    let w = match deliver_target(handle.get_webview_window("setup")) {
+        Ok(w) => w,
+        Err(m) => {
+            eprintln!("chela-app: {m}");
+            return;
+        }
+    };
+    let Ok(text) = serde_json::to_string(msg) else {
+        eprintln!("chela-app: could not encode the error for the setup page");
         return;
     };
-    if w.eval(format!(
-        "document.getElementById('status').textContent={text}"
-    ))
-    .is_err()
-    {
+    let smoke =
+        cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
+    let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
+    if w.eval(render_script(&text, smoke, drop)).is_err() {
         eprintln!("chela-app: could not show the error on the setup page");
-    } else {
-        smoke_delivered(msg);
     }
 }
 
@@ -292,5 +324,21 @@ mod tests {
         assert!(launch_config_from(some_empty).is_err());
         let all = |_: &str| Some(OsString::from("x"));
         assert!(launch_config_from(all).is_ok());
+    }
+
+    #[test]
+    fn a_missing_setup_window_is_reported() {
+        assert_eq!(deliver_target::<u8>(None), Err(NO_SETUP));
+        assert_eq!(deliver_target(Some(1)), Ok(1));
+    }
+
+    #[test]
+    fn render_script_reads_back_only_when_armed() {
+        let plain = render_script("\"x\"", false, false);
+        assert!(plain.contains("s.textContent=\"x\""));
+        assert!(!plain.contains("smoke_rendered") && !plain.contains("remove()"));
+        let armed = render_script("\"x\"", true, true);
+        assert!(armed.contains("smoke_rendered") && armed.contains("d.remove()"));
+        assert!(armed.contains("if(!s){return;}"));
     }
 }

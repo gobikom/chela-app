@@ -10,11 +10,11 @@ mod run;
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 
 pub fn run() {
-    if let Err(e) = diag::init() {
-        eprintln!("chela-app: cannot start: {e}");
-        std::process::exit(1);
-    }
-    let built = tauri::Builder::default()
+    // A failed init never exits: in a GUI launch stderr is invisible. The reason is kept in
+    // app state and shown on the setup page; the bridge does not start without the redactor.
+    let init_err = diag::init().err();
+    let builder = tauri::Builder::default()
+        .manage(run::Diag(init_err))
         .manage(run::Bridge::default())
         .manage(run::Setup::default())
         // App-level hooks exist before any window does, so none can be missed.
@@ -29,10 +29,17 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            run::start(app.handle().clone());
+            let handle = app.handle().clone();
+            let init_err = handle.state::<run::Diag>().0.clone();
+            match init_err {
+                Some(reason) => run::show_error(&handle, &format!("cannot start: {reason}")),
+                None => run::start(handle),
+            }
             Ok(())
-        })
-        .build(tauri::generate_context!());
+        });
+    #[cfg(debug_assertions)]
+    let builder = builder.invoke_handler(tauri::generate_handler![run::smoke_rendered]);
+    let built = builder.build(tauri::generate_context!());
     let app = match built {
         Ok(app) => app,
         Err(e) => {

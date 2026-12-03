@@ -11,6 +11,7 @@ use tracing_subscriber::{Layer, filter::LevelFilter, layer::Context, prelude::*}
 
 const MAX_LEN: usize = 300;
 const TOKEN_RUN: usize = 32;
+const FAILED: &str = "diagnostics redaction could not be installed";
 
 /// Replaces addresses and token-shaped runs, drops control characters (ESC, C1, NUL: they
 /// could drive a terminal or hide text), and bounds the length.
@@ -72,14 +73,18 @@ impl<S: Subscriber> Layer<S> for Redacted {
 }
 
 /// Warnings and errors only, to stderr, redacted. Fails closed: if the redacting subscriber
-/// cannot be installed (another global one is set), the caller must not start the bridge,
-/// because its events would then be logged unredacted.
+/// cannot be installed (another global one is set), the caller shows the reason and does not
+/// start the bridge, because its events would then be logged unredacted. Debug builds only:
+/// `CHELA_APP_SMOKE_FAIL_DIAG` forces that failure (ignored in release).
 pub fn init() -> Result<(), String> {
+    if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_FAIL_DIAG").is_some() {
+        return Err(FAILED.to_string());
+    }
     tracing_subscriber::registry()
         .with(LevelFilter::WARN)
         .with(Redacted)
         .try_init()
-        .map_err(|_| "diagnostics redaction could not be installed".to_string())
+        .map_err(|_| FAILED.to_string())
 }
 
 /// The setup page's status line: a message that arrives before the page is ready waits for it.
