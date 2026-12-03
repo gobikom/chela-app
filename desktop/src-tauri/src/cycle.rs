@@ -12,12 +12,20 @@ pub(super) enum StartError {
     Exhausted,
 }
 
+#[must_use = "acknowledge this ticket only after shutdown finishes"]
 pub(super) struct StopTicket(Attempt);
 
 #[must_use = "shut down the value and acknowledge its ticket"]
 pub(super) struct Stop<R> {
-    pub(super) value: R,
-    pub(super) ticket: StopTicket,
+    value: R,
+    ticket: StopTicket,
+}
+
+impl<R> Stop<R> {
+    #[must_use = "dispose of the value and retain its acknowledgement ticket"]
+    pub(super) fn into_parts(self) -> (R, StopTicket) {
+        (self.value, self.ticket)
+    }
 }
 
 #[must_use = "a returned bridge must be disposed of"]
@@ -95,6 +103,7 @@ impl<R> Cycle<R> {
     }
 
     /// Close only the matching launch; stale window-close notifications do nothing.
+    #[must_use = "handle the returned shutdown work if present"]
     pub(super) fn close(&mut self, attempt: Attempt) -> Option<Stop<R>> {
         match self.phase {
             Phase::Starting(id) if id == attempt => self.phase = Phase::Cancelled(id),
@@ -124,6 +133,7 @@ impl<R> Cycle<R> {
     }
 
     /// Block all future starts immediately, but retain pending work until acknowledged.
+    #[must_use = "handle the returned shutdown work if present"]
     pub(super) fn exit(&mut self) -> Option<Stop<R>> {
         self.exiting = true;
         match self.phase {

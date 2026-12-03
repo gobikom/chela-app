@@ -32,11 +32,12 @@ fn publish_returns_stale_and_duplicate_values_for_disposal() {
     ));
     assert!(matches!(cycle.publish(current, Box::new(3)), Publish::Dispose(value) if *value == 3));
     assert!(cycle.close(stale).is_none());
-    let stop = cycle.close(current).unwrap();
-    assert_eq!(*stop.value, 2);
+    let (value, ticket) = cycle.close(current).unwrap().into_parts();
+    assert_eq!(*value, 2);
     assert!(cycle.close(current).is_none());
     assert_eq!(cycle.start(), Err(StartError::Busy));
-    assert!(cycle.stopped(stop.ticket));
+    drop(value);
+    assert!(cycle.stopped(ticket));
     let reopened = cycle.start().unwrap();
     assert_ne!(current, reopened);
     assert!(matches!(cycle.publish(current, Box::new(4)), Publish::Dispose(value) if *value == 4));
