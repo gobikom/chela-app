@@ -61,6 +61,7 @@ fn invalid_records_are_not_missing_or_io_errors() {
     assert!(matches!(store.load(), Ok(Some(_))));
     for bad in [
         "{\"executable\":".into(),
+        format!(r#"[{executable},{working_directory},"valid"]"#),
         format!(r#"{{{paths}}}"#),
         format!(r#"{{{paths},"model":"valid","extra":true}}"#),
         format!(r#"{{{paths},"model":"valid","model":"other"}}"#),
@@ -198,13 +199,18 @@ fn oversized_save_and_load_share_the_size_error() {
     store.save(&record).unwrap();
     let mut bytes = fs::read(&path).unwrap();
     let before = bytes.clone();
-    record.working_directory = dir.path().join("x".repeat(MAX_BYTES as usize));
+    record
+        .working_directory
+        .as_mut_os_string()
+        .push("x".repeat(MAX_BYTES - bytes.len()));
+    assert_eq!(encode(&record).unwrap().len(), MAX_BYTES);
+    record.working_directory.as_mut_os_string().push("x");
     let save_error = store.save(&record).unwrap_err();
     assert_eq!(save_error, SettingsError::TooLarge);
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 
-    bytes.resize(MAX_BYTES as usize, b' ');
+    bytes.resize(MAX_BYTES, b' ');
     fs::write(&path, &bytes).unwrap();
     assert!(matches!(store.load(), Ok(Some(_))));
     bytes.push(b' ');

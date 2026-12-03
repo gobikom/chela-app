@@ -8,7 +8,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const MAX_BYTES: u64 = 64 * 1024;
+const MAX_BYTES: usize = 64 * 1024;
 
 /// The entire on-disk schema. Runtime state does not belong here.
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -148,10 +148,14 @@ impl SettingsStore {
         }
         let mut bytes = Vec::new();
         File::open(&self.0)
-            .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+            .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
             .map_err(|err| SettingsError::Read(err.kind()))?;
-        if bytes.len() as u64 > MAX_BYTES {
+        if bytes.len() > MAX_BYTES {
             return Err(SettingsError::TooLarge);
+        }
+        // Serde structs also accept sequences; the on-disk contract is an object.
+        if bytes.trim_ascii_start().first() != Some(&b'{') {
+            return Err(SettingsError::InvalidRecord);
         }
         let record: Settings =
             serde_json::from_slice(&bytes).map_err(|_| SettingsError::InvalidRecord)?;
@@ -188,11 +192,38 @@ impl SettingsStore {
 }
 
 fn encode(settings: &Settings) -> Result<Vec<u8>, SettingsError> {
-    let bytes = serde_json::to_vec(settings).map_err(|_| SettingsError::Serialize)?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(SettingsError::TooLarge);
+    struct BoundedJson {
+        bytes: Vec<u8>,
+        too_large: bool,
     }
-    Ok(bytes)
+
+    impl Write for BoundedJson {
+        fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+            if chunk.len() > MAX_BYTES - self.bytes.len() {
+                self.too_large = true;
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            self.bytes.extend_from_slice(chunk);
+            Ok(chunk.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut json = BoundedJson {
+        bytes: Vec::with_capacity(MAX_BYTES),
+        too_large: false,
+    };
+    serde_json::to_writer(&mut json, settings).map_err(|_| {
+        if json.too_large {
+            SettingsError::TooLarge
+        } else {
+            SettingsError::Serialize
+        }
+    })?;
+    Ok(json.bytes)
 }
 
 fn replace(staged: NamedTempFile, destination: &Path) -> io::Result<()> {
