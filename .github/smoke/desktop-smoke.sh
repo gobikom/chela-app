@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Desktop smoke (ubuntu, xvfb, debug build). Run from desktop/src-tauri after `cargo build`.
+# Desktop smoke (ubuntu, Xvfb, debug build). Run from desktop/src-tauri after `cargo build`.
 # Proves: healthz, no-token upgrade 401, no token-shaped string in stderr or the config dir,
 # and chela is gone <=5 s after SIGTERM to the app. Second run: bad chela keeps the app up.
 set -u
@@ -13,7 +13,14 @@ export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port
 export CHELA_APP_CHELA=$HERE/fake-chela.sh
 rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE"
 
-xvfb-run -a "$BIN" 2>"$T/stderr.log" &
+# Own Xvfb (not xvfb-run) so $! is the app's pid and SIGTERM reaches the app itself.
+Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
+XVFB=$!
+trap 'kill "$XVFB" 2>/dev/null' EXIT
+export DISPLAY=:99
+sleep 2
+
+"$BIN" 2>"$T/stderr.log" &
 APP=$!
 for _ in $(seq 60); do [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] && break; sleep 1; done
 [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "no port file within 60 s"
@@ -46,7 +53,7 @@ wait "$APP" 2>/dev/null
 echo "smoke run 1 ok"
 
 # Run 2: chela missing -> the app stays up and reports the error on stderr.
-CHELA_APP_CHELA=/nonexistent xvfb-run -a "$BIN" 2>"$T/stderr2.log" &
+CHELA_APP_CHELA=/nonexistent "$BIN" 2>"$T/stderr2.log" &
 APP2=$!
 sleep 5
 kill -0 "$APP2" 2>/dev/null || fail "app exited on a bad chela path"
