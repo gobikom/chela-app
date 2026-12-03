@@ -2,6 +2,9 @@
 //! in-process, the `chat` window opens on it, and nothing here logs a launch URL or token
 //! (invariant (iii)).
 
+// Contract only until T3b2 wires ownership into the desktop runtime.
+#[cfg(test)]
+mod cycle;
 mod diag;
 mod life;
 mod nav;
