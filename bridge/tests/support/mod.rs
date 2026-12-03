@@ -3,7 +3,11 @@
 #![allow(dead_code)]
 use chela_bridge::{auth, lifecycle, server, wire};
 use serde_json::Value;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{self, Message, client::IntoClientRequest},
@@ -27,19 +31,30 @@ pub async fn rig(body: &str) -> Rig {
 
 /// `rig` with a chosen stdin write timeout.
 pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
-    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
-    let dir = tempfile::tempdir().unwrap();
-    let rec = dir.path().join("stdin.rec");
+    rig_full(body, write_timeout, None).await
+}
+
+/// Writes an executable fake chela into `dir`; `body` runs after the handshake.
+pub fn fake_chela(dir: &Path, rec: &Path, body: &str) -> PathBuf {
     let script = format!(
         "#!/bin/sh\nREC='{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
         rec.display(),
         r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#,
         r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,
     );
-    let child = dir.path().join("fake-chela");
+    let child = dir.join("fake-chela");
     std::fs::write(&child, script).unwrap();
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+    child
+}
+
+/// `rig_with` that can also serve a static UI directory.
+pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBuf>) -> Rig {
+    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
+    let dir = tempfile::tempdir().unwrap();
+    let rec = dir.path().join("stdin.rec");
+    let child = fake_chela(dir.path(), &rec, body);
     let wire = wire::start_with(&child, std::path::Path::new("/tmp"), "m1", write_timeout)
         .await
         .unwrap();
@@ -47,7 +62,7 @@ pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let token = auth::new_token().unwrap();
-    let app = server::router(&handle, auth::Guard::new(token.clone(), port), None);
+    let app = server::router(&handle, auth::Guard::new(token.clone(), port), ui_dir);
     let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
     Rig {
@@ -57,6 +72,27 @@ pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
         _dir: dir,
         _handle: handle,
     }
+}
+
+/// Raw HTTP/1.1 GET with a chosen Host header (empty = omit); returns (status, body).
+pub async fn get(port: u16, path: &str, host: &str) -> (u16, String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let host_line = if host.is_empty() {
+        String::new()
+    } else {
+        format!("Host: {host}\r\n")
+    };
+    let request = format!("GET {path} HTTP/1.1\r\n{host_line}Connection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let code = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let body = text.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned();
+    (code, body)
 }
 
 impl Rig {
