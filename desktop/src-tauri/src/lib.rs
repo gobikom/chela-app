@@ -2,11 +2,9 @@
 //! in-process, the `chat` window opens on it, and nothing here logs a launch URL or token
 //! (invariant (iii)).
 
-// Contract only until T3b2 wires ownership into the desktop runtime.
-#[cfg(test)]
 mod cycle;
 mod diag;
-mod life;
+mod handoff;
 mod nav;
 mod run;
 // T3b will add callers; T3a deliberately has no runtime integration.
@@ -25,8 +23,18 @@ pub fn run() {
         .manage(run::Setup::default())
         // App-level hooks exist before any window does, so none can be missed.
         .on_window_event(|window, event| {
-            if window.label() == "chat" && matches!(event, WindowEvent::Destroyed) {
-                run::stop(window.app_handle());
+            if window.label() == "setup"
+                && matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                )
+            {
+                run::setup_closed(window.app_handle());
+            }
+            if matches!(event, WindowEvent::Destroyed)
+                && let Some(attempt) = cycle::Attempt::from_window_label(window.label())
+            {
+                run::close(window.app_handle(), attempt);
             }
         })
         .on_page_load(|webview, payload| {
@@ -53,9 +61,9 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    app.run(|handle, event| {
-        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            run::stop_blocking(handle);
-        }
+    app.run(|handle, event| match event {
+        RunEvent::ExitRequested { code, api, .. } => run::request_exit(handle, code, api),
+        RunEvent::Exit => run::terminal_exit(handle),
+        _ => {}
     });
 }

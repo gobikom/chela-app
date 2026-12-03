@@ -47,6 +47,25 @@ pub async fn start_with(
     model: &str,
     write_timeout: Duration,
 ) -> Result<Wire> {
+    start_cancellable(
+        executable,
+        cwd,
+        model,
+        write_timeout,
+        std::future::pending(),
+    )
+    .await
+}
+
+pub(crate) async fn start_cancellable(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    write_timeout: Duration,
+    cancel: impl Future<Output = ()>,
+) -> Result<Wire> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
     let mut child = Command::new(executable)
         .args(["--interactive", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--approval-channel"])
@@ -57,8 +76,6 @@ pub async fn start_with(
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
-    let mut random = [0; 32];
-    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
     let mut input = Input::new(
         child.stdin.take().unwrap(),
         Signer::new(random),
@@ -67,7 +84,7 @@ pub async fn start_with(
     let mut lines = BufReader::new(child.stdout.take().unwrap());
     let mut buffered = VecDeque::new();
     let mut cause = None;
-    let start = tokio::time::timeout(Duration::from_secs(10), async {
+    let handshake = tokio::time::timeout(Duration::from_secs(10), async {
         let r: Result<Value> = async {
             input
                 .stdin
@@ -127,14 +144,31 @@ pub async fn start_with(
         }
         .await;
         r
-    })
-    .await
-    .map_err(|_| {
-        error(&format!(
+    });
+    let result = tokio::select! {
+        biased;
+        () = cancel => Some(Err(error("chela startup cancelled for terminal exit").into())),
+        result = handshake => result.ok(),
+    };
+    let result = result.unwrap_or_else(|| {
+        Err(error(&format!(
             "chela readiness timed out: {}",
             cause.as_deref().unwrap_or("no cause reported")
         ))
-    })??;
+        .into())
+    });
+    let start = match result {
+        Ok(start) => start,
+        Err(reason) => {
+            if let Err(cleanup) = child.kill().await {
+                return Err(error(&format!(
+                    "{reason}; could not stop startup child: {cleanup}"
+                ))
+                .into());
+            }
+            return Err(reason);
+        }
+    };
     Ok(Wire {
         child,
         events: Events {

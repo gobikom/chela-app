@@ -97,9 +97,25 @@ impl Drop for Running {
 /// Binds 127.0.0.1 first (B18), then spawns chela, mints the token and starts serving.
 /// Any failure after chela is spawned stops chela before returning.
 pub async fn start(config: Config) -> Result<Running> {
+    start_cancellable(config, std::future::pending()).await
+}
+
+/// Start with a terminal cancellation signal. The handshake owner kills and waits for
+/// its child on cancellation before returning; callers must keep polling this future.
+pub async fn start_cancellable(
+    config: Config,
+    cancel: impl Future<Output = ()>,
+) -> Result<Running> {
     let listener = server::bind("127.0.0.1", config.port)?; // before anything is spawned
     let port = listener.local_addr()?.port();
-    let wire = wire::start(&config.chela, &config.cwd, &config.model).await?;
+    let wire = wire::start_cancellable(
+        &config.chela,
+        &config.cwd,
+        &config.model,
+        wire::WRITE_TIMEOUT,
+        cancel,
+    )
+    .await?;
     let handle = lifecycle::spawn(wire);
     match serve(&handle, listener, port, config.ui_dir) {
         Ok((url, serve)) => Ok(Running {

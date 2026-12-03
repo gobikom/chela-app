@@ -54,6 +54,6 @@ jobs:
         with:
           name: smoke-stderr
           path: |
-            ${{ runner.temp }}/stderr*.log
-            ${{ runner.temp }}/xvfb.log
+            ${{ runner.temp }}/desktop-smoke.*/stderr*.log
+            ${{ runner.temp }}/desktop-smoke.*/xvfb.log
           if-no-files-found: ignore
