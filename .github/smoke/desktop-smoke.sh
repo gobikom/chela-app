@@ -112,7 +112,13 @@ errcase() { # <tag> <expected text> <env assignments...>
   local tag=$1 want=$2; shift 2
   env "$@" "$BIN" 2>"$T/stderr-$tag.log" &
   local pid=$!; PIDS+=("$pid")
-  sleep 5
+  # Startup under xvfb can take tens of seconds (the port-file wait above allows 60 s), so wait
+  # for the expected line instead of a fixed sleep; with no expected text, give it 5 s and check it stays up.
+  if [ -n "$want" ]; then
+    for _ in $(seq 60); do grep -q "chela-app: .*$want" "$T/stderr-$tag.log" && break; sleep 1; done
+  else
+    sleep 5
+  fi
   alive "$pid" || fail "$tag: app exited"
   # An empty <expected text> means "stays up, no panic" only: the old bare 'chela-app:' match
   # was satisfied by the GTK "(chela-app:PID)" prefix, so it proved nothing.
