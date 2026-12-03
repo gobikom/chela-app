@@ -1,2 +1,29 @@
 # chela-app
 chela client for non-technical users: one web UI + Rust bridge (+ Tauri desktop later). Epic: gobikom/chela#1178
+
+## Status (0.2.0)
+- **bridge/** (Rust): spawns `chela` in RPC mode and serves a token-guarded WebSocket (`/ws`) plus the built UI on 127.0.0.1.
+- **ui/** (React + assistant-ui): workspace shell with task tabs and a chat over the bridge WebSocket. It has a thinking indicator, Stop, and an "incomplete" note when a reply is interrupted. English and Thai.
+- Not yet: Tauri desktop shell, streamed partial text (chela currently sends each reply as one text frame).
+
+## Run locally
+Needs a Rust toolchain (edition 2024), pnpm 10, and `chela` on your PATH (or pass `--chela <path>`).
+
+From the repo root:
+```sh
+cd ui && pnpm install && pnpm run build          # outputs ui/dist
+cd ../bridge && cargo run -- --model <model id> --ui-dir ../ui/dist --cwd <project dir>
+```
+The bridge prints `http://127.0.0.1:<port>/#t=<token>`. Open that URL. If you skip the UI build, the bridge still starts but every page is a 404.
+
+Bridge flags:
+- `--model <id>`: required; the chela model id.
+- `--chela <path>`: default `chela`.
+- `--cwd <dir>`: default is the current directory.
+- `--port <n>`: default is a free port.
+- `--ui-dir <dir>`: the built UI to serve; without it only `/ws` and `/healthz` are served.
+- `--bind <addr>`: only `127.0.0.1` is accepted (the default).
+
+## Checks
+- UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
+- Bridge: `cd bridge && cargo test`
