@@ -78,8 +78,10 @@ pub fn run() {
         }
     };
     app.run(|handle, event| {
-        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            run::stop_blocking(handle);
+        if let RunEvent::ExitRequested { code, api, .. } = event
+            && run::defer_exit(handle, code.unwrap_or(0))
+        {
+            api.prevent_exit();
         }
     });
 }

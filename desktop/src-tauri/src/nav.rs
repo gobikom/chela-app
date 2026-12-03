@@ -35,7 +35,7 @@ pub fn restore_script(bridge: &Url) -> String {
     let origin = serde_json::json!(bridge.origin().ascii_serialization());
     let fragment = serde_json::json!(bridge.fragment().unwrap_or_default());
     format!(
-        "(() => {{ if (location.origin !== {origin} || !{fragment}.startsWith('t=') || location.hash === '#' + {fragment}) return; history.replaceState(history.state, '', location.href.split('#', 1)[0] + '#' + {fragment}); }})()"
+        "(() => {{ if (window !== window.top || location.origin !== {origin} || !{fragment}.startsWith('t=') || location.hash === '#' + {fragment}) return; history.replaceState(history.state, '', location.href.split('#', 1)[0] + '#' + {fragment}); }})()"
     )
 }
 

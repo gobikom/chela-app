@@ -8,6 +8,7 @@ pub enum Phase<R, J> {
     Running(R),
     Stopping(J),
     Idle,
+    Closed,
 }
 
 pub struct Life<R, J>(Mutex<Phase<R, J>>);
@@ -25,30 +26,17 @@ impl<R, J> Life<R, J> {
 
     pub fn begin(&self) -> bool {
         let mut p = self.lock();
-        if matches!(*p, Phase::Idle) {
-            *p = Phase::Starting;
-            true
-        } else {
-            false
+        if !matches!(*p, Phase::Idle) {
+            return false;
         }
+        *p = Phase::Starting;
+        true
     }
 
     pub fn failed(&self) {
         let mut p = self.lock();
         if matches!(*p, Phase::Starting) {
             *p = Phase::Idle;
-        }
-    }
-
-    /// Take the bridge for Settings, blocking new starts until shutdown finishes.
-    pub fn begin_settings(&self) -> Option<R> {
-        let mut p = self.lock();
-        if matches!(*p, Phase::Running(_))
-            && let Phase::Running(r) = std::mem::replace(&mut *p, Phase::Starting)
-        {
-            Some(r)
-        } else {
-            None
         }
     }
 
@@ -64,10 +52,10 @@ impl<R, J> Life<R, J> {
         }
     }
 
-    /// Keep starts blocked after a failed window build until the caller shuts the value down.
+    /// Running -> Idle after a failed window build; the caller shuts the value down.
     pub fn rollback(&self) -> Option<R> {
         let mut p = self.lock();
-        match std::mem::replace(&mut *p, Phase::Starting) {
+        match std::mem::replace(&mut *p, Phase::Idle) {
             Phase::Running(r) => Some(r),
             other => {
                 *p = other;
@@ -86,10 +74,9 @@ impl<R, J> Life<R, J> {
         }
     }
 
-    /// Any -> Idle, handing back what was owned so exit can finish or await it. A second
-    /// call finds Idle: shutdown is idempotent.
+    /// Any -> Closed, handing back what was owned so exit can finish or await it.
     pub fn close(&self) -> Phase<R, J> {
-        std::mem::replace(&mut *self.lock(), Phase::Idle)
+        std::mem::replace(&mut *self.lock(), Phase::Closed)
     }
 }
 
@@ -104,13 +91,14 @@ mod tests {
         let l = L::default();
         assert!(l.publish(1).is_ok());
         assert!(matches!(l.close(), Phase::Running(1)));
-        assert!(matches!(l.close(), Phase::Idle));
+        assert!(matches!(l.close(), Phase::Closed));
     }
     #[test]
     fn exit_while_starting_rejects_the_late_result() {
         let l = L::default();
         assert!(matches!(l.close(), Phase::Starting));
         assert_eq!(l.publish(7).unwrap_err(), 7);
+        assert!(!l.begin());
     }
     #[test]
     fn close_window_then_exit_awaits_the_same_shutdown() {
@@ -119,7 +107,7 @@ mod tests {
         l.stopping(|r| if r == 1 { "job" } else { "?" });
         l.stopping(|_| "second"); // idempotent: nothing left to stop
         assert!(matches!(l.close(), Phase::Stopping("job")));
-        assert!(matches!(l.close(), Phase::Idle));
+        assert!(matches!(l.close(), Phase::Closed));
     }
     #[test]
     fn rollback_returns_the_value_once() {
@@ -127,16 +115,14 @@ mod tests {
         l.publish(3).unwrap();
         assert_eq!(l.rollback(), Some(3));
         assert_eq!(l.rollback(), None);
-        assert!(!l.begin());
-        l.failed();
-        assert!(l.publish(4).is_err());
+        assert!(l.publish(4).is_err()); // idle is terminal
     }
     #[test]
     fn settings_shutdown_excludes_another_start_until_complete() {
         let l = L::default();
         l.publish(1).unwrap();
-        assert_eq!(l.begin_settings(), Some(1));
-        assert_eq!(l.begin_settings(), None);
+        assert_eq!(l.rollback(), Some(1));
+        assert!(l.begin());
         assert!(!l.begin());
         l.stopping(|_| "unexpected shutdown");
         l.failed();

@@ -14,7 +14,8 @@ const copy = {
     busy: "A bridge is already starting, running, or stopping.",
     pickerFailed: "The picker could not open. Enter the path manually.",
     unavailable: "Setup could not complete. Restart the desktop app and try again.",
-    starting: "Starting…",
+    starting: "Starting…", startFailed: "Chela could not start. Check the settings and try again.",
+    missingUi: "Build the chat UI and set CHELA_APP_UI_DIR to its dist folder.",
   },
   th: {
     title: "ตั้งค่า Chela App", intro: "เลือกไฟล์โปรแกรม โฟลเดอร์ทำงาน และโมเดล",
@@ -29,7 +30,8 @@ const copy = {
     busy: "บริดจ์กำลังเริ่ม ทำงาน หรือหยุดอยู่",
     pickerFailed: "เปิดหน้าต่างเลือกไม่ได้ โปรดกรอกพาธเอง",
     unavailable: "ตั้งค่าไม่สำเร็จ โปรดเปิดแอปเดสก์ท็อปใหม่แล้วลองอีกครั้ง",
-    starting: "กำลังเริ่ม…",
+    starting: "กำลังเริ่ม…", startFailed: "เริ่ม Chela ไม่สำเร็จ โปรดตรวจการตั้งค่าแล้วลองอีกครั้ง",
+    missingUi: "โปรด build UI แชตและตั้ง CHELA_APP_UI_DIR ให้ชี้ไปยังโฟลเดอร์ dist",
   },
 };
 const byId = (id) => document.getElementById(id);
@@ -55,22 +57,16 @@ translate();
 document.querySelectorAll("[data-pick]").forEach((button) => button.addEventListener("click", async () => {
   fields.disabled = true;
   try {
-    const field = button.dataset.pick;
-    const path = await invoke("plugin:dialog|open", { options: { multiple: false, directory: field === "cwd" } });
-    if (typeof path === "string") byId(field).value = path;
+    const label = button.dataset.pick;
+    const path = await invoke("plugin:dialog|open", { options: { directory: label === "cwd" } });
+    if (typeof path === "string") byId(label).value = path;
+    else if (path !== null) report("pickerFailed");
   } catch {
     report("pickerFailed");
   } finally {
     fields.disabled = false;
   }
 }));
-let submitting = false;
-document.addEventListener("setup-start-failed", () => {
-  if (submitting) {
-    submitting = false;
-    fields.disabled = false;
-  }
-});
 byId("settings").addEventListener("submit", async (event) => {
   event.preventDefault();
   fields.disabled = true;
@@ -78,10 +74,8 @@ byId("settings").addEventListener("submit", async (event) => {
   try {
     const settings = Object.fromEntries(keys.map((key) => [key, byId(key).value]));
     await invoke("save_settings", { settings });
-    submitting = true;
     await invoke("start");
   } catch (error) {
-    submitting = false;
     report(typeof error === "string" ? error : "unavailable");
     fields.disabled = false;
   }

@@ -34,9 +34,11 @@ trap cleanup EXIT
 export CHELA_APP_CWD=$T CHELA_APP_MODEL=smoke-model
 export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port CHELA_APP_SMOKE_ACT_FILE=$T/act CHELA_APP_SMOKE_TOKEN_FILE=$T/tok
 export CHELA_APP_CHELA=$HERE/fake-chela.sh
-export XDG_CONFIG_HOME=$T/config
-unset CHELA_APP_UI_DIR
-mkdir -p "$XDG_CONFIG_HOME/digital.goko.chela-app" "$T/reload-ui" || fail "prepare fixtures"
+mkdir -p "$T/reload-ui" || fail "prepare UI fixture"
+XDG_CONFIG_HOME=$(mktemp -d "$T/config.XXXXXXXX") || fail "prepare config fixture"
+export XDG_CONFIG_HOME CHELA_APP_UI_DIR=$T/reload-ui
+printf '<!doctype html><title>Chela smoke</title>\n' > "$CHELA_APP_UI_DIR/index.html"
+mkdir -p "$XDG_CONFIG_HOME/digital.goko.chela-app" || fail "prepare config fixture"
 
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
 Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
@@ -166,6 +168,7 @@ errcase() {
   echo "smoke $tag ok"
 }
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
+errcase noui rendered "set CHELA_APP_UI_DIR" "set CHELA_APP_UI_DIR" 10 nostart -u CHELA_APP_UI_DIR
 errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
 errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
 
@@ -197,12 +200,12 @@ cat > "$T/reload-ui/index.html" <<'HTML'
 HTML
 reload_from_settings() {
   unset CHELA_APP_CHELA
-  export CHELA_APP_UI_DIR=$T/reload-ui CHELA_APP_SMOKE_RELOADED_FILE=$T/reloaded
+  export CHELA_APP_SMOKE_RELOADED_FILE=$T/reloaded
   rm -f "$CHELA_APP_SMOKE_RELOADED_FILE"
   jq -n --arg chela "$HERE/fake-chela.sh" --arg cwd "$T" \
     '{chela:$chela,cwd:$cwd,model:"smoke-model"}' > "$XDG_CONFIG_HOME/digital.goko.chela-app/settings.json" || fail "write synthetic settings"
   start reload; probe reload
-  waitfor "$CHELA_APP_SMOKE_RELOADED_FILE" "ok" 30 || { kill -TERM "$APP"; fail "reload: fragment missing at document startup"; }
+  waitfor "$CHELA_APP_SMOKE_RELOADED_FILE" "ok" 30 || fail "reload: fragment missing at document startup"
   echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
   gone "$APP" 100 && wait "$APP" && gone "$CPID" 50 || fail "reload: graceful shutdown failed"
   scan reload

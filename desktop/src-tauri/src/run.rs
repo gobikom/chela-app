@@ -10,15 +10,27 @@ use crate::{
     settings::{self, Settings},
 };
 use chela_bridge::app::{self, Config, Running};
-use std::{ffi::OsString, sync::Mutex, time::Duration};
+use std::{
+    ffi::OsString,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::Duration,
+};
 use tauri::{
     AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, async_runtime::JoinHandle,
     webview::NewWindowResponse,
 };
+use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 #[derive(Default)]
-pub struct Bridge(Life<Running, JoinHandle<()>>);
+pub struct Bridge(
+    Life<Running, JoinHandle<()>>,
+    Arc<tokio::sync::Mutex<()>>,
+    AtomicU8,
+);
 
 #[derive(Default)]
 pub struct Setup(Mutex<Notice>);
@@ -84,7 +96,19 @@ pub fn startup(handle: AppHandle) {
             Ok(config(saved))
         });
     match result {
-        Ok(cfg) => launch(handle, cfg),
+        Ok(cfg) => {
+            let gate = handle.state::<Bridge>().1.clone();
+            let guard = gate
+                .try_lock_owned()
+                .expect("startup owns the initial launch");
+            tauri::async_runtime::spawn(async move {
+                let _guard = guard;
+                if let Err(msg) = launch(&handle, cfg).await {
+                    handle.state::<Bridge>().startup_failed();
+                    report_start_error(&handle, &msg);
+                }
+            });
+        }
         Err(msg) => {
             handle.state::<Bridge>().startup_failed();
             report_start_error(&handle, &msg);
@@ -116,22 +140,41 @@ pub async fn save_settings(
     settings: Settings,
 ) -> Result<(), &'static str> {
     setup_only(&window)?;
-    settings::save(&config_dir(window.app_handle())?, &settings)
+    let handle = window.app_handle();
+    let bridge = handle.state::<Bridge>();
+    let _guard = bridge.1.try_lock().map_err(|_| "busy")?;
+    if bridge.2.load(Ordering::Acquire) != 0 || handle.get_webview_window("chat").is_some() {
+        return Err("busy");
+    }
+    settings::save(&config_dir(handle)?, &settings)
 }
 
 #[tauri::command]
-pub async fn start(window: tauri::WebviewWindow) -> Result<(), &'static str> {
+pub async fn start(window: tauri::WebviewWindow) -> Result<(), String> {
     setup_only(&window)?;
     let handle = window.app_handle();
+    let bridge = handle.state::<Bridge>();
+    let _guard = bridge.1.try_lock().map_err(|_| "busy")?;
     if handle.state::<Diag>().0.is_some() {
-        return Err("diagnosticsRequired");
+        return Err("diagnosticsRequired".into());
     }
     let saved = settings::load(&config_dir(handle)?)?.ok_or("invalidSettings")?;
     saved.validate()?;
-    if handle.get_webview_window("chat").is_some() || !handle.state::<Bridge>().0.begin() {
-        return Err("busy");
+    if bridge.2.load(Ordering::Acquire) != 0
+        || handle.get_webview_window("chat").is_some()
+        || !bridge.0.begin()
+    {
+        return Err("busy".into());
     }
-    launch(handle.clone(), config(saved));
+    if let Err(msg) = launch(handle, config(saved)).await {
+        bridge.startup_failed();
+        eprintln!("chela-app: {}", diag::scrub(&msg));
+        return Err(if msg == "missingUi" {
+            msg
+        } else {
+            "startFailed".into()
+        });
+    }
     Ok(())
 }
 
@@ -142,28 +185,30 @@ fn report_start_error(handle: &AppHandle, msg: &str) {
         "invalidExecutable" => "Choose a valid Chela executable.",
         "invalidDirectory" => "Choose an existing working directory.",
         "invalidModel" => "Enter a model ID of up to 200 characters.",
+        "missingUi" => "Build the chat UI and set CHELA_APP_UI_DIR to its dist folder.",
         other => other,
     };
     show_error(handle, message);
 }
 
-fn launch(handle: AppHandle, cfg: Config) {
-    tauri::async_runtime::spawn(async move {
-        let result = match app::start(cfg).await {
-            Ok(running) => open_chat(&handle, running).await,
-            Err(err) => Err(err.to_string()),
-        };
-        if let Err(msg) = result {
-            handle.state::<Bridge>().startup_failed();
-            report_start_error(&handle, &msg);
-        }
-    });
+async fn launch(handle: &AppHandle, cfg: Config) -> Result<(), String> {
+    if !cfg
+        .ui_dir
+        .as_ref()
+        .is_some_and(|dir| dir.join("index.html").is_file())
+    {
+        return Err("missingUi".into());
+    }
+    let running = app::start(cfg).await.map_err(|err| err.to_string())?;
+    if handle.state::<Bridge>().2.load(Ordering::Acquire) != 0 {
+        running.shutdown().await;
+        return Err("startup cancelled by app exit".into());
+    }
+    open_chat(handle, running).await
 }
 
 pub fn build_setup(handle: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    WebviewWindowBuilder::new(handle, "setup", WebviewUrl::App("index.html".into()))
-        .title("chela-app")
-        .inner_size(540., 500.)
+    WebviewWindowBuilder::from_config(handle, &handle.config().app.windows[0])?
         .on_navigation(nav::is_setup)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()
@@ -179,17 +224,29 @@ pub fn open_settings(handle: &AppHandle) {
     let Some(chat) = handle.get_webview_window("chat") else {
         return;
     };
-    let life = &handle.state::<Bridge>().0;
-    let Some(running) = life.begin_settings() else {
+    let bridge = handle.state::<Bridge>();
+    let Ok(guard) = bridge.1.clone().try_lock_owned() else {
         return;
     };
-    // Shutdown only waits for bridge workers, not the UI thread. Finish before the
-    // event loop can process exit, which otherwise cannot await this taken bridge.
-    tauri::async_runtime::block_on(running.shutdown());
+    if bridge.2.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let running = bridge.0.rollback();
+    if !bridge.0.begin() {
+        return;
+    }
     let handle = handle.clone();
-    // Create the replacement webview off the menu thread (WebView2 can deadlock there).
+    // The worker owns both shutdown and window creation; exit waits without blocking the UI thread.
     tauri::async_runtime::spawn(async move {
-        let life = &handle.state::<Bridge>().0;
+        let _guard = guard;
+        if let Some(running) = running {
+            running.shutdown().await;
+        }
+        let bridge = handle.state::<Bridge>();
+        if bridge.2.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        let life = &bridge.0;
         *handle
             .state::<Setup>()
             .0
@@ -197,7 +254,10 @@ pub fn open_settings(handle: &AppHandle) {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Notice::default();
         if build_setup(&handle).is_err() {
             life.failed();
-            eprintln!("chela-app: could not reopen setup");
+            handle
+                .dialog()
+                .message("Settings could not open. Try again.")
+                .show(|_| {});
             return;
         }
         // Keep chat alive until setup exists so closing chat cannot trigger app exit.
@@ -410,7 +470,7 @@ fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
     };
     format!(
         "(function(){{{drop}var s=document.getElementById('status');var r=null,f=null;\
-if(s){{s.textContent={text_json};r=s.textContent;document.dispatchEvent(new Event('setup-start-failed'));}}\
+if(s){{s.textContent={text_json};r=s.textContent;}}\
 else if(document.body){{document.body.textContent={text_json};f=document.body.textContent;}}{report}}})()"
     )
 }
@@ -445,30 +505,41 @@ pub fn stop(handle: &AppHandle) {
     }
 }
 
-/// App exiting (main thread run loop): wait, bounded, until chela is gone. Idempotent:
-/// `ExitRequested` and `Exit` both call it, and the second finds nothing left.
-pub fn stop_blocking(handle: &AppHandle) {
+/// Prevent exit while the launch/reopen worker or the current bridge still owns a child.
+/// Tauri must keep processing native events until window work and cleanup complete.
+pub fn defer_exit(handle: &AppHandle, code: i32) -> bool {
     if skip_stop() {
-        return;
+        return false;
     }
-    let owned = handle.state::<Bridge>().0.close();
-    let wait = async move {
-        match owned {
-            Phase::Running(r) => r.shutdown().await,
-            Phase::Stopping(job) => {
-                if job.await.is_err() {
-                    eprintln!("chela-app: the shutdown task failed");
+    let bridge = handle.state::<Bridge>();
+    let exit = &bridge.2;
+    match exit.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
+        Err(2) => return false,
+        Err(_) => return true,
+        Ok(_) => {}
+    }
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let bridge = handle.state::<Bridge>();
+        let _guard = bridge.1.lock().await;
+        let wait = async {
+            match bridge.0.close() {
+                Phase::Running(r) => r.shutdown().await,
+                Phase::Stopping(job) => {
+                    if job.await.is_err() {
+                        eprintln!("chela-app: the shutdown task failed");
+                    }
                 }
+                Phase::Starting | Phase::Idle | Phase::Closed => {}
             }
-            Phase::Starting | Phase::Idle => {}
+        };
+        if tokio::time::timeout(EXIT_WAIT, wait).await.is_err() {
+            eprintln!("chela-app: chela did not stop within 5 s");
         }
-    };
-    // The workers that run `shutdown` do not need this (main) thread. `timeout` needs the
-    // runtime context, so it is created inside the future, not in the `block_on` argument.
-    let bounded = async { tokio::time::timeout(EXIT_WAIT, wait).await };
-    if tauri::async_runtime::block_on(bounded).is_err() {
-        eprintln!("chela-app: chela did not stop within 5 s");
-    }
+        bridge.2.store(2, Ordering::Release);
+        handle.exit(code);
+    });
+    true
 }
 
 #[cfg(test)]
