@@ -20,7 +20,7 @@ cleanup() { for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done; }
 trap cleanup EXIT
 
 export CHELA_APP_CWD=$T CHELA_APP_MODEL=smoke-model
-export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port CHELA_APP_SMOKE_ACT_FILE=$T/act
+export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port CHELA_APP_SMOKE_ACT_FILE=$T/act CHELA_APP_SMOKE_TOKEN_FILE=$T/tok
 export CHELA_APP_CHELA=$HERE/fake-chela.sh
 
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
@@ -37,7 +37,7 @@ gone() { for _ in $(seq "$2"); do alive "$1" || return 0; sleep 0.1; done; retur
 
 # start <tag>: run the app (env from the caller), wait for the port, set APP PORT.
 start() {
-  rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE"
+  rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
   "$BIN" 2>"$T/stderr-$1.log" &
   APP=$!; PIDS+=("$APP")
   for _ in $(seq 60); do [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] && break; sleep 1; done
@@ -59,19 +59,20 @@ probe() {
   [ "$code" = 401 ] || fail "$1: upgrade without a token returned $code, want 401"
 }
 
-# No token-shaped string in the logs or the webview profile dirs, checked after shutdown.
+# Invariant: no copy of the session token in the app/profile/log dirs, checked after shutdown.
+# (1) the EXACT token (read from a mode-600 file, never argv, never printed) in every file,
+# binary included; (2) a token-shaped string in text files (-I skips binaries such as the
+# WebKit HSTS sqlite, where a shape regex only matches random bytes).
 scan() {
-  local targets=("$T/stderr-$1.log") d
+  local targets=("$T/stderr-$1.log") d rc
   for d in .config .local/share .cache; do
     [ -d "$HOME/$d/digital.goko.chela-app" ] && targets+=("$HOME/$d/digital.goko.chela-app")
   done
-  local rc=0
-  grep -raEo '[A-Za-z0-9_-]{43}' "${targets[@]}" >/dev/null || rc=$?
-  if [ "$rc" != 1 ]; then
-    # Names only, never the matched text: a real token must not reach the CI log.
-    grep -raEl '[A-Za-z0-9_-]{43}' "${targets[@]}" 2>/dev/null | sed 's|^.*/digital.goko.chela-app|<app-dir>|' >&2
-    fail "$1: token-shaped string check (grep rc $rc; 1 = clean)"
-  fi
+  [ -s "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$1: the smoke token file is empty (the exact-token scan would prove nothing)"
+  rc=0; grep -raFq -f "$CHELA_APP_SMOKE_TOKEN_FILE" "${targets[@]}" || rc=$?
+  [ "$rc" = 1 ] || fail "$1: exact session token found in app/profile/log files (grep rc $rc; 1 = clean)"
+  rc=0; grep -rIEq '[A-Za-z0-9_-]{43}' "${targets[@]}" || rc=$?
+  [ "$rc" = 1 ] || fail "$1: token-shaped string in a text file (grep rc $rc; 1 = clean)"
 }
 
 # graceful <tag> <close|quit>: act, then the app exits <=10 s with 0 and chela is removed.

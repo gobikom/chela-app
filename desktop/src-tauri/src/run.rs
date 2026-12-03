@@ -69,6 +69,10 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
         return Err("the bridge returned an invalid address".into());
     };
     let port = running.port();
+    let secret = launch
+        .fragment()
+        .and_then(|f| f.strip_prefix("t="))
+        .map(str::to_owned);
     let life = &handle.state::<Bridge>().0;
     // Publish before the window exists: an exit or close from here on finds and stops it. If
     // an exit already began, this late bridge is shut down instead of published.
@@ -107,7 +111,7 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
         }
         return Err("could not open the chat window".into());
     }
-    smoke_hooks(handle, port);
+    smoke_hooks(handle, port, secret.as_deref());
     if let Some(setup) = handle.get_webview_window("setup")
         && setup.close().is_err()
     {
@@ -118,8 +122,8 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
 
 /// Debug builds only, armed by env vars the smoke sets: the port file, and a file whose
 /// content ("close" or "quit") makes the app close the chat window or quit, so the smoke
-/// exercises the real graceful paths. Not compiled into behaviour in release builds.
-fn smoke_hooks(handle: &AppHandle, port: u16) {
+/// exercises the real graceful paths; a third file receives the session token (mode 600) for the exact-token scan. Not compiled into behaviour in release builds.
+fn smoke_hooks(handle: &AppHandle, port: u16, secret: Option<&str>) {
     if !cfg!(debug_assertions) {
         return;
     }
@@ -127,6 +131,20 @@ fn smoke_hooks(handle: &AppHandle, port: u16) {
         && std::fs::write(path, port.to_string()).is_err()
     {
         eprintln!("chela-app: smoke could not write the port file");
+    }
+    // The smoke scans app/profile/log dirs for this exact session token afterwards. The file
+    // is mode 600 and lives outside those dirs; the value is never printed.
+    if let (Some(path), Some(secret)) = (std::env::var_os("CHELA_APP_SMOKE_TOKEN_FILE"), secret) {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let wrote = o
+            .open(path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, secret.as_bytes()));
+        if wrote.is_err() {
+            eprintln!("chela-app: smoke could not write the check file");
+        }
     }
     if let Some(path) = std::env::var_os("CHELA_APP_SMOKE_ACT_FILE") {
         let h = handle.clone();
