@@ -7,13 +7,22 @@ chela client for non-technical users: one web UI + Rust bridge (+ Tauri desktop 
 - Not yet: Tauri desktop shell, streamed partial text (chela currently sends each reply as one text frame).
 
 ## Run locally
+Needs a Rust toolchain (edition 2024), pnpm 10, and `chela` on your PATH (or pass `--chela <path>`).
+
+From the repo root:
 ```sh
 cd ui && pnpm install && pnpm run build          # outputs ui/dist
-cd ../bridge && cargo run -- --ui-dir ../ui/dist --cwd <project dir>
+cd ../bridge && cargo run -- --model <model id> --ui-dir ../ui/dist --cwd <project dir>
 ```
-The bridge prints `http://127.0.0.1:<port>/#t=<token>`. Open that URL.
+The bridge prints `http://127.0.0.1:<port>/#t=<token>`. Open that URL. If you skip the UI build, the bridge still starts but every page is a 404.
 
-Bridge flags: `--chela <path>` (default `chela`), `--cwd <dir>`, `--model <id>`, `--bind <addr>` (default 127.0.0.1), `--port <n>` (default: a free port), `--ui-dir <dir>`.
+Bridge flags:
+- `--model <id>`: required; the chela model id.
+- `--chela <path>`: default `chela`.
+- `--cwd <dir>`: default is the current directory.
+- `--port <n>`: default is a free port.
+- `--ui-dir <dir>`: the built UI to serve; without it only `/ws` and `/healthz` are served.
+- `--bind <addr>`: only `127.0.0.1` is accepted (the default).
 
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
