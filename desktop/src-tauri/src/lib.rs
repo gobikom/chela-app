@@ -10,7 +10,10 @@ mod run;
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 
 pub fn run() {
-    diag::init();
+    if let Err(e) = diag::init() {
+        eprintln!("chela-app: cannot start: {e}");
+        std::process::exit(1);
+    }
     let built = tauri::Builder::default()
         .manage(run::Bridge::default())
         .manage(run::Setup::default())

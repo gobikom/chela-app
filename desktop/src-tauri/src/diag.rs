@@ -12,9 +12,13 @@ use tracing_subscriber::{Layer, filter::LevelFilter, layer::Context, prelude::*}
 const MAX_LEN: usize = 300;
 const TOKEN_RUN: usize = 32;
 
-/// Replaces addresses and token-shaped runs, and bounds the length.
+/// Replaces addresses and token-shaped runs, drops control characters (ESC, C1, NUL: they
+/// could drive a terminal or hide text), and bounds the length.
 pub fn scrub(text: &str) -> String {
-    let words: Vec<String> = text.split_whitespace().map(word).collect();
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| word(&w.chars().filter(|c| !c.is_control()).collect::<String>()))
+        .collect();
     words.join(" ").chars().take(MAX_LEN).collect()
 }
 
@@ -67,12 +71,15 @@ impl<S: Subscriber> Layer<S> for Redacted {
     }
 }
 
-/// Warnings and errors only, to stderr, redacted. Idempotent.
-pub fn init() {
-    let _ = tracing_subscriber::registry()
+/// Warnings and errors only, to stderr, redacted. Fails closed: if the redacting subscriber
+/// cannot be installed (another global one is set), the caller must not start the bridge,
+/// because its events would then be logged unredacted.
+pub fn init() -> Result<(), String> {
+    tracing_subscriber::registry()
         .with(LevelFilter::WARN)
         .with(Redacted)
-        .try_init();
+        .try_init()
+        .map_err(|_| "diagnostics redaction could not be installed".to_string())
 }
 
 /// The setup page's status line: a message that arrives before the page is ready waits for it.
@@ -112,6 +119,10 @@ mod tests {
         assert_eq!(scrub(&format!("bad {tok} here")), "bad <redacted> here");
         assert_eq!(scrub(&format!("x={tok}.")), "x=<redacted>.");
         assert_eq!(scrub("short-token_ok stays"), "short-token_ok stays");
+    }
+    #[test]
+    fn scrub_drops_control_chars_and_escape() {
+        assert_eq!(scrub("a\x1b[31mred\x07 b\u{9b}c\0d"), "a[31mred bcd");
     }
     #[test]
     fn scrub_bounds_length() {
