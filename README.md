@@ -29,7 +29,7 @@ Bridge flags:
 - `--bind <addr>`: only `127.0.0.1` is accepted (the default).
 
 ### Desktop (preview)
-Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`. Then:
+Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`. The app has no settings screen yet, so set `CHELA_APP_CHELA=<path to chela>`, `CHELA_APP_CWD=<absolute project dir>` and `CHELA_APP_MODEL=<model id>` first (and `CHELA_APP_UI_DIR=<absolute path to ui/dist>` after building the UI; without it every page is a 404). Then:
 ```sh
 cd desktop/src-tauri && cargo run
 ```
