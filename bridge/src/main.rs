@@ -1,7 +1,7 @@
 use chela_bridge::{Result, auth, error, lifecycle, server, wire};
 use std::{
     io::{IsTerminal, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -72,6 +72,8 @@ async fn run() -> Result<()> {
         )
         .into());
     }
+    // Invariant (d): chela is never spawned unless the signal handlers are installed.
+    let shutdown = shutdown_signal()?;
     let listener = server::bind(&args.bind, args.port)?; // B18 before anything is spawned
     let port = listener.local_addr()?.port();
     let handle = lifecycle::spawn(wire::start(&args.chela, &args.cwd, &args.model).await?);
@@ -81,6 +83,7 @@ async fn run() -> Result<()> {
         port,
         args.ui_dir,
         args.url_file.as_deref(),
+        shutdown,
     )
     .await;
     handle.shutdown().await; // kills chela on every path, including an announce or server error
@@ -94,8 +97,8 @@ async fn serve(
     port: u16,
     ui_dir: Option<PathBuf>,
     url_file: Option<&Path>,
+    shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let shutdown = shutdown_signal(); // before the announce: see its doc
     let token = auth::new_token()?;
     let app = server::router(handle, auth::Guard::new(token.clone(), port), ui_dir);
     let _url_file = announce(&format!("http://127.0.0.1:{port}/#t={token}"), url_file)?;
@@ -106,16 +109,38 @@ async fn serve(
     }
 }
 
-/// Removes the launch URL file when dropped, so a restart can create it again. Built only
-/// after `create_new` succeeded: a file this process did not create is never removed.
-struct UrlFile(PathBuf);
+/// Removes the launch URL file when dropped, so a restart can create it again. It holds the
+/// `File` it created: the path is unlinked only while it still names that same file
+/// (dev, ino), so a file put there since is never removed. The open handle keeps the
+/// inode from being reused while the guard lives.
+struct UrlFile {
+    path: PathBuf,
+    file: std::fs::File,
+}
 
 impl Drop for UrlFile {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_file(&self.0)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %self.0.display(), "cannot remove the launch URL file: {e}");
+        let path = self.path.display();
+        let on_disk = match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                tracing::warn!(%path, "cannot inspect the launch URL file: {e}");
+                return;
+            }
+        };
+        match self.file.metadata() {
+            Ok(mine) if (mine.dev(), mine.ino()) == (on_disk.dev(), on_disk.ino()) => {
+                if let Err(e) = std::fs::remove_file(&self.path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%path, "cannot remove the launch URL file: {e}");
+                }
+            }
+            Ok(_) => tracing::warn!(%path, "the launch URL file was replaced; leaving it"),
+            Err(e) => {
+                tracing::warn!(%path, "cannot inspect the launch URL handle; leaving the file: {e}")
+            }
         }
     }
 }
@@ -128,14 +153,14 @@ fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
         println!("{url}");
         return Ok(None);
     };
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true) // never follows a symlink, never truncates
         .mode(0o600)
         .open(path)
         .map_err(|e| {
             let hint = if e.kind() == std::io::ErrorKind::AlreadyExists {
-                " (left by an earlier run? remove it and retry)"
+                " (already exists: another bridge may be serving it, or a crashed run left it; remove it only if no bridge uses it)"
             } else {
                 ""
             };
@@ -144,9 +169,13 @@ fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
                 path.display()
             ))
         })?;
-    let guard = UrlFile(path.to_owned()); // from here every failure removes the file again
-    file.write_all(format!("{url}\n").as_bytes())
-        .and_then(|()| file.sync_all())
+    let guard = UrlFile {
+        path: path.to_owned(),
+        file,
+    }; // from here every failure removes the file again
+    (&guard.file)
+        .write_all(format!("{url}\n").as_bytes())
+        .and_then(|()| guard.file.sync_all())
         .map_err(|e| error(&format!("cannot write --url-file {}: {e}", path.display())))?;
     if let Err(e) = writeln!(
         std::io::stdout(),
@@ -158,36 +187,16 @@ fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
     Ok(Some(guard))
 }
 
-/// Resolves on Ctrl-C or SIGTERM. The handlers are installed when this is CALLED, not when
-/// the future is first polled: `serve` calls it before the launch URL is announced, so a
-/// signal sent as soon as the url file appears is handled, not fatal with the file left.
-fn shutdown_signal() -> impl std::future::Future<Output = ()> {
+/// Resolves on Ctrl-C or SIGTERM. The handlers are installed when this is CALLED, first in
+/// `run`, before anything is bound or spawned: an install failure is an error that stops the
+/// bridge with no chela and no url file, and a later signal is always handled.
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
-    let term = signal(SignalKind::terminate());
-    let int = signal(SignalKind::interrupt());
-    async move {
-        let term = async {
-            match term {
-                Ok(mut term) => {
-                    term.recv().await;
-                }
-                Err(e) => {
-                    tracing::error!("cannot install the SIGTERM handler: {e}");
-                    std::future::pending::<()>().await;
-                }
-            }
-        };
-        let int = async {
-            match int {
-                Ok(mut int) => {
-                    int.recv().await;
-                }
-                Err(e) => {
-                    tracing::error!("cannot install the Ctrl-C handler: {e}");
-                    std::future::pending::<()>().await;
-                }
-            }
-        };
-        tokio::select! { () = term => {}, () = int => {} }
-    }
+    let mut term = signal(SignalKind::terminate())
+        .map_err(|e| error(&format!("cannot install the SIGTERM/SIGINT handler: {e}")))?;
+    let mut int = signal(SignalKind::interrupt())
+        .map_err(|e| error(&format!("cannot install the SIGTERM/SIGINT handler: {e}")))?;
+    Ok(async move {
+        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+    })
 }
