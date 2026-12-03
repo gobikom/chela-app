@@ -1,11 +1,12 @@
 # chela-app
-chela client for non-technical users: one web UI + Rust bridge (+ Tauri desktop later). Epic: gobikom/chela#1178
+chela client for non-technical users: one web UI + Rust bridge + Tauri desktop shell (preview). Epic: gobikom/chela#1178
 
-## Status (0.2.1)
+## Status (0.2.2)
 - **bridge/** (Rust): spawns `chela` in RPC mode and serves a token-guarded WebSocket (`/ws`) plus the built UI on 127.0.0.1.
 - **ui/** (React + assistant-ui): workspace shell with task tabs and a chat over the bridge WebSocket. It has a thinking indicator, Stop, and an "incomplete" note when a reply is interrupted. English and Thai.
 - **0.2.1 hardening:** the bridge checks the Host header, keeps the launch token out of logs (`--url-file`), serves `/healthz`, and reaps the chela driver on exit; the UI handles dropped connections and malformed frames.
-- Not yet: Tauri desktop shell, streamed partial text (chela currently sends each reply as one text frame).
+- **Desktop shell (preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Bundled installers and the setup/settings UI come in T3/T4 (tracking #19).
+- Not yet: streamed partial text (chela currently sends each reply as one text frame).
 
 ## Run locally
 Needs a Rust toolchain (edition 2024), pnpm 10, and `chela` **>=1.49.1, <2.0.0** on your PATH (the bridge exits with `unsupported chela version` outside that range; or pass `--chela <path>`).
@@ -26,6 +27,13 @@ Bridge flags:
 - `--ui-dir <dir>`: the built UI to serve; without it only `/ws` and `/healthz` are served.
 - `--url-file <path>`: write the launch URL to this new file (mode 0600) instead of stdout. Required when stdout is not a terminal (systemd, pipes), so the token never reaches a log. The bridge removes the file on exit, but only if it is still the file it created; a file left by a crash (SIGKILL) must be deleted, once no bridge uses it, before the next start.
 - `--bind <addr>`: only `127.0.0.1` is accepted (the default).
+
+### Desktop (preview)
+Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`. The app has no settings screen yet, so set `CHELA_APP_CHELA=<path to chela>`, `CHELA_APP_CWD=<absolute project dir>` and `CHELA_APP_MODEL=<model id>` first (and `CHELA_APP_UI_DIR=<absolute path to ui/dist>` after building the UI; without it every page is a 404). Then:
+```sh
+cd desktop/src-tauri && cargo run
+```
+Tests: `cargo test --locked` (in `desktop/src-tauri`).
 
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
