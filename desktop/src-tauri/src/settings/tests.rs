@@ -212,6 +212,21 @@ fn failed_staged_operations_preserve_record_and_report_cleanup_outcome() {
 }
 
 #[test]
+fn close_stage_surfaces_real_removal_error() {
+    let dir = tempdir().unwrap();
+    let absent = dir.path().join("absent-stage");
+    let path = tempfile::TempPath::try_from_path(&absent).unwrap();
+    let file = tempfile::tempfile_in(dir.path()).unwrap();
+    let staged = NamedTempFile::from_parts(file, path);
+
+    assert_eq!(
+        close_stage(staged).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert!(!absent.exists());
+}
+
+#[test]
 fn real_persist_failure_does_not_remove_destination() {
     let dir = tempdir().unwrap();
     let settings = fixture(dir.path());
