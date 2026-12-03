@@ -53,5 +53,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: smoke-stderr
-          path: ${{ runner.temp }}/stderr*.log
+          path: |
+            ${{ runner.temp }}/stderr*.log
+            ${{ runner.temp }}/xvfb.log
           if-no-files-found: ignore

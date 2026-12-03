@@ -9,12 +9,19 @@ fn is_bridge(target: &Url, bridge: &Url) -> bool {
         && target.port_or_known_default() == bridge.port_or_known_default()
 }
 
-/// The bundled setup page origins (Tauri's custom protocol per platform).
+/// The packaged setup page: exactly this platform's origin, default port, no credentials.
+/// (Windows serves it as `http://tauri.localhost`; macOS and Linux as `tauri://localhost`.)
 fn is_setup(target: &Url) -> bool {
-    matches!(
-        (target.scheme(), target.host_str()),
-        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
-    )
+    let (scheme, host) = if cfg!(windows) {
+        ("http", "tauri.localhost")
+    } else {
+        ("tauri", "localhost")
+    };
+    target.scheme() == scheme
+        && target.host_str() == Some(host)
+        && target.port().is_none()
+        && target.username().is_empty()
+        && target.password().is_none()
 }
 
 /// Everything else (other ports, `localhost`, https, file, data, blob, about) is denied.
@@ -75,14 +82,29 @@ mod tests {
         assert!(!allow_navigation(&p("about:blank"), &bridge()));
     }
     #[test]
-    fn setup_ok() {
-        assert!(allow_navigation(
-            &p("tauri://localhost/index.html"),
-            &bridge()
-        ));
-        assert!(allow_navigation(&p("http://tauri.localhost/"), &bridge()));
-        assert!(allow_navigation(&p("https://tauri.localhost/"), &bridge()));
-        assert!(!allow_navigation(&p("tauri://evil/"), &bridge()));
+    fn setup_ok_is_this_platforms_origin_only() {
+        let (mine, other) = if cfg!(windows) {
+            ("http://tauri.localhost/index.html", "tauri://localhost/")
+        } else {
+            ("tauri://localhost/index.html", "http://tauri.localhost/")
+        };
+        assert!(allow_navigation(&p(mine), &bridge()));
+        assert!(!allow_navigation(&p(other), &bridge()));
+        assert!(!allow_navigation(&p("https://tauri.localhost/"), &bridge()));
+    }
+    #[test]
+    fn setup_rejects_ports_credentials_and_lookalikes() {
+        for u in [
+            "http://tauri.localhost:8080/",
+            "https://tauri.localhost:1/",
+            "tauri://localhost:8080/",
+            "tauri://u:p@localhost/",
+            "http://u@tauri.localhost/",
+            "tauri://evil/",
+            "http://tauri.localhost.evil.com/",
+        ] {
+            assert!(!allow_navigation(&p(u), &bridge()), "{u}");
+        }
     }
     #[test]
     fn needs_token_without_fragment() {

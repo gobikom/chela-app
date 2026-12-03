@@ -1,63 +1,117 @@
 #!/usr/bin/env bash
 # Desktop smoke (ubuntu, Xvfb, debug build). Run from desktop/src-tauri after `cargo build`.
-# Proves: healthz, no-token upgrade 401, no token-shaped string in stderr or the config dir,
-# and chela is gone <=5 s after SIGTERM to the app. Second run: bad chela keeps the app up.
+# Claims, each its own scenario:
+#  close / quit  graceful: closing the chat window, or quitting, exits the app within 10 s
+#                and removes chela. The fake chela ignores stdin EOF, so only the app's own
+#                shutdown can remove it.
+#  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
+#                chela must SURVIVE. If it did not, the graceful check proves nothing.
+#  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
+#                within 5 s. This is the fallback only; it says nothing about graceful wiring.
+#  bad chela: the app stays up and reports the error on stderr (no panic).
+# Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=${RUNNER_TEMP:-$(mktemp -d)}
 BIN=target/debug/chela-app
+PIDS=()
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+cleanup() { for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done; }
+trap cleanup EXIT
 
 export CHELA_APP_CWD=$T CHELA_APP_MODEL=smoke-model
-export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port
+export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port CHELA_APP_SMOKE_ACT_FILE=$T/act
 export CHELA_APP_CHELA=$HERE/fake-chela.sh
-rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE"
 
-# Own Xvfb (not xvfb-run) so $! is the app's pid and SIGTERM reaches the app itself.
+# Own Xvfb (not xvfb-run) so $! is the app's pid.
 Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
-XVFB=$!
-trap 'kill "$XVFB" 2>/dev/null' EXIT
+PIDS+=($!)
 export DISPLAY=:99
-sleep 2
+for _ in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+[ -e /tmp/.X11-unix/X99 ] || fail "Xvfb did not come up (see xvfb.log)"
 
-"$BIN" 2>"$T/stderr.log" &
-APP=$!
-for _ in $(seq 60); do [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] && break; sleep 1; done
-[ -s "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "no port file within 60 s"
-PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE")
+# A zombie (exited, not yet reaped) counts as gone.
+alive() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" in "" | Z*) return 1 ;; esac; }
+# gone <pid> <tenths>: true when the pid is gone within the bound.
+gone() { for _ in $(seq "$2"); do alive "$1" || return 0; sleep 0.1; done; return 1; }
 
-body=$(curl -fsS "http://127.0.0.1:$PORT/healthz") || fail "healthz request failed"
-[ "$body" = ok ] || fail "healthz returned an unexpected body"
+# start <tag>: run the app (env from the caller), wait for the port, set APP PORT.
+start() {
+  rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE"
+  "$BIN" 2>"$T/stderr-$1.log" &
+  APP=$!; PIDS+=("$APP")
+  for _ in $(seq 60); do [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] && break; sleep 1; done
+  [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$1: no port file within 60 s"
+  PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE")
+  for _ in $(seq 50); do [ -s "$PIDFILE" ] && break; sleep 0.1; done
+  [ -s "$PIDFILE" ] || fail "$1: fake chela never wrote its pid"
+  CPID=$(cat "$PIDFILE")
+  alive "$CPID" || fail "$1: fake chela not running"
+}
 
-code=$(curl -s -o /dev/null -w '%{http_code}' \
-  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
-  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: http://127.0.0.1:$PORT" \
-  "http://127.0.0.1:$PORT/ws")
-[ "$code" = 401 ] || fail "upgrade without a token returned $code, want 401"
+probe() {
+  body=$(curl -fsS "http://127.0.0.1:$PORT/healthz") || fail "$1: healthz request failed"
+  [ "$body" = ok ] || fail "$1: healthz returned an unexpected body"
+  code=$(curl -s -o /dev/null -w '%{http_code}' \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: http://127.0.0.1:$PORT" \
+    "http://127.0.0.1:$PORT/ws")
+  [ "$code" = 401 ] || fail "$1: upgrade without a token returned $code, want 401"
+}
 
-# The config dir may not exist (the app writes nothing yet); scan only what is there.
-scan=("$T/stderr.log")
-[ -d "$HOME/.config/digital.goko.chela-app" ] && scan+=("$HOME/.config/digital.goko.chela-app")
-rc=0
-grep -rEo '[A-Za-z0-9_-]{43}' "${scan[@]}" >/dev/null || rc=$?
-[ "$rc" = 1 ] || fail "token-shaped string check (grep rc $rc; 1 = clean)"
+# No token-shaped string in the logs or the webview profile dirs, checked after shutdown.
+scan() {
+  local targets=("$T/stderr-$1.log") d
+  for d in .config .local/share .cache; do
+    [ -d "$HOME/$d/digital.goko.chela-app" ] && targets+=("$HOME/$d/digital.goko.chela-app")
+  done
+  local rc=0
+  grep -raEo '[A-Za-z0-9_-]{43}' "${targets[@]}" >/dev/null || rc=$?
+  [ "$rc" = 1 ] || fail "$1: token-shaped string check (grep rc $rc; 1 = clean)"
+}
 
-[ -s "$PIDFILE" ] || fail "fake chela never wrote its pid"
-CPID=$(cat "$PIDFILE")
-kill -0 "$CPID" 2>/dev/null || fail "fake chela not running before SIGTERM"
-kill -TERM "$APP"
-gone=0
-for _ in $(seq 50); do kill -0 "$CPID" 2>/dev/null || { gone=1; break; }; sleep 0.1; done
-[ "$gone" = 1 ] || { kill -KILL "$CPID" 2>/dev/null; fail "chela still alive 5 s after SIGTERM"; }
+# graceful <tag> <close|quit>: act, then the app exits <=10 s with 0 and chela is removed.
+graceful() {
+  start "$1"; probe "$1"
+  echo "$2" > "$CHELA_APP_SMOKE_ACT_FILE"
+  gone "$APP" 100 || fail "$1: app still running 10 s after '$2'"
+  wait "$APP"; rc=$?
+  [ "$rc" = 0 ] || fail "$1: app exited with $rc after '$2'"
+  gone "$CPID" 50 || fail "$1: chela still alive 5 s after the app exited gracefully"
+  scan "$1"
+  echo "smoke $1 ok"
+}
+
+graceful close close
+graceful quit quit
+
+# Negative control: with the stop wiring skipped chela must outlive the app.
+CHELA_APP_SMOKE_SKIP_STOP=1 start negative; probe negative
+echo close > "$CHELA_APP_SMOKE_ACT_FILE"
+gone "$APP" 100 || fail "negative: app still running"
 wait "$APP" 2>/dev/null
-echo "smoke run 1 ok"
+sleep 2
+alive "$CPID" || fail "negative: chela exited WITHOUT the stop wiring; the graceful check cannot tell"
+kill -KILL "$CPID" 2>/dev/null
+echo "smoke negative ok (chela survived with the stop wiring skipped)"
 
-# Run 2: chela missing -> the app stays up and reports the error on stderr.
-CHELA_APP_CHELA=/nonexistent "$BIN" 2>"$T/stderr2.log" &
-APP2=$!
-sleep 5
-kill -0 "$APP2" 2>/dev/null || fail "app exited on a bad chela path"
-grep -q 'chela-app:' "$T/stderr2.log" || fail "no chela-app: error on stderr"
-grep -qi 'panic' "$T/stderr2.log" && fail "app panicked on a bad chela path"
-kill -TERM "$APP2"; wait "$APP2" 2>/dev/null
-echo "smoke run 2 ok"
+# Hard kill is a separate claim: the EOF fallback only.
+FAKE_EXIT_ON_EOF=1 start hardkill
+kill -KILL "$APP"; wait "$APP" 2>/dev/null
+gone "$CPID" 50 || fail "hardkill: chela still alive 5 s after SIGKILL to the app (EOF fallback)"
+echo "smoke hardkill ok (EOF fallback; no claim about graceful shutdown)"
+
+# A bad chela path never takes the app down.
+errcase() { # <tag> <expected text> <env assignments...>
+  local tag=$1 want=$2; shift 2
+  env "$@" "$BIN" 2>"$T/stderr-$tag.log" &
+  local pid=$!; PIDS+=("$pid")
+  sleep 5
+  alive "$pid" || fail "$tag: app exited"
+  grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
+  grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
+  kill -TERM "$pid"; wait "$pid" 2>/dev/null
+  echo "smoke $tag ok"
+}
+errcase badchela "" CHELA_APP_CHELA=/nonexistent
+echo "smoke all ok"

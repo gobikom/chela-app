@@ -1,22 +1,32 @@
 //! Starts the bridge in-process, opens the chat window on it, and stops it on close/exit.
 //! Invariant (iii): the launch URL carries the token; it is only handed to the webview and
 //! never formatted, logged or stored. Smoke mode (debug builds) writes the port only.
-use crate::nav;
+//! Invariant (vi): startup, window close and exit all go through `Life`, so a bridge is shut
+//! down exactly once and exit awaits that same shutdown.
+use crate::{
+    life::{Life, Phase},
+    nav,
+};
 use chela_bridge::app::{self, Config, Running};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
+    async_runtime::JoinHandle,
     webview::{NewWindowResponse, PageLoadEvent},
 };
 use url::Url;
 
 #[derive(Default)]
-pub struct Bridge(Mutex<Option<Running>>);
+pub struct Bridge(Life<Running, JoinHandle<()>>);
 
 const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 pub fn launch_config() -> Result<Config, String> {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
@@ -42,19 +52,38 @@ pub fn start(handle: AppHandle) {
             Ok(cfg) => app::start(cfg).await.map_err(|e| e.to_string()),
             Err(msg) => Err(msg),
         };
-        if let Err(msg) = result.and_then(|r| open_chat(&handle, r)) {
-            show_error(&handle, &msg);
+        match result {
+            Ok(running) => {
+                if let Err(msg) = open_chat(&handle, running).await {
+                    show_error(&handle, &msg);
+                }
+            }
+            Err(msg) => show_error(&handle, &msg),
         }
     });
 }
 
-fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
-    let launch = Url::parse(running.url()).map_err(|e| e.to_string())?;
+async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
+    let Ok(launch) = Url::parse(running.url()) else {
+        running.shutdown().await;
+        return Err("the bridge returned an invalid address".into());
+    };
+    let port = running.port();
+    let life = &handle.state::<Bridge>().0;
+    // Publish before the window exists: an exit or close from here on finds and stops it. If
+    // an exit already began, this late bridge is shut down instead of published.
+    if let Err(late) = life.publish(running) {
+        late.shutdown().await;
+        return Ok(());
+    }
     let origin = launch.clone();
     let reload = launch.clone();
     let injected = Arc::new(AtomicBool::new(false));
     let built = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch))
         .title("chela-app")
+        // The token sits in this URL; keep the webview profile non-persistent so history and
+        // caches never store it (WebView2 InPrivate, WebKit ephemeral context).
+        .incognito(true)
         .on_navigation(move |target| nav::allow_navigation(target, &origin))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_page_load(move |window, payload| {
@@ -63,32 +92,67 @@ fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
             }
             if !nav::needs_token(payload.url(), &reload) {
                 injected.store(false, Ordering::SeqCst);
-            } else if !injected.swap(true, Ordering::SeqCst) {
-                let _ = window.navigate(reload.clone());
+            } else if !injected.swap(true, Ordering::SeqCst)
+                && window.navigate(reload.clone()).is_err()
+            {
+                injected.store(false, Ordering::SeqCst);
+                eprintln!("chela-app: could not restore the chat page");
             }
         })
         .build();
-    let window = match built {
-        Ok(w) => w,
-        // `running` drops here: that stops the bridge and chela.
-        Err(e) => return Err(format!("could not open the chat window: {e}")),
-    };
-    let h = handle.clone();
-    window.on_window_event(move |ev| {
-        if matches!(ev, WindowEvent::Destroyed) {
-            stop(&h);
+    if built.is_err() {
+        // Fixed text: the build error may echo the launch address.
+        if let Some(r) = life.rollback() {
+            r.shutdown().await;
         }
-    });
-    if cfg!(debug_assertions)
-        && let Some(path) = std::env::var_os("CHELA_APP_SMOKE_PORT_FILE")
+        return Err("could not open the chat window".into());
+    }
+    smoke_hooks(handle, port);
+    if let Some(setup) = handle.get_webview_window("setup")
+        && setup.close().is_err()
     {
-        let _ = std::fs::write(path, running.port().to_string());
+        eprintln!("chela-app: could not close the setup window");
     }
-    if let Some(setup) = handle.get_webview_window("setup") {
-        let _ = setup.close();
-    }
-    *handle.state::<Bridge>().0.lock().unwrap() = Some(running);
     Ok(())
+}
+
+/// Debug builds only, armed by env vars the smoke sets: the port file, and a file whose
+/// content ("close" or "quit") makes the app close the chat window or quit, so the smoke
+/// exercises the real graceful paths. Not compiled into behaviour in release builds.
+fn smoke_hooks(handle: &AppHandle, port: u16) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    if let Some(path) = std::env::var_os("CHELA_APP_SMOKE_PORT_FILE")
+        && std::fs::write(path, port.to_string()).is_err()
+    {
+        eprintln!("chela-app: smoke could not write the port file");
+    }
+    if let Some(path) = std::env::var_os("CHELA_APP_SMOKE_ACT_FILE") {
+        let h = handle.clone();
+        std::thread::spawn(move || {
+            let act = loop {
+                match std::fs::read_to_string(&path) {
+                    Ok(s) if !s.is_empty() => break s,
+                    _ => std::thread::sleep(Duration::from_millis(200)),
+                }
+            };
+            match act.trim() {
+                "close" => {
+                    if let Some(w) = h.get_webview_window("chat") {
+                        let _ = w.close();
+                    }
+                }
+                _ => h.exit(0),
+            }
+        });
+    }
+}
+
+/// Negative control for the smoke: with this set (debug builds) the stop wiring is skipped,
+/// so the smoke can show that its "chela is gone" check really depends on that wiring.
+fn skip_stop() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SKIP_STOP").is_some()
 }
 
 fn show_error(handle: &AppHandle, msg: &str) {
@@ -103,20 +167,36 @@ fn show_error(handle: &AppHandle, msg: &str) {
     }
 }
 
-fn take(handle: &AppHandle) -> Option<Running> {
-    handle.state::<Bridge>().0.lock().unwrap().take()
-}
-
-/// Window closed: stop in the background.
+/// The chat window closed: shut down in the background; exit awaits the same job.
 pub fn stop(handle: &AppHandle) {
-    if let Some(r) = take(handle) {
-        tauri::async_runtime::spawn(r.shutdown());
+    if !skip_stop() {
+        handle
+            .state::<Bridge>()
+            .0
+            .stopping(|r| tauri::async_runtime::spawn(r.shutdown()));
     }
 }
 
-/// App exiting (main thread run loop): wait until chela is gone.
+/// App exiting (main thread run loop): wait, bounded, until chela is gone. Idempotent:
+/// `ExitRequested` and `Exit` both call it, and the second finds nothing left.
 pub fn stop_blocking(handle: &AppHandle) {
-    if let Some(r) = take(handle) {
-        tauri::async_runtime::block_on(r.shutdown());
+    if skip_stop() {
+        return;
+    }
+    let owned = handle.state::<Bridge>().0.close();
+    let wait = async move {
+        match owned {
+            Phase::Running(r) => r.shutdown().await,
+            Phase::Stopping(job) => {
+                if job.await.is_err() {
+                    eprintln!("chela-app: the shutdown task failed");
+                }
+            }
+            Phase::Starting | Phase::Idle => {}
+        }
+    };
+    // The workers that run `shutdown` do not need this (main) thread.
+    if tauri::async_runtime::block_on(tokio::time::timeout(EXIT_WAIT, wait)).is_err() {
+        eprintln!("chela-app: chela did not stop within 5 s");
     }
 }
