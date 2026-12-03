@@ -8,7 +8,7 @@
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
 #                within 5 s. This is the fallback only; it says nothing about graceful wiring.
-#  bad chela: the app stays up and reports the error on stderr (no panic).
+#  bad chela path: the app stays up without a panic (chela spawns lazily; no error is expected).
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -113,7 +113,9 @@ errcase() { # <tag> <expected text> <env assignments...>
   local pid=$!; PIDS+=("$pid")
   sleep 5
   alive "$pid" || fail "$tag: app exited"
-  grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
+  # An empty <expected text> means "stays up, no panic" only: the old bare 'chela-app:' match
+  # was satisfied by the GTK "(chela-app:PID)" prefix, so it proved nothing.
+  [ -z "$want" ] || grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
   kill -TERM "$pid"; wait "$pid" 2>/dev/null
   echo "smoke $tag ok"
