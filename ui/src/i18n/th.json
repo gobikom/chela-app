@@ -16,6 +16,7 @@
   "chat.empty": "ให้ chela ช่วยทำงานในโฟลเดอร์โปรเจกต์ของคุณ",
   "status.connecting": "กำลังเชื่อมต่อ…",
   "status.closed": "การเชื่อมต่อขาดหาย กำลังลองใหม่…",
+  "status.failed": "เชื่อมต่อ chela ไม่ได้ — เปิดลิงก์ที่ chela-app พิมพ์ไว้ใน terminal อีกครั้ง",
   "stopped.title": "เอเจนต์หยุดทำงาน — {{reason}}",
   "stopped.hint": "เปิด chela-app ใหม่เพื่อทำงานต่อ",
   "error.write_failed": "ติดต่อ chela ไม่ได้",
@@ -30,5 +31,6 @@
   "chat.reply_done": "ตอบเสร็จแล้ว",
   "chat.reply_interrupted": "คำตอบถูกขัดจังหวะ",
   "error.events_lost": "พลาดการอัปเดตบางส่วน",
+  "error.bad_frame": "อ่านข้อมูลจาก chela ไม่ได้ คำตอบอาจไม่ครบ",
   "error.interrupt_failed": "ส่งคำสั่งหยุดไม่สำเร็จ เอเจนต์อาจยังทำงานอยู่"
 }

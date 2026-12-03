@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { backoff, connect, takeToken } from "./client";
+import { MAX_ATTEMPTS, backoff, connect, takeToken } from "./client";
 import { useStore } from "./store";
 
 class FakeSocket {
@@ -100,6 +100,7 @@ describe("connect", () => {
   });
 
   it("ignores frames that are not known events", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const { sockets } = harness();
     sockets[0]!.onmessage!({ data: "garbage" });
     sockets[0]!.onmessage!({ data: new ArrayBuffer(2) });
@@ -110,3 +111,85 @@ describe("connect", () => {
     expect([0, 1, 2, 3, 4, 5, 9].map(backoff)).toEqual([500, 1000, 2000, 4000, 8000, 8000, 8000]);
   });
 });
+
+describe("connect hardening", () => {
+  const factory = (make: (n: number) => FakeSocket | Error) => {
+    const sockets: FakeSocket[] = [];
+    let calls = 0;
+    const client = connect({
+      token: "tok",
+      url: "ws://127.0.0.1:1/ws",
+      socket: () => {
+        const r = make(++calls);
+        if (r instanceof Error) throw r;
+        sockets.push(r);
+        return r as unknown as WebSocket;
+      },
+      delay: () => 100,
+    });
+    return { sockets, client, calls: () => calls };
+  };
+  const plain = () => new FakeSocket("u", []);
+
+  it("a throwing socket constructor ends in failed with no retry", () => {
+    vi.useFakeTimers();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { calls } = factory(() => new Error("bad url"));
+    expect(useStore.getState().connection).toBe("failed");
+    vi.advanceTimersByTime(60_000);
+    expect(calls()).toBe(1);
+    expect(err).toHaveBeenCalled();
+  });
+
+  it("a refused handshake stops after MAX_ATTEMPTS with failed", () => {
+    vi.useFakeTimers();
+    const { sockets, calls } = factory(() => plain());
+    // The handshake is refused: close fires, open never does.
+    for (let i = 0; i < 50; i++) {
+      sockets.at(-1)?.onclose?.();
+      vi.advanceTimersByTime(100);
+    }
+    expect(calls()).toBe(MAX_ATTEMPTS + 1);
+    expect(useStore.getState().connection).toBe("failed");
+  });
+
+  it("a connection that opened retries again from zero after a drop", () => {
+    vi.useFakeTimers();
+    const { sockets, calls } = factory(() => plain());
+    sockets[0]!.onclose!();
+    vi.advanceTimersByTime(100);
+    sockets[1]!.onopen!();
+    for (let i = 0; i < 50; i++) {
+      sockets.at(-1)?.onclose?.();
+      vi.advanceTimersByTime(100);
+    }
+    // 2 dials before the open, then MAX_ATTEMPTS retries after it (counted from zero).
+    expect(calls()).toBe(2 + MAX_ATTEMPTS);
+    expect(useStore.getState().connection).toBe("failed");
+  });
+
+  it.each([["{not json", "malformed"], ['{"type":"bogus"}', "unknown:bogus"]])(
+    "frame %s while running ends the turn, warns and shows bad_frame",
+    (data, reason) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { sockets } = factory(() => plain());
+      sockets[0]!.onopen!();
+      sockets[0]!.onmessage!({ data: '{"type":"turn_started"}' });
+      expect(useStore.getState().running).toBe(true);
+      sockets[0]!.onmessage!({ data });
+      const s = useStore.getState();
+      expect(s.running).toBe(false);
+      expect(s.error).toBe("bad_frame");
+      expect(s.messages.at(-1)?.incomplete).toBe(true);
+      expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", reason);
+    },
+  );
+
+  it("a binary frame is dropped the same way", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    sockets[0]!.onmessage!({ data: new ArrayBuffer(2) });
+    expect(useStore.getState().error).toBe("bad_frame");
+  });
+});
+

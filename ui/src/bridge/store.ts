@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { UiEvent } from "../protocol";
 
 export type Message = { id: string; role: "user" | "assistant"; text: string; incomplete?: boolean };
-export type Connection = "connecting" | "open" | "closed";
+export type Connection = "connecting" | "open" | "closed" | "failed";
 
 export type State = {
   connection: Connection;
@@ -19,6 +19,8 @@ export type State = {
   addUser: (text: string) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
+  /** A frame was unreadable: show it and end any running turn (its end may be the lost frame). The reason is for the client's log. */
+  drop: (reason: string) => void;
   apply: (event: UiEvent, now?: number) => void;
 };
 
@@ -68,17 +70,21 @@ export const useStore = create<State>()((set) => ({
     set((s) => (connection === "open" ? { connection, error: null } : { connection, ...endTurn(s, false) })),
   addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }], error: null })),
   fail: (code) => set({ error: code }),
+  drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
   apply: (event, now = Date.now()) =>
     set((s) => {
       switch (event.type) {
-        case "turn_started":
+        case "turn_started": {
+          // A second turn_started means the earlier turn's end was lost: end it, marked incomplete.
+          const ended = endTurn(s, false);
           return {
             running: true,
             turnStartedAt: now,
             lastEnd: null,
             error: null,
-            messages: [...s.messages, { id: nextId(), role: "assistant", text: "" }],
+            messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
           };
+        }
         case "text": {
           const last = s.messages[s.messages.length - 1];
           if (!last || last.role !== "assistant") {
@@ -94,7 +100,7 @@ export const useStore = create<State>()((set) => ({
           // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
           return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
         default:
-          return {}; // thinking, tools, approvals, diagnostics: PR-3
+          return {}; // thinking, tools, approvals: PR-3. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
       }
     }),
 }));
