@@ -7,7 +7,7 @@ chela client for non-technical users: one web UI + Rust bridge (+ Tauri desktop 
 - Not yet: Tauri desktop shell, streamed partial text (chela currently sends each reply as one text frame).
 
 ## Run locally
-Needs a Rust toolchain (edition 2024), pnpm 10, and `chela` on your PATH (or pass `--chela <path>`).
+Needs a Rust toolchain (edition 2024), pnpm 10, and `chela` **>=1.49.1, <2.0.0** on your PATH (the bridge exits with `unsupported chela version` outside that range; or pass `--chela <path>`).
 
 From the repo root:
 ```sh
@@ -15,6 +15,7 @@ cd ui && pnpm install && pnpm run build          # outputs ui/dist
 cd ../bridge && cargo run -- --model <model id> --ui-dir ../ui/dist --cwd <project dir>
 ```
 The bridge prints `http://127.0.0.1:<port>/#t=<token>`. Open that URL. If you skip the UI build, the bridge still starts but every page is a 404.
+`cargo run` runs from `bridge/`, so relative `--cwd`/`--chela`/`--ui-dir` paths resolve from `bridge/`. Pass an absolute `--cwd`.
 
 Bridge flags:
 - `--model <id>`: required; the chela model id.

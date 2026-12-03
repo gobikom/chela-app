@@ -16,6 +16,7 @@
   "chat.empty": "Ask chela to do something in your project folder.",
   "status.connecting": "Connecting…",
   "status.closed": "Connection lost. Trying again…",
+  "status.failed": "Could not connect to chela. Re-open the link chela-app printed in the terminal.",
   "stopped.title": "Agent stopped — {{reason}}",
   "stopped.hint": "Restart chela-app to continue.",
   "error.write_failed": "chela could not be reached.",
@@ -30,5 +31,6 @@
   "chat.reply_done": "Reply finished.",
   "chat.reply_interrupted": "Reply interrupted.",
   "error.events_lost": "Some updates were missed.",
+  "error.bad_frame": "An update from chela could not be read. The reply may be incomplete.",
   "error.interrupt_failed": "Stop could not be sent. The agent may still be working."
 }
