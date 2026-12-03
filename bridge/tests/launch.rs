@@ -1,0 +1,272 @@
+//! B2-B4: the launch token never reaches a non-terminal stdout. Runs the real binary
+//! with stdout piped (so not a TTY) against a fake chela.
+mod support;
+use std::{
+    io::{BufRead, BufReader},
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    process::{Command, Output, Stdio},
+    time::Duration,
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_chela-bridge");
+
+fn base(chela: &Path) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.args(["--model", "m1", "--cwd", "/tmp", "--chela"])
+        .arg(chela)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn working_chela(dir: &Path) -> std::path::PathBuf {
+    support::fake_chela(dir, &dir.join("rec"), "cat > /dev/null")
+}
+
+fn is_launch_url(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let Some((port, tail)) = rest.split_once("/#t=") else {
+        return false;
+    };
+    let Some(token) = tail.strip_suffix('\n') else {
+        return false;
+    };
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && token.len() == 43
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn stdout_text(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = working_chela(dir.path());
+    let url_file = dir.path().join("launch.url");
+    let mut child = base(&chela)
+        .arg("--url-file")
+        .arg(&url_file)
+        .spawn()
+        .unwrap();
+    let mut content = String::new();
+    for _ in 0..100 {
+        content = std::fs::read_to_string(&url_file).unwrap_or_default();
+        if content.ends_with('\n') {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let mode = std::fs::metadata(&url_file).unwrap().permissions().mode() & 0o777;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(is_launch_url(&content), "{content:?}");
+    assert_eq!(mode, 0o600);
+    let token = content.split("#t=").nth(1).unwrap().trim_end();
+    assert!(!line.contains(token) && !line.contains("#t="), "{line:?}");
+    assert_eq!(
+        line,
+        format!("launch URL written to {}\n", url_file.display())
+    );
+}
+
+#[test]
+fn non_tty_without_url_file_refuses_before_spawning_chela() {
+    // `--chela /nonexistent` would fail to spawn: the url-file error must come first.
+    let out = base(Path::new("/nonexistent")).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("pass --url-file"), "{stderr}");
+    assert!(!stderr.contains("cannot start chela"), "{stderr}");
+    assert!(stdout_text(&out).is_empty());
+}
+
+#[test]
+fn existing_url_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = working_chela(dir.path());
+    let existing = dir.path().join("exists.url");
+    std::fs::write(&existing, "orig").unwrap();
+    let target = dir.path().join("target.txt");
+    std::fs::write(&target, "orig").unwrap();
+    let link = dir.path().join("link.url");
+    symlink(&target, &link).unwrap();
+    for path in [&existing, &link] {
+        let out = base(&chela).arg("--url-file").arg(path).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", path.display());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(&path.display().to_string()), "{stderr}");
+        assert!(
+            stderr.contains("another bridge may be serving it"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("remove it only if no bridge uses it"),
+            "{stderr}"
+        );
+        assert!(!stdout_text(&out).contains("#t="));
+        assert!(!stderr.contains("#t="), "{stderr}");
+    }
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "orig");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "orig");
+}
+
+/// True while `pid` exists and is not a zombie (a zombie has already been killed).
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+    })
+}
+
+/// A wrapper that records chela's pid before the handshake, then execs the fake. Its stderr
+/// is dropped so an orphan cannot hold the bridge's stderr pipe open and stall `output()`.
+fn pid_recording_chela(dir: &Path, fake: &Path, pidfile: &Path) -> std::path::PathBuf {
+    let wrapper = dir.join("wrapper");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec '{}' 2>/dev/null\n",
+        pidfile.display(),
+        fake.display()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    wrapper
+}
+
+#[test]
+fn a_refused_url_file_does_not_leave_chela_running() {
+    let dir = tempfile::tempdir().unwrap();
+    // `exec sleep` ignores stdin: only an explicit kill ends it, so a closed pipe cannot hide an orphan.
+    let fake = support::fake_chela(dir.path(), &dir.path().join("rec"), "exec sleep 30");
+    let pidfile = dir.path().join("chela.pid");
+    let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
+    let existing = dir.path().join("exists.url");
+    std::fs::write(&existing, "orig").unwrap();
+    let out = base(&chela)
+        .arg("--url-file")
+        .arg(&existing)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+    let mut gone = false;
+    for _ in 0..100 {
+        if !alive(&pid) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !gone {
+        let _ = Command::new("kill").args(["-KILL", &pid]).status(); // do not leak it from a failing test
+    }
+    assert!(gone, "chela {pid} survived a refused --url-file");
+}
+
+#[test]
+fn url_file_is_removed_on_exit_so_a_restart_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = working_chela(dir.path());
+    let url_file = dir.path().join("launch.url");
+    for run in 1..=2 {
+        let mut child = base(&chela)
+            .arg("--url-file")
+            .arg(&url_file)
+            .spawn()
+            .unwrap();
+        let mut content = String::new();
+        for _ in 0..100 {
+            content = std::fs::read_to_string(&url_file).unwrap_or_default();
+            if content.ends_with('\n') {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(is_launch_url(&content), "run {run}: {content:?}");
+        let pid = child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut status = None;
+        for _ in 0..100 {
+            status = child.try_wait().unwrap();
+            if status.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let Some(status) = status else {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("run {run}: the bridge ignored SIGTERM");
+        };
+        assert!(status.success(), "run {run}: {status}");
+        assert!(
+            !url_file.exists(),
+            "run {run}: the url file was left behind"
+        );
+    }
+}
+
+/// B9: a file put at the path after the bridge created it is not the bridge's to remove.
+#[test]
+fn a_replaced_url_file_is_not_removed_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = working_chela(dir.path());
+    let url_file = dir.path().join("launch.url");
+    let mut child = base(&chela)
+        .arg("--url-file")
+        .arg(&url_file)
+        .spawn()
+        .unwrap();
+    let mut content = String::new();
+    for _ in 0..100 {
+        content = std::fs::read_to_string(&url_file).unwrap_or_default();
+        if content.ends_with('\n') {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(is_launch_url(&content), "{content:?}");
+    std::fs::remove_file(&url_file).unwrap();
+    std::fs::write(&url_file, "foreign\n").unwrap();
+    let pid = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut status = None;
+    for _ in 0..100 {
+        status = child.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let Some(status) = status else {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("the bridge ignored SIGTERM");
+    };
+    assert!(status.success(), "{status}");
+    assert_eq!(std::fs::read_to_string(&url_file).unwrap(), "foreign\n");
+}

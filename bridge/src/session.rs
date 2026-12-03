@@ -198,6 +198,7 @@ impl Session {
             }
             "process_end" if !self.gone => out.extend(self.stop(&s(v, "reason"))),
             "process_end" => {} // idempotent after the first stop (I-L: exactly one agent_stopped)
+            "provider_usage" => {} // per-turn usage telemetry; not shown in the UI
             other => out.push(UiEvent::Diagnostic {
                 message: format!("unhandled chela event: {other:?}"),
             }), // B16

@@ -1,6 +1,6 @@
 //! B1-B4, B18: every rejected upgrade leaves chela's stdin untouched.
 mod support;
-use support::{RECORD, ask, err, rig, send, status};
+use support::{RECORD, ask, err, get, next, rig, rig_full, send, status};
 
 #[tokio::test]
 async fn b1_b2_b3_rejected_upgrades_write_nothing() {
@@ -84,9 +84,66 @@ fn b18_only_loopback_may_be_bound() {
             "m1",
             "--chela",
             "/nonexistent",
+            // stdout is piped here, so the launch-URL check would fire first; the
+            // bind refusal comes before the file is ever created.
+            "--url-file",
+            "/nonexistent-dir/launch.url",
         ])
         .output()
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("non-loopback"));
+}
+
+/// B6 and B7: the Host rule covers every route, not just `/ws`.
+#[tokio::test]
+async fn healthz_and_static_files_need_the_loopback_host() {
+    let ui = tempfile::tempdir().unwrap();
+    std::fs::write(ui.path().join("index.html"), "<h1>ui</h1>").unwrap();
+    let rig = rig_full(
+        RECORD,
+        chela_bridge::wire::WRITE_TIMEOUT,
+        Some(ui.path().into()),
+    )
+    .await;
+    let p = rig.port;
+    for path in ["/healthz", "/index.html"] {
+        for bad in [
+            format!("evil.test:{p}"),
+            "127.0.0.1".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(get(p, path, &bad).await.0, 421, "{path} host={bad:?}");
+        }
+        for good in [format!("127.0.0.1:{p}"), format!("localhost:{p}")] {
+            assert_eq!(get(p, path, &good).await.0, 200, "{path} host={good}");
+        }
+    }
+    let host = format!("127.0.0.1:{p}");
+    assert_eq!(get(p, "/healthz", &host).await, (200, "ok".to_owned()));
+    assert_eq!(get(p, "/index.html", &host).await.1, "<h1>ui</h1>");
+}
+
+/// B8: a stopped agent is not healthy.
+#[tokio::test]
+async fn healthz_is_503_after_agent_stopped() {
+    let rig =
+        rig("read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; sleep 30")
+            .await;
+    let host = format!("127.0.0.1:{}", rig.port);
+    assert_eq!(
+        get(rig.port, "/healthz", &host).await,
+        (200, "ok".to_owned())
+    );
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    loop {
+        if next(&mut ws).await["type"] == "agent_stopped" {
+            break;
+        }
+    }
+    assert_eq!(
+        get(rig.port, "/healthz", &host).await,
+        (503, "stopped".to_owned())
+    );
 }

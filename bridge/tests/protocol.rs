@@ -215,3 +215,34 @@ async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_wri
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
 }
+
+#[tokio::test]
+async fn stop_reason_carries_the_exit_status() {
+    let rig = rig("read -r go; exit 3").await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let stopped = loop {
+        let event = next(&mut ws).await;
+        if event["type"] == "agent_stopped" {
+            break event;
+        }
+    };
+    let reason = stopped["reason"].as_str().unwrap();
+    assert!(reason.contains("exit status: 3"), "{reason}");
+}
+
+/// The fake ends at once and then idles: a command that arrives after the stop is refused.
+#[tokio::test]
+async fn a_command_after_the_stop_is_refused() {
+    let rig =
+        rig("printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"").await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let mut ws = rig.connect().await;
+    assert_eq!(next(&mut ws).await["type"], "agent_stopped");
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"prompt","text":"late"}"#).await,
+        err("agent_stopped")
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
+}
