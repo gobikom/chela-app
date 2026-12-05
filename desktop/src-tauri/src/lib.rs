@@ -29,10 +29,7 @@ pub fn run() {
         .on_window_event(|window, event| match (window.label(), event) {
             ("chat", WindowEvent::Destroyed) => run::stop(window.app_handle()),
             ("setup", WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) => {
-                // MUTATION: the Setup close is never handled at runtime.
-                if std::env::var_os("CHELA_APP_MUTATION_NEVER_SET").is_some() {
-                    run::setup_closed(window.app_handle())
-                }
+                run::setup_closed(window.app_handle())
             }
             _ => {}
         })
