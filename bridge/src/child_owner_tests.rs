@@ -191,6 +191,26 @@ fn a_spawn_failure_is_only_consistent_with_starting() {
 }
 
 #[test]
+fn a_supervisor_dropped_before_any_cause_publishes_unconfirmed_without_one() {
+    let t = Terminal::Unconfirmed {
+        stop: None,
+        last: Failure::SupervisorEnded,
+        recovered: false,
+    };
+    for before in [None, Some(State::Running { stop: None })] {
+        let (owner, supervisor) = pair(quick()).unwrap();
+        if let Some(state) = before {
+            assert!(supervisor.publish(state));
+        }
+        let observer = owner.observer();
+        let waiter = thread::spawn(move || observer.wait_blocking(LONG));
+        drop(supervisor);
+        assert_eq!(waiter.join().unwrap(), Some(t), "{before:?}");
+        assert_eq!(owner.observer().state(), State::Terminal(t));
+    }
+}
+
+#[test]
 fn an_observer_timeout_is_not_a_terminal_and_touches_no_state() {
     let (owner, supervisor) = pair(quick()).unwrap();
     let observer = owner.observer();
