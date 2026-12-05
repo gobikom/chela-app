@@ -281,7 +281,7 @@ XCFG=
 # outlive that by its delay (so the backstop cannot stand in for the app's own reap), then exit by itself.
 FAKE_REPLY=x FAKE_PROMPT=x FAKE_SEEN=$T/seen-backstop FAKE_EOF_BACKSTOP=4 start backstop
 kill -KILL "$APP"; wait "$APP" 2>/dev/null
-alive "$CPID" || fail "backstop: the fake exited at once (the delay is what keeps it from standing in for the app's reap)"
+for _ in $(seq 20); do alive "$CPID" || fail "backstop: the fake exited within 2 s of the app dying (the 4 s delay is what keeps it from standing in for the app's reap)"; sleep 0.1; done
 gone "$CPID" 100 || fail "backstop: the fake outlived its backstop 10 s after the app died"
 echo "smoke backstop ok (the fake exited by itself after the app's pipe closed)"
 
