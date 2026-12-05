@@ -79,12 +79,19 @@ impl fmt::Display for Teardown {
 /// changes that record.
 pub(crate) async fn observe(exit: &Observer, deadline: Duration) -> Teardown {
     match tokio::time::timeout(deadline, exit.terminal()).await {
-        Ok(Terminal::Exited { status, .. }) => Teardown::Exited(status),
-        Ok(Terminal::SpawnFailed(_)) => Teardown::NotSpawned,
-        Ok(Terminal::Unconfirmed { stop, last, .. }) => {
+        Ok(terminal) => teardown_of(terminal),
+        Err(_) => Teardown::TimedOut,
+    }
+}
+
+/// Only an observed exit becomes `Exited`.
+pub(crate) fn teardown_of(terminal: Terminal) -> Teardown {
+    match terminal {
+        Terminal::Exited { status, .. } => Teardown::Exited(status),
+        Terminal::SpawnFailed(_) => Teardown::NotSpawned,
+        Terminal::Unconfirmed { stop, last, .. } => {
             Teardown::Unconfirmed(format!("{last:?} after stop {stop:?}"))
         }
-        Err(_) => Teardown::TimedOut,
     }
 }
 

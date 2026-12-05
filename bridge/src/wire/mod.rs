@@ -9,6 +9,7 @@ use tokio::{
     process::{ChildStdin, ChildStdout},
 };
 
+pub(crate) use start::{Handshake, prepare};
 pub use start::{SUPPORTED, start, start_with};
 
 /// One chela stdout line may not exceed this (B15).

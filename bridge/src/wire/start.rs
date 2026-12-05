@@ -1,7 +1,7 @@
 use super::{Events, Input, MAX_LINE, Wire, frame::Signer, read_line};
 use crate::{
     Result,
-    child_owner::Policy,
+    child_owner::{Owner, Policy},
     child_process::{self, Handoff},
     error, lifecycle,
 };
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{Receiver, TryRecvError},
     time::Duration,
@@ -62,36 +62,8 @@ pub async fn start_with(
     model: &str,
     write_timeout: Duration,
 ) -> Result<Wire> {
-    let mut random = [0; 32];
-    getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
-    let mut cmd = Command::new(executable);
-    cmd.args(["--interactive", "--input-format", "stream-json"])
-        .args(["--output-format", "stream-json", "--approval-channel"])
-        .args(["--model", model, "--cwd"])
-        .arg(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
-    let pending = child_process::start(cmd, Policy::default())?;
-    let owner = pending.owner;
-    let mut cause = None;
-    let signer = Signer::new(random);
-    let ready = tokio::time::timeout(
-        STARTUP,
-        ready(
-            pending.handoff,
-            executable,
-            signer,
-            write_timeout,
-            &mut cause,
-        ),
-    )
-    .await
-    .unwrap_or_else(|_| {
-        let cause = cause.as_deref().unwrap_or("no cause reported");
-        Err(error(&format!("chela readiness timed out: {cause}")).into())
-    });
-    match ready {
+    let (owner, handshake) = prepare(executable, cwd, model, write_timeout)?;
+    match handshake.run().await {
         Ok((events, start, input)) => Ok(Wire {
             owner,
             events,
@@ -107,6 +79,66 @@ pub async fn start_with(
                 Err(unconfirmed) => Err(error(&format!("{e}; {unconfirmed}")).into()),
             }
         }
+    }
+}
+
+/// The asynchronous half of a prepared start: the handoff and the readiness handshake.
+/// It holds no stop capability; the matching `Owner` stays with the caller of [`prepare`].
+pub(crate) struct Handshake {
+    handoff: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
+    executable: PathBuf,
+    signer: Signer,
+    write_timeout: Duration,
+}
+
+/// Synchronous and runtime-free: spawns chela on its owner OS thread and returns the only
+/// stop-capable `Owner` before anything is awaited.
+pub(crate) fn prepare(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    write_timeout: Duration,
+) -> Result<(Owner, Handshake)> {
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
+    let mut cmd = Command::new(executable);
+    cmd.args(["--interactive", "--input-format", "stream-json"])
+        .args(["--output-format", "stream-json", "--approval-channel"])
+        .args(["--model", model, "--cwd"])
+        .arg(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
+    let pending = child_process::start(cmd, Policy::default())?;
+    let handshake = Handshake {
+        handoff: pending.handoff,
+        executable: executable.to_owned(),
+        signer: Signer::new(random),
+        write_timeout,
+    };
+    Ok((pending.owner, handshake))
+}
+
+impl Handshake {
+    /// Bounded by [`STARTUP`]. Dropping it drops the handoff receiver; the `Owner` holder
+    /// still decides when chela is stopped.
+    pub(crate) async fn run(self) -> Result<(Events, Value, Input)> {
+        let mut cause = None;
+        let executable = &self.executable;
+        let signer = self.signer;
+        let ready = ready(
+            self.handoff,
+            executable,
+            signer,
+            self.write_timeout,
+            &mut cause,
+        );
+        tokio::time::timeout(STARTUP, ready)
+            .await
+            .unwrap_or_else(|_| {
+                let cause = cause.as_deref().unwrap_or("no cause reported");
+                Err(error(&format!("chela readiness timed out: {cause}")).into())
+            })
     }
 }
 
