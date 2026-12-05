@@ -1,10 +1,11 @@
 # chela-app
 chela client for non-technical users: one web UI + Rust bridge + Tauri desktop shell (preview). Epic: gobikom/chela#1178
 
-## Status (0.2.2)
+## Status (0.2.3)
 - **bridge/** (Rust): spawns `chela` in RPC mode and serves a token-guarded WebSocket (`/ws`) plus the built UI on 127.0.0.1.
 - **ui/** (React + assistant-ui): workspace shell with task tabs and a chat over the bridge WebSocket. It has a thinking indicator, Stop, and an "incomplete" note when a reply is interrupted. English and Thai.
 - **0.2.1 hardening:** the bridge checks the Host header, keeps the launch token out of logs (`--url-file`), serves `/healthz`, and reaps the chela driver on exit; the UI handles dropped connections and malformed frames.
+- **0.2.3 bridge shutdown:** the bridge starts chela through a child owner and exits after the operating system has observed chela exit. A caller timeout and an unconfirmed cleanup are reported as distinct, non-confirmed outcomes, and the bridge exits non-zero for either. The desktop shell is unchanged and remains a preview; native window close and Quit have not been accepted against this shutdown path (tracking #19).
 - **Desktop shell (preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Bundled installers and the setup/settings UI come in T3/T4 (tracking #19).
 - Not yet: streamed partial text (chela currently sends each reply as one text frame).
 
