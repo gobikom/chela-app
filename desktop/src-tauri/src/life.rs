@@ -110,7 +110,11 @@ impl<S, R> Life<S, R> {
 
     /// Terminal intent (Chat close, native exit, a failure): any -> Ended.
     pub fn end(&self) -> Stop<S, R> {
-        take(&mut self.lock())
+        let mut p = self.lock();
+        if matches!(*p, Phase::Starting(_)) {
+            return Stop::Nothing; // MUTATION M2b: terminal intent leaves the startup activatable
+        }
+        take(&mut p)
     }
 
     /// Setup closed: after `revealed` the handoff (`None`); before it terminal, like `end`.
