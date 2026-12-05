@@ -103,6 +103,12 @@ impl Running {
     /// observed exit says nothing about the listener: a stalled runtime releases it later.
     pub fn stop_blocking(mut self, timeout: Duration) -> Teardown {
         let handle = self.handle.take();
+        if let Some(handle) = &handle {
+            handle.abort();
+        }
+        if let Some(serve) = self.serve.take() {
+            serve.abort();
+        }
         match handle {
             Some(handle) => handle.stop_blocking(timeout),
             None => Teardown::NotSpawned,

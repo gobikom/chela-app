@@ -144,6 +144,7 @@ impl Handle {
     /// progress. The driver's cancellation and the socket closes are only scheduled: a
     /// stalled runtime runs them later, and an observed exit does not certify them.
     pub(crate) fn stop_blocking(self, timeout: Duration) -> Teardown {
+        self.abort();
         observe_blocking(&self.owner.observer(), timeout)
     }
 }
