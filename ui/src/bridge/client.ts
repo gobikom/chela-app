@@ -66,16 +66,18 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
     let current: WebSocket;
     try {
       current = open(target, [PROTOCOL + token]);
-    } catch {
-      // A constructor throw (bad URL, SecurityError) is permanent: no retry.
-      console.error("chela-app: could not open the connection");
+    } catch (err) {
+      // A constructor throw (bad URL, SecurityError) is permanent: no retry. Log a fixed error name only.
+      const raw = (err as { name?: unknown } | null)?.name;
+      const name = raw === "SecurityError" || raw === "SyntaxError" ? raw : "unknown";
+      console.error("chela-app: could not open the connection", name);
       store().setConnection("failed");
       return;
     }
     ws = current;
     // Only the socket in `ws` may touch the connection; a replaced or closed one is ignored.
     current.onopen = () => {
-      if (ws !== current) return;
+      if (closed || ws !== current) return;
       store().setConnection("open");
       // The retry budget refills only once the connection has stayed open: open-then-drop loops must hit the cap.
       clearTimeout(stable);
@@ -84,7 +86,7 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
       }, stableMs);
     };
     current.onmessage = (message) => {
-      if (ws !== current) return;
+      if (closed || ws !== current) return;
       const event = typeof message.data === "string" ? parseEvent(message.data) : null;
       if (event) {
         store().apply(event);

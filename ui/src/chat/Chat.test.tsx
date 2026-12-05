@@ -101,6 +101,19 @@ describe("Chat", () => {
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept"]);
   });
 
+  it("shows no retry while connecting, closed, or when the agent has stopped", () => {
+    render(<Chat client={client} />);
+    for (const c of ["connecting", "closed"] as const) {
+      act(() => useStore.getState().setConnection(c));
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    }
+    act(() => {
+      useStore.getState().setConnection("failed");
+      useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" });
+    });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("B5: keeps the draft and shows send_failed when the prompt cannot be sent", async () => {
     client.send.mockReturnValueOnce(false);
     render(<Chat client={client} />);
