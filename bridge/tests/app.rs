@@ -505,32 +505,53 @@ async fn matching_activation_serves() {
     assert_refuses(port).await;
 }
 
-/// chela ending between readiness and activation is refused with its observed end.
-#[tokio::test]
-async fn activation_refuses_an_ended_chela_and_keeps_its_status() {
+// ---- Running stop outside Tokio (C2b). ----
+
+/// After a normal staged start, a plain OS thread stops the `Running` while the runtime's
+/// only worker is pinned: the stop is requested at once and chela's reaped exit is observed
+/// with no runtime progress. The listener is checked only after the worker is released.
+#[test]
+fn running_stop_blocking_reaps_while_the_only_worker_is_pinned() {
     let dir = tempfile::tempdir().unwrap();
-    let then = concat!(
-        "read -r init; read -r probe\n",
-        r#"echo '{"type":"process_start","seq":0,"version":"1.49.1"}'"#,
-        "\n",
-        r#"echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'"#,
-        "\nexit 3",
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (body, pidfile) = pid_body(dir.path());
+    let body = body.replace("cat > /dev/null", "exec sleep 30");
+    assert!(
+        body.contains("exec sleep 30"),
+        "the fake must ignore stdin EOF"
     );
-    let (startup, pending, pidfile) = prepare_stalled(dir.path(), then).await;
-    let port = pending.port();
-    let ready = pending.ready().await.unwrap();
-    let pid = read_pid(&pidfile).await;
-    for _ in 0..100 {
-        if reaped(&pid) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await; // reap, then publish
-    let refused = startup.activate(ready).unwrap_err();
-    let error = refused.error.to_string();
-    assert!(error.contains("ended before activation"), "{error}");
-    assert!(error.contains("exit status: 3"), "{error}");
-    assert_refuses(port).await;
-    assert!(matches!(refused.startup.stop().await, Teardown::Exited(_)));
+    let running = rt.block_on(async {
+        let (startup, pending) = {
+            let _guard = SPAWN.lock().await;
+            let chela = support::fake_chela(dir.path(), &dir.path().join("rec"), &body);
+            app::prepare(config(chela, dir.path())).unwrap()
+        };
+        startup.activate(pending.ready().await.unwrap()).unwrap()
+    });
+    let port = running.port();
+    let pid = rt.block_on(read_pid(&pidfile));
+    assert!(alive(&pid), "chela runs once the bridge is serving");
+    let (pinned_tx, pinned_rx) = std::sync::mpsc::channel();
+    let (unpin_tx, unpin_rx) = std::sync::mpsc::channel::<()>();
+    let pin = rt.spawn(async move {
+        pinned_tx.send(()).unwrap();
+        let _ = unpin_rx.recv(); // blocks the only worker
+    });
+    pinned_rx.recv().unwrap();
+    let stopper = std::thread::spawn(move || running.stop_blocking(Duration::from_secs(5)));
+    let teardown = stopper.join().unwrap();
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    assert!(
+        reaped(&pid),
+        "Exited is reported only after chela is reaped"
+    );
+    assert!(!pin.is_finished(), "the worker stayed pinned throughout");
+    unpin_tx.send(()).unwrap();
+    rt.block_on(pin).unwrap();
+    rt.block_on(assert_refuses(port));
+    std::net::TcpListener::bind(("127.0.0.1", port)).expect("port rebinds after stop");
 }

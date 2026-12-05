@@ -14,6 +14,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fmt,
+    future::Future,
     process::ExitStatus,
     sync::{Arc, Weak},
     time::Duration,
@@ -84,6 +85,27 @@ pub(crate) async fn observe(exit: &Observer, deadline: Duration) -> Teardown {
     }
 }
 
+/// [`observe`] that blocks the calling OS thread instead: it needs no runtime progress.
+/// `TimedOut` means the caller's `timeout` passed first; the record is unchanged.
+pub(crate) fn observe_blocking(exit: &Observer, timeout: Duration) -> Teardown {
+    match exit.wait_blocking(timeout) {
+        Some(terminal) => teardown_of(terminal),
+        None => Teardown::TimedOut,
+    }
+}
+
+/// A task's outcome if it has already ended, read without a runtime and without waiting:
+/// one poll with a no-op waker. `None` means it is still running (or only cancelled).
+pub(crate) fn finished<T>(
+    task: &mut JoinHandle<T>,
+) -> Option<std::result::Result<T, tokio::task::JoinError>> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::Pin::new(task).poll(&mut cx) {
+        std::task::Poll::Ready(outcome) => Some(outcome),
+        std::task::Poll::Pending => None,
+    }
+}
+
 /// Only an observed exit becomes `Exited`.
 pub(crate) fn teardown_of(terminal: Terminal) -> Teardown {
     match terminal {
@@ -128,6 +150,21 @@ impl Handle {
             tracing::warn!("the chela supervisor task panicked: {e}");
         }
         observe(&self.owner.observer(), STOP_DEADLINE).await
+    }
+
+    /// [`Handle::shutdown`] for a plain OS thread: requests the stop, then blocks up to
+    /// `timeout` for the OS owner without joining the driver task, so it needs no runtime
+    /// progress. The driver's cancellation and the socket closes are only scheduled: a
+    /// stalled runtime runs them later, and an observed exit does not certify them.
+    pub(crate) fn stop_blocking(self, timeout: Duration) -> Teardown {
+        self.abort();
+        let mut task = self.task;
+        if let Some(Err(e)) = finished(&mut task)
+            && e.is_panic()
+        {
+            tracing::warn!("the chela supervisor task panicked: {e}");
+        }
+        observe_blocking(&self.owner.observer(), timeout)
     }
 }
 
@@ -366,6 +403,39 @@ mod tests {
         assert!(matches!(&ended, Teardown::Unconfirmed(why) if why.contains("NoExitAfterKill")));
         let err = ended.into_result().unwrap_err().to_string();
         assert!(err.contains("may still be running"), "{err}");
+    }
+
+    /// The blocking wait keeps the same three outcomes apart without any runtime: a caller
+    /// timeout touches no state, and a bounded reap without an exit stays `Unconfirmed`.
+    #[test]
+    fn blocking_observation_keeps_timeout_unconfirmed_and_exit_distinct() {
+        let (owner, sup) = pair(Policy::default()).unwrap();
+        let stop = Some(StopCause::Requested);
+        assert!(sup.publish(State::Running { stop }));
+        let exit = owner.observer();
+        let waited = observe_blocking(&exit, Duration::from_millis(20));
+        assert_eq!(waited, Teardown::TimedOut);
+        assert_eq!(exit.state(), State::Running { stop });
+        let last = Failure::NoExitAfterKill;
+        let unconfirmed = Terminal::Unconfirmed {
+            stop,
+            last,
+            recovered: false,
+        };
+        assert!(sup.publish(State::Terminal(unconfirmed)));
+        let ended = observe_blocking(&exit, STOP_DEADLINE);
+        assert!(matches!(&ended, Teardown::Unconfirmed(why) if why.contains("NoExitAfterKill")));
+        let (owner, sup) = pair(Policy::default()).unwrap();
+        let status = ExitStatus::from_raw(9);
+        assert!(sup.publish(State::Running { stop }));
+        let exited = Terminal::Exited {
+            status,
+            stop,
+            recovered: false,
+        };
+        assert!(sup.publish(State::Terminal(exited)));
+        let observed = observe_blocking(&owner.observer(), STOP_DEADLINE);
+        assert_eq!(observed, Teardown::Exited(status));
     }
 
     #[tokio::test]

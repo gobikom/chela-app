@@ -94,6 +94,35 @@ impl Running {
     pub async fn shutdown(self) {
         self.stop().await.report();
     }
+
+    /// [`Running::stop`] for a plain OS thread: requests chela's stop before anything else,
+    /// schedules the controller closes and the driver and server cancellation, then blocks
+    /// up to `timeout` for the OS owner to observe chela's exit. It needs no runtime
+    /// progress; do not call it on a runtime worker, which it would block. Only `Exited`
+    /// means chela is gone, and `TimedOut` means the caller's `timeout` passed first; this
+    /// consumes the bridge, so a later wait is not possible. An observed exit says nothing
+    /// about the listener: a stalled runtime releases it later. A server task that already
+    /// ended is logged here (error or panic); one still running is only cancelled.
+    pub fn stop_blocking(mut self, timeout: Duration) -> Teardown {
+        let handle = self.handle.take();
+        if let Some(handle) = &handle {
+            handle.abort();
+        }
+        if let Some(mut serve) = self.serve.take() {
+            serve.abort();
+            match lifecycle::finished(&mut serve) {
+                Some(Ok(Err(e))) => tracing::warn!("the bridge server failed: {e}"),
+                Some(Err(e)) if e.is_panic() => {
+                    tracing::warn!("the bridge server task panicked: {e}");
+                }
+                _ => {}
+            }
+        }
+        match handle {
+            Some(handle) => handle.stop_blocking(timeout),
+            None => Teardown::NotSpawned,
+        }
+    }
 }
 
 /// Never blocking (no `block_on`, no await): aborting the serve task drops the listener, and
@@ -344,6 +373,107 @@ mod tests {
         let err = running.wait().await.unwrap_err().to_string();
         assert!(err.contains("accept failed"), "{err}");
         assert_eq!(running.stop().await, Teardown::NotSpawned);
+    }
+
+    /// chela ending between readiness and activation is refused with its observed end. The
+    /// test waits for the owner's own terminal record (the event `activate` reads), bounded
+    /// and failing loudly, never a fixed delay. A real private child does the handshake,
+    /// then exits 3; `cancelled_startup_stops_chela` keeps the independent real-reap check.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn activation_refuses_an_ended_chela_and_keeps_its_status() {
+        use crate::child_owner::Terminal;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("ended-chela");
+        let body = concat!(
+            "#!/bin/sh\nread -r init; read -r probe\n",
+            r#"echo '{"type":"process_start","seq":0,"version":"1.49.1"}'"#,
+            "\n",
+            r#"echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'"#,
+            "\nexit 3\n",
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = || Config {
+            chela: script.clone(),
+            cwd: dir.path().to_owned(),
+            model: "m1".into(),
+            port: 0,
+            ui_dir: None,
+        };
+        // Another test thread forking while the script was open for writing makes exec
+        // fail with ETXTBSY; that spawn failure is the owner's own record, so retry it.
+        let mut attempts = 0;
+        let (startup, port, ready) = loop {
+            attempts += 1;
+            let (startup, pending) = prepare(config()).unwrap();
+            let port = pending.port();
+            match pending.ready().await {
+                Ok(ready) => break (startup, port, ready),
+                Err(e) => {
+                    let busy = Terminal::SpawnFailed(std::io::ErrorKind::ExecutableFileBusy);
+                    let state = startup.owner.observer().state();
+                    assert!(attempts < 20 && state == State::Terminal(busy), "{e}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        let published = startup.owner.observer();
+        let end = tokio::time::timeout(Duration::from_secs(10), published.terminal())
+            .await
+            .expect("the owner published chela's end within 10 s");
+        assert!(
+            matches!(end, Terminal::Exited { status, stop: None, .. } if status.code() == Some(3)),
+            "{end:?}"
+        );
+        let refused = startup.activate(ready).unwrap_err();
+        let error = refused.error.to_string();
+        assert!(error.contains("ended before activation"), "{error}");
+        assert!(error.contains("exit status: 3"), "{error}");
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "a refused activation never serves"
+        );
+        assert!(matches!(refused.startup.stop().await, Teardown::Exited(_)));
+    }
+
+    /// The blocking stop reads a server task that already ended without any runtime, and a
+    /// bridge that never owned chela says so; a running task reads as still running.
+    #[test]
+    fn blocking_stop_reads_an_ended_server_task_off_the_runtime() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let failed = rt.spawn(async { Err::<(), _>(std::io::Error::other("accept failed")) });
+        let mut idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        rt.block_on(async {
+            while !failed.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        });
+        let mut probe = rt.spawn(async { Err::<(), _>(std::io::Error::other("probe")) });
+        rt.block_on(async {
+            while !probe.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        });
+        let read = lifecycle::finished(&mut probe);
+        assert!(
+            matches!(&read, Some(Ok(Err(e))) if e.to_string() == "probe"),
+            "{read:?}"
+        );
+        assert!(lifecycle::finished(&mut idle).is_none(), "still running");
+        let running = Running {
+            url: String::new(),
+            port: 0,
+            serve: Some(failed),
+            handle: None,
+        };
+        assert_eq!(
+            running.stop_blocking(Duration::from_millis(10)),
+            Teardown::NotSpawned
+        );
     }
 
     #[tokio::test]
