@@ -87,7 +87,8 @@ fn launch_config_from(
     })
 }
 
-/// Fixed text per error kind: no record data, path, URL or OS message ever reaches the page.
+/// Fixed text per settings error kind: no record data, path, URL or OS message from reading or
+/// validating the file reaches the page. A later spawn failure is reported by the bridge as before.
 fn describe(e: SettingsError) -> String {
     match e {
         SettingsError::InvalidExecutable => "config.json: executable is not a runnable file",
@@ -99,8 +100,15 @@ fn describe(e: SettingsError) -> String {
             "config.json: a path is not supported or the settings location is unusable"
         }
         SettingsError::TooLarge => "config.json is too large",
-        SettingsError::Read(_) | SettingsError::Inspect(_) => "config.json could not be read",
-        _ => "config.json is not a valid settings record",
+        SettingsError::Read(_) => "config.json could not be read",
+        SettingsError::Inspect(_) => {
+            "config.json: executable or working_directory could not be checked"
+        }
+        // Save-only variants cannot occur while loading or validating at startup.
+        SettingsError::InvalidRecord
+        | SettingsError::Encode
+        | SettingsError::Stage(_)
+        | SettingsError::Staged { .. } => "config.json is not a valid settings record",
     }
     .into()
 }
@@ -772,7 +780,10 @@ mod tests {
         let got = launch_config_from(env(&[]), || Err(()));
         assert_eq!(got.err().as_deref(), Some(NO_DIR));
         let got = launch_config_from(env(&[]), || Ok(PathBuf::from("relative")));
-        assert!(got.is_err());
+        assert_eq!(
+            got.err().as_deref(),
+            Some("config.json: a path is not supported or the settings location is unusable")
+        );
     }
 
     #[test]
