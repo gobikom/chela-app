@@ -3,12 +3,13 @@
 //!
 //! Invariant: one dedicated OS thread creates and owns exactly one `std::process::Child`
 //! (created inside that thread, so a failed thread spawn means no child). A terminal
-//! `Exited` record exists only after `try_wait` returned an actual status. A stop request
-//! and a caller timeout are recorded separately from the observed exit. No Tokio worker
+//! `Exited` record exists only after `try_wait` returned an actual status. Every owner
+//! kill carries a `StopCause`; a caller timeout returns `None` and never touches state. No Tokio worker
 //! owns the child, so a stalled or dropped runtime cannot relinquish its cleanup.
 //! Scope: the direct child only; no process-tree, arbitrary-PID or GUI termination.
 use std::{
     io,
+    panic::{self, AssertUnwindSafe},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus},
     sync::{
         Arc, Condvar, Mutex,
@@ -20,33 +21,44 @@ use std::{
 };
 use tokio::sync::Notify;
 
-/// Why the owner was asked to stop the child. Never conflated with how it exited.
+/// Why the owner killed the child. Never conflated with how it exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopCause {
+    /// `Owner::stop` was called.
     Requested,
+    /// The `Owner` was dropped.
     OwnerDropped,
+    /// The startup handoff could not be sent (receiver already gone). Send-time only.
     HandoffDropped,
+    /// `try_wait` failed `wait_error_budget` times in a row, so observation was abandoned.
+    ObservationFailed(io::ErrorKind),
 }
 
 /// The fixed failure classes that keep a record from being an observed exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
+    /// A `kill` call failed (takes precedence over later wait errors).
     Kill(io::ErrorKind),
+    /// `try_wait` failed after the kill.
     Wait(io::ErrorKind),
+    /// Every kill succeeded but no exit was observed within the bounds.
     NoExitAfterKill,
+    /// The supervisor panicked; cleanup was attempted and logged, but not trusted.
     SupervisorPanicked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Terminal {
-    /// `try_wait` returned this status; the child is reaped.
+    /// `try_wait` returned this status; the child is reaped. `stop: None` means the owner
+    /// never killed it.
     Exited {
         status: ExitStatus,
         stop: Option<StopCause>,
     },
+    /// `Command::spawn` failed on the owner thread; no child exists.
     SpawnFailed(io::ErrorKind),
-    /// The retry budget ran out without an observed exit: the child may still be alive
-    /// and is never reported as gone.
+    /// No trusted exit was observed (cleanup bounds exhausted, or the supervisor
+    /// panicked): the child may still be alive and is never reported as gone.
     Unconfirmed {
         stop: Option<StopCause>,
         last: Failure,
@@ -60,13 +72,26 @@ pub(crate) enum State {
     Terminal(Terminal),
 }
 
-/// Explicit bounds for observation and cleanup retries.
+/// Explicit bounds for observation and cleanup retries. Worst-case stop time is about
+/// `kill_attempts * observe_after_kill`. Zero counts are clamped to 1.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Policy {
     pub poll: Duration,
     pub kill_attempts: u32,
     pub observe_after_kill: Duration,
+    /// Consecutive `try_wait` errors (reset by any `Ok`) before the owner kills.
     pub wait_error_budget: u32,
+}
+
+impl Policy {
+    fn clamped(self) -> Self {
+        Self {
+            poll: self.poll.max(Duration::from_millis(1)),
+            kill_attempts: self.kill_attempts.max(1),
+            wait_error_budget: self.wait_error_budget.max(1),
+            ..self
+        }
+    }
 }
 
 impl Default for Policy {
@@ -89,6 +114,13 @@ struct Shared {
 impl Shared {
     fn get(&self) -> State {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn requested_stop(&self) -> Option<StopCause> {
+        match self.get() {
+            State::Running { stop } => stop,
+            _ => None,
+        }
     }
 
     /// Terminal state is never replaced.
@@ -158,10 +190,12 @@ impl Owner {
         if !self.requested.swap(true, Ordering::SeqCst)
             && let Some(tx) = &self.stop
         {
+            // An error means the supervisor already ended; its terminal record stands.
             let _ = tx.send(());
         }
     }
 
+    /// Requests stop, then blocks up to `timeout`; `None` is a caller timeout, not an exit.
     pub fn stop_and_wait(&self, timeout: Duration) -> Option<Terminal> {
         self.stop();
         self.observer.wait_blocking(timeout)
@@ -177,6 +211,7 @@ impl Drop for Owner {
 
 /// Piped handles taken from the child, delivered once.
 pub(crate) struct Handoff {
+    /// Informational only: never signal it; every termination goes through `Owner`.
     pub pid: u32,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
@@ -185,7 +220,10 @@ pub(crate) struct Handoff {
 
 pub(crate) struct Pending {
     pub owner: Owner,
-    /// Exactly one message: the handles, or the spawn error kind.
+    /// At most one message: the handles, or the spawn error kind. `Disconnected` without
+    /// one means the owner thread panicked (see `state()`). Dropping this receiver before
+    /// the send makes the owner kill the child (`HandoffDropped`); dropping it after the
+    /// send is not detected, and the child runs until the `Owner` stops or is dropped.
     pub handoff: mpsc::Receiver<Result<Handoff, io::ErrorKind>>,
 }
 
@@ -226,6 +264,7 @@ where
     C: Owned,
     F: FnOnce() -> io::Result<(C, Handoff)> + Send + 'static,
 {
+    let policy = policy.clamped();
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Starting),
         changed: Condvar::new(),
@@ -238,23 +277,25 @@ where
         .name("child-owner".into())
         .spawn(move || {
             let guard = PanicGuard(&thread_shared);
-            let child = match spawn() {
-                Ok((child, handoff)) => {
+            match spawn() {
+                Ok((mut child, handoff)) => {
                     thread_shared.publish(State::Running { stop: None });
                     let delivered = hand_tx.send(Ok(handoff)).is_ok();
-                    Some((child, delivered))
+                    let initial = (!delivered).then_some(StopCause::HandoffDropped);
+                    let end = panic::catch_unwind(AssertUnwindSafe(|| {
+                        supervise(&mut child, &stop_rx, &policy, initial, &thread_shared)
+                    }))
+                    .unwrap_or_else(|_| recover(&mut child, &policy, &thread_shared));
+                    thread_shared.publish(State::Terminal(end));
                 }
                 Err(e) => {
-                    let _ = hand_tx.send(Err(e.kind()));
+                    tracing::warn!(error = %e, "child owner: spawn failed");
                     thread_shared.publish(State::Terminal(Terminal::SpawnFailed(e.kind())));
-                    None
+                    // A dropped receiver is fine: the state above already records it.
+                    let _ = hand_tx.send(Err(e.kind()));
                 }
-            };
-            if let Some((child, delivered)) = child {
-                let initial = (!delivered).then_some(StopCause::HandoffDropped);
-                let end = supervise(child, &stop_rx, &policy, initial, &thread_shared);
-                thread_shared.publish(State::Terminal(end));
             }
+            // Normal completion: disarm the guard so it does not publish `SupervisorPanicked`.
             std::mem::forget(guard);
         })?;
     Ok(Pending {
@@ -267,36 +308,55 @@ where
     })
 }
 
-/// Publishes an `Unconfirmed` record if the supervisor thread unwinds.
+/// Last resort if the owner thread unwinds outside `supervise` (or inside `recover`).
 struct PanicGuard<'a>(&'a Shared);
 
 impl Drop for PanicGuard<'_> {
     fn drop(&mut self) {
+        tracing::error!("child owner thread panicked");
+        let stop = self.0.requested_stop();
         self.0.publish(State::Terminal(Terminal::Unconfirmed {
-            stop: None,
+            stop,
             last: Failure::SupervisorPanicked,
         }));
     }
 }
 
+/// `supervise` panicked while the child is still owned here: kill it anyway. The record
+/// stays `Unconfirmed` because the supervision contract was broken.
+fn recover<C: Owned>(child: &mut C, policy: &Policy, shared: &Shared) -> Terminal {
+    let stop = shared.requested_stop();
+    tracing::error!(
+        ?stop,
+        "child owner: supervisor panicked; killing the owned child"
+    );
+    let cleanup = reap(child, policy, stop);
+    tracing::warn!(?cleanup, "child owner: cleanup after supervisor panic");
+    Terminal::Unconfirmed {
+        stop,
+        last: Failure::SupervisorPanicked,
+    }
+}
+
 fn supervise<C: Owned>(
-    mut child: C,
+    child: &mut C,
     stop_rx: &mpsc::Receiver<()>,
     policy: &Policy,
     mut stop: Option<StopCause>,
     shared: &Shared,
 ) -> Terminal {
     let mut wait_errors = 0;
-    // Phase 1: observe until it exits on its own or a stop is requested.
+    // Phase 1: observe until it exits on its own or the owner must kill it.
     while stop.is_none() {
         match child.try_wait() {
             Ok(Some(status)) => return Terminal::Exited { status, stop: None },
-            Ok(None) => {}
+            Ok(None) => wait_errors = 0,
             Err(e) => {
                 wait_errors += 1;
+                tracing::warn!(error = %e, wait_errors, "child owner: try_wait failed");
                 if wait_errors >= policy.wait_error_budget {
-                    // Observation is broken: escalate to the owned kill + observe path.
-                    return reap(child, policy, None, Failure::Wait(e.kind()));
+                    stop = Some(StopCause::ObservationFailed(e.kind()));
+                    break;
                 }
             }
         }
@@ -307,19 +367,15 @@ fn supervise<C: Owned>(
         }
     }
     shared.publish(State::Running { stop });
-    reap(child, policy, stop, Failure::NoExitAfterKill)
+    reap(child, policy, stop)
 }
 
 /// Kill the owned handle and observe an actual status, within `policy`'s bounds.
-fn reap<C: Owned>(
-    mut child: C,
-    policy: &Policy,
-    stop: Option<StopCause>,
-    mut last: Failure,
-) -> Terminal {
-    for _ in 0..policy.kill_attempts {
-        last = Failure::NoExitAfterKill;
+fn reap<C: Owned>(child: &mut C, policy: &Policy, stop: Option<StopCause>) -> Terminal {
+    let mut last = Failure::NoExitAfterKill;
+    for attempt in 1..=policy.kill_attempts {
         if let Err(e) = child.kill() {
+            tracing::warn!(error = %e, attempt, "child owner: kill failed");
             last = Failure::Kill(e.kind());
         }
         let deadline = Instant::now() + policy.observe_after_kill;
@@ -327,7 +383,12 @@ fn reap<C: Owned>(
             match child.try_wait() {
                 Ok(Some(status)) => return Terminal::Exited { status, stop },
                 Ok(None) => {}
-                Err(e) => last = Failure::Wait(e.kind()),
+                Err(e) => {
+                    tracing::warn!(error = %e, attempt, "child owner: try_wait after kill failed");
+                    if !matches!(last, Failure::Kill(_)) {
+                        last = Failure::Wait(e.kind());
+                    }
+                }
             }
             if Instant::now() >= deadline {
                 break;
@@ -335,6 +396,11 @@ fn reap<C: Owned>(
             thread::sleep(policy.poll);
         }
     }
+    tracing::error!(
+        ?stop,
+        ?last,
+        "child owner: no exit observed; child may still be alive"
+    );
     Terminal::Unconfirmed { stop, last }
 }
 
