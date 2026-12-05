@@ -118,10 +118,11 @@ pub async fn start(config: Config) -> Result<Running> {
             serve: Some(serve),
             handle: Some(handle),
         }),
-        Err(e) => {
-            handle.shutdown().await.report(); // kills chela on every failure path
-            Err(e)
-        }
+        // Kills chela on every failure path; an unconfirmed end stays in the error.
+        Err(e) => match handle.shutdown().await.into_result() {
+            Ok(()) => Err(e),
+            Err(teardown) => Err(crate::error(&format!("{e}; {teardown}")).into()),
+        },
     }
 }
 
