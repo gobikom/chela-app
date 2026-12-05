@@ -206,8 +206,9 @@ impl Startup {
         if self.owner.stop_requested() {
             return Err(self.refuse("a stop was requested before activation"));
         }
-        if let State::Terminal(_) = self.owner.observer().state() {
-            return Err(self.refuse("chela ended before activation"));
+        if let State::Terminal(end) = self.owner.observer().state() {
+            let ended = lifecycle::teardown_of(end);
+            return Err(self.refuse(&format!("chela ended before activation: {ended}")));
         }
         // Every fallible step comes before the owner moves into the lifecycle handle.
         let token = match auth::new_token() {

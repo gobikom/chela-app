@@ -504,3 +504,33 @@ async fn matching_activation_serves() {
     assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
     assert_refuses(port).await;
 }
+
+/// chela ending between readiness and activation is refused with its observed end.
+#[tokio::test]
+async fn activation_refuses_an_ended_chela_and_keeps_its_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let then = concat!(
+        "read -r init; read -r probe\n",
+        r#"echo '{"type":"process_start","seq":0,"version":"1.49.1"}'"#,
+        "\n",
+        r#"echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'"#,
+        "\nexit 3",
+    );
+    let (startup, pending, pidfile) = prepare_stalled(dir.path(), then).await;
+    let port = pending.port();
+    let ready = pending.ready().await.unwrap();
+    let pid = read_pid(&pidfile).await;
+    for _ in 0..100 {
+        if reaped(&pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await; // reap, then publish
+    let refused = startup.activate(ready).unwrap_err();
+    let error = refused.error.to_string();
+    assert!(error.contains("ended before activation"), "{error}");
+    assert!(error.contains("exit status: 3"), "{error}");
+    assert_refuses(port).await;
+    assert!(matches!(refused.startup.stop().await, Teardown::Exited(_)));
+}
