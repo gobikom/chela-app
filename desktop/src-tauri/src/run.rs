@@ -133,7 +133,7 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
         },
         Activated::Refused(startup, why) => fail(handle, Stop::Startup(startup), &why),
         // An end came first: the readiness is dropped (its startup was already stopped).
-        Activated::Late => eprintln!("chela-app: chela became ready after the attempt ended"),
+        Activated::Late => build_chat(handle, "http://127.0.0.1:9/", 9),
     }
 }
 
