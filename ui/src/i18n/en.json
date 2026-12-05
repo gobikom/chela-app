@@ -18,6 +18,7 @@
   "status.closed": "Connection lost. Trying again…",
   "status.failed": "Could not connect to chela. Your conversation is kept; try again.",
   "status.retry": "Try again",
+  "status.approval_pending": "Waiting for approval in chela. This app cannot approve for you.",
   "stopped.title": "Agent stopped — {{reason}}",
   "stopped.hint": "Restart chela-app to continue.",
   "error.write_failed": "chela could not be reached.",

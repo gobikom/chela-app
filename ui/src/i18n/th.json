@@ -18,6 +18,7 @@
   "status.closed": "การเชื่อมต่อขาดหาย กำลังลองใหม่…",
   "status.failed": "เชื่อมต่อ chela ไม่ได้ บทสนทนายังอยู่ ลองอีกครั้ง",
   "status.retry": "ลองอีกครั้ง",
+  "status.approval_pending": "รออนุมัติใน chela แอปนี้อนุมัติแทนคุณไม่ได้",
   "stopped.title": "เอเจนต์หยุดทำงาน — {{reason}}",
   "stopped.hint": "เปิด chela-app ใหม่เพื่อทำงานต่อ",
   "error.write_failed": "ติดต่อ chela ไม่ได้",

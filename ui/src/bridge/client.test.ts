@@ -272,6 +272,59 @@ describe("connect hardening", () => {
     },
   );
 
+  const ASK = '{"type":"approval_asked","id":"secret-id","tool":"secret-tool","action":"secret-action","reason":"secret-reason"}';
+
+  it("an ask with no live turn warns once per socket with a fixed line, changes nothing and sends nothing", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    sockets[0]!.onopen!();
+    const before = useStore.getState();
+    sockets[0]!.onmessage!({ data: ASK });
+    sockets[0]!.onmessage!({ data: ASK.replace("secret-id", "secret-id-2") });
+    const s = useStore.getState();
+    expect(s.running).toBe(false);
+    expect(s.pendingApprovals).toEqual([]);
+    expect(s.messages).toEqual(before.messages);
+    expect(s.error).toBeNull();
+    expect(warn.mock.calls).toEqual([["chela-app: approval request without an active turn"]]);
+    expect(sockets[0]!.sent).toEqual([]);
+  });
+
+  it("control: an ask during a live turn is tracked and raises no orphan warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    stream(sockets);
+    sockets[0]!.onmessage!({ data: ASK });
+    expect(useStore.getState().pendingApprovals).toEqual(["secret-id"]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(sockets[0]!.sent).toEqual([]);
+  });
+
+  it("after a reconnect an ask before the next turn warns once on the new socket; a stale socket stays silent", () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    stream(sockets);
+    sockets[0]!.onmessage!({ data: ASK });
+    sockets[0]!.onclose!();
+    expect(useStore.getState().pendingApprovals).toEqual([]);
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.onopen!();
+    sockets[1]!.onmessage!({ data: ASK });
+    sockets[1]!.onmessage!({ data: ASK });
+    expect(warn.mock.calls).toEqual([["chela-app: approval request without an active turn"]]);
+    const before = useStore.getState();
+    sockets[0]!.onmessage!({ data: ASK });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(useStore.getState()).toBe(before);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
+    // the next observed turn behaves normally
+    sockets[1]!.onmessage!({ data: '{"type":"turn_started"}' });
+    sockets[1]!.onmessage!({ data: ASK });
+    expect(useStore.getState().pendingApprovals).toEqual(["secret-id"]);
+  });
+
   it("a malformed thinking or tool frame is still dropped, not noted", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
