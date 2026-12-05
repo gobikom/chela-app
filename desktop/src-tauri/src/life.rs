@@ -22,7 +22,6 @@ pub enum Stop<S, R> {
 
 /// Readiness handed to [`Life::activate`].
 #[derive(Debug, PartialEq)]
-#[must_use = "a refused activation hands back the startup to stop"]
 pub enum Activated<S> {
     /// Running is published: build the hidden Chat.
     Published,
@@ -99,7 +98,6 @@ impl<S, R> Life<S, R> {
     }
 
     /// After a show: the next Setup close is the handoff. `false`: an end came first.
-    #[must_use = "`false`: an end came first and the shown Chat must be torn down"]
     pub fn revealed(&self) -> bool {
         match &mut *self.lock() {
             Phase::Running { shown, .. } if !*shown => {
@@ -116,7 +114,6 @@ impl<S, R> Life<S, R> {
     }
 
     /// Setup closed: after `revealed` the handoff (`None`); before it terminal, like `end`.
-    #[must_use = "a terminal Setup close carries the Stop; `None` is the handoff"]
     pub fn setup_closed(&self) -> Option<Stop<S, R>> {
         let mut p = self.lock();
         if matches!(*p, Phase::Running { shown: true, .. }) {
