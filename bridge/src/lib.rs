@@ -3,8 +3,8 @@
 //! hands the bridge a raw frame (plan: chela-app-p2a-webui, Invariant).
 pub mod app;
 pub mod auth;
-// Private owner contract, not wired yet (#19/#31 prerequisite). Remove the allow when #41
-// wires it in.
+// Private owner contract, not wired yet (#19/#31 prerequisite). Remove the allow when the
+// part B owner thread wires it in.
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_owner;
 pub mod lifecycle;

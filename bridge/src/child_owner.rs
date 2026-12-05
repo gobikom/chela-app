@@ -7,7 +7,11 @@
 //! published `Terminal` is never replaced. A caller timeout returns `None` and never
 //! touches state; every waiter that sees a terminal sees the same one. The `Owner` sends
 //! at most one stop signal, and dropping it disconnects the channel, which is the only
-//! other signal. An `Observer` can never stop anything.
+//! other signal. An `Observer` can never stop anything. State only moves forward
+//! (`Starting` -> `Running` -> `Terminal`) and a recorded stop cause is never erased; a
+//! `Supervisor` dropped without a terminal publishes `Unconfirmed`, so no waiter hangs.
+//!
+//! The vocabulary below describes part B's owner thread; part A only stores and publishes it.
 use std::{
     io,
     process::ExitStatus,
@@ -47,6 +51,8 @@ pub(crate) enum Failure {
     /// A panic left no cleanup outcome: in spawn (no child), or inside recovery's own
     /// cleanup after at least the first kill call.
     Panicked,
+    /// The supervisor ended (dropped or unwound) without publishing a terminal.
+    SupervisorEnded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +75,7 @@ pub(crate) enum Terminal {
     },
 }
 
+/// Forward-only: `Starting` -> `Running` -> `Terminal` (see `Supervisor::publish`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum State {
     Starting,
@@ -77,8 +84,9 @@ pub(crate) enum State {
 }
 
 /// Explicit bounds for observation and cleanup retries, validated by `pair`.
-/// Worst-case cleanup time is about `kill_attempts * (observe_after_kill + poll)`.
-#[derive(Debug, Clone, Copy)]
+/// Part A enforces only the bounds; the retry semantics are part B's contract. Worst-case
+/// cleanup time is about `kill_attempts * (observe_after_kill + poll)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Policy {
     /// 1 ms to 1 s.
     pub poll: Duration,
@@ -123,6 +131,7 @@ struct Shared {
 }
 
 impl Shared {
+    // Poison is tolerated everywhere: `State` is `Copy` and assigned whole, so never torn.
     fn get(&self) -> State {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -130,20 +139,24 @@ impl Shared {
     fn requested_stop(&self) -> Option<StopCause> {
         match self.get() {
             State::Running { stop } => stop,
-            _ => None,
+            State::Starting | State::Terminal(_) => None,
         }
     }
 
-    /// Terminal state is never replaced.
-    fn publish(&self, next: State) {
+    fn publish(&self, next: State) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*state, State::Terminal(_)) {
-            return;
+        let allowed = match (*state, next) {
+            (State::Terminal(_), _) | (State::Running { .. }, State::Starting) => false,
+            (State::Running { stop: Some(c) }, State::Running { stop }) => stop == Some(c),
+            _ => true,
+        };
+        if allowed {
+            *state = next;
+            drop(state);
+            self.changed.notify_all();
+            self.notify.notify_waiters();
         }
-        *state = next;
-        drop(state);
-        self.changed.notify_all();
-        self.notify.notify_waiters();
+        allowed
     }
 }
 
@@ -166,7 +179,7 @@ impl Observer {
             .unwrap_or_else(|e| e.into_inner());
         match *state {
             State::Terminal(t) => Some(t),
-            _ => None,
+            State::Starting | State::Running { .. } => None,
         }
     }
 
@@ -184,7 +197,7 @@ impl Observer {
     }
 }
 
-/// The single stop-capable handle. Not `Clone`; dropping it requests stop once.
+/// The single stop-capable handle. Not `Clone`; dropping it disconnects the stop channel.
 pub(crate) struct Owner {
     stop: Option<mpsc::Sender<()>>,
     requested: AtomicBool,
@@ -214,7 +227,7 @@ impl Owner {
 }
 
 impl Drop for Owner {
-    /// Non-blocking: disconnecting the channel is the supervisor's `OwnerDropped` signal.
+    /// Non-blocking and sends no `()`; part B reads the disconnect as `OwnerDropped`.
     fn drop(&mut self) {
         self.stop.take();
     }
@@ -224,20 +237,42 @@ impl Drop for Owner {
 pub(crate) struct Supervisor {
     /// One `()` per `Owner::stop` (at most one); `Disconnected` once the `Owner` is dropped.
     pub stop_rx: mpsc::Receiver<()>,
-    /// The validated budget for this owner.
-    pub policy: Policy,
+    policy: Policy,
     shared: Arc<Shared>,
 }
 
 impl Supervisor {
-    /// Terminal state is never replaced.
-    pub fn publish(&self, next: State) {
-        self.shared.publish(next);
+    /// The budget `pair` validated; read-only, so it cannot leave the bounds afterwards.
+    pub fn policy(&self) -> Policy {
+        self.policy
     }
 
-    /// The cause recorded in `Running`, if any.
+    /// Forward-only. Returns false, changing nothing, for a regression (`Running` to
+    /// `Starting`), an erased or changed stop cause, or anything after a terminal.
+    #[must_use]
+    pub fn publish(&self, next: State) -> bool {
+        self.shared.publish(next)
+    }
+
+    /// The cause recorded in `Running`; `None` in `Starting` and after a terminal (the
+    /// cause then lives in the `Terminal`).
     pub fn requested_stop(&self) -> Option<StopCause> {
         self.shared.requested_stop()
+    }
+}
+
+impl Drop for Supervisor {
+    /// Backstop: never reports the child as gone, and leaves no waiter hanging.
+    fn drop(&mut self) {
+        let stop = self.requested_stop();
+        let last = Failure::SupervisorEnded;
+        let ended = Terminal::Unconfirmed {
+            stop,
+            last,
+            recovered: false,
+        };
+        // false: a terminal was already published, and it stands.
+        let _ = self.publish(State::Terminal(ended));
     }
 }
 
