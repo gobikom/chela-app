@@ -4,6 +4,16 @@
 #  close / quit  graceful: closing the chat window, or quitting, exits the app within 10 s
 #                and removes chela. The fake chela ignores stdin EOF, so only the app's own
 #                shutdown can remove it.
+#  early         terminal intent before the Chat is shown, each at a known stage: Setup close
+#                and quit while startup is pending (fake chela holds its handshake behind a
+#                gate), and Setup close while the hidden Chat is registered (the app holds its
+#                reveal). Exit 0 within 10 s, chela gone (the stop only; late callbacks: `late`).
+#                Control: releasing the hold reveals the Chat (port file); the app and chela
+#                survive the Setup handoff 2 s and serve healthz, then quit is clean.
+#  late          a held (CHELA_APP_SMOKE_HOLD_READY/_REVEAL) callback released AFTER a quit (_KEEP holds
+#                the exit after the real handler; Setup close: `early`). CHELA_APP_SMOKE_STATUS_FILE:
+#                "stop exited" precedes "ready late" / "reveal ended" (absent before); one stop; no
+#                "ready published", "chat build" or "reveal shown" after it, no port file, chela reaped.
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -102,6 +112,43 @@ graceful() {
 graceful close close
 graceful quit quit
 
+# early <tag> <act> <stage: pending|hidden|release>: see the header.
+early() {
+  local tag=$1 act=$2 stage=$3 G=$T/gate-$1 H=$T/hold-$1 rc
+  rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE" "$G" "$H" "$H.held"
+  case "$stage" in
+    pending) FAKE_GATE=$G "$BIN" 2>"$T/stderr-$tag.log" & ;;
+    hidden | release) CHELA_APP_SMOKE_HOLD_REVEAL=$H "$BIN" 2>"$T/stderr-$tag.log" & ;;
+    *) fail "$tag: bad stage" ;;
+  esac
+  APP=$!; PIDS+=("$APP")
+  case "$stage" in
+    pending) waitfor "$PIDFILE" "" 60 || fail "$tag: fake chela never reached its gate" ;;
+    *) waitfor "$H.held" "" 60 || fail "$tag: the hidden chat window was never built"
+       waitfor "$PIDFILE" "" 10 || fail "$tag: fake chela never wrote its pid" ;;
+  esac
+  CPID=$(cat "$PIDFILE" 2>/dev/null); [ -n "$CPID" ] || fail "$tag: no chela pid"
+  alive "$CPID" || fail "$tag: fake chela not running"
+  alive "$APP" || fail "$tag: app exited before '$act'"
+  [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown before '$act'"
+  if [ "$stage" = release ]; then
+    touch "$H"
+    waitfor "$CHELA_APP_SMOKE_PORT_FILE" "" 30 || fail "$tag: releasing the hold never revealed the chat"
+    keepalive "$tag" "$APP" 20; alive "$CPID" || fail "$tag: chela died at the Setup handoff"
+    PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE"); probe "$tag"
+  fi
+  echo "$act" > "$CHELA_APP_SMOKE_ACT_FILE"
+  gone "$APP" 100 || fail "$tag: app still running 10 s after '$act'"
+  wait "$APP"; rc=$?
+  [ "$rc" = 0 ] || fail "$tag: app exited with $rc after '$act'"
+  gone "$CPID" 50 || fail "$tag: chela still alive 5 s after the app exited"
+  if [ "$stage" != release ]; then
+    [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown after '$act'"
+  fi
+  grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
+  echo "smoke $tag ok"
+}
+
 # Negative control: with the stop wiring skipped chela must outlive the app.
 CHELA_APP_SMOKE_SKIP_STOP=1 start negative; probe negative
 echo close > "$CHELA_APP_SMOKE_ACT_FILE"
@@ -129,6 +176,43 @@ waitfor() {
 }
 # keepalive <tag> <pid> <tenths>: the app must stay up for the whole window.
 keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; sleep 0.1; done; }
+early pending-setup close-setup pending
+early pending-quit quit pending
+early hidden-setup close-setup hidden
+early hidden-release quit release
+
+# line <file> <fixed line>: its first line number, or empty.
+line() { grep -nxF "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
+# late <tag> <arm: ready|reveal>: see the header.
+late() {
+  local tag=$1 arm=$2 S=$T/status-$1 H=$T/hold-$1 var want pre bad
+  var=CHELA_APP_SMOKE_HOLD_READY want="ready late" pre=""
+  [ "$arm" = ready ] || var=CHELA_APP_SMOKE_HOLD_REVEAL want="reveal ended" pre=$'ready published\nchat build'
+  rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$S" "$H" "$H.held"
+  env "$var=$H" CHELA_APP_SMOKE_KEEP=1 CHELA_APP_SMOKE_STATUS_FILE="$S" "$BIN" 2>"$T/stderr-$tag.log" &
+  APP=$!; PIDS+=("$APP")
+  waitfor "$H.held" "" 60 || fail "$tag: the $arm callback was never held"
+  waitfor "$PIDFILE" "" 10 || fail "$tag: fake chela never wrote its pid"
+  CPID=$(cat "$PIDFILE"); alive "$CPID" || fail "$tag: fake chela not running"
+  [ "$(cat "$S" 2>/dev/null)" = "$pre" ] || fail "$tag: unexpected status before the quit"
+  echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
+  waitfor "$S" "stop exited" 15 || fail "$tag: the quit did not record an observed stop"
+  [ ! -e "/proc/$CPID" ] || fail "$tag: chela not reaped (still in /proc) after its observed stop"
+  [ -z "$(line "$S" "$want")" ] || fail "$tag: a decision line before the release (control)"
+  touch "$H"
+  waitfor "$S" "$want" 15 || fail "$tag: the released $arm callback never reached the app loop"
+  sleep 2; kill -TERM "$APP"; wait "$APP" 2>/dev/null # settle: a follow-up callback would land
+  [ "$(grep -c '^stop ' "$S")" = 1 ] || fail "$tag: expected exactly one stop line"
+  bad=$(tail -n +"$(line "$S" "stop exited")" "$S" | grep -xF -e "ready published" -e "chat build" -e "reveal shown" | head -1)
+  [ -z "$bad" ] || fail "$tag: '$bad' after terminal intent" # every line after the stop, not a first occurrence
+  [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown"
+  grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
+  [ "$(line "$S" "stop exited")" -lt "$(line "$S" "$want")" ] || fail "$tag: the $arm callback decided before the stop was recorded"
+  echo "smoke $tag ok ($(tr '\n' ';' < "$S"))"
+}
+late late-ready ready
+late late-reveal reveal
+
 
 # errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart> <env...>
 #  ready=rendered  wait for the page's rendered readback (the error reached the visible page)
@@ -138,7 +222,8 @@ keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; slee
 errcase() {
   local tag=$1 ready=$2 want=$3 dwant=$4 settle=$5 absence=$6; shift 6
   local D="$T/delivered-$tag.txt"
-  rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE"
+  # The act watcher is armed from launch: a stale act from an earlier scenario must not fire.
+  rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE"
   env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-$tag.log" &
   local pid=$!; PIDS+=("$pid")
   # Startup under xvfb can take tens of seconds, so wait for the readiness signal, not a fixed sleep.
@@ -163,12 +248,14 @@ errcase() {
 }
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
 errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
+# chela exits before its handshake: the readiness failure ends the attempt and is RENDERED.
+errcase earlyexit rendered "stdout closed before process_start" "stdout closed before process_start" 50 none FAKE_EXIT_EARLY=1
 errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
 
 # Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only
 # then may "no rendered file" count. The reason must show up in the body fallback instead.
 D=$T/delivered-nostatus.txt
-rm -f "$D" "$D.ran" "$D.fallback"
+rm -f "$D" "$D.ran" "$D.fallback" "$CHELA_APP_SMOKE_ACT_FILE"
 env -u CHELA_APP_CHELA CHELA_APP_SMOKE_DROP_STATUS=1 CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-nostatus.log" &
 ns=$!; PIDS+=("$ns")
 waitfor "$D.ran" "" 60 || fail "nostatus: the page never reported that its eval ran, so the control proved nothing"

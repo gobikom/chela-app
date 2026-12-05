@@ -2,7 +2,7 @@
 //! in-process, the `chat` window opens on it, and nothing here logs a launch URL or token
 //! (invariant (iii)).
 
-// Contract only until T3b2 wires ownership into the desktop runtime.
+// Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
 #[cfg(test)]
 mod cycle;
 mod diag;
@@ -24,10 +24,13 @@ pub fn run() {
         .manage(run::Bridge::default())
         .manage(run::Setup::default())
         // App-level hooks exist before any window does, so none can be missed.
-        .on_window_event(|window, event| {
-            if window.label() == "chat" && matches!(event, WindowEvent::Destroyed) {
-                run::stop(window.app_handle());
+        // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
+        .on_window_event(|window, event| match (window.label(), event) {
+            ("chat", WindowEvent::Destroyed) => run::stop(window.app_handle()),
+            ("setup", WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) => {
+                run::setup_closed(window.app_handle())
             }
+            _ => {}
         })
         .on_page_load(|webview, payload| {
             if webview.label() == "setup" && payload.event() == PageLoadEvent::Finished {
@@ -55,7 +58,12 @@ pub fn run() {
     };
     app.run(|handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            run::stop_blocking(handle);
+            run::stop(handle); // idempotent: the second event finds the attempt ended
+        }
+        if let RunEvent::ExitRequested { api, .. } = event
+            && run::smoke_keep()
+        {
+            api.prevent_exit(); // debug smoke only, after the real terminal handler
         }
     });
 }
