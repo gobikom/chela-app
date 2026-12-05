@@ -1,66 +1,125 @@
-//! One owner for the bridge's life: starting -> running -> stopping -> idle. Startup, window
-//! close and exit all go through here, so a late startup result, a close racing an exit and
-//! a window-build failure each end in exactly one shutdown. No lock is held across an await.
+//! One owner for the one launch: idle -> starting(S) -> running(R) -> ended (final). Every
+//! transition goes through here, so exactly one end takes the stop capability and every later
+//! result finds `Ended`. No native call or stop wait runs under the lock (`prepare`/`activate`
+//! closures do). The reveal pair assumes the main thread; `revealed` re-checks, so an end wins.
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-pub enum Phase<R, J> {
-    Starting,
-    Running(R),
-    Stopping(J),
+enum Phase<S, R> {
     Idle,
+    Starting(S),
+    Running { r: R, shown: bool },
+    Ended,
 }
 
-pub struct Life<R, J>(Mutex<Phase<R, J>>);
+/// What an end took out of the state, at most once: the caller stops it.
+#[derive(Debug, PartialEq)]
+#[must_use = "dropping a Stop skips the observed, bounded stop"]
+pub enum Stop<S, R> {
+    Nothing,
+    Startup(S),
+    Running(R),
+}
 
-impl<R, J> Default for Life<R, J> {
+/// Readiness handed to [`Life::activate`].
+#[derive(Debug, PartialEq)]
+pub enum Activated<S> {
+    /// Running is published: build the hidden Chat.
+    Published,
+    /// Not starting (an end came first): the readiness is dropped, nothing is left to stop.
+    Late,
+    /// Refused: the state is ended and the startup comes back to be stopped.
+    Refused(S, String),
+}
+
+pub struct Life<S, R>(Mutex<Phase<S, R>>);
+
+impl<S, R> Default for Life<S, R> {
     fn default() -> Self {
-        Self(Mutex::new(Phase::Starting))
+        Self(Mutex::new(Phase::Idle))
     }
 }
 
-impl<R, J> Life<R, J> {
-    fn lock(&self) -> MutexGuard<'_, Phase<R, J>> {
+fn take<S, R>(p: &mut Phase<S, R>) -> Stop<S, R> {
+    match std::mem::replace(p, Phase::Ended) {
+        Phase::Starting(s) => Stop::Startup(s),
+        Phase::Running { r, .. } => Stop::Running(r),
+        Phase::Idle | Phase::Ended => Stop::Nothing,
+    }
+}
+
+impl<S, R> Life<S, R> {
+    fn lock(&self) -> MutexGuard<'_, Phase<S, R>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starting -> Running. In any other phase an exit already began: `r` comes back and the
-    /// caller shuts it down instead of opening a window.
-    pub fn publish(&self, r: R) -> Result<(), R> {
+    /// Idle -> Starting, `prepare` under the lock. `Ok(None)`: an end came first, nothing ran.
+    /// A failed `prepare` spawned nothing: the state ends and only its error comes back.
+    pub fn prepare<P, E>(
+        &self,
+        prepare: impl FnOnce() -> Result<(S, P), E>,
+    ) -> Result<Option<P>, E> {
         let mut p = self.lock();
-        if matches!(*p, Phase::Starting) {
-            *p = Phase::Running(r);
-            Ok(())
-        } else {
-            Err(r)
+        if !matches!(*p, Phase::Idle) {
+            return Ok(None);
         }
-    }
-
-    /// Running -> Idle after a failed window build; the caller shuts the value down.
-    pub fn rollback(&self) -> Option<R> {
-        let mut p = self.lock();
-        match std::mem::replace(&mut *p, Phase::Idle) {
-            Phase::Running(r) => Some(r),
-            other => {
-                *p = other;
-                None
+        match prepare() {
+            Ok((s, pending)) => {
+                *p = Phase::Starting(s);
+                Ok(Some(pending))
+            }
+            Err(e) => {
+                *p = Phase::Ended;
+                Err(e)
             }
         }
     }
 
-    /// Running -> Stopping(spawn(r)): the window closed, shut down in the background. `spawn`
-    /// must not block.
-    pub fn stopping(&self, spawn: impl FnOnce(R) -> J) {
+    /// Starting -> Running via `activate` (under the lock, only while starting); a refusal ends.
+    pub fn activate(&self, activate: impl FnOnce(S) -> Result<R, (S, String)>) -> Activated<S> {
         let mut p = self.lock();
-        match std::mem::replace(&mut *p, Phase::Idle) {
-            Phase::Running(r) => *p = Phase::Stopping(spawn(r)),
-            other => *p = other,
+        match std::mem::replace(&mut *p, Phase::Ended) {
+            Phase::Starting(s) => match activate(s) {
+                Ok(r) => {
+                    *p = Phase::Running { r, shown: false };
+                    Activated::Published
+                }
+                Err((s, why)) => Activated::Refused(s, why),
+            },
+            other => {
+                *p = other;
+                Activated::Late
+            }
         }
     }
 
-    /// Any -> Idle, handing back what was owned so exit can finish or await it. A second
-    /// call finds Idle: shutdown is idempotent.
-    pub fn close(&self) -> Phase<R, J> {
-        std::mem::replace(&mut *self.lock(), Phase::Idle)
+    /// Running and not yet shown: the hidden Chat may be shown.
+    pub fn may_reveal(&self) -> bool {
+        matches!(*self.lock(), Phase::Running { shown: false, .. })
+    }
+
+    /// After a show: the next Setup close is the handoff. `false`: an end came first.
+    pub fn revealed(&self) -> bool {
+        match &mut *self.lock() {
+            Phase::Running { shown, .. } if !*shown => {
+                *shown = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Terminal intent (Chat close, native exit, a failure): any -> Ended.
+    pub fn end(&self) -> Stop<S, R> {
+        take(&mut self.lock())
+    }
+
+    /// Setup closed: after `revealed` the handoff (`None`); before it terminal, like `end`.
+    pub fn setup_closed(&self) -> Option<Stop<S, R>> {
+        let mut p = self.lock();
+        if matches!(*p, Phase::Running { shown: true, .. }) {
+            return None;
+        }
+        Some(take(&mut p))
     }
 }
 
@@ -68,48 +127,120 @@ impl<R, J> Life<R, J> {
 mod tests {
     use super::*;
 
-    type L = Life<u8, &'static str>;
+    type L = Life<&'static str, u8>;
+
+    fn started() -> L {
+        let l = L::default();
+        assert_eq!(
+            l.prepare(|| Ok::<_, ()>(("startup", "pending"))),
+            Ok(Some("pending"))
+        );
+        l
+    }
+
+    fn never<T>() -> Result<T, ()> {
+        unreachable!("must not run after an end")
+    }
 
     #[test]
-    fn publish_then_close_returns_running_once() {
-        let l = L::default();
-        assert!(l.publish(1).is_ok());
-        assert!(matches!(l.close(), Phase::Running(1)));
-        assert!(matches!(l.close(), Phase::Idle));
+    fn ready_path_publishes_once_and_the_setup_close_is_the_handoff() {
+        let l = started();
+        let activated = l.activate(|s| {
+            assert_eq!(s, "startup");
+            Ok(1)
+        });
+        assert_eq!(activated, Activated::Published);
+        assert!(l.may_reveal());
+        assert!(l.revealed());
+        assert!(!l.may_reveal() && !l.revealed());
+        assert_eq!(l.setup_closed(), None);
+        assert_eq!(l.end(), Stop::Running(1));
+        assert_eq!(l.end(), Stop::Nothing);
     }
+
     #[test]
-    fn exit_while_starting_rejects_the_late_result() {
-        let l = L::default();
-        assert!(matches!(l.close(), Phase::Starting));
-        assert_eq!(l.publish(7).unwrap_err(), 7);
+    fn an_end_before_readiness_takes_the_startup_and_drops_the_late_handshake() {
+        let l = started();
+        assert_eq!(l.end(), Stop::Startup("startup"));
+        assert_eq!(
+            l.activate(|_| unreachable!("late readiness must not activate")),
+            Activated::Late
+        );
+        assert!(!l.may_reveal() && !l.revealed());
     }
+
     #[test]
-    fn close_window_then_exit_awaits_the_same_shutdown() {
-        let l = L::default();
-        l.publish(1).unwrap();
-        l.stopping(|r| if r == 1 { "job" } else { "?" });
-        l.stopping(|_| "second"); // idempotent: nothing left to stop
-        assert!(matches!(l.close(), Phase::Stopping("job")));
-        assert!(matches!(l.close(), Phase::Idle));
+    fn setup_closed_before_readiness_is_terminal() {
+        let l = started();
+        assert_eq!(l.setup_closed(), Some(Stop::Startup("startup")));
+        assert_eq!(l.activate(|_| unreachable!()), Activated::Late);
+        assert_eq!(l.setup_closed(), Some(Stop::Nothing));
     }
+
     #[test]
-    fn rollback_returns_the_value_once() {
-        let l = L::default();
-        l.publish(3).unwrap();
-        assert_eq!(l.rollback(), Some(3));
-        assert_eq!(l.rollback(), None);
-        assert!(l.publish(4).is_err()); // idle is terminal
+    fn setup_closed_after_hidden_registration_is_terminal_and_the_chat_never_shows() {
+        let l = started();
+        assert_eq!(l.activate(|_| Ok(2)), Activated::Published); // hidden Chat built
+        assert_eq!(l.setup_closed(), Some(Stop::Running(2)));
+        assert!(!l.may_reveal());
+        assert!(!l.revealed());
     }
+
     #[test]
-    fn poisoned_lock_still_closes() {
-        let l = std::sync::Arc::new(L::default());
-        l.publish(5).unwrap();
+    fn an_end_during_the_show_wins_over_the_reveal() {
+        let l = started();
+        assert_eq!(l.activate(|_| Ok(3)), Activated::Published);
+        assert!(l.may_reveal());
+        assert_eq!(l.end(), Stop::Running(3)); // e.g. a native exit while showing
+        assert!(!l.revealed());
+    }
+
+    #[test]
+    fn a_replayed_exit_stops_once() {
+        let l = started();
+        assert_eq!(l.activate(|_| Ok(4)), Activated::Published);
+        assert!(l.revealed());
+        assert_eq!(l.end(), Stop::Running(4)); // ExitRequested
+        assert_eq!(l.end(), Stop::Nothing); // Exit
+        assert_eq!(l.setup_closed(), Some(Stop::Nothing));
+        assert_eq!(l.prepare(never::<(&str, ())>), Ok(None)); // Ended is final
+    }
+
+    #[test]
+    fn a_refused_activation_ends_and_hands_the_startup_back() {
+        let l = started();
+        assert_eq!(
+            l.activate(|s| Err((s, "refused".into()))),
+            Activated::Refused("startup", "refused".into())
+        );
+        assert_eq!(l.end(), Stop::Nothing);
+        assert!(!l.revealed());
+    }
+
+    #[test]
+    fn a_failed_prepare_ends_with_only_its_error() {
+        let l = L::default();
+        assert_eq!(l.prepare(|| Err::<(&str, ()), _>("spawn")), Err("spawn"));
+        assert_eq!(l.prepare(never::<(&str, ())>), Ok(None));
+        assert_eq!(l.end(), Stop::Nothing);
+    }
+
+    #[test]
+    fn an_end_before_prepare_prevents_the_spawn() {
+        let l = L::default();
+        assert_eq!(l.setup_closed(), Some(Stop::Nothing));
+        assert_eq!(l.prepare(never::<(&str, ())>), Ok(None));
+    }
+
+    #[test]
+    fn a_poisoned_lock_still_ends() {
+        let l = std::sync::Arc::new(started());
         let l2 = l.clone();
         let _ = std::thread::spawn(move || {
             let _g = l2.0.lock().unwrap();
             panic!("poison");
         })
         .join();
-        assert!(matches!(l.close(), Phase::Running(5)));
+        assert_eq!(l.end(), Stop::Startup("startup"));
     }
 }
