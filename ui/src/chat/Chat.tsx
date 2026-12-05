@@ -56,7 +56,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client }: { client: Pick<Client, "send"> }) {
+export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   const { t } = useTranslation();
   const { messages, running, turnStartedAt, lastEnd, stopped, error, connection } = useStore();
   const last = messages[messages.length - 1];
@@ -119,6 +119,13 @@ export function Chat({ client }: { client: Pick<Client, "send"> }) {
           <p role="status" className="px-4 pb-1 text-sm text-warn">
             {note}
           </p>
+        )}
+        {connection === "failed" && stopped === null && (
+          <div className="px-4 pb-2">
+            <Button variant="ghost" onClick={() => client.retry()}>
+              {t("status.retry")}
+            </Button>
+          </div>
         )}
         <div aria-live="polite" className="sr-only">
           {announce}

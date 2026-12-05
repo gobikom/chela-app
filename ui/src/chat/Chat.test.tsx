@@ -5,11 +5,12 @@ import i18n from "../i18n";
 import { useStore } from "../bridge/store";
 import { Chat } from "./Chat";
 
-const client = { send: vi.fn(() => true) };
+const client = { send: vi.fn(() => true), retry: vi.fn() };
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
   client.send.mockClear();
+  client.retry.mockClear();
   useStore.setState(useStore.getInitialState(), true);
   useStore.getState().setConnection("open");
 });
@@ -87,6 +88,17 @@ describe("Chat", () => {
     render(<Chat client={client} />);
     act(() => useStore.getState().setConnection("closed"));
     expect(screen.getByText("Connection lost. Trying again…")).toBeInTheDocument();
+  });
+
+  it("offers an accessible retry once failed, keeps the conversation and calls retry", async () => {
+    useStore.getState().addUser("kept");
+    render(<Chat client={client} />);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    act(() => useStore.getState().setConnection("failed"));
+    expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(client.retry).toHaveBeenCalledTimes(1);
+    expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept"]);
   });
 
   it("B5: keeps the draft and shows send_failed when the prompt cannot be sent", async () => {
