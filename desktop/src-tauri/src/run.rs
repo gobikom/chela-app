@@ -455,6 +455,67 @@ l.querySelectorAll('*'),function(e){return e.childElementCount===0&&e.textConten
     ),
 ];
 
+/// Debug smoke reload diagnostic (`CHELA_APP_SMOKE_RELOAD_FILE`, only after a `roundtrip ok`):
+/// fixed scripts only. `RELOAD_MARK` sets an in-document marker; one fragment-free
+/// `location.reload()` is then requested (no query, path or URL change, no recovery help); the
+/// steps poll for a fresh document (marker gone), a connected composer, then a second distinct
+/// prompt and its exact reply over the restored connection. Nothing page-derived is stored.
+#[cfg(debug_assertions)]
+const RELOAD_MARK: &str = "(function(){window.__smokeDoc=1;return true;})()";
+#[cfg(debug_assertions)]
+const RELOAD_NOW: &str = "(function(){window.location.reload();return true;})()";
+#[cfg(debug_assertions)]
+const RELOAD: [(&str, &str, u64); 4] = [
+    (
+        "reload fail document",
+        "(function(){return window.__smokeDoc===undefined&&document.readyState==='complete';})()",
+        30,
+    ),
+    (
+        "reload fail ready",
+        "(function(){var i=document.getElementById('composer-input');if(!i||i.disabled)return false;\
+Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(i,'native reload ping');\
+i.dispatchEvent(new Event('input',{bubbles:true}));return true;})()",
+        30,
+    ),
+    (
+        "reload fail send",
+        "(function(){var i=document.getElementById('composer-input');var f=i&&(i.closest('form')||i.parentElement);\
+var b=f&&f.querySelector('button');if(!b||b.disabled||i.value!=='native reload ping')return false;\
+b.click();return true;})()",
+        10,
+    ),
+    (
+        "reload fail reply",
+        "(function(){var l=document.querySelector('[role=log]');return !!l&&Array.prototype.some.call(\
+l.querySelectorAll('*'),function(e){return e.childElementCount===0&&e.textContent.trim()==='native reload pong 4b9e';});})()",
+        20,
+    ),
+];
+
+/// Evaluates `js` once on `chat`; true when it was sent (the result is not read).
+#[cfg(debug_assertions)]
+fn eval_once(chat: &WebviewWindow, js: &str) -> bool {
+    chat.eval_with_callback(js, |_| {}).is_ok()
+}
+
+/// The reload steps after a good round trip; one fixed outcome line.
+#[cfg(debug_assertions)]
+fn reload_outcome(chat: &WebviewWindow) -> &'static str {
+    if !eval_once(chat, RELOAD_MARK)
+        || !poll_true(chat, "(function(){return window.__smokeDoc===1;})()", 5)
+    {
+        return "reload fail mark";
+    }
+    if !eval_once(chat, RELOAD_NOW) {
+        return "reload fail request";
+    }
+    RELOAD
+        .iter()
+        .find(|(_, js, secs)| !poll_true(chat, js, *secs))
+        .map_or("reload ok", |(fail, ..)| *fail)
+}
+
 /// Debug smoke (`CHELA_APP_SMOKE_ROUNDTRIP_FILE`), after the reveal: runs `ROUNDTRIP` and writes
 /// one fixed outcome line (mode 600). The callback result is compared, never logged or stored.
 #[cfg(debug_assertions)]
@@ -473,6 +534,13 @@ fn smoke_roundtrip(handle: &AppHandle) {
         };
         if write_private(&path, outcome.as_bytes()).is_err() {
             eprintln!("chela-app: smoke could not write the round-trip marker");
+        }
+        if outcome == "roundtrip ok"
+            && let Some(rpath) = std::env::var_os("CHELA_APP_SMOKE_RELOAD_FILE")
+            && let Some(chat) = h.get_webview_window("chat")
+            && write_private(&rpath, reload_outcome(&chat).as_bytes()).is_err()
+        {
+            eprintln!("chela-app: smoke could not write the reload marker");
         }
     });
 }

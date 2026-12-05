@@ -7,7 +7,8 @@
 # FAKE_EXIT_EARLY=1 exits 3 before the handshake, writing no pid. FAKE_REPLY=<text> (round-trip
 # arm): each prompt frame appends "prompt ok" to $FAKE_SEEN when its text is exactly $FAKE_PROMPT
 # (then turn_start, message <text>, turn_end), else "prompt mismatch"; EOF is still ignored unless
-# FAKE_EOF_BACKSTOP (reply mode only, see below).
+# FAKE_EOF_BACKSTOP (reply mode only, see below). FAKE_PROMPT2/FAKE_REPLY2 (reload diagnostic): a second
+# distinct prompt appends "prompt2 ok" and gets FAKE_REPLY2.
 if [ -n "${FAKE_GATE:-}" ]; then
   echo $$ > "$PIDFILE"
   while [ ! -e "$FAKE_GATE" ]; do sleep 0.1; done
@@ -25,6 +26,10 @@ if [ -n "${FAKE_REPLY:-}" ]; then
       *"\"text\":\"$FAKE_PROMPT\""*)
         echo "prompt ok" >> "$FAKE_SEEN"
         printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"$FAKE_REPLY\"}" \
+          '{"type":"turn_end","stop_reason":"end_turn"}' ;;
+      *"\"text\":\"${FAKE_PROMPT2:-@@none@@}\""*)
+        echo "prompt2 ok" >> "$FAKE_SEEN"
+        printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"$FAKE_REPLY2\"}" \
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *) echo "prompt mismatch" >> "$FAKE_SEEN" ;;
     esac
