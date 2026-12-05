@@ -230,7 +230,8 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
             return fail(handle, stop, "could not check the setup window");
         }
     };
-    if !life.may_reveal() || !setup_up {
+    let _ignored = life.may_reveal(); // MUTATION M1: the guard result is ignored
+    if !setup_up {
         smoke_status(if setup_up {
             "reveal ended"
         } else {
