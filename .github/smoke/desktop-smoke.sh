@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Desktop smoke (ubuntu, Xvfb, debug build). Run from desktop/src-tauri after `cargo build`;
-# the roundtrip arm also needs the UI built (`pnpm build` in ui/) and SMOKE_UI_DIST=<repo>/ui/dist.
+# every arm needs the UI built (`pnpm build` in ui/) and SMOKE_UI_DIST=<repo>/ui/dist.
 # Claims, each its own scenario:
 #  close / quit  graceful: closing the chat window, or quitting, exits the app within 10 s
 #                and removes chela. The fake chela ignores stdin EOF, so only the app's own
@@ -15,7 +15,7 @@
 #                the exit after the real handler; Setup close: `early`). CHELA_APP_SMOKE_STATUS_FILE:
 #                "stop exited" precedes "ready late" / "reveal ended" (absent before); one stop; no
 #                "ready published", "chat build" or "reveal shown" after it, no port file, chela reaped.
-#  roundtrip     native prompt/reply: the real built UI ($SMOKE_UI_DIST, this arm only) in the revealed
+#  roundtrip     native prompt/reply: the real built UI ($SMOKE_UI_DIST, exported for every arm) in the revealed
 #                Chat; the debug script (CHELA_APP_SMOKE_ROUNDTRIP_FILE) types a fixed prompt into the
 #                visible composer and clicks Send; the fake (FAKE_REPLY) receives exactly that prompt once
 #                and replies. "roundtrip ok" only when the exact reply is rendered in the conversation;

@@ -93,8 +93,9 @@ fn launch_config_from(
 
 /// Desktop launch only (the bridge/CLI keep their API-only mode): `index.html` under the resolved
 /// UI directory must be a readable regular file. Every failure is the one fixed `NO_UI` text, so
-/// neither the value nor the path reaches the page. `metadata` is checked before `open`, so a
-/// FIFO or device named `index.html` is refused without ever being opened.
+/// neither the value nor the path reaches the page. Launch-time check only: `metadata` runs before
+/// `open`, so a FIFO or device already named `index.html` is refused without being opened; a file
+/// swapped in after the check is not guarded against.
 fn check_ui(ui_dir: Option<&Path>) -> Result<(), String> {
     let index = ui_dir.ok_or(NO_UI)?.join("index.html");
     match std::fs::metadata(&index) {
