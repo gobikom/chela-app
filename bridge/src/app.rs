@@ -94,6 +94,20 @@ impl Running {
     pub async fn shutdown(self) {
         self.stop().await.report();
     }
+
+    /// [`Running::stop`] for a plain OS thread: requests chela's stop before anything else,
+    /// schedules the controller closes and the driver and server cancellation, then blocks
+    /// up to `timeout` for the OS owner to observe chela's exit. It needs no runtime
+    /// progress; do not call it on a runtime worker, which it would block. Only `Exited`
+    /// means chela is gone, and `TimedOut` means the caller's `timeout` passed first. An
+    /// observed exit says nothing about the listener: a stalled runtime releases it later.
+    pub fn stop_blocking(mut self, timeout: Duration) -> Teardown {
+        let handle = self.handle.take();
+        match handle {
+            Some(handle) => handle.stop_blocking(timeout),
+            None => Teardown::NotSpawned,
+        }
+    }
 }
 
 /// Never blocking (no `block_on`, no await): aborting the serve task drops the listener, and
@@ -344,6 +358,69 @@ mod tests {
         let err = running.wait().await.unwrap_err().to_string();
         assert!(err.contains("accept failed"), "{err}");
         assert_eq!(running.stop().await, Teardown::NotSpawned);
+    }
+
+    /// chela ending between readiness and activation is refused with its observed end. The
+    /// test waits for the owner's own terminal record (the event `activate` reads), bounded
+    /// and failing loudly, never a fixed delay. A real private child does the handshake,
+    /// then exits 3; `cancelled_startup_stops_chela` keeps the independent real-reap check.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn activation_refuses_an_ended_chela_and_keeps_its_status() {
+        use crate::child_owner::Terminal;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("ended-chela");
+        let body = concat!(
+            "#!/bin/sh\nread -r init; read -r probe\n",
+            r#"echo '{"type":"process_start","seq":0,"version":"1.49.1"}'"#,
+            "\n",
+            r#"echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'"#,
+            "\nexit 3\n",
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = || Config {
+            chela: script.clone(),
+            cwd: dir.path().to_owned(),
+            model: "m1".into(),
+            port: 0,
+            ui_dir: None,
+        };
+        // Another test thread forking while the script was open for writing makes exec
+        // fail with ETXTBSY; that spawn failure is the owner's own record, so retry it.
+        let mut attempts = 0;
+        let (startup, port, ready) = loop {
+            attempts += 1;
+            let (startup, pending) = prepare(config()).unwrap();
+            let port = pending.port();
+            match pending.ready().await {
+                Ok(ready) => break (startup, port, ready),
+                Err(e) => {
+                    let busy = Terminal::SpawnFailed(std::io::ErrorKind::ExecutableFileBusy);
+                    let state = startup.owner.observer().state();
+                    assert!(attempts < 20 && state == State::Terminal(busy), "{e}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        };
+        let published = startup.owner.observer();
+        let end = tokio::time::timeout(Duration::from_secs(10), published.terminal())
+            .await
+            .expect("the owner published chela's end within 10 s");
+        assert!(
+            matches!(end, Terminal::Exited { status, stop: None, .. } if status.code() == Some(3)),
+            "{end:?}"
+        );
+        let refused = startup.activate(ready).unwrap_err();
+        let error = refused.error.to_string();
+        assert!(error.contains("ended before activation"), "{error}");
+        assert!(error.contains("exit status: 3"), "{error}");
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "a refused activation never serves"
+        );
+        assert!(matches!(refused.startup.stop().await, Teardown::Exited(_)));
     }
 
     #[tokio::test]
