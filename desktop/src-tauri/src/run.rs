@@ -1,16 +1,19 @@
 //! Starts the bridge in-process, opens the chat window on it, and stops it on close/exit.
 //! Invariant (iii): the launch URL carries the token; it is only handed to the webview and
 //! never formatted, logged or stored. Smoke mode (debug builds) writes the port only.
-//! Invariant (vi): startup, window close and exit all go through `Life`, so a bridge is shut
-//! down exactly once and exit awaits that same shutdown.
+//! Invariant (vi), C2b: from `prepare` until chela's confirmed exit one attempt owns the stop
+//! capability, through `Life`. Activation, the Chat reveal and every native close or exit run
+//! on the main thread; each terminal event records the end before any wait, then stops what
+//! it took with a bounded OS wait that needs no Tokio progress.
 use crate::{
     diag::{self, Notice},
-    life::{Life, Phase},
+    life::{Activated, Life, Stop},
     nav,
 };
-use chela_bridge::app::{self, Config, Running};
+use chela_bridge::app::{self, Config, Ready, Running, Startup, Teardown};
 use std::{
     ffi::OsString,
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -18,14 +21,13 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
-    async_runtime::JoinHandle,
+    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     webview::{NewWindowResponse, PageLoadEvent},
 };
 use url::Url;
 
 #[derive(Default)]
-pub struct Bridge(Life<Running, JoinHandle<()>>);
+pub struct Bridge(Life<Startup, Running>);
 
 #[derive(Default)]
 pub struct Setup(Mutex<Notice>);
@@ -58,45 +60,88 @@ fn launch_config_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Config, 
     })
 }
 
+fn life(handle: &AppHandle) -> &Life<Startup, Running> {
+    &handle.state::<Bridge>().inner().0
+}
+
+/// Main thread (setup hook). `prepare` and the install of its `Startup` are one locked
+/// transition; the readiness task holds only `Pending`, never a stop capability.
 pub fn start(handle: AppHandle) {
+    smoke_act(&handle);
+    let cfg = match launch_config() {
+        Ok(cfg) => cfg,
+        Err(msg) => return show_error(&handle, &msg),
+    };
+    let pending = match life(&handle).prepare(|| app::prepare(cfg)) {
+        Ok(Some(pending)) => pending,
+        Ok(None) => return, // an end came first: nothing was spawned
+        Err(e) => return show_error(&handle, &e.to_string()),
+    };
     tauri::async_runtime::spawn(async move {
-        let result = match launch_config() {
-            Ok(cfg) => app::start(cfg).await.map_err(|e| e.to_string()),
-            Err(msg) => Err(msg),
-        };
-        match result {
-            Ok(running) => {
-                if let Err(msg) = open_chat(&handle, running).await {
-                    show_error(&handle, &msg);
-                }
-            }
-            Err(msg) => show_error(&handle, &msg),
+        let ready = pending.ready().await.map_err(|e| e.to_string());
+        let h = handle.clone();
+        if handle
+            .run_on_main_thread(move || on_ready(&h, ready))
+            .is_err()
+        {
+            eprintln!("chela-app: the app loop ended before chela was ready");
         }
     });
 }
 
-async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
-    let Ok(launch) = Url::parse(running.url()) else {
-        running.shutdown().await;
-        return Err("the bridge returned an invalid address".into());
+/// Main thread: activate, or end the attempt with the reason on the Setup page.
+fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
+    let life = life(handle);
+    let ready = match ready {
+        Ok(ready) => ready,
+        Err(why) => match life.end() {
+            Stop::Nothing => return, // already ended: this late failure changes nothing
+            stop => return fail(handle, stop, &why),
+        },
     };
-    let port = running.port();
+    let mut launch = None;
+    let activated = {
+        // `activate` spawns the server: it needs the runtime context, not a `block_on`.
+        let rt = tauri::async_runtime::handle();
+        let _ctx = rt.inner().enter();
+        life.activate(|startup| match startup.activate(ready) {
+            Ok(running) => {
+                launch = Some((running.url().to_owned(), running.port()));
+                Ok(running)
+            }
+            Err(refused) => Err((refused.startup, refused.error.to_string())),
+        })
+    };
+    match activated {
+        Activated::Published => match launch {
+            Some((url, port)) => build_chat(handle, &url, port),
+            None => fail(handle, life.end(), "the bridge did not report its address"),
+        },
+        Activated::Refused(startup, why) => fail(handle, Stop::Startup(startup), &why),
+        Activated::Late => {} // an end came first: the readiness is dropped
+    }
+}
+
+/// Main thread, Running published: builds the Chat hidden. Showing it is a later main-thread
+/// step (`reveal`), so a Setup close or exit in between is seen first and wins.
+fn build_chat(handle: &AppHandle, url: &str, port: u16) {
+    let Ok(launch) = Url::parse(url) else {
+        return fail(
+            handle,
+            life(handle).end(),
+            "the bridge returned an invalid address",
+        );
+    };
     let secret = launch
         .fragment()
         .and_then(|f| f.strip_prefix("t="))
         .map(str::to_owned);
-    let life = &handle.state::<Bridge>().0;
-    // Publish before the window exists: an exit or close from here on finds and stops it. If
-    // an exit already began, this late bridge is shut down instead of published.
-    if let Err(late) = life.publish(running) {
-        late.shutdown().await;
-        return Ok(());
-    }
     let origin = launch.clone();
     let reload = launch.clone();
     let injected = Arc::new(AtomicBool::new(false));
     let built = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch))
         .title("chela-app")
+        .visible(false)
         // The token sits in this URL; keep the webview profile non-persistent so history and
         // caches never store it (WebView2 InPrivate, WebKit ephemeral context).
         .incognito(true)
@@ -118,24 +163,108 @@ async fn open_chat(handle: &AppHandle, running: Running) -> Result<(), String> {
         .build();
     if built.is_err() {
         // Fixed text: the build error may echo the launch address.
-        if let Some(r) = life.rollback() {
-            r.shutdown().await;
-        }
-        return Err("could not open the chat window".into());
+        return fail(handle, life(handle).end(), "could not open the chat window");
     }
-    smoke_hooks(handle, port, secret.as_deref());
+    schedule_reveal(handle, port, secret);
+}
+
+/// Posts `reveal` to the main thread. Debug smoke only: with `CHELA_APP_SMOKE_HOLD_REVEAL`
+/// set it first writes `<path>.built` and waits for `<path>`, so the smoke can close Setup
+/// while the hidden Chat is registered.
+fn schedule_reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
+    let h = handle.clone();
+    let post = move || {
+        let target = h.clone();
+        if h.run_on_main_thread(move || reveal(&target, port, secret))
+            .is_err()
+        {
+            eprintln!("chela-app: the app loop ended before the chat window was shown");
+        }
+    };
+    let hold = std::env::var_os("CHELA_APP_SMOKE_HOLD_REVEAL").filter(|_| cfg!(debug_assertions));
+    let Some(gate) = hold else { return post() };
+    std::thread::spawn(move || {
+        if std::fs::write(sidecar(&gate, "built"), b"built").is_err() {
+            eprintln!("chela-app: smoke could not write the hold marker");
+        }
+        while !Path::new(&gate).exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        post();
+    });
+}
+
+/// Main thread: shows the hidden Chat only while the attempt is live and Setup is still the
+/// visible window, then marks the Setup close that follows as the expected handoff.
+fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
+    let life = life(handle);
+    let Some(chat) = handle.get_webview_window("chat") else {
+        return finish(life.end()); // destroyed by a Setup close: already ended
+    };
+    let setup_up = handle
+        .get_webview_window("setup")
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    if !life.may_reveal() || !setup_up {
+        let stop = life.end();
+        destroy(&chat);
+        return finish(stop);
+    }
+    if chat.show().is_err() {
+        let stop = life.end();
+        destroy(&chat);
+        return fail(handle, stop, "could not show the chat window");
+    }
+    if !life.revealed() {
+        return destroy(&chat); // an end arrived while showing; it already stopped chela
+    }
+    smoke_files(port, secret.as_deref());
     if let Some(setup) = handle.get_webview_window("setup")
         && setup.close().is_err()
     {
         eprintln!("chela-app: could not close the setup window");
     }
-    Ok(())
 }
 
-/// Debug builds only, armed by env vars the smoke sets: the port file, and a file whose
-/// content ("close" or "quit") makes the app close the chat window or quit, so the smoke
-/// exercises the real graceful paths; a third file receives the session token (mode 600) for the exact-token scan. Not compiled into behaviour in release builds.
-fn smoke_hooks(handle: &AppHandle, port: u16, secret: Option<&str>) {
+fn destroy(chat: &WebviewWindow) {
+    if chat.destroy().is_err() {
+        eprintln!("chela-app: could not close the chat window");
+    }
+}
+
+/// Ends the attempt with `why` on the Setup page; an unconfirmed stop is added to it.
+fn fail(handle: &AppHandle, stop: Stop<Startup, Running>, why: &str) {
+    match halt(stop) {
+        None => show_error(handle, why),
+        Some(end) => show_error(handle, &format!("{why}; {end}")),
+    }
+}
+
+/// Stops what an end handed out, bounded, on the calling thread: the OS owner confirms the
+/// exit without any runtime progress. `None` once chela is known gone.
+fn halt(stop: Stop<Startup, Running>) -> Option<String> {
+    let end = match stop {
+        Stop::Nothing => return None,
+        Stop::Startup(startup) => startup.stop_blocking(EXIT_WAIT),
+        Stop::Running(running) => running.stop_blocking(EXIT_WAIT),
+    };
+    unconfirmed(end)
+}
+
+/// Timed out and unconfirmed stay distinct. An observed exit says nothing about the listener.
+fn unconfirmed(end: Teardown) -> Option<String> {
+    match end {
+        Teardown::Exited(_) | Teardown::NotSpawned => None,
+        Teardown::TimedOut => Some(format!(
+            "chela did not stop within {} s; it may still be running",
+            EXIT_WAIT.as_secs()
+        )),
+        Teardown::Unconfirmed(_) => Some(end.to_string()),
+    }
+}
+
+/// Debug builds only, armed by env vars the smoke sets: the port file, written once the Chat
+/// is shown, and a mode-600 file with the session token for the exact-token scan.
+fn smoke_files(port: u16, secret: Option<&str>) {
     if !cfg!(debug_assertions) {
         return;
     }
@@ -152,25 +281,37 @@ fn smoke_hooks(handle: &AppHandle, port: u16, secret: Option<&str>) {
             eprintln!("chela-app: smoke could not write the check file");
         }
     }
-    if let Some(path) = std::env::var_os("CHELA_APP_SMOKE_ACT_FILE") {
-        let h = handle.clone();
-        std::thread::spawn(move || {
-            let act = loop {
-                match std::fs::read_to_string(&path) {
-                    Ok(s) if !s.is_empty() => break s,
-                    _ => std::thread::sleep(Duration::from_millis(200)),
-                }
-            };
-            match act.trim() {
-                "close" => {
-                    if let Some(w) = h.get_webview_window("chat") {
-                        let _ = w.close();
-                    }
-                }
-                _ => h.exit(0),
-            }
-        });
+}
+
+/// Debug builds only: a file whose content makes the app close the chat window ("close"),
+/// close the setup window ("close-setup") or quit (anything else), so the smoke exercises
+/// the real native paths at any stage. Armed from launch.
+fn smoke_act(handle: &AppHandle) {
+    if !cfg!(debug_assertions) {
+        return;
     }
+    let Some(path) = std::env::var_os("CHELA_APP_SMOKE_ACT_FILE") else {
+        return;
+    };
+    let h = handle.clone();
+    std::thread::spawn(move || {
+        let act = loop {
+            match std::fs::read_to_string(&path) {
+                Ok(s) if !s.is_empty() => break s,
+                _ => std::thread::sleep(Duration::from_millis(200)),
+            }
+        };
+        let close = |label: &str| {
+            if let Some(w) = h.get_webview_window(label) {
+                let _ = w.close();
+            }
+        };
+        match act.trim() {
+            "close" => close("chat"),
+            "close-setup" => close("setup"),
+            _ => h.exit(0),
+        }
+    });
 }
 
 /// Writes a file readable by the owner only (mode 600 on unix), replacing any earlier content.
@@ -183,8 +324,7 @@ fn write_private(path: &std::ffi::OsStr, bytes: &[u8]) -> std::io::Result<()> {
         .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
 }
 
-/// `<path>.<ext>`: a sidecar of the smoke's rendered-text file.
-#[cfg(debug_assertions)]
+/// `<path>.<ext>`: a sidecar of a smoke file.
 fn sidecar(path: &std::ffi::OsStr, ext: &str) -> OsString {
     let mut p = path.to_owned();
     p.push(".");
@@ -303,39 +443,31 @@ fn deliver(handle: &AppHandle, msg: &str) {
     }
 }
 
-/// The chat window closed: shut down in the background; exit awaits the same job.
+/// Terminal intent from Chat close or a native exit (main thread): ends the attempt first,
+/// then stops what it owned. Idempotent: a replayed exit finds nothing.
 pub fn stop(handle: &AppHandle) {
-    if !skip_stop() {
-        handle
-            .state::<Bridge>()
-            .0
-            .stopping(|r| tauri::async_runtime::spawn(r.shutdown()));
-    }
+    finish(life(handle).end());
 }
 
-/// App exiting (main thread run loop): wait, bounded, until chela is gone. Idempotent:
-/// `ExitRequested` and `Exit` both call it, and the second finds nothing left.
-pub fn stop_blocking(handle: &AppHandle) {
+/// Setup closed or closing (main thread). After the reveal it is the expected handoff; any
+/// earlier close is the user's: terminal, and a hidden Chat is destroyed so it never shows.
+pub fn setup_closed(handle: &AppHandle) {
+    let Some(stop) = life(handle).setup_closed() else {
+        return;
+    };
+    if let Some(chat) = handle.get_webview_window("chat") {
+        destroy(&chat);
+    }
+    finish(stop);
+}
+
+fn finish(stop: Stop<Startup, Running>) {
     if skip_stop() {
+        std::mem::forget(stop); // negative control: chela must outlive the app
         return;
     }
-    let owned = handle.state::<Bridge>().0.close();
-    let wait = async move {
-        match owned {
-            Phase::Running(r) => r.shutdown().await,
-            Phase::Stopping(job) => {
-                if job.await.is_err() {
-                    eprintln!("chela-app: the shutdown task failed");
-                }
-            }
-            Phase::Starting | Phase::Idle => {}
-        }
-    };
-    // The workers that run `shutdown` do not need this (main) thread. `timeout` needs the
-    // runtime context, so it is created inside the future, not in the `block_on` argument.
-    let bounded = async { tokio::time::timeout(EXIT_WAIT, wait).await };
-    if tauri::async_runtime::block_on(bounded).is_err() {
-        eprintln!("chela-app: chela did not stop within 5 s");
+    if let Some(end) = halt(stop) {
+        eprintln!("chela-app: {}", diag::scrub(&end));
     }
 }
 
@@ -351,6 +483,66 @@ mod tests {
         assert!(launch_config_from(some_empty).is_err());
         let all = |_: &str| Some(OsString::from("x"));
         assert!(launch_config_from(all).is_ok());
+    }
+
+    #[test]
+    fn timed_out_and_unconfirmed_stay_distinct() {
+        assert_eq!(unconfirmed(Teardown::NotSpawned), None);
+        let late = unconfirmed(Teardown::TimedOut).expect("timeout is reported");
+        assert!(late.contains("did not stop within 5 s"), "{late}");
+        let why = unconfirmed(Teardown::Unconfirmed("no exit after kill".into()))
+            .expect("unconfirmed is reported");
+        assert!(why.contains("not confirmed (no exit after kill)"), "{why}");
+        assert_ne!(late, why);
+    }
+
+    /// Private fixture: a real child that records its pid and idles, ignoring stdin EOF, so
+    /// only the stop path can remove it. Kept pending (no handshake) on purpose.
+    #[cfg(unix)]
+    #[test]
+    fn an_end_while_starting_stops_and_reaps_the_prepared_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pidfile = dir.path().join("pid");
+        let script = dir.path().join("fake-chela");
+        let body = format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+            pidfile.display()
+        );
+        std::fs::write(&script, body).expect("write fixture");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        let cfg = Config {
+            chela: script,
+            cwd: dir.path().into(),
+            model: "smoke-model".into(),
+            port: 0,
+            ui_dir: None,
+        };
+        let life = Life::<Startup, Running>::default();
+        let pending = life
+            .prepare(|| app::prepare(cfg))
+            .expect("prepare")
+            .expect("idle");
+        let mut pid = String::new();
+        for _ in 0..100 {
+            pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
+            if pid.ends_with('\n') {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let proc = format!("/proc/{}", pid.trim());
+        assert!(
+            !pid.trim().is_empty() && Path::new(&proc).exists(),
+            "child never ran"
+        );
+        assert_eq!(halt(life.end()), None, "the end must be an observed exit");
+        assert!(
+            !Path::new(&proc).exists(),
+            "the child must be reaped, not a zombie"
+        );
+        assert_eq!(halt(life.end()), None, "a replayed end stops nothing");
+        drop(pending);
     }
 
     #[test]

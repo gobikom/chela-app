@@ -24,10 +24,14 @@ pub fn run() {
         .manage(run::Bridge::default())
         .manage(run::Setup::default())
         // App-level hooks exist before any window does, so none can be missed.
-        .on_window_event(|window, event| {
-            if window.label() == "chat" && matches!(event, WindowEvent::Destroyed) {
-                run::stop(window.app_handle());
+        // Setup's own close is seen at CloseRequested, before Tauri destroys it: a user close
+        // before the Chat reveal ends the attempt even when a hidden Chat keeps the app alive.
+        .on_window_event(|window, event| match (window.label(), event) {
+            ("chat", WindowEvent::Destroyed) => run::stop(window.app_handle()),
+            ("setup", WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) => {
+                run::setup_closed(window.app_handle())
             }
+            _ => {}
         })
         .on_page_load(|webview, payload| {
             if webview.label() == "setup" && payload.event() == PageLoadEvent::Finished {
@@ -55,7 +59,7 @@ pub fn run() {
     };
     app.run(|handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            run::stop_blocking(handle);
+            run::stop(handle); // idempotent: the second event finds the attempt ended
         }
     });
 }

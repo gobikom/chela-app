@@ -2,12 +2,17 @@
 # Fake chela for the desktop smoke: mirrors bridge/tests/support/mod.rs (handshake, then
 # idle). By default it IGNORES stdin EOF, so only an explicit kill removes it (that is what
 # lets the smoke prove the app's own shutdown). FAKE_EXIT_ON_EOF=1 makes it exit on EOF like
-# real chela, for the separate hard-kill claim. $PIDFILE receives its pid.
+# real chela, for the separate hard-kill claim. $PIDFILE receives its pid. FAKE_GATE=<file>
+# writes the pid first and holds the handshake until <file> exists (a known pending stage).
+if [ -n "${FAKE_GATE:-}" ]; then
+  echo $$ > "$PIDFILE"
+  while [ ! -e "$FAKE_GATE" ]; do sleep 0.1; done
+fi
 read -r _init
 read -r _probe
 printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
-echo $$ > "$PIDFILE"
+[ -n "${FAKE_GATE:-}" ] || echo $$ > "$PIDFILE"
 if [ -n "${FAKE_EXIT_ON_EOF:-}" ]; then
   while read -r _; do :; done
 else

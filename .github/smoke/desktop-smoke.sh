@@ -4,6 +4,12 @@
 #  close / quit  graceful: closing the chat window, or quitting, exits the app within 10 s
 #                and removes chela. The fake chela ignores stdin EOF, so only the app's own
 #                shutdown can remove it.
+#  early         terminal intent before the Chat is shown, each at a known stage: Setup close
+#                and quit while startup is pending (fake chela holds its handshake behind a
+#                gate), and Setup close while the hidden Chat is registered (the app holds its
+#                reveal). The app exits 0 within 10 s, chela is gone, and the Chat was never
+#                shown (no port file: it is written only after the reveal). Control: releasing
+#                the hold reveals the Chat (port file), then quit is clean.
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -102,6 +108,40 @@ graceful() {
 graceful close close
 graceful quit quit
 
+# early <tag> <act> <stage: pending|hidden|release>: see the header.
+early() {
+  local tag=$1 act=$2 stage=$3 G=$T/gate-$1 H=$T/hold-$1 rc
+  rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE" "$G" "$H" "$H.built"
+  case "$stage" in
+    pending) FAKE_GATE=$G "$BIN" 2>"$T/stderr-$tag.log" & ;;
+    hidden | release) CHELA_APP_SMOKE_HOLD_REVEAL=$H "$BIN" 2>"$T/stderr-$tag.log" & ;;
+    *) fail "$tag: bad stage" ;;
+  esac
+  APP=$!; PIDS+=("$APP")
+  case "$stage" in
+    pending) waitfor "$PIDFILE" "" 60 || fail "$tag: fake chela never reached its gate" ;;
+    *) waitfor "$H.built" "" 60 || fail "$tag: the hidden chat window was never built" ;;
+  esac
+  CPID=$(cat "$PIDFILE" 2>/dev/null); [ -n "$CPID" ] || fail "$tag: no chela pid"
+  alive "$CPID" || fail "$tag: fake chela not running"
+  alive "$APP" || fail "$tag: app exited before '$act'"
+  [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown before '$act'"
+  if [ "$stage" = release ]; then
+    touch "$H"
+    waitfor "$CHELA_APP_SMOKE_PORT_FILE" "" 30 || fail "$tag: releasing the hold never revealed the chat"
+  fi
+  echo "$act" > "$CHELA_APP_SMOKE_ACT_FILE"
+  gone "$APP" 100 || fail "$tag: app still running 10 s after '$act'"
+  wait "$APP"; rc=$?
+  [ "$rc" = 0 ] || fail "$tag: app exited with $rc after '$act'"
+  gone "$CPID" 50 || fail "$tag: chela still alive 5 s after the app exited"
+  if [ "$stage" != release ]; then
+    [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown after '$act'"
+  fi
+  grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
+  echo "smoke $tag ok"
+}
+
 # Negative control: with the stop wiring skipped chela must outlive the app.
 CHELA_APP_SMOKE_SKIP_STOP=1 start negative; probe negative
 echo close > "$CHELA_APP_SMOKE_ACT_FILE"
@@ -127,6 +167,11 @@ waitfor() {
   done
   return 1
 }
+early pending-setup close-setup pending
+early pending-quit quit pending
+early hidden-setup close-setup hidden
+early hidden-release quit release
+
 # keepalive <tag> <pid> <tenths>: the app must stay up for the whole window.
 keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; sleep 0.1; done; }
 
