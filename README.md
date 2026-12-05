@@ -1,12 +1,14 @@
 # chela-app
 chela client for non-technical users: one web UI + Rust bridge + Tauri desktop shell (preview). Epic: gobikom/chela#1178
 
-## Status (0.2.3)
+## Status (0.3.0)
 - **bridge/** (Rust): spawns `chela` in RPC mode and serves a token-guarded WebSocket (`/ws`) plus the built UI on 127.0.0.1.
-- **ui/** (React + assistant-ui): workspace shell with task tabs and a chat over the bridge WebSocket. It has a thinking indicator, Stop, and an "incomplete" note when a reply is interrupted. English and Thai.
-- **0.2.1 hardening:** the bridge checks the Host header, keeps the launch token out of logs (`--url-file`), serves `/healthz`, and reaps the chela driver on exit; the UI handles dropped connections and malformed frames.
-- **0.2.3 bridge shutdown:** the bridge starts chela through a child owner and exits after the operating system has observed chela exit. A caller timeout and an unconfirmed cleanup are reported as distinct, non-confirmed outcomes, and the bridge exits non-zero for either. The desktop shell is unchanged and remains a preview; native window close and Quit have not been accepted against this shutdown path (tracking #19).
-- **Desktop shell (preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Bundled installers and the setup/settings UI come in T3/T4 (tracking #19).
+- **ui/** (React + assistant-ui): workspace shell with task tabs and a chat over the bridge WebSocket. It has a thinking indicator, Stop, and an "incomplete" note when a reply is interrupted. English and Thai. It retries a dropped connection a few times and then offers a manual retry (tracking #22).
+- **0.2.1 hardening:** the bridge checks the Host header, keeps the launch token out of logs (`--url-file`), serves `/healthz`, and reaps the chela driver on exit; the UI handles dropped connections and malformed frames. Since 0.3.0 it tells an unknown event type (one fixed warning per connection, the turn continues) apart from a malformed frame (the turn is marked interrupted).
+- **0.2.3 bridge shutdown:** the bridge starts chela through a child owner and exits after the operating system has observed chela exit. A caller timeout and an unconfirmed cleanup are reported as distinct, non-confirmed outcomes, and the bridge exits non-zero for either.
+- **0.3.0 desktop stop (Linux):** hosted Linux CI covers native window close, Quit and a hidden Setup window against an embedded synthetic chela, checking that the chela process is reaped and that no late callbacks act after stop. The "stop exited" check relies on a debug-build smoke marker; release builds print no such marker and report only a timeout or unconfirmed stop as a diagnostic. This was not run on macOS or Windows, and the native smoke does not send a prompt (prompt and reply are exercised only in a separate browser fixture with a mock).
+- **Desktop shell (preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Automatic CI runs on Linux only (macOS and Windows jobs were removed in #48), so the current macOS and Windows runtime behaviour is unverified. Bundled installers and the setup/settings UI come in T3/T4 (tracking #19). The launch settings come only from the environment variables below; a persisted settings file is validated in code but is not read at runtime yet.
+- **Approvals (passive):** while a turn waits on an approval, the UI shows a generic "waiting in chela" status and cannot approve or deny. The bridge sends no replay snapshot, so after a reconnect the UI cannot know a turn is still waiting; an ask seen with no live turn is not shown and logs one fixed warning per connection (tracking #22).
 - Not yet: streamed partial text (chela currently sends each reply as one text frame).
 
 ## Run locally

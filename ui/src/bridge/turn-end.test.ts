@@ -96,6 +96,53 @@ describe("one turn-end path", () => {
     expect(now.error).toBeNull();
   });
 
+  describe("passive approval wait", () => {
+    const ask = (id: string) => useStore.getState().apply({ type: "approval_asked", id, tool: "t", action: "a", reason: "r" });
+    const resolve = (id: string) => useStore.getState().apply({ type: "approval_resolved", id, decision: "allow", error: null });
+    const pending = () => useStore.getState().pendingApprovals;
+    beforeEach(() => useStore.getState().apply({ type: "turn_started" }));
+
+    it("tracks two distinct asks, ignores duplicates, mismatches and repeats, and clears out of order", () => {
+      ask("a");
+      expect(pending()).toEqual(["a"]);
+      ask("b");
+      ask("a");
+      expect(pending()).toEqual(["a", "b"]);
+      resolve("zzz");
+      expect(pending()).toEqual(["a", "b"]);
+      useStore.getState().apply({ type: "approval_auto_denied", id: "b", code: "malformed_approval" });
+      expect(pending()).toEqual(["a"]);
+      resolve("a");
+      expect(pending()).toEqual([]);
+      resolve("a");
+      expect(pending()).toEqual([]);
+    });
+
+    it("is ignored when no turn is running", () => {
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "done" });
+      const before = useStore.getState();
+      ask("a");
+      expect(pending()).toEqual([]);
+      expect(useStore.getState().running).toBe(false);
+      expect(useStore.getState().messages).toEqual(before.messages);
+    });
+
+    it.each(causes)("is cleared by $id", ({ exit }) => {
+      ask("a");
+      expect(pending()).toEqual(["a"]);
+      expect(useStore.getState().running).toBe(true);
+      exit(useStore.getState());
+      expect(pending()).toEqual([]);
+    });
+
+    it("is cleared by a new observed turn", () => {
+      ask("a");
+      expect(pending()).toEqual(["a"]);
+      useStore.getState().apply({ type: "turn_started" });
+      expect(pending()).toEqual([]);
+    });
+  });
+
   it("events_lost still shows its error while ending the turn", () => {
     const s = useStore.getState();
     s.apply({ type: "turn_started" });
