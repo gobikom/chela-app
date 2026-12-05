@@ -11,7 +11,7 @@ export type State = {
   turnStartedAt: number | null;
   /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
   lastEnd: "clean" | "interrupted" | null;
-  /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. */
+  /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. A reconnect forgets them (the bridge sends no snapshot yet). */
   pendingApprovals: string[];
   /** Plain reason once the agent has stopped; null while it is alive. */
   stopped: string | null;

@@ -125,12 +125,15 @@ describe("one turn-end path", () => {
 
     it.each(causes)("is cleared by $id", ({ exit }) => {
       ask("a");
+      expect(pending()).toEqual(["a"]);
+      expect(useStore.getState().running).toBe(true);
       exit(useStore.getState());
       expect(pending()).toEqual([]);
     });
 
-    it("is cleared by a new turn and creates no outbound command", () => {
+    it("is cleared by a new turn", () => {
       ask("a");
+      expect(pending()).toEqual(["a"]);
       useStore.getState().apply({ type: "turn_started" });
       expect(pending()).toEqual([]);
     });

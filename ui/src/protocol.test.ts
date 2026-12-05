@@ -24,10 +24,25 @@ describe("protocol mirror", () => {
     expect(parseEvent('{"type":"text","text":"hi"}')).toEqual({ type: "text", text: "hi" });
   });
 
+  it("SHAPE lists exactly the Rust field names of every UiEvent variant", () => {
+    const body = rust.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    const fromRust: Record<string, string[]> = {};
+    for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
+      fromRust[snake(m[1]!)] = [...(m[2] ?? "").matchAll(/(\w+):/g)].map((f) => f[1]!).sort();
+    }
+    // a frame with every Rust field of each variant must classify as known; dropping any one makes it malformed
+    for (const type of EVENT_TYPES) {
+      const fields = fromRust[type]!;
+      const frame = (omit?: string) =>
+        JSON.stringify({ type, ...Object.fromEntries(fields.filter((f) => f !== omit).map((f) => [f, f === "ok" ? true : f === "error" ? null : "x"])) });
+      expect(classifyEvent(frame()).kind, type).toBe("known");
+      for (const f of fields) expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe("malformed");
+    }
+  });
   it("tells an unknown type from a malformed frame", () => {
     expect(classifyEvent('{"type":"future_thing","x":1}')).toEqual({ kind: "unknown-type" });
     for (const bad of ["{not json", "", "[]", "null", "7", '"text"', '{"text":"x"}', '{"type":3}', '{"type":null}']) {
-      expect(classifyEvent(bad)).toEqual({ kind: "malformed" });
+      expect(classifyEvent(bad)).toMatchObject({ kind: "malformed" });
     }
     expect(classifyEvent('{"type":"turn_started"}')).toEqual({ kind: "known", event: { type: "turn_started" } });
   });
@@ -49,7 +64,7 @@ describe("protocol mirror", () => {
     '{"type":"diagnostic"}',
     '{"type":"error","code":{}}',
   ])("a known type with missing or mistyped fields is malformed: %s", (bad) => {
-    expect(classifyEvent(bad)).toEqual({ kind: "malformed" });
+    expect(classifyEvent(bad)).toMatchObject({ kind: "malformed" });
   });
   it.each([
     '{"type":"tool_started","id":"1","name":"n","input":"i"}',

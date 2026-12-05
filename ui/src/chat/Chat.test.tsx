@@ -128,6 +128,18 @@ describe("Chat", () => {
     expect(screen.queryByText(/Waiting for approval/)).toBeNull();
   });
 
+  it("keeps the waiting status over a non-fatal error while an approval is pending", () => {
+    render(<Chat client={client} />);
+    act(() => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.apply({ type: "approval_asked", id: "a", tool: "t", action: "x", reason: "r" });
+      s.apply({ type: "error", code: "input_rejected" });
+    });
+    expect(screen.getByText(/Waiting for approval in chela\./)).toBeInTheDocument();
+    expect(screen.queryByText(/input_rejected/)).toBeNull();
+  });
+
   it("B5: keeps the draft and shows send_failed when the prompt cannot be sent", async () => {
     client.send.mockReturnValueOnce(false);
     render(<Chat client={client} />);

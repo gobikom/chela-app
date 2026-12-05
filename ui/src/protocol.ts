@@ -62,24 +62,27 @@ const fieldOk = (value: unknown, field: Field) =>
  * know (a newer bridge): benign. `malformed` is anything unreadable, including a known type with
  * missing or mistyped fields: its content may have been lost. Neither carries the frame's content.
  */
-export type Classified = { kind: "known"; event: UiEvent } | { kind: "unknown-type" } | { kind: "malformed" };
+export type Classified =
+  | { kind: "known"; event: UiEvent }
+  | { kind: "unknown-type" }
+  | { kind: "malformed"; cause: string };
 
 export function classifyEvent(raw: string): Classified {
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
-    return { kind: "malformed" };
+    return { kind: "malformed", cause: "json" };
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return { kind: "malformed" };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { kind: "malformed", cause: "not-object" };
   const record = value as Record<string, unknown>;
   const type = record.type;
-  if (typeof type !== "string") return { kind: "malformed" };
+  if (typeof type !== "string") return { kind: "malformed", cause: "no-type" };
   if (!(EVENT_TYPES as readonly string[]).includes(type)) return { kind: "unknown-type" };
   const shape = SHAPE[type as UiEvent["type"]];
-  return Object.entries(shape).every(([key, field]) => fieldOk(record[key], field))
-    ? { kind: "known", event: value as UiEvent }
-    : { kind: "malformed" };
+  // The cause names a field from the static SHAPE table, never any part of the frame.
+  const bad = Object.entries(shape).find(([key, field]) => !fieldOk(record[key], field));
+  return bad ? { kind: "malformed", cause: `${type}.${bad[0]}` } : { kind: "known", event: value as UiEvent };
 }
 
 /** The known event, or null for anything else. */

@@ -95,7 +95,7 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   }, [lastEnd, t]);
 
   const note =
-    stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : running && pendingApprovals.length > 0 ? t("status.approval_pending") : null;
+    stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : running && pendingApprovals.length > 0 ? t("status.approval_pending") : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>

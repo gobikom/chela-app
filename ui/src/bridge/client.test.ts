@@ -171,9 +171,9 @@ describe("connect hardening", () => {
   });
 
   it.each([
-    ["{not json", "malformed"],
-    ['{"type":"text"}', "malformed"],
-    ['{"type":"approval_asked","id":"1"}', "malformed"],
+    ["{not json", "json"],
+    ['{"type":"text"}', "text.text"],
+    ['{"type":"approval_asked","id":"secret-id"}', "approval_asked.tool"],
   ])("frame %s while running ends the turn, warns and shows bad_frame", (data, reason) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { sockets } = factory(() => plain());
@@ -186,7 +186,7 @@ describe("connect hardening", () => {
     expect(s.error).toBe("bad_frame");
     expect(s.messages.at(-1)?.incomplete).toBe(true);
     expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", reason);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain("approval_asked");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
   });
 
   it("a well-formed unknown type leaves a streaming turn and the log alone", () => {
@@ -202,6 +202,17 @@ describe("connect hardening", () => {
     expect(s.error).toBeNull();
     expect(s.messages).toEqual(before.messages);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("an unknown type leaves one fixed debug line per connection and never its type string", () => {
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    sockets[0]!.onopen!();
+    sockets[0]!.onmessage!({ data: '{"type":"future-secret-type"}' });
+    sockets[0]!.onmessage!({ data: '{"type":"another-secret"}' });
+    expect(debug).toHaveBeenCalledTimes(1);
+    expect(debug).toHaveBeenCalledWith("chela-app: ignored frame", "unknown-type");
+    expect(JSON.stringify(debug.mock.calls)).not.toContain("secret");
   });
 
   it("a binary frame is dropped the same way", () => {

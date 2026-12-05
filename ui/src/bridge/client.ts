@@ -10,8 +10,9 @@ export function takeToken(win: Window = window): string | null {
   return token;
 }
 
-/** What to log for an unreadable frame: one of two fixed codes, never any part of the frame. */
-const describeDrop = (data: unknown): string => (typeof data === "string" ? "malformed" : "non-text frame");
+/** What to log for an unreadable frame: a fixed code or a field name from the static shape table, never frame content. */
+const describeDrop = (frame: { kind: string; cause?: string } | null): string =>
+  frame === null ? "non-text frame" : (frame.cause ?? "malformed");
 
 export type Client = {
   send: (command: UiCommand) => boolean;
@@ -50,6 +51,7 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stable: ReturnType<typeof setTimeout> | undefined;
   const store = useStore.getState;
+  let skewLogged = false;
 
   const dial = () => {
     if (closed) return;
@@ -83,9 +85,16 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
         store().apply(frame.event);
         return;
       }
-      // A well-formed event of a type this UI does not know is benign: leave the turn and the log alone.
-      if (frame?.kind === "unknown-type") return;
-      const reason = describeDrop(message.data);
+      // A well-formed event of a type this UI does not know is benign: leave the turn and the state alone.
+      if (frame?.kind === "unknown-type") {
+        // One fixed line per connection so a version skew can be diagnosed; the type string is never logged.
+        if (!skewLogged) {
+          skewLogged = true;
+          console.debug("chela-app: ignored frame", "unknown-type");
+        }
+        return;
+      }
+      const reason = describeDrop(frame);
       console.warn("chela-app: dropped frame", reason);
       store().drop(reason);
     };
