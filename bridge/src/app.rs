@@ -476,6 +476,59 @@ mod tests {
         );
     }
 
+    /// The actual blocking stop warns for a server task that already failed (I/O error) or
+    /// panicked, and stays silent for one still running, which it only cancels; each stop
+    /// still returns its own typed outcome.
+    #[test]
+    fn blocking_stop_warns_for_an_ended_server_task_only() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let failed =
+            rt.spawn(async { Err::<(), _>(std::io::Error::other("synthetic accept failure")) });
+        let panicked: JoinHandle<std::io::Result<()>> =
+            rt.spawn(async { panic!("synthetic serve panic") });
+        let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        rt.block_on(async {
+            for _ in 0..1000 {
+                if failed.is_finished() && panicked.is_finished() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        assert!(failed.is_finished() && panicked.is_finished());
+        let stop = |serve| {
+            let running = Running {
+                url: String::new(),
+                port: 0,
+                serve: Some(serve),
+                handle: None,
+            };
+            lifecycle::warnings::during(|| running.stop_blocking(Duration::from_millis(10)))
+        };
+        let (teardown, warned) = stop(failed);
+        assert_eq!(teardown, Teardown::NotSpawned);
+        assert_eq!(
+            warned,
+            ["the bridge server failed: synthetic accept failure"]
+        );
+        let (teardown, warned) = stop(panicked);
+        assert_eq!(teardown, Teardown::NotSpawned);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].starts_with("the bridge server task panicked: ")
+                && warned[0].contains("synthetic serve panic"),
+            "{warned:?}"
+        );
+        let (teardown, warned) = stop(idle);
+        assert_eq!(teardown, Teardown::NotSpawned);
+        assert!(
+            warned.is_empty(),
+            "a running server is only cancelled: {warned:?}"
+        );
+    }
+
     #[tokio::test]
     async fn wait_twice_ok() {
         let mut running = Running {

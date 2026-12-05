@@ -371,6 +371,51 @@ async fn drive(
     stop();
 }
 
+/// Test-only: the WARN events the calling thread emits while a closure runs, captured by
+/// a subscriber scoped to that thread (no global subscriber, no panic hook), as messages.
+#[cfg(test)]
+pub(crate) mod warnings {
+    use std::sync::{Arc, Mutex};
+    use tracing::{
+        Event, Level, Subscriber,
+        field::{Field, Visit},
+    };
+    use tracing_subscriber::{
+        layer::{Context, Layer, SubscriberExt},
+        registry,
+    };
+
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<String>>>);
+
+    struct Message(String);
+
+    impl Visit for Message {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl<S: Subscriber> Layer<S> for Seen {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            if *event.metadata().level() == Level::WARN {
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                self.0.lock().unwrap().push(message.0);
+            }
+        }
+    }
+
+    pub(crate) fn during<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let seen = Seen::default();
+        let out = tracing::subscriber::with_default(registry().with(seen.clone()), f);
+        let warned = seen.0.lock().unwrap().clone();
+        (out, warned)
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -436,6 +481,61 @@ mod tests {
         assert!(sup.publish(State::Terminal(exited)));
         let observed = observe_blocking(&owner.observer(), STOP_DEADLINE);
         assert_eq!(observed, Teardown::Exited(status));
+    }
+
+    /// The actual blocking stop warns for a supervisor task that already panicked and stays
+    /// silent for one still running (only cancelled); either way the owner's terminal record
+    /// alone decides the outcome.
+    #[test]
+    fn blocking_stop_warns_for_an_ended_supervisor_panic_only() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let panicked = rt.spawn(async { panic!("synthetic supervisor panic") });
+        let idle = rt.spawn(std::future::pending::<()>());
+        rt.block_on(async {
+            for _ in 0..1000 {
+                if panicked.is_finished() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        assert!(panicked.is_finished(), "the synthetic panic ended its task");
+        let status = ExitStatus::from_raw(9);
+        let stop = |task: JoinHandle<()>| {
+            let (owner, sup) = pair(Policy::default()).unwrap();
+            assert!(sup.publish(State::Running { stop: None }));
+            let exited = Terminal::Exited {
+                status,
+                stop: Some(StopCause::Requested),
+                recovered: false,
+            };
+            assert!(sup.publish(State::Terminal(exited)));
+            let handle = Handle {
+                commands: mpsc::channel(1).0,
+                events: broadcast::channel(1).0,
+                stopped: watch::channel(None).0,
+                closing: watch::channel(false).0,
+                task,
+                owner: Arc::new(owner),
+            };
+            warnings::during(|| handle.stop_blocking(Duration::from_secs(1)))
+        };
+        let (teardown, warned) = stop(panicked);
+        assert_eq!(teardown, Teardown::Exited(status));
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].starts_with("the chela supervisor task panicked: ")
+                && warned[0].contains("synthetic supervisor panic"),
+            "{warned:?}"
+        );
+        let (teardown, warned) = stop(idle);
+        assert_eq!(teardown, Teardown::Exited(status));
+        assert!(
+            warned.is_empty(),
+            "a running supervisor is only cancelled: {warned:?}"
+        );
     }
 
     #[tokio::test]
