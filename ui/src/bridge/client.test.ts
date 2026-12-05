@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_ATTEMPTS, backoff, connect, takeToken } from "./client";
+import { MAX_ATTEMPTS, STABLE_OPEN_MS, backoff, connect, takeToken } from "./client";
 import { useStore } from "./store";
 
 class FakeSocket {
@@ -26,6 +26,7 @@ beforeEach(() => {
   useStore.setState(useStore.getInitialState(), true);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -99,7 +100,7 @@ describe("connect", () => {
     expect(sockets).toHaveLength(1);
   });
 
-  it("ignores frames that are not known events", () => {
+  it("adds no message for frames that are not known events", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { sockets } = harness();
     sockets[0]!.onmessage!({ data: "garbage" });
@@ -153,12 +154,13 @@ describe("connect hardening", () => {
     expect(useStore.getState().connection).toBe("failed");
   });
 
-  it("a connection that opened retries again from zero after a drop", () => {
+  it("a connection that stayed open retries again from zero after a drop", () => {
     vi.useFakeTimers();
     const { sockets, calls } = factory(() => plain());
     sockets[0]!.onclose!();
     vi.advanceTimersByTime(100);
     sockets[1]!.onopen!();
+    vi.advanceTimersByTime(STABLE_OPEN_MS);
     for (let i = 0; i < 50; i++) {
       sockets.at(-1)?.onclose?.();
       vi.advanceTimersByTime(100);
@@ -193,3 +195,194 @@ describe("connect hardening", () => {
   });
 });
 
+describe("connect reconnect budget", () => {
+  const rig = (delay: (n: number) => number = () => 100) => {
+    const sockets: FakeSocket[] = [];
+    const client = connect({
+      token: "tok",
+      url: "ws://127.0.0.1:1/ws",
+      socket: () => {
+        const s = new FakeSocket("u", []);
+        sockets.push(s);
+        return s as unknown as WebSocket;
+      },
+      delay,
+    });
+    return { sockets, client };
+  };
+  const last = (sockets: FakeSocket[]) => sockets[sockets.length - 1]!;
+
+  it("waits the real backoff schedule between refused handshakes", () => {
+    vi.useFakeTimers();
+    const { sockets } = rig(backoff);
+    for (const wait of [500, 1000, 2000, 4000, 8000, 8000]) {
+      const before = sockets.length;
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(wait - 1);
+      expect(sockets).toHaveLength(before);
+      vi.advanceTimersByTime(1);
+      expect(sockets).toHaveLength(before + 1);
+    }
+    last(sockets).onclose!();
+    expect(useStore.getState().connection).toBe("failed");
+  });
+
+  it("open-then-drop flaps exhaust the cap instead of resetting it", () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = rig();
+    for (let i = 0; i < 50 && useStore.getState().connection !== "failed"; i++) {
+      last(sockets).onopen!();
+      vi.advanceTimersByTime(STABLE_OPEN_MS - 1);
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    expect(sockets).toHaveLength(MAX_ATTEMPTS + 1);
+    expect(useStore.getState().connection).toBe("failed");
+    expect(warn).toHaveBeenCalledWith("chela-app: connection failed", { attempts: MAX_ATTEMPTS, code: undefined });
+  });
+
+  it("an open that stays stable refills the budget", () => {
+    vi.useFakeTimers();
+    const { sockets } = rig();
+    for (let i = 0; i < MAX_ATTEMPTS - 1; i++) {
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    last(sockets).onopen!();
+    vi.advanceTimersByTime(STABLE_OPEN_MS);
+    const before = sockets.length;
+    for (let i = 0; i < 50; i++) {
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    expect(sockets.length - before).toBe(MAX_ATTEMPTS);
+  });
+
+  it("logs only a bounded integer close code", () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = rig();
+    for (let i = 0; i < MAX_ATTEMPTS; i++) {
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    (last(sockets).onclose as (e: unknown) => void)({ code: 1006, reason: "secret-token", wasClean: false });
+    expect(warn).toHaveBeenCalledWith("chela-app: connection failed", { attempts: MAX_ATTEMPTS, code: 1006 });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret-token");
+  });
+
+  it("manual retry redials once, keeps the conversation and never multiplies sockets", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets, client } = rig();
+    last(sockets).onopen!();
+    useStore.getState().addUser("kept");
+    for (let i = 0; i < 50 && useStore.getState().connection !== "failed"; i++) {
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    const dialed = sockets.length;
+    client.retry();
+    client.retry();
+    client.retry();
+    expect(sockets).toHaveLength(dialed + 1);
+    expect(useStore.getState().connection).toBe("connecting");
+    expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept"]);
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(dialed + 1);
+    last(sockets).onopen!();
+    expect(useStore.getState().connection).toBe("open");
+    client.retry();
+    expect(sockets).toHaveLength(dialed + 1);
+  });
+
+  it("retry is a no-op while a retry timer is pending and after close()", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = rig();
+    last(sockets).onclose!();
+    client.retry();
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(100);
+    expect(sockets).toHaveLength(2);
+    client.close();
+    client.retry();
+    expect(sockets).toHaveLength(2);
+  });
+
+  it("a replaced socket's late open, message, close and stable deadline cannot move the current one", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets, client } = rig();
+    const old = sockets[0]!;
+    old.onopen!();
+    for (let i = 0; i < 50 && useStore.getState().connection !== "failed"; i++) {
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    client.retry();
+    const fresh = last(sockets);
+    expect(fresh).not.toBe(old);
+    useStore.getState().addUser("kept");
+    // Callbacks of a socket that is no longer current, then its old stable deadline.
+    old.onopen!();
+    old.onmessage!({ data: '{"type":"turn_started"}' });
+    old.onclose!();
+    vi.advanceTimersByTime(STABLE_OPEN_MS * 2);
+    const s = useStore.getState();
+    expect(s.connection).toBe("connecting");
+    expect(s.running).toBe(false);
+    expect(s.messages.map((m) => m.text)).toEqual(["kept"]);
+    expect(sockets).toHaveLength(MAX_ATTEMPTS + 2);
+    // The failure counter did not move: the fresh socket still has a full budget.
+    const before = sockets.length;
+    for (let i = 0; i < 50 && useStore.getState().connection !== "failed"; i++) {
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    expect(sockets.length - before).toBe(MAX_ATTEMPTS);
+  });
+
+  it("a retry whose socket constructor throws ends in failed and logs only a fixed error name", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const sockets: FakeSocket[] = [];
+    let broken = false;
+    const client = connect({
+      token: "tok",
+      url: "ws://127.0.0.1:1/ws",
+      socket: () => {
+        if (broken) throw new DOMException("secret-token in url", "SecurityError");
+        const s = new FakeSocket("u", []);
+        sockets.push(s);
+        return s as unknown as WebSocket;
+      },
+      delay: () => 100,
+    });
+    for (let i = 0; i < 50 && useStore.getState().connection !== "failed"; i++) {
+      last(sockets).onclose!();
+      vi.advanceTimersByTime(100);
+    }
+    broken = true;
+    client.retry();
+    expect(useStore.getState().connection).toBe("failed");
+    expect(err).toHaveBeenCalledWith("chela-app: could not open the connection", "SecurityError");
+    expect(JSON.stringify(err.mock.calls)).not.toContain("secret-token");
+    client.retry();
+    expect(err).toHaveBeenCalledTimes(2);
+  });
+
+  it("after close() a late open, message and stable deadline of its socket change nothing", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = rig();
+    const s = sockets[0]!;
+    client.close();
+    useStore.getState().setConnection("closed");
+    s.onopen!();
+    s.onmessage!({ data: '{"type":"turn_started"}' });
+    vi.advanceTimersByTime(STABLE_OPEN_MS * 2);
+    expect(useStore.getState().connection).toBe("closed");
+    expect(useStore.getState().running).toBe(false);
+  });
+});
