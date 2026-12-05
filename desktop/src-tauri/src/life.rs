@@ -2,9 +2,11 @@
 //! ended. Prepare, activation, the Chat reveal, Setup close, Chat close and native exit all
 //! go through here, so exactly one of them takes the stop capability, and every later
 //! result (a late handshake, a replayed exit, a hidden Chat of a cancelled attempt) finds
-//! `Ended`. There is one launch and no retry: `Ended` is final. Locks are short and never
-//! held across a native window call or a wait; callers stop what `end` hands out after the
-//! lock is released.
+//! `Ended`. There is one launch and no retry: `Ended` is final. The lock is never held
+//! across a native window call or a stop wait (`prepare` and `activate` run their bind and
+//! spawn closures under it); callers stop what `end` hands out after it is released. The
+//! reveal pair (`may_reveal`, then `revealed` after the show) relies on every caller being
+//! on the main thread; `revealed` re-checks, so an end in between still wins.
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 enum Phase<S, R> {
@@ -16,6 +18,7 @@ enum Phase<S, R> {
 
 /// What an end took out of the state, at most once: the caller stops it.
 #[derive(Debug, PartialEq)]
+#[must_use = "dropping a Stop skips the observed, bounded stop"]
 pub enum Stop<S, R> {
     Nothing,
     Startup(S),
@@ -27,7 +30,7 @@ pub enum Stop<S, R> {
 pub enum Activated<S> {
     /// Running is published: build the hidden Chat.
     Published,
-    /// An end came first: the readiness is dropped and nothing is left to stop.
+    /// Not starting (an end came first): the readiness is dropped, nothing is left to stop.
     Late,
     /// Refused: the state is ended and the startup comes back to be stopped.
     Refused(S, String),
@@ -209,6 +212,7 @@ mod tests {
         assert_eq!(l.end(), Stop::Running(4)); // ExitRequested
         assert_eq!(l.end(), Stop::Nothing); // Exit
         assert_eq!(l.setup_closed(), Some(Stop::Nothing));
+        assert_eq!(l.prepare(never::<(&str, ())>), Ok(None)); // Ended is final
     }
 
     #[test]

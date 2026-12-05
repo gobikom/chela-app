@@ -1,6 +1,7 @@
 //! Starts the bridge in-process, opens the chat window on it, and stops it on close/exit.
 //! Invariant (iii): the launch URL carries the token; it is only handed to the webview and
-//! never formatted, logged or stored. Smoke mode (debug builds) writes the port only.
+//! never formatted, logged or stored. Smoke mode (debug builds) writes the port, a mode-600
+//! token file for the scan and test markers; the token is never printed.
 //! Invariant (vi), C2b: from `prepare` until chela's confirmed exit one attempt owns the stop
 //! capability, through `Life`. Activation, the Chat reveal and every native close or exit run
 //! on the main thread; each terminal event records the end before any wait, then stops what
@@ -95,7 +96,11 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
     let ready = match ready {
         Ok(ready) => ready,
         Err(why) => match life.end() {
-            Stop::Nothing => return, // already ended: this late failure changes nothing
+            Stop::Nothing => {
+                // Already ended: this late failure changes nothing, but it is not silent.
+                let why = diag::scrub(&why);
+                return eprintln!("chela-app: readiness failed after the attempt ended: {why}");
+            }
             stop => return fail(handle, stop, &why),
         },
     };
@@ -195,15 +200,23 @@ fn schedule_reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
 }
 
 /// Main thread: shows the hidden Chat only while the attempt is live and Setup is still the
-/// visible window, then marks the Setup close that follows as the expected handoff.
+/// visible window, marks the handoff (`revealed`), then closes Setup itself; that close is
+/// the expected handoff, not a terminal one. A Setup visibility error ends the attempt.
 fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     let life = life(handle);
     let Some(chat) = handle.get_webview_window("chat") else {
-        return finish(life.end()); // destroyed by a Setup close: already ended
+        return finish(life.end()); // no Chat: a Setup or Chat close already ended the attempt
     };
-    let setup_up = handle
-        .get_webview_window("setup")
-        .is_some_and(|w| w.is_visible().unwrap_or(false));
+    let setup_up = match handle.get_webview_window("setup").map(|w| w.is_visible()) {
+        Some(Ok(up)) => up,
+        None => false, // Setup is gone: its close already ended the attempt
+        Some(Err(e)) => {
+            eprintln!("chela-app: {}", diag::scrub(&e.to_string()));
+            let stop = life.end();
+            destroy(&chat);
+            return fail(handle, stop, "could not check the setup window");
+        }
+    };
     if !life.may_reveal() || !setup_up {
         let stop = life.end();
         destroy(&chat);
@@ -222,6 +235,9 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
         && setup.close().is_err()
     {
         eprintln!("chela-app: could not close the setup window");
+        if setup.hide().is_err() {
+            eprintln!("chela-app: could not hide the setup window either");
+        }
     }
 }
 
@@ -231,7 +247,8 @@ fn destroy(chat: &WebviewWindow) {
     }
 }
 
-/// Ends the attempt with `why` on the Setup page; an unconfirmed stop is added to it.
+/// Stops what an end already took and shows `why` on the Setup page; an unconfirmed stop is
+/// added to it.
 fn fail(handle: &AppHandle, stop: Stop<Startup, Running>, why: &str) {
     match halt(stop) {
         None => show_error(handle, why),
@@ -250,7 +267,8 @@ fn halt(stop: Stop<Startup, Running>) -> Option<String> {
     unconfirmed(end)
 }
 
-/// Timed out and unconfirmed stay distinct. An observed exit says nothing about the listener.
+/// `None` when chela's exit was observed or it never spawned; else a diagnostic. Timed out
+/// and unconfirmed stay distinct. An observed exit says nothing about the listener.
 fn unconfirmed(end: Teardown) -> Option<String> {
     match end {
         Teardown::Exited(_) | Teardown::NotSpawned => None,
@@ -285,7 +303,7 @@ fn smoke_files(port: u16, secret: Option<&str>) {
 
 /// Debug builds only: a file whose content makes the app close the chat window ("close"),
 /// close the setup window ("close-setup") or quit (anything else), so the smoke exercises
-/// the real native paths at any stage. Armed from launch.
+/// the real native paths at any stage. Armed when `start` runs.
 fn smoke_act(handle: &AppHandle) {
     if !cfg!(debug_assertions) {
         return;
@@ -497,8 +515,9 @@ mod tests {
     }
 
     /// Private fixture: a real child that records its pid and idles, ignoring stdin EOF, so
-    /// only the stop path can remove it. Kept pending (no handshake) on purpose.
-    #[cfg(unix)]
+    /// only the stop path can remove it. Kept pending (no handshake) on purpose. Linux only:
+    /// `/proc/<pid>` proves the reap.
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_end_while_starting_stops_and_reaps_the_prepared_child() {
         use std::os::unix::fs::PermissionsExt;

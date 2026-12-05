@@ -9,7 +9,8 @@
 #                gate), and Setup close while the hidden Chat is registered (the app holds its
 #                reveal). The app exits 0 within 10 s, chela is gone, and the Chat was never
 #                shown (no port file: it is written only after the reveal). Control: releasing
-#                the hold reveals the Chat (port file), then quit is clean.
+#                the hold reveals the Chat (port file); the app and chela then survive the
+#                Setup handoff for 2 s and serve healthz, then quit is clean.
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -120,7 +121,8 @@ early() {
   APP=$!; PIDS+=("$APP")
   case "$stage" in
     pending) waitfor "$PIDFILE" "" 60 || fail "$tag: fake chela never reached its gate" ;;
-    *) waitfor "$H.built" "" 60 || fail "$tag: the hidden chat window was never built" ;;
+    *) waitfor "$H.built" "" 60 || fail "$tag: the hidden chat window was never built"
+       waitfor "$PIDFILE" "" 10 || fail "$tag: fake chela never wrote its pid" ;;
   esac
   CPID=$(cat "$PIDFILE" 2>/dev/null); [ -n "$CPID" ] || fail "$tag: no chela pid"
   alive "$CPID" || fail "$tag: fake chela not running"
@@ -129,6 +131,8 @@ early() {
   if [ "$stage" = release ]; then
     touch "$H"
     waitfor "$CHELA_APP_SMOKE_PORT_FILE" "" 30 || fail "$tag: releasing the hold never revealed the chat"
+    keepalive "$tag" "$APP" 20; alive "$CPID" || fail "$tag: chela died at the Setup handoff"
+    PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE"); probe "$tag"
   fi
   echo "$act" > "$CHELA_APP_SMOKE_ACT_FILE"
   gone "$APP" 100 || fail "$tag: app still running 10 s after '$act'"
@@ -167,13 +171,13 @@ waitfor() {
   done
   return 1
 }
+# keepalive <tag> <pid> <tenths>: the app must stay up for the whole window.
+keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; sleep 0.1; done; }
 early pending-setup close-setup pending
 early pending-quit quit pending
 early hidden-setup close-setup hidden
 early hidden-release quit release
 
-# keepalive <tag> <pid> <tenths>: the app must stay up for the whole window.
-keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; sleep 0.1; done; }
 
 # errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart> <env...>
 #  ready=rendered  wait for the page's rendered readback (the error reached the visible page)
@@ -209,6 +213,8 @@ errcase() {
 }
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
 errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
+# chela exits before its handshake: the readiness failure ends the attempt and is RENDERED.
+errcase earlyexit rendered "stdout closed before process_start" "stdout closed before process_start" 50 none FAKE_EXIT_EARLY=1
 errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
 
 # Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only

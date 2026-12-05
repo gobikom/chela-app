@@ -2,7 +2,8 @@
 //! in-process, the `chat` window opens on it, and nothing here logs a launch URL or token
 //! (invariant (iii)).
 
-// Contract only until T3b2 wires ownership into the desktop runtime.
+// Test-only contract: the runtime owns its one launch through `life`; `cycle` models a
+// future reusable or retrying launch.
 #[cfg(test)]
 mod cycle;
 mod diag;
