@@ -7,6 +7,9 @@ pub mod auth;
 // part B owner thread wires it in.
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_owner;
+// Private owned child process (#19/#31 prerequisite, part B), not wired yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod child_process;
 pub mod lifecycle;
 pub mod protocol;
 pub mod server;
