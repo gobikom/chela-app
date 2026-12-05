@@ -259,33 +259,6 @@ roundtrip() {
   echo "smoke $tag ok ($got)"
 }
 roundtrip roundtrip "native round-trip pong 7f3a" "roundtrip ok"
-
-# reload diagnostic (opt-in, SMOKE_RELOAD=1; not run by default CI until a baseline is bound): after the
-# first round trip the app requests one fragment-free location.reload() and reports a fixed outcome line:
-# reload ok | reload fail mark|request|document|ready|send|reply. SMOKE_RELOAD_EXPECT names the outcome the
-# run must end with (default "reload ok"); a recorded red is an expected-outcome run, not a pass.
-if [ "${SMOKE_RELOAD:-}" = 1 ]; then
-  [ -f "${SMOKE_UI_DIST:-}/index.html" ] || fail "reload: no built UI at SMOKE_UI_DIST"
-  RR=$T/rt-reload; RL=$T/rl-reload; RF=$T/seen-reload; rm -f "$RR" "$RL" "$RF"
-  CHELA_APP_UI_DIR=$SMOKE_UI_DIST CHELA_APP_SMOKE_ROUNDTRIP_FILE=$RR CHELA_APP_SMOKE_RELOAD_FILE=$RL \
-    FAKE_PROMPT="native round-trip ping" FAKE_REPLY="native round-trip pong 7f3a" \
-    FAKE_PROMPT2="native reload ping" FAKE_REPLY2="native reload pong 4b9e" FAKE_SEEN=$RF start reload
-  probe reload
-  waitfor "$RR" "" 90 || fail "reload: no round-trip outcome within 90 s"
-  [ "$(cat "$RR")" = "roundtrip ok" ] || fail "reload: the first round trip ended '$(cat "$RR")'"
-  waitfor "$RL" "" 120 || fail "reload: no reload outcome within 120 s"
-  got=$(cat "$RL") seen=$(tr '\n' ' ' < "$RF" 2>/dev/null)
-  echo "smoke reload observed: '$got' (fake saw: '${seen% }')"
-  want=${SMOKE_RELOAD_EXPECT:-reload ok}
-  [ "$got" = "$want" ] || fail "reload: ended '$got', want '$want'"
-  if [ "$want" = "reload ok" ]; then [ "${seen% }" = "prompt ok prompt2 ok" ] || fail "reload: the fake saw '${seen% }', want 'prompt ok prompt2 ok'"; fi
-  echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
-  gone "$APP" 100 || fail "reload: app still running 10 s after 'quit'"
-  wait "$APP" || true
-  gone "$CPID" 50 || fail "reload: chela still alive 5 s after the app exited"
-  scan reload
-  echo "smoke reload ok ($got)"
-fi
 roundtrip roundtrip-wrong "native round-trip pong 0000" "roundtrip fail reply"
 
 # File-only startup: same real WebView harness, settings from config.json only (see the header).
@@ -387,4 +360,28 @@ alive "$ns" || fail "nostatus: app exited"
 grep -qF "set CHELA_APP_CHELA" "$D.fallback" 2>/dev/null || fail "nostatus: the reason did not reach the body fallback"
 kill -TERM "$ns"; wait "$ns" 2>/dev/null
 echo "smoke nostatus ok (eval ran; no #status -> no rendered record, reason in the body fallback)"
+# reload diagnostic (last, so every earlier control has run): after the first round trip the app requests
+# one fragment-free location.reload() and reports a fixed outcome line: reload ok | reload fail
+# mark|request|document|ready|send|reply. The run must end with "reload ok"; on any other outcome the app
+# is still quit and the synthetic child reaped, and the config scanned, BEFORE the arm is marked red.
+[ -f "${SMOKE_UI_DIST:-}/index.html" ] || fail "reload: no built UI at SMOKE_UI_DIST"
+RR=$T/rt-reload; RL=$T/rl-reload; RF=$T/seen-reload; rm -f "$RR" "$RL" "$RF"
+CHELA_APP_UI_DIR=$SMOKE_UI_DIST CHELA_APP_SMOKE_ROUNDTRIP_FILE=$RR CHELA_APP_SMOKE_RELOAD_FILE=$RL \
+  FAKE_PROMPT="native round-trip ping" FAKE_REPLY="native round-trip pong 7f3a" \
+  FAKE_PROMPT2="native reload ping" FAKE_REPLY2="native reload pong 4b9e" FAKE_SEEN=$RF start reload
+probe reload
+waitfor "$RR" "" 90 || fail "reload: no round-trip outcome within 90 s"
+[ "$(cat "$RR")" = "roundtrip ok" ] || fail "reload: the first round trip ended '$(cat "$RR")'"
+waitfor "$RL" "" 120 || fail "reload: no reload outcome within 120 s"
+got=$(cat "$RL") seen=$(tr '\n' ' ' < "$RF" 2>/dev/null)
+echo "smoke reload observed: '$got' (fake saw: '${seen% }')"
+echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
+gone "$APP" 100 || fail "reload: app still running 10 s after 'quit' (observed '$got')"
+wait "$APP"; rc=$?
+[ "$rc" = 0 ] || fail "reload: app exited with $rc after 'quit' (observed '$got')"
+gone "$CPID" 50 || fail "reload: chela still alive 5 s after the app exited (observed '$got')"
+scan reload
+[ "$got" = "reload ok" ] || fail "reload: ended '$got', want 'reload ok' (fake saw: '${seen% }')"
+[ "${seen% }" = "prompt ok prompt2 ok" ] || fail "reload: the fake saw '${seen% }', want 'prompt ok prompt2 ok'"
+echo "smoke reload ok ($got)"
 echo "smoke all ok"
