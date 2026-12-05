@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Desktop smoke (ubuntu, Xvfb, debug build). Run from desktop/src-tauri after `cargo build`;
-# the roundtrip arm also needs the UI built (`pnpm build` in ui/) and SMOKE_UI_DIST=<repo>/ui/dist.
+# every arm needs the UI built (`pnpm build` in ui/) and SMOKE_UI_DIST=<repo>/ui/dist.
 # Claims, each its own scenario:
 #  close / quit  graceful: closing the chat window, or quitting, exits the app within 10 s
 #                and removes chela. The fake chela ignores stdin EOF, so only the app's own
@@ -15,7 +15,7 @@
 #                the exit after the real handler; Setup close: `early`). CHELA_APP_SMOKE_STATUS_FILE:
 #                "stop exited" precedes "ready late" / "reveal ended" (absent before); one stop; no
 #                "ready published", "chat build" or "reveal shown" after it, no port file, chela reaped.
-#  roundtrip     native prompt/reply: the real built UI ($SMOKE_UI_DIST, this arm only) in the revealed
+#  roundtrip     native prompt/reply: the real built UI ($SMOKE_UI_DIST, exported for every arm) in the revealed
 #                Chat; the debug script (CHELA_APP_SMOKE_ROUNDTRIP_FILE) types a fixed prompt into the
 #                visible composer and clicks Send; the fake (FAKE_REPLY) receives exactly that prompt once
 #                and replies. "roundtrip ok" only when the exact reply is rendered in the conversation;
@@ -66,6 +66,9 @@ trap cleanup EXIT
 export CHELA_APP_CWD=$T CHELA_APP_MODEL=smoke-model
 export PIDFILE=$T/chela.pid CHELA_APP_SMOKE_PORT_FILE=$T/port CHELA_APP_SMOKE_ACT_FILE=$T/act CHELA_APP_SMOKE_TOKEN_FILE=$T/tok
 export CHELA_APP_CHELA=$HERE/fake-chela.sh
+# The desktop app needs a usable UI bundle (#19 AC3): every positive arm launches with the real built UI.
+[ -f "${SMOKE_UI_DIST:-}/index.html" ] || fail "no built UI at SMOKE_UI_DIST (every arm needs the desktop UI bundle)"
+export CHELA_APP_UI_DIR=$SMOKE_UI_DIST
 
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
 Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
@@ -239,9 +242,8 @@ late late-reveal reveal
 # roundtrip <tag> <reply the fake sends> <expected outcome>: see the header.
 roundtrip() {
   local tag=$1 R=$T/rt-$1 F=$T/seen-$1 rc got seen
-  [ -f "${SMOKE_UI_DIST:-}/index.html" ] || fail "$tag: no built UI at SMOKE_UI_DIST"
   rm -f "$R" "$F"
-  CHELA_APP_UI_DIR=$SMOKE_UI_DIST CHELA_APP_SMOKE_ROUNDTRIP_FILE=$R FAKE_PROMPT="native round-trip ping" \
+  CHELA_APP_SMOKE_ROUNDTRIP_FILE=$R FAKE_PROMPT="native round-trip ping" \
     FAKE_REPLY=$2 FAKE_SEEN=$F start "$tag"
   probe "$tag"
   waitfor "$R" "" 90 || fail "$tag: no round-trip outcome within 90 s"
@@ -290,13 +292,14 @@ echo "smoke backstop ok (the fake exited by itself after the app's pipe closed)"
 #  ready=port      wait for the bridge port file (the bridge started and the chat window was built)
 #                  (no scenario uses it today; kept so a started-bridge case can be added)
 #  absence=nostart after readiness + settle, still running: no chela pid file and no port file
+#  absence=noui    nostart, plus no token file; then the user closes Setup and the app exits 0 (no kill)
 errcase() {
   local tag=$1 ready=$2 want=$3 dwant=$4 settle=$5 absence=$6; shift 6
   local D="$T/delivered-$tag.txt"
   # The act watcher is armed from launch: a stale act from an earlier scenario must not fire.
-  rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE"
+  rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
   env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-$tag.log" &
-  local pid=$!; PIDS+=("$pid")
+  local pid=$! slot reaped=; slot=${#PIDS[@]}; PIDS+=("$pid")
   # Startup under xvfb can take tens of seconds, so wait for the readiness signal, not a fixed sleep.
   case "$ready" in
     rendered) waitfor "$D" "$dwant" 60 || fail "$tag: '$dwant' was never rendered on the setup page" ;;
@@ -308,13 +311,23 @@ errcase() {
   [ -z "$want" ] || grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
   keepalive "$tag" "$pid" "$settle"
   case "$absence" in
-    nostart)
+    nostart | noui)
       [ ! -e "$PIDFILE" ] || fail "$tag: chela was spawned although startup was refused"
       [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the bridge started although startup was refused"
+      [ "$absence" = nostart ] || {
+        [ ! -e "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$tag: a launch token was created although the UI bundle is unusable"
+        # Normal user close: Setup closes, the app exits 0 on its own (no signal).
+        echo close-setup > "$CHELA_APP_SMOKE_ACT_FILE"
+        gone "$pid" 100 || fail "$tag: the app is still running 10 s after Setup was closed"
+        # wait collects the status: from here the pid is no longer ours to signal, so drop its exact slot
+        # (before any check, so a nonzero exit is not followed by a signal either).
+        wait "$pid"; local rc=$?; unset "PIDS[$slot]"; reaped=1
+        [ "$rc" = 0 ] || fail "$tag: the app exited with $rc after Setup was closed"
+      }
       ;;
   esac
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
-  kill -TERM "$pid"; wait "$pid" 2>/dev/null
+  [ -n "$reaped" ] || { kill -TERM "$pid"; wait "$pid" 2>/dev/null; }
   echo "smoke $tag ok"
 }
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
@@ -327,6 +340,12 @@ errcase file-missing rendered "no settings: create config.json" "no settings: cr
 errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
 # chela exits before its handshake: the readiness failure ends the attempt and is RENDERED.
 errcase earlyexit rendered "stdout closed before process_start" "stdout closed before process_start" 50 none FAKE_EXIT_EARLY=1
+# Unusable UI bundle (#19 AC3): Setup shows the fixed diagnostic, nothing starts, the user can close it.
+# Positive control for the guard being the cause: every other arm runs with the real bundle (above).
+errcase noui-absent rendered "needs the built UI" "needs the built UI" 30 noui -u CHELA_APP_UI_DIR
+mkdir -p "$T/emptyui" "$T/dirindex/index.html"
+errcase noui-missing-index rendered "needs the built UI" "needs the built UI" 30 noui CHELA_APP_UI_DIR="$T/emptyui"
+errcase noui-dir-index rendered "needs the built UI" "needs the built UI" 30 noui CHELA_APP_UI_DIR="$T/dirindex"
 errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
 
 # Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only

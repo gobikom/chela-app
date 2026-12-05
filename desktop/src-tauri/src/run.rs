@@ -40,6 +40,8 @@ pub struct Diag(pub Option<String>);
 const PARTIAL: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them to use config.json (a partial or empty override is not combined with the file)";
 const NO_FILE: &str = "no settings: create config.json in the app config directory (see the README), or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 const NO_DIR: &str = "the app config directory could not be resolved; set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
+/// Fixed text when the desktop UI bundle is unusable: no configured value or path is formatted.
+const NO_UI: &str = "the desktop app needs the built UI: set CHELA_APP_UI_DIR to the absolute path of ui/dist (a folder containing a readable index.html), then reopen the app";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
@@ -89,6 +91,19 @@ fn launch_config_from(
     })
 }
 
+/// Desktop launch only (the bridge/CLI keep their API-only mode): `index.html` under the resolved
+/// UI directory must be a readable regular file. Every failure is the one fixed `NO_UI` text, so
+/// neither the value nor the path reaches the page. Launch-time check only: `metadata` runs before
+/// `open`, so a FIFO or device already named `index.html` is refused without being opened; a file
+/// swapped in after the check is not guarded against.
+fn check_ui(ui_dir: Option<&Path>) -> Result<(), String> {
+    let index = ui_dir.ok_or(NO_UI)?.join("index.html");
+    match std::fs::metadata(&index) {
+        Ok(m) if m.is_file() && std::fs::File::open(&index).is_ok() => Ok(()),
+        _ => Err(NO_UI.into()),
+    }
+}
+
 /// Fixed text per settings error kind: no record data, path, URL or OS message from reading or
 /// validating the file reaches the page. A later spawn failure is reported by the bridge as before.
 fn describe(e: SettingsError) -> String {
@@ -126,6 +141,10 @@ pub fn start(handle: AppHandle) {
         Ok(cfg) => cfg,
         Err(msg) => return show_error(&handle, &msg),
     };
+    // Before `prepare`: an unusable UI bundle must not create a child, port or token.
+    if let Err(msg) = check_ui(cfg.ui_dir.as_deref()) {
+        return show_error(&handle, &msg);
+    }
     let pending = match life(&handle).prepare(|| app::prepare(cfg)) {
         Ok(Some(pending)) => pending,
         Ok(None) => return, // an end came first: nothing was spawned
@@ -1013,6 +1032,77 @@ mod tests {
         let (ready, send, reply) = (ROUNDTRIP[0].1, ROUNDTRIP[1].1, ROUNDTRIP[2].1);
         assert!(ready.contains("composer-input") && send.contains("b.click()"));
         assert!(reply.contains("==='native round-trip pong 7f3a'"));
+    }
+
+    /// Controls for the desktop UI guard: each distinct bad state and the one good state.
+    #[test]
+    fn the_ui_guard_distinguishes_absent_missing_directory_index_and_good() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+
+        // Absent value.
+        assert_eq!(check_ui(None), Err(NO_UI.to_string()));
+
+        // Directory that does not exist.
+        let missing = root.join("missing");
+        assert_eq!(check_ui(Some(&missing)), Err(NO_UI.to_string()));
+
+        // Existing directory without index.html.
+        let empty = root.join("empty");
+        fs::create_dir(&empty).expect("mkdir");
+        assert_eq!(check_ui(Some(&empty)), Err(NO_UI.to_string()));
+
+        // index.html is a directory, not a file.
+        let as_dir = root.join("as-dir");
+        fs::create_dir_all(as_dir.join("index.html")).expect("mkdir");
+        assert_eq!(check_ui(Some(&as_dir)), Err(NO_UI.to_string()));
+
+        // The UI path itself is a regular file, not a directory.
+        let file = root.join("plain-file");
+        fs::write(&file, "x").expect("write");
+        assert_eq!(check_ui(Some(&file)), Err(NO_UI.to_string()));
+
+        // Regular readable index.html.
+        let good = root.join("good");
+        fs::create_dir(&good).expect("mkdir");
+        fs::write(good.join("index.html"), "<!doctype html>").expect("write");
+        assert_eq!(check_ui(Some(&good)), Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ui_guard_refuses_an_unreadable_index_and_a_fifo_without_opening_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        let locked = tmp.path().join("locked");
+        fs::create_dir(&locked).expect("mkdir");
+        let index = locked.join("index.html");
+        fs::write(&index, "x").expect("write");
+        fs::set_permissions(&index, fs::Permissions::from_mode(0o000)).expect("chmod");
+        // A superuser can still read a mode-000 file; only assert where the OS refuses.
+        if fs::File::open(&index).is_err() {
+            assert_eq!(check_ui(Some(&locked)), Err(NO_UI.to_string()));
+        }
+
+        // A FIFO named index.html: opening it for read would block, so it must not be opened.
+        let piped = tmp.path().join("piped");
+        fs::create_dir(&piped).expect("mkdir");
+        let status = std::process::Command::new("mkfifo")
+            .arg(piped.join("index.html"))
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+        assert_eq!(check_ui(Some(&piped)), Err(NO_UI.to_string()));
+    }
+
+    #[test]
+    fn the_ui_guard_text_is_fixed_and_carries_no_path_or_value() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let secret = tmp.path().join(SENTINEL);
+        let msg = check_ui(Some(&secret)).expect_err("missing");
+        assert!(!msg.contains(SENTINEL) && !msg.contains(&*tmp.path().to_string_lossy()));
+        assert!(msg.contains("CHELA_APP_UI_DIR") && msg.contains("index.html"));
     }
 
     #[test]
