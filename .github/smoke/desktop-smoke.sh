@@ -22,6 +22,14 @@
 #                then healthz/401, graceful quit, chela gone, token scan. Control: the same arm with a
 #                different reply must end "roundtrip fail reply" (the predicate discriminates; it does
 #                not show the wrong text was rendered — the green arm proves rendering).
+#  file-only     the launch settings come from config.json, not the environment: an isolated absolute
+#                XDG_CONFIG_HOME holds digital.goko.chela-app/config.json with exactly the three fields
+#                (fake chela, a private project dir, model), the three core env overrides are unset, and
+#                the UI bundle is injected independently. The real composer gets a distinct fixed
+#                reply ("roundtrip ok"), then graceful quit, chela reaped, token scan, and config.json is
+#                byte-identical (startup never writes). Separate missing-file case (errcase file-missing):
+#                the fixed "no settings: create config.json" diagnosis is RENDERED, no chela, no port
+#                file, and the app created neither the file nor its own config directory.
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -45,6 +53,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 T=${RUNNER_TEMP:-$(mktemp -d)}
 BIN=target/debug/chela-app
 PIDS=()
+SENV=() # extra `env` arguments for start() (e.g. -u VAR, NAME=value); empty = the exported environment
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 cleanup() { for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done; }
 trap cleanup EXIT
@@ -68,7 +77,7 @@ gone() { for _ in $(seq "$2"); do alive "$1" || return 0; sleep 0.1; done; retur
 # start <tag>: run the app (env from the caller), wait for the port, set APP PORT.
 start() {
   rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
-  "$BIN" 2>"$T/stderr-$1.log" &
+  env "${SENV[@]}" "$BIN" 2>"$T/stderr-$1.log" &
   APP=$!; PIDS+=("$APP")
   for _ in $(seq 60); do [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] && break; sleep 1; done
   [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$1: no port file within 60 s"
@@ -98,6 +107,7 @@ scan() {
   for d in .config .local/share .cache; do
     [ -d "$HOME/$d/digital.goko.chela-app" ] && targets+=("$HOME/$d/digital.goko.chela-app")
   done
+  [ -z "${XCFG:-}" ] || [ ! -d "$XCFG" ] || targets+=("$XCFG")
   [ -s "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$1: the smoke token file is empty (the exact-token scan would prove nothing)"
   rc=0; grep -raFq -f "$CHELA_APP_SMOKE_TOKEN_FILE" "${targets[@]}" || rc=$?
   [ "$rc" = 1 ] || fail "$1: exact session token found in app/profile/log files (grep rc $rc; 1 = clean)"
@@ -244,6 +254,19 @@ roundtrip() {
 roundtrip roundtrip "native round-trip pong 7f3a" "roundtrip ok"
 roundtrip roundtrip-wrong "native round-trip pong 0000" "roundtrip fail reply"
 
+# File-only startup: same real WebView harness, settings from config.json only (see the header).
+CFGDIR=digital.goko.chela-app
+XCFG=$T/xdg-fileonly; FOPROJ=$T/fileonly-project
+rm -rf "$XCFG" "$FOPROJ"; mkdir -p "$XCFG/$CFGDIR" "$FOPROJ"; chmod 700 "$FOPROJ"
+printf '{"executable":"%s","working_directory":"%s","model":"smoke-model"}\n' "$HERE/fake-chela.sh" "$FOPROJ" > "$XCFG/$CFGDIR/config.json"
+CFGSUM=$(sha256sum < "$XCFG/$CFGDIR/config.json")
+SENV=(-u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XCFG")
+roundtrip fileonly "file-only pong 4c1d" "roundtrip ok"
+SENV=()
+[ "$(sha256sum < "$XCFG/$CFGDIR/config.json")" = "$CFGSUM" ] || fail "fileonly: config.json changed during startup"
+[ "$(ls -A "$XCFG/$CFGDIR")" = config.json ] || fail "fileonly: the app created other files in its config dir"
+XCFG=
+
 # errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart> <env...>
 #  ready=rendered  wait for the page's rendered readback (the error reached the visible page)
 #  ready=port      wait for the bridge port file (the bridge started and the chat window was built)
@@ -277,6 +300,12 @@ errcase() {
   echo "smoke $tag ok"
 }
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
+# File-only, no file: an isolated empty config home. The distinct file-source diagnosis is rendered, no
+# chela, and the app creates neither config.json nor its directory.
+XEMPTY=$T/xdg-empty; rm -rf "$XEMPTY"; mkdir -p "$XEMPTY"
+errcase file-missing rendered "no settings: create config.json" "no settings: create config.json" 30 nostart \
+  -u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XEMPTY"
+[ ! -e "$XEMPTY/$CFGDIR" ] || fail "file-missing: the app created its config dir or config.json"
 errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
 # chela exits before its handshake: the readiness failure ends the attempt and is RENDERED.
 errcase earlyexit rendered "stdout closed before process_start" "stdout closed before process_start" 50 none FAKE_EXIT_EARLY=1
