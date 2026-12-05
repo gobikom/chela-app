@@ -1,12 +1,12 @@
 pub mod frame;
 mod start;
 
-use crate::wire::frame::Signer;
+use crate::{child_owner::Owner, wire::frame::Signer};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout},
+    process::{ChildStdin, ChildStdout},
 };
 
 pub use start::{SUPPORTED, start, start_with};
@@ -18,7 +18,9 @@ pub const MAX_LINE: usize = 1 << 20;
 pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub struct Wire {
-    pub child: Child,
+    /// The only stop-capable handle on chela, whose OS thread owns the child; dropping it
+    /// kills chela.
+    pub(crate) owner: Owner,
     pub events: Events,
     pub start: Value,
     pub input: Input,

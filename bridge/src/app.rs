@@ -2,6 +2,7 @@
 //! app run. A caller can only reach 127.0.0.1 (invariant (i) of plan
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
 use crate::{Result, auth, lifecycle, server, wire};
+pub use lifecycle::Teardown;
 use std::{fmt, path::PathBuf};
 use tokio::task::JoinHandle;
 
@@ -14,9 +15,9 @@ pub struct Config {
     pub ui_dir: Option<PathBuf>,
 }
 
-/// A running bridge. Call [`Running::shutdown`] to stop it: that kills chela. Dropping it
-/// without `shutdown` also stops both (best effort, never blocks); `shutdown` additionally
-/// waits until chela is gone.
+/// A running bridge. Call [`Running::stop`] (or [`Running::shutdown`]) to stop it: that
+/// kills chela. Dropping it without either also stops both (never blocks: chela's owner is
+/// an OS thread); `stop` additionally returns how chela's end was observed.
 ///
 /// Invariant: a `Running` owns the serve task and the chela child exactly once. The fields
 /// are `Option` so `wait`/`shutdown` can consume them and `Drop` can take what is left.
@@ -64,8 +65,12 @@ impl Running {
         }
     }
 
-    /// Stops the server, then chela. Returns once chela's `Child` has been dropped (killed).
-    pub async fn shutdown(mut self) {
+    /// Requests chela's stop and closes controller sockets first, then stops the server and
+    /// waits for the OS owner to observe chela's exit. Only `Exited` means it is gone.
+    pub async fn stop(mut self) -> Teardown {
+        if let Some(handle) = &self.handle {
+            handle.abort();
+        }
         if let Some(serve) = self.serve.take() {
             serve.abort();
             if let Err(e) = serve.await
@@ -74,15 +79,20 @@ impl Running {
                 tracing::warn!("the bridge server task panicked: {e}");
             }
         }
-        if let Some(handle) = self.handle.take() {
-            handle.shutdown().await;
+        match self.handle.take() {
+            Some(handle) => handle.shutdown().await,
+            None => Teardown::NotSpawned,
         }
+    }
+
+    /// [`Running::stop`] that logs, rather than returns, an unconfirmed end.
+    pub async fn shutdown(self) {
+        self.stop().await.report();
     }
 }
 
-/// Best effort and never blocking (no `block_on`, no await): aborting the serve task drops
-/// the listener, and `Handle::abort` makes the driver drop chela's `Child` (`kill_on_drop`).
-/// If the runtime is already being torn down, dropping its tasks drops the `Child` too.
+/// Never blocking (no `block_on`, no await): aborting the serve task drops the listener, and
+/// `Handle::abort` asks chela's owner thread to kill it, whatever the runtime's state.
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(serve) = self.serve.take() {
@@ -109,7 +119,7 @@ pub async fn start(config: Config) -> Result<Running> {
             handle: Some(handle),
         }),
         Err(e) => {
-            handle.shutdown().await; // kills chela on every failure path
+            handle.shutdown().await.report(); // kills chela on every failure path
             Err(e)
         }
     }
@@ -147,6 +157,22 @@ mod tests {
         };
         running.wait().await.unwrap();
         running.shutdown().await;
+    }
+
+    /// A server error stays visible to `wait`; a bridge that never owned chela says so.
+    #[tokio::test]
+    async fn server_error_survives_and_no_child_is_not_spawned() {
+        let mut running = Running {
+            url: String::new(),
+            port: 0,
+            serve: Some(tokio::spawn(async {
+                Err(std::io::Error::other("accept failed"))
+            })),
+            handle: None,
+        };
+        let err = running.wait().await.unwrap_err().to_string();
+        assert!(err.contains("accept failed"), "{err}");
+        assert_eq!(running.stop().await, Teardown::NotSpawned);
     }
 
     #[tokio::test]

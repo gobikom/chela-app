@@ -34,6 +34,7 @@ struct App {
     commands: mpsc::Sender<UiCommand>,
     events: broadcast::Sender<UiEvent>,
     stopped: watch::Sender<Option<String>>,
+    closing: watch::Receiver<bool>,
 }
 
 /// B18: only `127.0.0.1` may be bound. Other loopback addresses (`::1`, `127.0.0.2`)
@@ -65,6 +66,7 @@ pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router 
         commands: handle.commands.clone(),
         events: handle.events.clone(),
         stopped: handle.stopped.clone(),
+        closing: handle.closing.subscribe(),
     });
     if let Some(dir) = &ui_dir
         && !dir.is_dir()
@@ -145,6 +147,7 @@ fn stop_frame(app: &App) -> Option<String> {
 
 async fn control(mut socket: WebSocket, slot: Slot) {
     let mut events = slot.0.events.subscribe();
+    let mut closing = slot.0.closing.clone();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
     // `agent_stopped` is harmless, a missing one is not).
     if let Some(json) = stop_frame(&slot.0)
@@ -154,6 +157,8 @@ async fn control(mut socket: WebSocket, slot: Slot) {
     }
     loop {
         let replies: Vec<String> = tokio::select! {
+            // The bridge is stopping: release this socket even though the task holds senders.
+            () = async { drop(closing.wait_for(|closing| *closing).await) } => break,
             frame = socket.recv() => match frame {
                 Some(Ok(Message::Text(raw))) => match parse_command(raw.as_str()) {
                     Ok(command) => match slot.0.commands.send(command).await {

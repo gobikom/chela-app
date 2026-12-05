@@ -1,46 +1,126 @@
-//! Owns the chela child: one driver task is the only writer to chela's stdin.
+//! Drives one chela child: one driver task is the only writer to chela's stdin.
 //! I-L: after the child exits, UI commands get `error{agent_stopped}`; no auto-restart.
 //! Terminal state is state, not an event: `Handle::stopped` holds the reason once chela
 //! is gone, so a controller that connects late or lags still learns it.
+//! Invariant: chela's exit is reported as confirmed (`Teardown::Exited`) only after its OS
+//! owner thread observed the exit. A caller deadline (`TimedOut`) and a bounded reap that
+//! saw no exit (`Unconfirmed`, chela may still be running) stay distinct and visible.
 use crate::{
+    child_owner::{Observer, Owner, Terminal},
     protocol::{UiCommand, UiEvent},
     session::{ReplyError, Session},
     wire::{Events, Input, Wire},
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    fmt,
+    process::ExitStatus,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 use tokio::{
-    process::Child,
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, watch},
     task::JoinHandle,
 };
+
+/// How long a caller waits for the owner to publish chela's end. Above the owner's own
+/// bounded reap (default policy: 3 kills x 2 s), so `TimedOut` means the owner stalled.
+pub const STOP_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How a stop ended, as the OS owner observed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Teardown {
+    /// The owner observed chela's exit; nothing is left running.
+    Exited(ExitStatus),
+    /// No child was ever spawned.
+    NotSpawned,
+    /// The owner's bounded kill-and-reap ended without an exit: chela may still be running.
+    Unconfirmed(String),
+    /// The caller's deadline passed first; the owner may still confirm the exit later.
+    TimedOut,
+}
+
+impl Teardown {
+    /// `Err` unless the child is known to be gone.
+    pub fn into_result(self) -> crate::Result<()> {
+        match self {
+            Self::Exited(_) | Self::NotSpawned => Ok(()),
+            failed => Err(crate::error(&failed.to_string()).into()),
+        }
+    }
+
+    /// The convenience path: logs an unconfirmed end instead of returning it.
+    pub(crate) fn report(self) {
+        if let Err(e) = self.into_result() {
+            tracing::error!("{e}");
+        }
+    }
+}
+
+impl fmt::Display for Teardown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exited(status) => write!(f, "chela exited ({status})"),
+            Self::NotSpawned => f.write_str("chela was never spawned"),
+            Self::Unconfirmed(why) => {
+                write!(
+                    f,
+                    "chela exit not confirmed ({why}); it may still be running"
+                )
+            }
+            Self::TimedOut => {
+                f.write_str("chela exit not observed before the deadline; it may still be running")
+            }
+        }
+    }
+}
+
+/// Waits up to `deadline` for the owner's terminal record. The caller's timeout never
+/// changes that record.
+pub(crate) async fn observe(exit: &Observer, deadline: Duration) -> Teardown {
+    match tokio::time::timeout(deadline, exit.terminal()).await {
+        Ok(Terminal::Exited { status, .. }) => Teardown::Exited(status),
+        Ok(Terminal::SpawnFailed(_)) => Teardown::NotSpawned,
+        Ok(Terminal::Unconfirmed { stop, last, .. }) => {
+            Teardown::Unconfirmed(format!("{last:?} after stop {stop:?}"))
+        }
+        Err(_) => Teardown::TimedOut,
+    }
+}
 
 pub struct Handle {
     pub commands: mpsc::Sender<UiCommand>,
     pub events: broadcast::Sender<UiEvent>,
     /// `Some(reason)` once chela is gone (or the driver died). Never reset.
     pub stopped: watch::Sender<Option<String>>,
+    /// `true` once the bridge is stopping: every controller socket then closes, whatever
+    /// sender references its peer task still holds.
+    pub(crate) closing: watch::Sender<bool>,
     task: JoinHandle<()>,
-    /// Resolves (as `Err`) once the driver future is dropped, i.e. once chela's `Child` is.
-    driver_gone: oneshot::Receiver<()>,
+    /// The only stop-capable handle on chela, held outside every task (the driver has a
+    /// `Weak`), so a cancelled or stalled task cannot take it away. Dropping it stops chela.
+    owner: Arc<Owner>,
 }
 
 impl Handle {
-    /// Stop the driver; dropping its `Child` kills chela (`kill_on_drop`). Open sockets
-    /// still hold command senders, so waiting for the channel to close would hang.
-    pub async fn shutdown(self) {
+    /// Sync, non-blocking and runtime-independent: chela's owner thread kills it, and
+    /// controller sockets and the driver are told to stop.
+    pub fn abort(&self) {
+        self.owner.stop();
+        self.closing.send_replace(true);
         self.task.abort();
-        let _ = self.task.await;
-        // Aborting the supervisor only schedules the abort of the driver task that owns the
-        // child; wait until it has been dropped, or a caller that exits right after (the
-        // process does) can beat the kill and orphan chela.
-        let _ = self.driver_gone.await;
     }
 
-    /// Sync, best effort: the kill lands when the runtime next polls the aborted tasks.
-    /// Use [`Handle::shutdown`] to wait for it.
-    pub fn abort(&self) {
-        self.task.abort();
+    /// Requests the stop before joining anything, then waits up to [`STOP_DEADLINE`] for
+    /// the OS owner to observe chela's exit.
+    pub async fn shutdown(self) -> Teardown {
+        self.abort();
+        if let Err(e) = self.task.await
+            && e.is_panic()
+        {
+            tracing::warn!("the chela supervisor task panicked: {e}");
+        }
+        observe(&self.owner.observer(), STOP_DEADLINE).await
     }
 }
 
@@ -48,10 +128,11 @@ pub fn spawn(wire: Wire) -> Handle {
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
-    let (driver_done, driver_gone) = oneshot::channel();
+    let (closing, _) = watch::channel(false);
+    let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
-        driver_done,
-        wire.child,
+        Arc::downgrade(&owner),
+        owner.observer(),
         wire.events,
         wire.input,
         rx,
@@ -62,8 +143,9 @@ pub fn spawn(wire: Wire) -> Handle {
         commands,
         events,
         stopped,
+        closing,
         task,
-        driver_gone,
+        owner,
     }
 }
 
@@ -78,8 +160,8 @@ impl Drop for AbortOnDrop {
 
 /// A panicking driver is reported as `agent_stopped`, never a bare socket close.
 async fn supervise(
-    driver_done: oneshot::Sender<()>,
-    child: Child,
+    owner: Weak<Owner>,
+    exit: Observer,
     chela: Events,
     input: Input,
     commands: mpsc::Receiver<UiCommand>,
@@ -87,10 +169,15 @@ async fn supervise(
     state: watch::Sender<Option<String>>,
 ) {
     let (drive_out, drive_state) = (out.clone(), state.clone());
-    let mut driver = AbortOnDrop(tokio::spawn(async move {
-        let _done = driver_done; // dropped with the driver future, however it ends
-        drive(child, chela, input, commands, drive_out, drive_state).await;
-    }));
+    let mut driver = AbortOnDrop(tokio::spawn(drive(
+        owner,
+        exit,
+        chela,
+        input,
+        commands,
+        drive_out,
+        drive_state,
+    )));
     if let Err(e) = (&mut driver.0).await
         && e.is_panic()
     {
@@ -102,13 +189,20 @@ async fn supervise(
 }
 
 async fn drive(
-    mut child: Child,
+    owner: Weak<Owner>,
+    exit: Observer,
     mut chela: Events,
     mut input: Input,
     mut commands: mpsc::Receiver<UiCommand>,
     out: broadcast::Sender<UiEvent>,
     state: watch::Sender<Option<String>>,
 ) {
+    // Gone only once the `Handle` dropped it, which already stopped chela.
+    let stop = || {
+        if let Some(owner) = owner.upgrade() {
+            owner.stop();
+        }
+    };
     let (tx, mut lines) = mpsc::channel::<Value>(64);
     // Abort-on-drop: if the driver is dropped the reader dies with it.
     let mut reader = AbortOnDrop(tokio::spawn(async move {
@@ -150,20 +244,18 @@ async fn drive(
                     }
                 };
                 if event["type"] == "process_end" {
-                    // Reap chela so the stop reason can carry its exit status.
-                    match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
-                        Ok(Ok(status)) => {
+                    // The owner reaps chela, so the stop reason can carry its exit status.
+                    match tokio::time::timeout(Duration::from_millis(500), exit.terminal()).await {
+                        Ok(Terminal::Exited { status, .. }) => {
                             let reason = event["reason"].as_str().unwrap_or_default();
                             event["reason"] = json!(format!("{reason} ({status})"));
                         }
-                        Ok(Err(e)) => tracing::warn!("cannot reap chela: {e}"),
+                        Ok(other) => tracing::error!(?other, "chela exit not confirmed"),
                         Err(_) => {
                             // Still running after it announced the end: stop it, so an
                             // agent declared stopped is never left running.
-                            tracing::warn!("chela announced process_end but was still running after 500 ms; killing it");
-                            if let Err(e) = child.start_kill() {
-                                tracing::error!("cannot kill chela: {e}");
-                            }
+                            tracing::warn!("chela announced process_end but was still running after 500 ms; stopping it");
+                            stop();
                         }
                     }
                 }
@@ -228,13 +320,61 @@ async fn drive(
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
             stopped = true;
-            if let Err(e) = child.kill().await {
-                tracing::debug!("chela already gone after a write failure: {e}");
-            }
+            stop();
             write_failed = false;
         }
     }
-    if let Err(e) = child.kill().await {
-        tracing::debug!("chela already gone at shutdown: {e}");
+    stop();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::child_owner::{Failure, Policy, State, StopCause, pair};
+    use std::os::unix::process::ExitStatusExt;
+
+    /// A caller deadline is `TimedOut`, changes no state, and the owner's later record
+    /// (here a bounded reap that saw no exit) still reaches the caller as `Unconfirmed`.
+    #[tokio::test]
+    async fn caller_timeout_and_unconfirmed_stay_distinct_failures() {
+        let (owner, sup) = pair(Policy::default()).unwrap();
+        let running = State::Running {
+            stop: Some(StopCause::Requested),
+        };
+        assert!(sup.publish(running));
+        let exit = owner.observer();
+        let waited = observe(&exit, Duration::from_millis(20)).await;
+        assert_eq!(waited, Teardown::TimedOut);
+        assert_eq!(exit.state(), running, "a caller timeout touches no state");
+        assert!(waited.into_result().is_err());
+        let last = Failure::NoExitAfterKill;
+        let stop = Some(StopCause::Requested);
+        let unconfirmed = Terminal::Unconfirmed {
+            stop,
+            last,
+            recovered: false,
+        };
+        assert!(sup.publish(State::Terminal(unconfirmed)));
+        let ended = observe(&exit, STOP_DEADLINE).await;
+        assert!(matches!(&ended, Teardown::Unconfirmed(why) if why.contains("NoExitAfterKill")));
+        let err = ended.into_result().unwrap_err().to_string();
+        assert!(err.contains("may still be running"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn only_an_observed_exit_is_confirmed() {
+        let (owner, sup) = pair(Policy::default()).unwrap();
+        let status = ExitStatus::from_raw(9);
+        assert!(sup.publish(State::Running { stop: None }));
+        let stop = Some(StopCause::Requested);
+        let exited = Terminal::Exited {
+            status,
+            stop,
+            recovered: false,
+        };
+        assert!(sup.publish(State::Terminal(exited)));
+        let teardown = observe(&owner.observer(), STOP_DEADLINE).await;
+        assert_eq!(teardown, Teardown::Exited(status));
+        assert!(teardown.into_result().is_ok());
     }
 }

@@ -95,8 +95,12 @@ async fn run() -> Result<()> {
         () = shutdown => Ok(()),
     };
     drop(url_file);
-    running.shutdown().await; // kills chela on every path, including a server error
-    served
+    // Kills chela on every path, including a server error, which must not hide its outcome.
+    let confirmed = running.stop().await.into_result();
+    if let (Err(_), Err(e)) = (&served, &confirmed) {
+        tracing::error!("{e}");
+    }
+    served.and(confirmed)
 }
 
 /// Removes the launch URL file when dropped, so a restart can create it again. It holds the
