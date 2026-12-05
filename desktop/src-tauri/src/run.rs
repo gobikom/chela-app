@@ -12,6 +12,7 @@ use crate::{
 use chela_bridge::app::{self, Config, Ready, Running, Startup, Teardown};
 use std::{
     ffi::OsString,
+    fs::OpenOptions,
     io::Write,
     path::Path,
     sync::{
@@ -101,6 +102,7 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
             Stop::Nothing => {
                 // Already ended: this late failure changes nothing, but it is not silent.
                 let why = diag::scrub(&why);
+                smoke_status("ready failed-late");
                 return eprintln!("chela-app: readiness failed after the attempt ended: {why}");
             }
             stop => return fail(handle, stop, &why),
@@ -137,6 +139,7 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
 
 /// Main thread, Running published: builds the Chat hidden; `reveal` shows it later, so an end wins.
 fn build_chat(handle: &AppHandle, url: &str, port: u16) {
+    smoke_status("chat build"); // at entry: a late readiness that acts is visible to the smoke
     let Ok(launch) = Url::parse(url) else {
         return fail(
             handle,
@@ -218,7 +221,7 @@ fn post_held(var: &str, post: impl FnOnce() + Send + 'static) {
 fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     let life = life(handle);
     let Some(chat) = handle.get_webview_window("chat") else {
-        return finish(life.end()); // no Chat: a Setup or Chat close already ended the attempt
+        return unshown(None, life.end(), "reveal no-chat"); // a close already ended the attempt
     };
     let setup_up = match handle.get_webview_window("setup").map(|w| w.is_visible()) {
         Some(Ok(up)) => up,
@@ -230,15 +233,11 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
             return fail(handle, stop, "could not check the setup window");
         }
     };
-    if !life.may_reveal() || !setup_up {
-        smoke_status(if setup_up {
-            "reveal ended"
-        } else {
-            "reveal no-setup"
-        });
-        let stop = life.end();
-        destroy(&chat);
-        return finish(stop);
+    if !setup_up {
+        return unshown(Some(&chat), life.end(), "reveal no-setup");
+    }
+    if !life.may_reveal() {
+        return unshown(Some(&chat), life.end(), "reveal ended");
     }
     if chat.show().is_err() {
         let stop = life.end();
@@ -246,7 +245,7 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
         return fail(handle, stop, "could not show the chat window");
     }
     if !life.revealed() {
-        return destroy(&chat); // an end arrived while showing; it already stopped chela
+        return destroy(&chat); // defensive: an end while showing (life.rs unit test) stopped chela
     }
     smoke_status("reveal shown");
     smoke_files(port, secret.as_deref());
@@ -260,6 +259,15 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     }
 }
 
+/// A reveal that will not show: closes the Chat and reports a live attempt it ended here.
+fn unshown(chat: Option<&WebviewWindow>, stop: Stop<Startup, Running>, status: &str) {
+    smoke_status(status);
+    chat.into_iter().for_each(destroy);
+    if !matches!(stop, Stop::Nothing) {
+        eprintln!("chela-app: the chat window was not shown; chela is stopped");
+    }
+    finish(stop);
+}
 fn destroy(chat: &WebviewWindow) {
     if chat.destroy().is_err() {
         eprintln!("chela-app: could not close the chat window");
@@ -405,10 +413,7 @@ fn smoke_status(line: &str) {
     else {
         return;
     };
-    let file = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path);
+    let file = OpenOptions::new().append(true).create(true).open(path);
     if file.and_then(|mut f| writeln!(f, "{line}")).is_err() {
         eprintln!("chela-app: smoke could not write the status file");
     }
@@ -573,8 +578,8 @@ mod tests {
             port: 0,
             ui_dir: None,
         };
-        let life = Life::<Startup, Running>::default();
-        let pending = life
+        let l = Life::<Startup, Running>::default();
+        let pending = l
             .prepare(|| app::prepare(cfg))
             .expect("prepare")
             .expect("idle");
@@ -591,12 +596,14 @@ mod tests {
             !pid.trim().is_empty() && Path::new(&proc).exists(),
             "child never ran"
         );
-        assert_eq!(halt(life.end()), None, "the end must be an observed exit");
+        let Stop::Startup(s) = l.end() else { panic!() };
+        let end = s.stop_blocking(EXIT_WAIT);
+        assert!(matches!(end, Teardown::Exited(_)), "observed exit");
         assert!(
             !Path::new(&proc).exists(),
             "the child must be reaped, not a zombie"
         );
-        assert_eq!(halt(life.end()), None, "a replayed end stops nothing");
+        assert_eq!(halt(l.end()), None, "a replayed end stops nothing");
         drop(pending);
     }
 

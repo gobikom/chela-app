@@ -10,10 +10,10 @@
 #                reveal). Exit 0 within 10 s, chela gone (the stop only; late callbacks: `late`).
 #                Control: releasing the hold reveals the Chat (port file); the app and chela
 #                survive the Setup handoff 2 s and serve healthz, then quit is clean.
-#  late          a held readiness/reveal callback released AFTER a quit (CHELA_APP_SMOKE_KEEP holds
-#                the exit after the real handler). Status lines: "stop exited" precedes "ready late"
-#                / "reveal ended" (absent before the release); one stop; no "ready published",
-#                "reveal shown" or port file; /proc/<chela> gone while the app still runs.
+#  late          a held (CHELA_APP_SMOKE_HOLD_READY/_REVEAL) callback released AFTER a quit (_KEEP holds
+#                the exit after the real handler; Setup close: `early`). CHELA_APP_SMOKE_STATUS_FILE:
+#                "stop exited" precedes "ready late" / "reveal ended" (absent before); one stop; no
+#                "ready published", "chat build" or "reveal shown" after it, no port file, chela reaped.
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -187,7 +187,7 @@ line() { grep -nxF "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
 late() {
   local tag=$1 arm=$2 S=$T/status-$1 H=$T/hold-$1 var want pre bad
   var=CHELA_APP_SMOKE_HOLD_READY want="ready late" pre=""
-  [ "$arm" = ready ] || var=CHELA_APP_SMOKE_HOLD_REVEAL want="reveal ended" pre="ready published"
+  [ "$arm" = ready ] || var=CHELA_APP_SMOKE_HOLD_REVEAL want="reveal ended" pre=$'ready published\nchat build'
   rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$S" "$H" "$H.held"
   env "$var=$H" CHELA_APP_SMOKE_KEEP=1 CHELA_APP_SMOKE_STATUS_FILE="$S" "$BIN" 2>"$T/stderr-$tag.log" &
   APP=$!; PIDS+=("$APP")
@@ -203,11 +203,10 @@ late() {
   waitfor "$S" "$want" 15 || fail "$tag: the released $arm callback never reached the app loop"
   sleep 2; kill -TERM "$APP"; wait "$APP" 2>/dev/null # settle: a follow-up callback would land
   [ "$(grep -c '^stop ' "$S")" = 1 ] || fail "$tag: expected exactly one stop line"
-  for bad in "ready published" "reveal shown"; do
-    [ "$bad" = "$pre" ] || [ -z "$(line "$S" "$bad")" ] || fail "$tag: '$bad' after terminal intent"
+  for bad in "ready published" "chat build" "reveal shown"; do # first line: the reveal arm's pre
+    [ -z "$(line "$S" "$bad")" ] || [ "$(line "$S" "$bad")" -lt "$(line "$S" "stop exited")" ] || fail "$tag: '$bad' after terminal intent"
   done
   [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown"
-  [ "$arm" = reveal ] || ! grep -q '^reveal' "$S" || fail "$tag: a Chat was built after terminal intent"
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
   [ "$(line "$S" "stop exited")" -lt "$(line "$S" "$want")" ] || fail "$tag: the $arm callback decided before the stop was recorded"
   echo "smoke $tag ok ($(tr '\n' ';' < "$S"))"
