@@ -25,8 +25,9 @@
 #  file-only     the launch settings come from config.json, not the environment: an isolated absolute
 #                XDG_CONFIG_HOME holds digital.goko.chela-app/config.json with exactly the three fields
 #                (fake chela, a private project dir, model), the three core env overrides are unset, and
-#                the UI bundle is injected independently. The real composer gets a distinct fixed
-#                reply ("roundtrip ok"), then graceful quit, chela reaped, token scan, and config.json is
+#                the UI bundle is injected independently. The real composer gets the app's fixed
+#                reply ("roundtrip ok"; the file source is proven by the unset env: a failed file launch
+#                has no port file), then graceful quit, chela reaped, token scan, and config.json is
 #                byte-identical (startup never writes). Separate missing-file case (errcase file-missing):
 #                the fixed "no settings: create config.json" diagnosis is RENDERED, no chela, no port
 #                file, and the app created neither the file nor its own config directory.
@@ -84,7 +85,7 @@ start() {
   PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE")
   for _ in $(seq 50); do [ -s "$PIDFILE" ] && break; sleep 0.1; done
   [ -s "$PIDFILE" ] || fail "$1: fake chela never wrote its pid"
-  CPID=$(cat "$PIDFILE")
+  CPID=$(cat "$PIDFILE"); PIDS+=("$CPID")
   alive "$CPID" || fail "$1: fake chela not running"
 }
 
@@ -261,7 +262,7 @@ rm -rf "$XCFG" "$FOPROJ"; mkdir -p "$XCFG/$CFGDIR" "$FOPROJ"; chmod 700 "$FOPROJ
 printf '{"executable":"%s","working_directory":"%s","model":"smoke-model"}\n' "$HERE/fake-chela.sh" "$FOPROJ" > "$XCFG/$CFGDIR/config.json"
 CFGSUM=$(sha256sum < "$XCFG/$CFGDIR/config.json")
 SENV=(-u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XCFG")
-roundtrip fileonly "file-only pong 4c1d" "roundtrip ok"
+roundtrip fileonly "native round-trip pong 7f3a" "roundtrip ok"
 SENV=()
 [ "$(sha256sum < "$XCFG/$CFGDIR/config.json")" = "$CFGSUM" ] || fail "fileonly: config.json changed during startup"
 [ "$(ls -A "$XCFG/$CFGDIR")" = config.json ] || fail "fileonly: the app created other files in its config dir"
