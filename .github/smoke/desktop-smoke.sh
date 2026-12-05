@@ -14,6 +14,12 @@
 #                the exit after the real handler; Setup close: `early`). CHELA_APP_SMOKE_STATUS_FILE:
 #                "stop exited" precedes "ready late" / "reveal ended" (absent before); one stop; no
 #                "ready published", "chat build" or "reveal shown" after it, no port file, chela reaped.
+#  roundtrip     native prompt/reply: the real built UI ($SMOKE_UI_DIST, this arm only) in the revealed
+#                Chat; the debug script (CHELA_APP_SMOKE_ROUNDTRIP_FILE) types a fixed prompt into the
+#                visible composer and clicks Send; the fake (FAKE_REPLY) receives exactly that prompt once
+#                and replies. "roundtrip ok" only when the exact reply is rendered in the conversation;
+#                then healthz/401, graceful quit, chela gone, token scan. Control: the same arm with a
+#                different reply must end "roundtrip fail reply".
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -213,6 +219,28 @@ late() {
 late late-ready ready
 late late-reveal reveal
 
+# roundtrip <tag> <reply the fake sends> <expected outcome>: see the header.
+roundtrip() {
+  local tag=$1 R=$T/rt-$1 F=$T/seen-$1 rc got
+  [ -f "${SMOKE_UI_DIST:-}/index.html" ] || fail "$tag: no built UI at SMOKE_UI_DIST"
+  rm -f "$R" "$F"
+  CHELA_APP_UI_DIR=$SMOKE_UI_DIST CHELA_APP_SMOKE_ROUNDTRIP_FILE=$R FAKE_PROMPT="native round-trip ping" \
+    FAKE_REPLY=$2 FAKE_SEEN=$F start "$tag"
+  probe "$tag"
+  waitfor "$R" "" 90 || fail "$tag: no round-trip outcome within 90 s"
+  got=$(cat "$R")
+  [ "$got" = "$3" ] || fail "$tag: round trip ended '$got', want '$3'"
+  [ "$(cat "$F" 2>/dev/null)" = "prompt ok" ] || fail "$tag: the fake did not receive exactly the expected prompt once"
+  echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
+  gone "$APP" 100 || fail "$tag: app still running 10 s after 'quit'"
+  wait "$APP"; rc=$?
+  [ "$rc" = 0 ] || fail "$tag: app exited with $rc after 'quit'"
+  gone "$CPID" 50 || fail "$tag: chela still alive 5 s after the app exited gracefully"
+  scan "$tag"
+  echo "smoke $tag ok ($got)"
+}
+roundtrip roundtrip "native round-trip pong 7f3a" "roundtrip ok"
+roundtrip roundtrip-wrong "native round-trip pong 0000" "roundtrip fail reply"
 
 # errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart> <env...>
 #  ready=rendered  wait for the page's rendered readback (the error reached the visible page)

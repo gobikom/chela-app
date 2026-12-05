@@ -249,6 +249,8 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     }
     smoke_status("reveal shown");
     smoke_files(port, secret.as_deref());
+    #[cfg(debug_assertions)]
+    smoke_roundtrip(handle);
     if let Some(setup) = handle.get_webview_window("setup")
         && setup.close().is_err()
     {
@@ -326,6 +328,76 @@ fn smoke_files(port: u16, secret: Option<&str>) {
             eprintln!("chela-app: smoke could not write the check file");
         }
     }
+}
+
+/// Debug smoke round trip, fixed checked-in script only (no path, env or page text becomes
+/// JavaScript): each step is polled on the revealed Chat until it returns `true` or its bound
+/// ends. Types the fixed prompt into the real composer, clicks its visible Send, then waits for
+/// the exact fixed reply as a rendered leaf in the conversation log.
+#[cfg(debug_assertions)]
+const ROUNDTRIP: [(&str, &str, u64); 3] = [
+    (
+        "roundtrip fail ready",
+        "(function(){var i=document.getElementById('composer-input');if(!i||i.disabled)return false;\
+Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(i,'native round-trip ping');\
+i.dispatchEvent(new Event('input',{bubbles:true}));return true;})()",
+        30,
+    ),
+    (
+        "roundtrip fail send",
+        "(function(){var i=document.getElementById('composer-input');var f=i&&(i.closest('form')||i.parentElement);\
+var b=f&&f.querySelector('button');if(!b||b.disabled||i.value!=='native round-trip ping')return false;\
+b.click();return true;})()",
+        10,
+    ),
+    (
+        "roundtrip fail reply",
+        "(function(){var l=document.querySelector('[role=log]');return !!l&&Array.prototype.some.call(\
+l.querySelectorAll('*'),function(e){return e.childElementCount===0&&e.textContent.trim()==='native round-trip pong 7f3a';});})()",
+        20,
+    ),
+];
+
+/// Debug smoke (`CHELA_APP_SMOKE_ROUNDTRIP_FILE`), after the reveal: runs `ROUNDTRIP` and writes
+/// one fixed outcome line (mode 600). The callback result is compared, never logged or stored.
+#[cfg(debug_assertions)]
+fn smoke_roundtrip(handle: &AppHandle) {
+    let Some(path) = std::env::var_os("CHELA_APP_SMOKE_ROUNDTRIP_FILE") else {
+        return;
+    };
+    let h = handle.clone();
+    std::thread::spawn(move || {
+        let outcome = match h.get_webview_window("chat") {
+            None => "roundtrip fail chat",
+            Some(chat) => ROUNDTRIP
+                .iter()
+                .find(|(_, js, secs)| !poll_true(&chat, js, *secs))
+                .map_or("roundtrip ok", |(fail, ..)| *fail),
+        };
+        if write_private(&path, outcome.as_bytes()).is_err() {
+            eprintln!("chela-app: smoke could not write the round-trip marker");
+        }
+    });
+}
+
+/// Evaluates `js` on `chat` until it yields JSON `true`, for at most `secs` seconds.
+#[cfg(debug_assertions)]
+fn poll_true(chat: &WebviewWindow, js: &str, secs: u64) -> bool {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sent = chat.eval_with_callback(js, move |r| {
+            let _ = tx.send(r == "true");
+        });
+        if sent.is_err() {
+            return false; // the Chat is gone: no later step can succeed
+        }
+        if rx.recv_timeout(Duration::from_secs(2)) == Ok(true) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    false
 }
 
 /// Debug smoke act file: "close" (chat), "close-setup" (setup) or anything else (quit), so
@@ -628,6 +700,20 @@ mod tests {
             let js = render_script("\"x\"", smoke, false);
             assert!(js.contains("else if(document.body){document.body.textContent=\"x\""));
         }
+    }
+
+    /// The round-trip script targets the real Chat markup, not a fixture page.
+    #[test]
+    fn the_roundtrip_script_targets_the_real_composer() {
+        let chat = include_str!("../../../ui/src/chat/Chat.tsx");
+        assert!(chat.contains("id=\"composer-input\"") && chat.contains("role=\"log\""));
+        let (ready, send, reply) = (ROUNDTRIP[0].1, ROUNDTRIP[1].1, ROUNDTRIP[2].1);
+        assert!(ready.contains("composer-input") && send.contains("b.click()"));
+        assert!(reply.contains("==='native round-trip pong 7f3a'"));
+        assert!(
+            !reply.contains("ping"),
+            "the reply predicate must not match the echoed prompt"
+        );
     }
 
     #[test]
