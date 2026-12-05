@@ -299,7 +299,7 @@ errcase() {
   # The act watcher is armed from launch: a stale act from an earlier scenario must not fire.
   rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
   env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-$tag.log" &
-  local pid=$!; PIDS+=("$pid")
+  local pid=$! slot reaped=; slot=${#PIDS[@]}; PIDS+=("$pid")
   # Startup under xvfb can take tens of seconds, so wait for the readiness signal, not a fixed sleep.
   case "$ready" in
     rendered) waitfor "$D" "$dwant" 60 || fail "$tag: '$dwant' was never rendered on the setup page" ;;
@@ -319,13 +319,15 @@ errcase() {
         # Normal user close: Setup closes, the app exits 0 on its own (no signal).
         echo close-setup > "$CHELA_APP_SMOKE_ACT_FILE"
         gone "$pid" 100 || fail "$tag: the app is still running 10 s after Setup was closed"
-        wait "$pid"; local rc=$?
+        # wait collects the status: from here the pid is no longer ours to signal, so drop its exact slot
+        # (before any check, so a nonzero exit is not followed by a signal either).
+        wait "$pid"; local rc=$?; unset "PIDS[$slot]"; reaped=1
         [ "$rc" = 0 ] || fail "$tag: the app exited with $rc after Setup was closed"
       }
       ;;
   esac
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
-  kill -TERM "$pid"; wait "$pid" 2>/dev/null
+  [ -n "$reaped" ] || { kill -TERM "$pid"; wait "$pid" 2>/dev/null; }
   echo "smoke $tag ok"
 }
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
