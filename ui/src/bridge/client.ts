@@ -1,4 +1,4 @@
-import { classifyEvent, type UiCommand } from "../protocol";
+import { classifyEvent, type Classified, type UiCommand } from "../protocol";
 import { useStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
@@ -11,11 +11,11 @@ export function takeToken(win: Window = window): string | null {
 }
 
 /** What to log for an unreadable frame: a fixed code or a field name from the static shape table, never frame content. */
-const describeDrop = (frame: { kind: string; cause?: string } | null): string =>
-  frame === null ? "non-text frame" : (frame.cause ?? "malformed");
+const describeDrop = (frame: Extract<Classified, { kind: "malformed" }> | null): string =>
+  frame === null ? "non-text frame" : frame.cause;
 
 /** Valid events this UI does not display. Each kind is noted once per socket, by its fixed name only. */
-const QUIET = new Set(["thinking", "tool_started", "tool_finished", "diagnostic"]);
+export const QUIET = new Set(["thinking", "tool_started", "tool_finished", "diagnostic"]);
 
 export type Client = {
   send: (command: UiCommand) => boolean;
@@ -89,13 +89,15 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
         const type = frame.event.type;
         if (QUIET.has(type) && !noted.has(type)) {
           noted.add(type);
-          console.debug("chela-app: event not shown", type);
+          console.info("chela-app: event not shown", type);
         }
         store().apply(frame.event);
         return;
       }
       if (frame?.kind === "unknown-type") {
-        // A newer bridge may speak more: keep the turn going, say so once, never log the type string.
+        // A newer bridge may speak more. Keep the turn going and say so once per socket, without the type string.
+        // Trade-off: the UI cannot prove an unknown event is a turn exit, so it forces no terminal transition; a
+        // renamed turn_ended would leave the turn running until the socket drops or a known exit arrives.
         if (!noted.has("unknown-type")) {
           noted.add("unknown-type");
           console.warn("chela-app: unknown event type ignored");

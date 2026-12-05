@@ -1,5 +1,5 @@
 // Mirror of bridge/src/protocol.rs (UiCommand / UiEvent). The bridge has no ts-rs export yet;
-// protocol.test.ts fails when a variant name here and in the Rust file drift apart.
+// protocol.test.ts fails when a variant name, field name or field type here and in the Rust file drift apart.
 export type UiCommand =
   | { type: "prompt"; text: string }
   | { type: "approval_reply"; id: string; decision: string }
@@ -39,7 +39,7 @@ export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const 
 type Field = "string" | "boolean" | "string|null";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
-const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
+export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_started: {},
   text: { text: "string" },
   thinking: { text: "string" },

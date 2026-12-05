@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { COMMAND_TYPES, EVENT_TYPES, classifyEvent, parseEvent } from "./protocol";
+import { QUIET } from "./bridge/client";
+import { useStore } from "./bridge/store";
+import { COMMAND_TYPES, EVENT_TYPES, SHAPE, classifyEvent, parseEvent } from "./protocol";
 
 const rust = readFileSync(resolve(process.cwd(), "../bridge/src/protocol.rs"), "utf8");
 const snake = (name: string) => name.replace(/(?<!^)([A-Z])/g, "_$1").toLowerCase();
@@ -24,19 +26,62 @@ describe("protocol mirror", () => {
     expect(parseEvent('{"type":"text","text":"hi"}')).toEqual({ type: "text", text: "hi" });
   });
 
-  it("SHAPE lists exactly the Rust field names of every UiEvent variant", () => {
-    const body = rust.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
-    const fromRust: Record<string, string[]> = {};
+  // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
+  // the wire uses is supported; anything else fails visibly instead of being guessed.
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null" } as const;
+  const shapeOf = (source: string) => {
+    const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    const out: Record<string, Record<string, string>> = {};
     for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
-      fromRust[snake(m[1]!)] = [...(m[2] ?? "").matchAll(/(\w+):/g)].map((f) => f[1]!).sort();
+      const fields: Record<string, string> = {};
+      for (const f of (m[2] ?? "").matchAll(/^\s*(\w+):\s*([^,\n]+),?\s*$/gm)) {
+        const wire = WIRE[f[2]!.trim() as keyof typeof WIRE];
+        if (!wire) throw new Error(`unsupported Rust field type ${f[2]} in ${m[1]}.${f[1]}`);
+        fields[f[1]!] = wire;
+      }
+      out[snake(m[1]!)] = fields;
     }
-    // a frame with every Rust field of each variant must classify as known; dropping any one makes it malformed
+    return out;
+  };
+  const sample = { string: "x", boolean: true, "string|null": null } as const;
+
+  it("SHAPE equals the Rust field names and types of every UiEvent variant", () => {
+    expect(SHAPE).toEqual(shapeOf(rust));
+  });
+  it("a Rust-only type flip, an added field or an unsupported type is caught", () => {
+    const flipped = rust.replace("Text {\n        text: String,", "Text {\n        text: bool,");
+    expect(flipped).not.toBe(rust);
+    expect(SHAPE).not.toEqual(shapeOf(flipped));
+    const added = rust.replace("Text {\n        text: String,", "Text {\n        text: String,\n        extra: String,");
+    expect(SHAPE).not.toEqual(shapeOf(added));
+    const odd = rust.replace("Text {\n        text: String,", "Text {\n        text: Vec<u8>,");
+    expect(() => shapeOf(odd)).toThrow(/unsupported Rust field type/);
+  });
+  it("a full frame of each variant is known and dropping any single field makes it malformed", () => {
+    const rustShape = shapeOf(rust);
     for (const type of EVENT_TYPES) {
-      const fields = fromRust[type]!;
+      const fields = rustShape[type]!;
       const frame = (omit?: string) =>
-        JSON.stringify({ type, ...Object.fromEntries(fields.filter((f) => f !== omit).map((f) => [f, f === "ok" ? true : f === "error" ? null : "x"])) });
+        JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
-      for (const f of fields) expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe("malformed");
+      for (const f of Object.keys(fields)) expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe("malformed");
+    }
+  });
+  it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
+    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error"];
+    const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied"]; // next slice: approval state
+    const quiet = [...QUIET];
+    expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());
+    // quiet and deferred events must not change the conversation
+    for (const type of [...quiet, ...deferred]) {
+      useStore.setState(useStore.getInitialState(), true);
+      useStore.getState().apply({ type: "turn_started" });
+      const before = useStore.getState();
+      const fields = shapeOf(rust)[type]!;
+      const event = { type, ...Object.fromEntries(Object.entries(fields).map(([k, t]) => [k, sample[t as keyof typeof sample]])) };
+      useStore.getState().apply(event as never);
+      const now = useStore.getState();
+      expect([type, now.running, now.error, now.messages]).toEqual([type, before.running, before.error, before.messages]);
     }
   });
   it("tells an unknown type from a malformed frame", () => {

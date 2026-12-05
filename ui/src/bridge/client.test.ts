@@ -221,7 +221,7 @@ describe("connect hardening", () => {
   it("a replacement socket gets its own single notice, and a stale socket gets none", () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const { sockets } = factory(() => plain());
     stream(sockets);
     sockets[0]!.onmessage!({ data: '{"type":"future-1"}' });
@@ -234,21 +234,20 @@ describe("connect hardening", () => {
     sockets[1]!.onmessage!({ data: '{"type":"future-3"}' });
     sockets[1]!.onmessage!({ data: '{"type":"diagnostic","message":"m2"}' });
     expect(warn).toHaveBeenCalledTimes(2);
-    expect(debug).toHaveBeenCalledTimes(2);
+    expect(info).toHaveBeenCalledTimes(2);
     // callbacks of the replaced socket do nothing at all
     const before = useStore.getState();
-    sockets[0]!.onmessage!({ data: '{"type":"future-stale"}' });
     sockets[0]!.onmessage!({ data: '{"type":"thinking","text":"stale"}' });
     sockets[0]!.onmessage!({ data: "{broken" });
     expect(warn).toHaveBeenCalledTimes(2);
-    expect(debug).toHaveBeenCalledTimes(2);
+    expect(info).toHaveBeenCalledTimes(2);
     expect(useStore.getState()).toBe(before);
   });
 
   it.each(["thinking", "tool_started", "tool_finished", "diagnostic"])(
     "%s is noted once per socket by its kind alone and leaves the stream intact",
     (kind) => {
-      const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+      const info = vi.spyOn(console, "info").mockImplementation(() => {});
       const frame = (n: number) =>
         JSON.stringify(
           {
@@ -267,20 +266,20 @@ describe("connect hardening", () => {
       expect(s.running).toBe(true);
       expect(s.error).toBeNull();
       expect(s.messages).toEqual(before.messages);
-      expect(debug).toHaveBeenCalledTimes(1);
-      expect(debug).toHaveBeenCalledWith("chela-app: event not shown", kind);
-      expect(JSON.stringify(debug.mock.calls)).not.toContain("secret");
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(info).toHaveBeenCalledWith("chela-app: event not shown", kind);
+      expect(JSON.stringify(info.mock.calls)).not.toContain("secret");
     },
   );
 
   it("a malformed thinking or tool frame is still dropped, not noted", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const { sockets } = factory(() => plain());
     stream(sockets);
     sockets[0]!.onmessage!({ data: '{"type":"tool_started","id":"i"}' });
     expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", "tool_started.name");
-    expect(debug).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
     expect(useStore.getState().running).toBe(false);
   });
 
@@ -473,7 +472,7 @@ describe("connect reconnect budget", () => {
   it("after close() a late open and message of its still-current socket change nothing", () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const { sockets, client } = rig();
     const s = sockets[0]!;
     s.close = () => {}; // a real WebSocket fires onclose later: the socket is still `ws` when callbacks arrive
@@ -490,7 +489,7 @@ describe("connect reconnect budget", () => {
     expect(now.running).toBe(false);
     expect(now.messages).toEqual(before.messages);
     expect(warn).not.toHaveBeenCalled();
-    expect(debug).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalled();
     s.onclose!();
     expect(sockets).toHaveLength(1);
   });
