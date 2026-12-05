@@ -1,0 +1,546 @@
+//! Fixture children are fixed, benign `sleep`/`exit` programs only. A PID check below is
+//! Linux `/proc` evidence that the direct child was reaped; it says nothing about Windows
+//! or about process trees.
+use super::*;
+use std::{
+    io::{Read, Write},
+    os::unix::process::ExitStatusExt,
+    process::Stdio,
+    sync::atomic::AtomicBool,
+    sync::atomic::AtomicU32,
+};
+
+const LONG: Duration = Duration::from_secs(10);
+
+enum Fixture {
+    Exit(u8),
+    ExitOnInput(u8),
+    Sleep,
+}
+
+fn fixture(kind: Fixture) -> Command {
+    let mut cmd = match kind {
+        Fixture::Exit(code) => sh(&format!("exit {code}")),
+        Fixture::ExitOnInput(code) => sh(&format!("read line; exit {code}")),
+        Fixture::Sleep => {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        }
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    cmd
+}
+
+fn sh(script: &str) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", script]);
+    cmd
+}
+
+fn quick() -> Policy {
+    Policy {
+        poll: Duration::from_millis(5),
+        kill_attempts: 2,
+        observe_after_kill: Duration::from_millis(200),
+        wait_error_budget: 2,
+    }
+}
+
+fn running(kind: Fixture) -> (Owner, Handoff) {
+    let pending = start(fixture(kind), Policy::default()).unwrap();
+    let handoff = pending.handoff.recv_timeout(LONG).unwrap().unwrap();
+    (pending.owner, handoff)
+}
+
+fn exited(t: Option<Terminal>) -> (ExitStatus, Option<StopCause>) {
+    match t {
+        Some(Terminal::Exited {
+            status,
+            stop,
+            recovered: false,
+        }) => (status, stop),
+        other => panic!("expected an observed exit, got {other:?}"),
+    }
+}
+
+/// An observed SIGKILL exit, recorded with the owner's stop cause.
+fn killed(t: Option<Terminal>, cause: StopCause) {
+    let (status, stop) = exited(t);
+    assert_eq!((status.signal(), stop), (Some(9), Some(cause)));
+}
+
+/// Linux-only: the reaped direct child no longer has a /proc entry (barring PID reuse).
+fn assert_reaped(pid: u32) {
+    if cfg!(target_os = "linux") {
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "pid {pid} left"
+        );
+    }
+}
+
+#[test]
+fn natural_exit_status_is_observed_without_stop() {
+    let (owner, h) = running(Fixture::Exit(7));
+    let (status, stop) = exited(owner.observer().wait_blocking(LONG));
+    assert_eq!((status.code(), stop), (Some(7), None));
+    assert_reaped(h.pid);
+}
+
+#[test]
+fn stop_kills_and_observes_the_owned_child_and_pipes_reach_eof() {
+    let (owner, mut h) = running(Fixture::Sleep);
+    assert_eq!(owner.observer().state(), State::Running { stop: None });
+    let first = owner.stop_and_wait(LONG);
+    killed(first, StopCause::Requested);
+    // Repeated stop is idempotent and returns the same cached record.
+    assert_eq!(owner.stop_and_wait(LONG), first);
+    let mut buf = Vec::new();
+    h.stdout.take().unwrap().read_to_end(&mut buf).unwrap();
+    assert!(buf.is_empty());
+    let write = h.stdin.take().unwrap().write_all(b"x");
+    assert_eq!(write.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert!(h.stderr.is_none(), "fixture sets stderr to null");
+    assert_reaped(h.pid);
+}
+
+#[test]
+fn caller_timeout_is_not_an_exit_and_the_later_exit_is_still_observed() {
+    // The child exits only after the test writes a line, so no wall-clock race.
+    let (owner, mut h) = running(Fixture::ExitOnInput(4));
+    let observer = owner.observer();
+    assert_eq!(observer.wait_blocking(Duration::from_millis(20)), None);
+    assert_eq!(observer.state(), State::Running { stop: None });
+    h.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let (status, stop) = exited(observer.wait_blocking(LONG));
+    assert_eq!((status.code(), stop), (Some(4), None));
+    assert_reaped(h.pid);
+}
+
+#[test]
+fn stop_after_the_natural_exit_does_not_rewrite_the_record() {
+    let (owner, _h) = running(Fixture::Exit(3));
+    let natural = owner.observer().wait_blocking(LONG);
+    assert_eq!(exited(natural).1, None);
+    assert_eq!(owner.stop_and_wait(LONG), natural);
+}
+
+#[test]
+fn a_queued_stop_is_recorded_before_the_owner_drop() {
+    let (owner, h) = running(Fixture::Sleep);
+    let observer = owner.observer();
+    owner.stop();
+    drop(owner);
+    let (_, stop) = exited(observer.wait_blocking(LONG));
+    assert_eq!(stop, Some(StopCause::Requested));
+    assert_reaped(h.pid);
+}
+
+#[test]
+fn dropping_the_owner_stops_once_but_cloned_observers_never_do() {
+    let (owner, h) = running(Fixture::Sleep);
+    let observer = owner.observer();
+    drop(observer.clone());
+    assert_eq!(observer.wait_blocking(Duration::from_millis(50)), None);
+    drop(owner);
+    killed(observer.wait_blocking(LONG), StopCause::OwnerDropped);
+    assert_reaped(h.pid);
+}
+
+#[test]
+fn dropped_startup_receiver_leaves_cleanup_with_the_supervisor() {
+    // The spawn waits until the receiver is gone, so the handoff send must fail.
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let pid = Arc::new(AtomicU32::new(0));
+    let seen = pid.clone();
+    let pending = start_with(Policy::default(), move || {
+        go_rx.recv().unwrap();
+        let spawned = spawn_child(&mut fixture(Fixture::Sleep))?;
+        seen.store(spawned.1.pid, Ordering::SeqCst);
+        Ok(spawned)
+    })
+    .unwrap();
+    let Pending { owner, handoff } = pending;
+    drop(handoff);
+    go_tx.send(()).unwrap();
+    killed(
+        owner.observer().wait_blocking(LONG),
+        StopCause::HandoffDropped,
+    );
+    assert_reaped(pid.load(Ordering::SeqCst));
+}
+
+#[test]
+fn dropped_observation_future_does_not_affect_the_owner() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let (owner, h) = running(Fixture::Sleep);
+    let observer = owner.observer();
+    rt.block_on(async {
+        let wait = observer.terminal();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), wait)
+                .await
+                .is_err()
+        );
+    });
+    assert_eq!(observer.state(), State::Running { stop: None });
+    let t = owner.stop_and_wait(LONG);
+    assert_eq!(rt.block_on(observer.terminal()), t.unwrap());
+    assert_reaped(h.pid);
+}
+
+#[test]
+fn outside_runtime_stop_and_os_wait_complete_while_the_only_worker_is_blocked() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (observed, pid) = rt.block_on(async {
+        let (owner, h) = running(Fixture::Sleep);
+        let observer = owner.observer();
+        // The stop comes from a plain OS thread while the only worker blocks below, so no
+        // runtime progress can be what kills and reaps the child.
+        let stopper = thread::spawn(move || owner.stop_and_wait(LONG));
+        let observed = observer.wait_blocking(LONG);
+        assert_eq!(stopper.join().unwrap(), observed);
+        (observed, h.pid)
+    });
+    killed(observed, StopCause::Requested);
+    assert_reaped(pid);
+}
+
+#[test]
+fn owner_created_on_a_dropped_runtime_still_stops_and_reports() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let (owner, h) = rt
+        .block_on(async { tokio::spawn(async { running(Fixture::Sleep) }).await })
+        .unwrap();
+    drop(rt);
+    let t = owner.stop_and_wait(LONG);
+    killed(t, StopCause::Requested);
+    assert_reaped(h.pid);
+    let fresh = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert_eq!(fresh.block_on(owner.observer().terminal()), t.unwrap());
+}
+
+#[test]
+fn spawn_failure_is_classified_and_hands_off_the_error() {
+    let mut cmd = Command::new("/nonexistent/child-owner-fixture");
+    cmd.stdin(Stdio::null());
+    let pending = start(cmd, Policy::default()).unwrap();
+    let kind = io::ErrorKind::NotFound;
+    assert_eq!(
+        pending.handoff.recv_timeout(LONG).unwrap().err(),
+        Some(kind)
+    );
+    let t = pending.owner.observer().wait_blocking(LONG);
+    assert_eq!(t, Some(Terminal::SpawnFailed(kind)));
+}
+
+/// Synthetic child: scripted `kill`/`try_wait` results, no process involved.
+#[derive(Default)]
+struct Scripted {
+    kill: Option<io::ErrorKind>,
+    waits: Vec<io::Result<Option<ExitStatus>>>,
+    /// Until `after_kills` kills happened, `try_wait` returns `Ok(None)`; then it panics
+    /// `panics` times before consuming `waits`.
+    panics: u32,
+    after_kills: u32,
+    counts: Arc<Counts>,
+}
+
+/// `kill` invocations and returned exit statuses, counted separately.
+#[derive(Default)]
+struct Counts {
+    kills: AtomicU32,
+    statuses: AtomicU32,
+}
+
+impl Counts {
+    fn get(&self) -> (u32, u32) {
+        let kills = self.kills.load(Ordering::SeqCst);
+        (kills, self.statuses.load(Ordering::SeqCst))
+    }
+}
+
+impl Owned for Scripted {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if self.counts.kills.load(Ordering::SeqCst) < self.after_kills {
+            return Ok(None);
+        }
+        if self.panics > 0 {
+            self.panics -= 1;
+            panic!("scripted panic");
+        }
+        let next = if self.waits.is_empty() {
+            Ok(None)
+        } else {
+            self.waits.remove(0)
+        };
+        if matches!(next, Ok(Some(_))) {
+            self.counts.statuses.fetch_add(1, Ordering::SeqCst);
+        }
+        next
+    }
+    fn kill(&mut self) -> io::Result<()> {
+        self.counts.kills.fetch_add(1, Ordering::SeqCst);
+        self.kill.map_or(Ok(()), |k| Err(k.into()))
+    }
+}
+
+fn no_handles() -> Handoff {
+    Handoff {
+        pid: 0,
+        stdin: None,
+        stdout: None,
+        stderr: None,
+    }
+}
+
+fn scripted(child: Scripted) -> (Owner, Arc<Counts>) {
+    let counts = child.counts.clone();
+    let pending = start_with(quick(), move || Ok((child, no_handles()))).unwrap();
+    pending.handoff.recv_timeout(LONG).unwrap().ok().unwrap();
+    (pending.owner, counts)
+}
+
+fn interrupted() -> io::Result<Option<ExitStatus>> {
+    Err(io::ErrorKind::Interrupted.into())
+}
+
+#[test]
+fn stop_without_an_observed_exit_is_unconfirmed_not_exited() {
+    let denied = io::ErrorKind::PermissionDenied;
+    for (kill, last) in [
+        (Some(denied), Failure::Kill(denied)),
+        (None, Failure::NoExitAfterKill),
+    ] {
+        let (owner, counts) = scripted(Scripted {
+            kill,
+            ..Default::default()
+        });
+        let stop = Some(StopCause::Requested);
+        let t = owner.stop_and_wait(LONG);
+        assert_eq!(
+            t,
+            Some(Terminal::Unconfirmed {
+                stop,
+                last,
+                recovered: false
+            })
+        );
+        assert_eq!(counts.get(), (quick().kill_attempts, 0));
+    }
+}
+
+#[test]
+fn wait_failures_escalate_to_a_recorded_kill_then_an_actual_status_is_required() {
+    // Without escalation the third try_wait would report this status with `stop: None`.
+    let status = ExitStatus::from_raw(9);
+    let (owner, counts) = scripted(Scripted {
+        waits: vec![interrupted(), interrupted(), Ok(Some(status))],
+        ..Default::default()
+    });
+    let t = owner.observer().wait_blocking(LONG);
+    let stop = Some(StopCause::ObservationFailed(io::ErrorKind::Interrupted));
+    assert_eq!(
+        t,
+        Some(Terminal::Exited {
+            status,
+            stop,
+            recovered: false
+        })
+    );
+    assert_eq!(counts.get(), (1, 1));
+}
+
+#[test]
+fn transient_wait_errors_do_not_kill_a_healthy_child() {
+    let status = ExitStatus::from_raw(0);
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        waits.extend([interrupted(), Ok(None)]);
+    }
+    waits.push(Ok(Some(status)));
+    let (owner, counts) = scripted(Scripted {
+        waits,
+        ..Default::default()
+    });
+    let t = owner.observer().wait_blocking(LONG);
+    let recovered = false;
+    assert_eq!(
+        t,
+        Some(Terminal::Exited {
+            status,
+            stop: None,
+            recovered
+        })
+    );
+    assert_eq!(counts.get(), (0, 1));
+}
+
+#[test]
+fn exhausted_cleanup_reports_a_kill_failure_before_wait_failures() {
+    let denied = io::ErrorKind::PermissionDenied;
+    let kind = io::ErrorKind::Interrupted;
+    for (kill, last) in [
+        (Some(denied), Failure::Kill(denied)),
+        (None, Failure::Wait(kind)),
+    ] {
+        let (owner, counts) = scripted(Scripted {
+            kill,
+            waits: (0..500).map(|_| interrupted()).collect(),
+            ..Default::default()
+        });
+        let t = owner.observer().wait_blocking(LONG);
+        let stop = Some(StopCause::ObservationFailed(kind));
+        assert_eq!(
+            t,
+            Some(Terminal::Unconfirmed {
+                stop,
+                last,
+                recovered: false
+            })
+        );
+        assert_eq!(counts.get(), (quick().kill_attempts, 0));
+    }
+}
+
+#[test]
+fn panic_recovery_kills_with_a_typed_cause_and_never_reports_an_exit() {
+    // (kill error, panics, expected last failure, expected kill calls)
+    let denied = io::ErrorKind::PermissionDenied;
+    for (kill, panics, last, kills) in [
+        (None, 1, Failure::NoExitAfterKill, quick().kill_attempts),
+        (
+            Some(denied),
+            1,
+            Failure::Kill(denied),
+            quick().kill_attempts,
+        ),
+        // The second panic interrupts recovery's own observation after its first kill.
+        (None, 2, Failure::Panicked, 1),
+    ] {
+        let (owner, counts) = scripted(Scripted {
+            kill,
+            panics,
+            ..Default::default()
+        });
+        let t = owner.observer().wait_blocking(LONG);
+        let stop = Some(StopCause::SupervisorFailed);
+        let recovered = true;
+        assert_eq!(
+            t,
+            Some(Terminal::Unconfirmed {
+                stop,
+                last,
+                recovered
+            })
+        );
+        assert_eq!(counts.get(), (kills, 0), "{last:?}");
+    }
+}
+
+#[test]
+fn panic_after_an_explicit_stop_keeps_that_cause_and_records_the_recovered_exit() {
+    let status = ExitStatus::from_raw(9);
+    let (owner, counts) = scripted(Scripted {
+        panics: 1,
+        after_kills: 1,
+        waits: vec![Ok(Some(status))],
+        ..Default::default()
+    });
+    let t = owner.stop_and_wait(LONG);
+    let stop = Some(StopCause::Requested);
+    assert_eq!(
+        t,
+        Some(Terminal::Exited {
+            status,
+            stop,
+            recovered: true
+        })
+    );
+    // One kill before the panic, one by recovery; one observed status.
+    assert_eq!(counts.get(), (2, 1));
+}
+
+#[test]
+fn a_panic_before_any_child_exists_is_recorded_without_a_kill() {
+    let pending = start_with::<Scripted, _>(quick(), || panic!("scripted spawn panic")).unwrap();
+    let recv = pending.handoff.recv_timeout(LONG);
+    assert_eq!(recv.err(), Some(RecvTimeoutError::Disconnected));
+    let t = pending.owner.observer().wait_blocking(LONG);
+    let (stop, last, recovered) = (None, Failure::Panicked, false);
+    assert_eq!(
+        t,
+        Some(Terminal::Unconfirmed {
+            stop,
+            last,
+            recovered
+        })
+    );
+}
+
+#[test]
+fn out_of_bounds_budgets_are_rejected_before_any_child_is_spawned() {
+    let bad = [
+        Policy {
+            observe_after_kill: Duration::MAX,
+            ..quick()
+        },
+        Policy {
+            poll: Duration::MAX,
+            ..quick()
+        },
+        Policy {
+            poll: Duration::ZERO,
+            ..quick()
+        },
+        Policy {
+            kill_attempts: 0,
+            ..quick()
+        },
+        Policy {
+            kill_attempts: u32::MAX,
+            ..quick()
+        },
+        Policy {
+            wait_error_budget: 0,
+            ..quick()
+        },
+    ];
+    for policy in bad {
+        let spawned = Arc::new(AtomicBool::new(false));
+        let seen = spawned.clone();
+        let result = start_with(policy, move || {
+            seen.store(true, Ordering::SeqCst);
+            Ok((Scripted::default(), no_handles()))
+        });
+        let kind = result.err().map(|e| e.kind());
+        assert_eq!(kind, Some(io::ErrorKind::InvalidInput), "{policy:?}");
+        assert!(!spawned.load(Ordering::SeqCst));
+    }
+    // Control: the largest accepted budget still ends, without an exit, within its bound.
+    let (owner, counts) = scripted(Scripted::default());
+    let t = owner.stop_and_wait(LONG);
+    let (stop, last) = (Some(StopCause::Requested), Failure::NoExitAfterKill);
+    assert_eq!(
+        t,
+        Some(Terminal::Unconfirmed {
+            stop,
+            last,
+            recovered: false
+        })
+    );
+    assert_eq!(counts.get(), (quick().kill_attempts, 0));
+}
