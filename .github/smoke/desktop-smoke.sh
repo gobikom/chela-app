@@ -183,7 +183,8 @@ keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; slee
 errcase() {
   local tag=$1 ready=$2 want=$3 dwant=$4 settle=$5 absence=$6; shift 6
   local D="$T/delivered-$tag.txt"
-  rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE"
+  # The act watcher is armed from launch: a stale act from an earlier scenario must not fire.
+  rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE"
   env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-$tag.log" &
   local pid=$!; PIDS+=("$pid")
   # Startup under xvfb can take tens of seconds, so wait for the readiness signal, not a fixed sleep.
@@ -213,7 +214,7 @@ errcase nodiag rendered "diagnostics redaction could not be installed" "diagnost
 # Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only
 # then may "no rendered file" count. The reason must show up in the body fallback instead.
 D=$T/delivered-nostatus.txt
-rm -f "$D" "$D.ran" "$D.fallback"
+rm -f "$D" "$D.ran" "$D.fallback" "$CHELA_APP_SMOKE_ACT_FILE"
 env -u CHELA_APP_CHELA CHELA_APP_SMOKE_DROP_STATUS=1 CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-nostatus.log" &
 ns=$!; PIDS+=("$ns")
 waitfor "$D.ran" "" 60 || fail "nostatus: the page never reported that its eval ran, so the control proved nothing"
