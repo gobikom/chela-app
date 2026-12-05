@@ -170,22 +170,119 @@ describe("connect hardening", () => {
     expect(useStore.getState().connection).toBe("failed");
   });
 
-  it.each([["{not json", "malformed"], ['{"type":"bogus"}', "unknown:bogus"]])(
-    "frame %s while running ends the turn, warns and shows bad_frame",
-    (data, reason) => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const stream = (sockets: FakeSocket[], i = 0) => {
+    sockets[i]!.onopen!();
+    sockets[i]!.onmessage!({ data: '{"type":"turn_started"}' });
+    sockets[i]!.onmessage!({ data: '{"type":"text","text":"hi"}' });
+  };
+
+  it.each([
+    ["{not json", "json"],
+    ['{"type":"text"}', "text.text"],
+    ['{"type":"text","text":5}', "text.text"],
+    ["[]", "not-object"],
+    ['{"text":"x"}', "no-type"],
+    ['{"type":"approval_asked","id":"secret-id"}', "approval_asked.tool"],
+  ])("frame %s while running ends the turn, warns and shows bad_frame", (data, reason) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    sockets[0]!.onopen!();
+    sockets[0]!.onmessage!({ data: '{"type":"turn_started"}' });
+    expect(useStore.getState().running).toBe(true);
+    sockets[0]!.onmessage!({ data });
+    const s = useStore.getState();
+    expect(s.running).toBe(false);
+    expect(s.error).toBe("bad_frame");
+    expect(s.messages.at(-1)?.incomplete).toBe(true);
+    expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", reason);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
+  });
+
+  it("an unknown type keeps the turn going and warns once per socket, never with its content", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    stream(sockets);
+    const before = useStore.getState();
+    sockets[0]!.onmessage!({ data: '{"type":"future-secret-a","text":"x1"}' });
+    sockets[0]!.onmessage!({ data: '{"type":"future-secret-b","text":"x2"}' });
+    const s = useStore.getState();
+    expect(s.running).toBe(true);
+    expect(s.error).toBeNull();
+    expect(s.messages).toEqual(before.messages);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith("chela-app: unknown event type ignored");
+    // the turn still completes normally afterwards
+    sockets[0]!.onmessage!({ data: '{"type":"turn_ended","stop_reason":"done"}' });
+    expect(useStore.getState().running).toBe(false);
+    expect(useStore.getState().messages.at(-1)?.incomplete).toBeUndefined();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
+  });
+
+  it("a replacement socket gets its own single notice, and a stale socket gets none", () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    stream(sockets);
+    sockets[0]!.onmessage!({ data: '{"type":"future-1"}' });
+    sockets[0]!.onmessage!({ data: '{"type":"diagnostic","message":"m1"}' });
+    sockets[0]!.onclose!();
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+    stream(sockets, 1);
+    sockets[1]!.onmessage!({ data: '{"type":"future-2"}' });
+    sockets[1]!.onmessage!({ data: '{"type":"future-3"}' });
+    sockets[1]!.onmessage!({ data: '{"type":"diagnostic","message":"m2"}' });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(debug).toHaveBeenCalledTimes(2);
+    // callbacks of the replaced socket do nothing at all
+    const before = useStore.getState();
+    sockets[0]!.onmessage!({ data: '{"type":"future-stale"}' });
+    sockets[0]!.onmessage!({ data: '{"type":"thinking","text":"stale"}' });
+    sockets[0]!.onmessage!({ data: "{broken" });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(debug).toHaveBeenCalledTimes(2);
+    expect(useStore.getState()).toBe(before);
+  });
+
+  it.each(["thinking", "tool_started", "tool_finished", "diagnostic"])(
+    "%s is noted once per socket by its kind alone and leaves the stream intact",
+    (kind) => {
+      const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+      const frame = (n: number) =>
+        JSON.stringify(
+          {
+            thinking: { type: "thinking", text: `secret-${n}` },
+            tool_started: { type: "tool_started", id: `i${n}`, name: `secret-${n}`, input: `secret-${n}` },
+            tool_finished: { type: "tool_finished", id: `i${n}`, ok: true, output: `secret-${n}` },
+            diagnostic: { type: "diagnostic", message: `secret-${n}` },
+          }[kind],
+        );
       const { sockets } = factory(() => plain());
-      sockets[0]!.onopen!();
-      sockets[0]!.onmessage!({ data: '{"type":"turn_started"}' });
-      expect(useStore.getState().running).toBe(true);
-      sockets[0]!.onmessage!({ data });
+      stream(sockets);
+      const before = useStore.getState();
+      sockets[0]!.onmessage!({ data: frame(1) });
+      sockets[0]!.onmessage!({ data: frame(2) });
       const s = useStore.getState();
-      expect(s.running).toBe(false);
-      expect(s.error).toBe("bad_frame");
-      expect(s.messages.at(-1)?.incomplete).toBe(true);
-      expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", reason);
+      expect(s.running).toBe(true);
+      expect(s.error).toBeNull();
+      expect(s.messages).toEqual(before.messages);
+      expect(debug).toHaveBeenCalledTimes(1);
+      expect(debug).toHaveBeenCalledWith("chela-app: event not shown", kind);
+      expect(JSON.stringify(debug.mock.calls)).not.toContain("secret");
     },
   );
+
+  it("a malformed thinking or tool frame is still dropped, not noted", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    stream(sockets);
+    sockets[0]!.onmessage!({ data: '{"type":"tool_started","id":"i"}' });
+    expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", "tool_started.name");
+    expect(debug).not.toHaveBeenCalled();
+    expect(useStore.getState().running).toBe(false);
+  });
 
   it("a binary frame is dropped the same way", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -373,16 +470,28 @@ describe("connect reconnect budget", () => {
     expect(err).toHaveBeenCalledTimes(2);
   });
 
-  it("after close() a late open, message and stable deadline of its socket change nothing", () => {
+  it("after close() a late open and message of its still-current socket change nothing", () => {
     vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
     const { sockets, client } = rig();
     const s = sockets[0]!;
+    s.close = () => {}; // a real WebSocket fires onclose later: the socket is still `ws` when callbacks arrive
     client.close();
-    useStore.getState().setConnection("closed");
+    const before = useStore.getState();
     s.onopen!();
     s.onmessage!({ data: '{"type":"turn_started"}' });
+    s.onmessage!({ data: '{"type":"future-x"}' });
+    s.onmessage!({ data: '{"type":"diagnostic","message":"m"}' });
+    s.onmessage!({ data: "{broken" });
     vi.advanceTimersByTime(STABLE_OPEN_MS * 2);
-    expect(useStore.getState().connection).toBe("closed");
-    expect(useStore.getState().running).toBe(false);
+    const now = useStore.getState();
+    expect(now.connection).toBe(before.connection);
+    expect(now.running).toBe(false);
+    expect(now.messages).toEqual(before.messages);
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).not.toHaveBeenCalled();
+    s.onclose!();
+    expect(sockets).toHaveLength(1);
   });
 });
