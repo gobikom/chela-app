@@ -4,7 +4,9 @@
 # lets the smoke prove the app's own shutdown). FAKE_EXIT_ON_EOF=1 makes it exit on EOF like
 # real chela, for the separate hard-kill claim. $PIDFILE receives its pid. FAKE_GATE=<file>
 # writes the pid first and holds the handshake until <file> exists (a known pending stage).
-# FAKE_EXIT_EARLY=1 exits 3 before the handshake, writing no pid.
+# FAKE_EXIT_EARLY=1 exits 3 before the handshake, writing no pid. FAKE_REPLY=<text> (round-trip
+# arm): each prompt frame appends "prompt ok" to $FAKE_SEEN when its text is exactly $FAKE_PROMPT
+# (then turn_start, message <text>, turn_end), else "prompt mismatch"; EOF is still ignored.
 if [ -n "${FAKE_GATE:-}" ]; then
   echo $$ > "$PIDFILE"
   while [ ! -e "$FAKE_GATE" ]; do sleep 0.1; done
@@ -15,7 +17,19 @@ read -r _probe
 printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 [ -n "${FAKE_GATE:-}" ] || echo $$ > "$PIDFILE"
-if [ -n "${FAKE_EXIT_ON_EOF:-}" ]; then
+if [ -n "${FAKE_REPLY:-}" ]; then
+  while read -r line; do
+    case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
+    case "$line" in
+      *"\"text\":\"$FAKE_PROMPT\""*)
+        echo "prompt ok" >> "$FAKE_SEEN"
+        printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"$FAKE_REPLY\"}" \
+          '{"type":"turn_end","stop_reason":"end_turn"}' ;;
+      *) echo "prompt mismatch" >> "$FAKE_SEEN" ;;
+    esac
+  done
+  while :; do sleep 1; done
+elif [ -n "${FAKE_EXIT_ON_EOF:-}" ]; then
   while read -r _; do :; done
 else
   while :; do sleep 1; done

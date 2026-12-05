@@ -43,8 +43,27 @@ jobs:
         if: runner.os != 'Windows'
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # The real UI for the native round-trip smoke arm only (same pins and cache as ui.yml).
+      - uses: pnpm/action-setup@v4
+        if: runner.os == 'Linux'
+        with:
+          package_json_file: ui/package.json
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - name: Build the UI (native round-trip smoke)
+        if: runner.os == 'Linux'
+        working-directory: ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
       - name: Smoke (bridge embedded, xvfb)
         if: runner.os == 'Linux'
+        env:
+          SMOKE_UI_DIST: ${{ github.workspace }}/ui/dist
         run: |
           cargo build --locked
           bash ../../.github/smoke/desktop-smoke.sh
