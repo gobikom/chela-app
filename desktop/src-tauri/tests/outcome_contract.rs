@@ -7,11 +7,30 @@ use std::process::Command;
 
 const LIFE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/life.rs");
 
+/// A scratch directory this invocation created: removed on drop, never one it did not create.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// `create_dir` (not `create_dir_all`) fails if the path already exists, so a leftover or
+    /// foreign directory is reported, never reused or deleted.
+    fn create(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("chela-outcome-{}-{name}", std::process::id()));
+        std::fs::create_dir(&dir)
+            .unwrap_or_else(|e| panic!("{name}: cannot create scratch dir {dir:?}: {e}"));
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Compiles `body` as `main` next to `mod life;` under `deny(unused_must_use)`: (success, stderr).
 fn compile(name: &str, body: &str) -> (bool, String) {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("chela-outcome-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let scratch = Scratch::create(name);
+    let dir = &scratch.0;
     let src = dir.join("main.rs");
     let text = format!(
         "#![deny(unused_must_use)]\n#![allow(dead_code)]\n#[path = {LIFE:?}]\nmod life;\nuse life::{{Activated, Life, Stop}};\n\
@@ -26,11 +45,10 @@ fn compile(name: &str, body: &str) -> (bool, String) {
             "--emit=metadata",
             "--out-dir",
         ])
-        .arg(&dir)
+        .arg(dir)
         .arg(&src)
         .output()
         .expect("rustc runs");
-    let _ = std::fs::remove_dir_all(&dir);
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
