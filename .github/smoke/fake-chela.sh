@@ -23,7 +23,7 @@ if [ -n "${FAKE_REPLY:-}" ]; then
     case "$line" in
       *"\"text\":\"$FAKE_PROMPT\""*)
         echo "prompt ok" >> "$FAKE_SEEN"
-        printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"$FAKE_REPLY\"}" \
+        printf '%s\n' '{"type":"turn_start"}' \
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *) echo "prompt mismatch" >> "$FAKE_SEEN" ;;
     esac
