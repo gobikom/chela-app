@@ -16,10 +16,7 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use tauri::{
@@ -250,7 +247,9 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         .map(str::to_owned);
     let origin = launch.clone();
     let reload = launch.clone();
-    let injected = Arc::new(AtomicBool::new(false));
+    // Paired Started/Finished provenance of this Chat window (see `nav::Doc`); the lock is never
+    // held across a navigation.
+    let doc = Mutex::new(nav::Doc::None);
     let built = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch))
         .title("chela-app")
         .visible(false)
@@ -260,15 +259,21 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         .on_navigation(move |target| nav::allow_navigation(target, &origin))
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_page_load(move |window, payload| {
-            if payload.event() != PageLoadEvent::Finished {
-                return;
-            }
-            if !nav::needs_token(payload.url(), &reload) {
-                injected.store(false, Ordering::SeqCst);
-            } else if !injected.swap(true, Ordering::SeqCst)
-                && window.navigate(reload.clone()).is_err()
+            let restore = {
+                let Ok(mut state) = doc.lock() else {
+                    return eprintln!("chela-app: could not restore the chat page");
+                };
+                match payload.event() {
+                    PageLoadEvent::Started => {
+                        nav::committed(&mut state, payload.url(), &reload);
+                        None
+                    }
+                    PageLoadEvent::Finished => nav::finished(&mut state, payload.url(), &reload),
+                }
+            };
+            if let Some(url) = restore
+                && window.navigate(url).is_err()
             {
-                injected.store(false, Ordering::SeqCst);
                 eprintln!("chela-app: could not restore the chat page");
             }
         })
@@ -455,43 +460,52 @@ l.querySelectorAll('*'),function(e){return e.childElementCount===0&&e.textConten
     ),
 ];
 
-/// Debug smoke reload diagnostic (`CHELA_APP_SMOKE_RELOAD_FILE`, only after a `roundtrip ok`):
-/// fixed scripts only. `RELOAD_MARK` sets an in-document marker; one fragment-free
-/// `location.reload()` is then requested (no query, path or URL change, no recovery help); the
-/// steps poll for a fresh document (marker gone), a connected composer, then a second distinct
-/// prompt and its exact reply over the restored connection. Nothing page-derived is stored.
+/// Debug smoke reload regression (`CHELA_APP_SMOKE_RELOAD_FILE`, only after a `roundtrip ok`): fixed
+/// scripts only. Twice: `RELOAD_MARK` sets an in-document marker; one fragment-free
+/// `location.reload()` is requested (the script never touches the query or fragment); the steps poll
+/// for a fresh document (marker gone), a connected composer, then a distinct prompt and its exact
+/// reply over the restored connection. Nothing page-derived is stored.
 #[cfg(debug_assertions)]
 const RELOAD_MARK: &str = "(function(){window.__smokeDoc=1;return true;})()";
 #[cfg(debug_assertions)]
 const RELOAD_NOW: &str = "(function(){window.location.reload();return true;})()";
 #[cfg(debug_assertions)]
-const RELOAD: [(&str, &str, u64); 4] = [
-    (
-        "reload fail document",
-        "(function(){return window.__smokeDoc===undefined&&document.readyState==='complete';})()",
-        30,
-    ),
-    (
-        "reload fail ready",
-        "(function(){var i=document.getElementById('composer-input');if(!i||i.disabled)return false;\
-Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(i,'native reload ping');\
+const RELOAD_FRESH: &str =
+    "(function(){return window.__smokeDoc===undefined&&document.readyState==='complete';})()";
+
+/// The ready, send and reply steps for one reload round: `ping` is typed, `pong` is awaited.
+#[cfg(debug_assertions)]
+fn reload_steps(ping: &str, pong: &str) -> [(String, String, u64); 3] {
+    let fixed = |js: &str| js.replace("@PING@", ping).replace("@PONG@", pong);
+    [
+        (
+            "ready".into(),
+            fixed(
+                "(function(){var i=document.getElementById('composer-input');if(!i||i.disabled)return false;\
+Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(i,'@PING@');\
 i.dispatchEvent(new Event('input',{bubbles:true}));return true;})()",
-        30,
-    ),
-    (
-        "reload fail send",
-        "(function(){var i=document.getElementById('composer-input');var f=i&&(i.closest('form')||i.parentElement);\
-var b=f&&f.querySelector('button');if(!b||b.disabled||i.value!=='native reload ping')return false;\
+            ),
+            30,
+        ),
+        (
+            "send".into(),
+            fixed(
+                "(function(){var i=document.getElementById('composer-input');var f=i&&(i.closest('form')||i.parentElement);\
+var b=f&&f.querySelector('button');if(!b||b.disabled||i.value!=='@PING@')return false;\
 b.click();return true;})()",
-        10,
-    ),
-    (
-        "reload fail reply",
-        "(function(){var l=document.querySelector('[role=log]');return !!l&&Array.prototype.some.call(\
-l.querySelectorAll('*'),function(e){return e.childElementCount===0&&e.textContent.trim()==='native reload pong 4b9e';});})()",
-        20,
-    ),
-];
+            ),
+            10,
+        ),
+        (
+            "reply".into(),
+            fixed(
+                "(function(){var l=document.querySelector('[role=log]');return !!l&&Array.prototype.some.call(\
+l.querySelectorAll('*'),function(e){return e.childElementCount===0&&e.textContent.trim()==='@PONG@';});})()",
+            ),
+            20,
+        ),
+    ]
+}
 
 /// Evaluates `js` once on `chat`; true when it was sent (the result is not read).
 #[cfg(debug_assertions)]
@@ -499,21 +513,35 @@ fn eval_once(chat: &WebviewWindow, js: &str) -> bool {
     chat.eval_with_callback(js, |_| {}).is_ok()
 }
 
-/// The reload steps after a good round trip; one fixed outcome line.
+/// Two genuine reloads after a good round trip; one fixed outcome line: `reload ok` or
+/// `reload<N> fail mark|request|document|ready|send|reply`.
 #[cfg(debug_assertions)]
-fn reload_outcome(chat: &WebviewWindow) -> &'static str {
-    if !eval_once(chat, RELOAD_MARK)
-        || !poll_true(chat, "(function(){return window.__smokeDoc===1;})()", 5)
-    {
-        return "reload fail mark";
+fn reload_outcome(chat: &WebviewWindow) -> String {
+    let rounds = [
+        ("native reload ping 1", "native reload pong 4b9e"),
+        ("native reload ping 2", "native reload pong 8d27"),
+    ];
+    for (n, (ping, pong)) in rounds.iter().enumerate() {
+        let fail = |what: &str| format!("reload{} fail {what}", n + 1);
+        if !eval_once(chat, RELOAD_MARK)
+            || !poll_true(chat, "(function(){return window.__smokeDoc===1;})()", 5)
+        {
+            return fail("mark");
+        }
+        if !eval_once(chat, RELOAD_NOW) {
+            return fail("request");
+        }
+        if !poll_true(chat, RELOAD_FRESH, 30) {
+            return fail("document");
+        }
+        if let Some((what, ..)) = reload_steps(ping, pong)
+            .iter()
+            .find(|(_, js, secs)| !poll_true(chat, js, *secs))
+        {
+            return fail(what);
+        }
     }
-    if !eval_once(chat, RELOAD_NOW) {
-        return "reload fail request";
-    }
-    RELOAD
-        .iter()
-        .find(|(_, js, secs)| !poll_true(chat, js, *secs))
-        .map_or("reload ok", |(fail, ..)| *fail)
+    "reload ok".into()
 }
 
 /// Debug smoke (`CHELA_APP_SMOKE_ROUNDTRIP_FILE`), after the reveal: runs `ROUNDTRIP` and writes
