@@ -1,4 +1,4 @@
-import { parseEvent, type UiCommand } from "../protocol";
+import { classifyEvent, type Classified, type UiCommand } from "../protocol";
 import { useStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
@@ -10,17 +10,12 @@ export function takeToken(win: Window = window): string | null {
   return token;
 }
 
-/** What to log for an unreadable frame: a type name or "malformed", at most 200 characters, never frame bodies. */
-function describeDrop(data: unknown): string {
-  if (typeof data !== "string") return "non-text frame";
-  try {
-    const type = (JSON.parse(data) as { type?: unknown } | null)?.type;
-    if (typeof type === "string") return `unknown:${type}`.slice(0, 200);
-  } catch {
-    /* not JSON */
-  }
-  return "malformed";
-}
+/** What to log for an unreadable frame: a fixed code or a field name from the static shape table, never frame content. */
+const describeDrop = (frame: Extract<Classified, { kind: "malformed" }> | null): string =>
+  frame === null ? "non-text frame" : frame.cause;
+
+/** Valid events this UI does not display. Each kind is noted once per socket, by its fixed name only. */
+export const QUIET = new Set(["thinking", "tool_started", "tool_finished", "diagnostic"]);
 
 export type Client = {
   send: (command: UiCommand) => boolean;
@@ -85,14 +80,31 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
         if (ws === current) attempt = 0;
       }, stableMs);
     };
+    // Diagnostics are kept per socket: a replacement socket starts fresh, and a stale one never reaches them.
+    const noted = new Set<string>();
     current.onmessage = (message) => {
       if (closed || ws !== current) return;
-      const event = typeof message.data === "string" ? parseEvent(message.data) : null;
-      if (event) {
-        store().apply(event);
+      const frame = typeof message.data === "string" ? classifyEvent(message.data) : null;
+      if (frame?.kind === "known") {
+        const type = frame.event.type;
+        if (QUIET.has(type) && !noted.has(type)) {
+          noted.add(type);
+          console.info("chela-app: event not shown", type);
+        }
+        store().apply(frame.event);
         return;
       }
-      const reason = describeDrop(message.data);
+      if (frame?.kind === "unknown-type") {
+        // A newer bridge may speak more. Keep the turn going and say so once per socket, without the type string.
+        // Trade-off: the UI cannot prove an unknown event is a turn exit, so it forces no terminal transition; a
+        // renamed turn_ended would leave the turn running until the socket drops or a known exit arrives.
+        if (!noted.has("unknown-type")) {
+          noted.add("unknown-type");
+          console.warn("chela-app: unknown event type ignored");
+        }
+        return;
+      }
+      const reason = describeDrop(frame);
       console.warn("chela-app: dropped frame", reason);
       store().drop(reason);
     };

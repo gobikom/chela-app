@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { COMMAND_TYPES, EVENT_TYPES, parseEvent } from "./protocol";
+import { QUIET } from "./bridge/client";
+import { useStore } from "./bridge/store";
+import { COMMAND_TYPES, EVENT_TYPES, SHAPE, classifyEvent, parseEvent } from "./protocol";
 
 const rust = readFileSync(resolve(process.cwd(), "../bridge/src/protocol.rs"), "utf8");
 const snake = (name: string) => name.replace(/(?<!^)([A-Z])/g, "_$1").toLowerCase();
@@ -22,5 +24,102 @@ describe("protocol mirror", () => {
       expect(parseEvent(bad)).toBeNull();
     }
     expect(parseEvent('{"type":"text","text":"hi"}')).toEqual({ type: "text", text: "hi" });
+  });
+
+  // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
+  // the wire uses is supported; anything else fails visibly instead of being guessed.
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null" } as const;
+  const shapeOf = (source: string) => {
+    const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    const out: Record<string, Record<string, string>> = {};
+    for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
+      const fields: Record<string, string> = {};
+      for (const f of (m[2] ?? "").matchAll(/^\s*(\w+):\s*([^,\n]+),?\s*$/gm)) {
+        const wire = WIRE[f[2]!.trim() as keyof typeof WIRE];
+        if (!wire) throw new Error(`unsupported Rust field type ${f[2]} in ${m[1]}.${f[1]}`);
+        fields[f[1]!] = wire;
+      }
+      out[snake(m[1]!)] = fields;
+    }
+    return out;
+  };
+  const sample = { string: "x", boolean: true, "string|null": null } as const;
+
+  it("SHAPE equals the Rust field names and types of every UiEvent variant", () => {
+    expect(SHAPE).toEqual(shapeOf(rust));
+  });
+  it("a Rust-only type flip, an added field or an unsupported type is caught", () => {
+    const flipped = rust.replace("Text {\n        text: String,", "Text {\n        text: bool,");
+    expect(flipped).not.toBe(rust);
+    expect(SHAPE).not.toEqual(shapeOf(flipped));
+    const added = rust.replace("Text {\n        text: String,", "Text {\n        text: String,\n        extra: String,");
+    expect(SHAPE).not.toEqual(shapeOf(added));
+    const odd = rust.replace("Text {\n        text: String,", "Text {\n        text: Vec<u8>,");
+    expect(() => shapeOf(odd)).toThrow(/unsupported Rust field type/);
+  });
+  it("a full frame of each variant is known and dropping any single field makes it malformed", () => {
+    const rustShape = shapeOf(rust);
+    for (const type of EVENT_TYPES) {
+      const fields = rustShape[type]!;
+      const frame = (omit?: string) =>
+        JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
+      expect(classifyEvent(frame()).kind, type).toBe("known");
+      for (const f of Object.keys(fields)) expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe("malformed");
+    }
+  });
+  it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
+    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error"];
+    const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied"]; // next slice: approval state
+    const quiet = [...QUIET];
+    expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());
+    // quiet and deferred events must not change the conversation
+    for (const type of [...quiet, ...deferred]) {
+      useStore.setState(useStore.getInitialState(), true);
+      useStore.getState().apply({ type: "turn_started" });
+      const before = useStore.getState();
+      const fields = shapeOf(rust)[type]!;
+      const event = { type, ...Object.fromEntries(Object.entries(fields).map(([k, t]) => [k, sample[t as keyof typeof sample]])) };
+      useStore.getState().apply(event as never);
+      const now = useStore.getState();
+      expect([type, now.running, now.error, now.messages]).toEqual([type, before.running, before.error, before.messages]);
+    }
+  });
+  it("tells an unknown type from a malformed frame", () => {
+    expect(classifyEvent('{"type":"future_thing","x":1}')).toEqual({ kind: "unknown-type" });
+    for (const bad of ["{not json", "", "[]", "null", "7", '"text"', '{"text":"x"}', '{"type":3}', '{"type":null}']) {
+      expect(classifyEvent(bad)).toMatchObject({ kind: "malformed" });
+    }
+    expect(classifyEvent('{"type":"turn_started"}')).toEqual({ kind: "known", event: { type: "turn_started" } });
+  });
+  it("never carries the frame's content in a non-known result", () => {
+    expect(JSON.stringify(classifyEvent('{"type":"secret-type-name"}'))).not.toContain("secret");
+  });
+  it.each([
+    '{"type":"text"}',
+    '{"type":"text","text":5}',
+    '{"type":"thinking","text":null}',
+    '{"type":"tool_started","id":"1","name":"n"}',
+    '{"type":"tool_finished","id":"1","ok":"yes","output":""}',
+    '{"type":"approval_asked","id":"1","tool":"t","action":"a"}',
+    '{"type":"approval_resolved","id":"1","decision":"allow"}',
+    '{"type":"approval_resolved","id":"1","decision":"allow","error":3}',
+    '{"type":"approval_auto_denied","id":1,"code":"c"}',
+    '{"type":"turn_ended"}',
+    '{"type":"agent_stopped","reason":false}',
+    '{"type":"diagnostic"}',
+    '{"type":"error","code":{}}',
+  ])("a known type with missing or mistyped fields is malformed: %s", (bad) => {
+    expect(classifyEvent(bad)).toMatchObject({ kind: "malformed" });
+  });
+  it.each([
+    '{"type":"tool_started","id":"1","name":"n","input":"i"}',
+    '{"type":"tool_finished","id":"1","ok":false,"output":""}',
+    '{"type":"approval_asked","id":"1","tool":"t","action":"a","reason":"r"}',
+    '{"type":"approval_resolved","id":"1","decision":"allow","error":null}',
+    '{"type":"approval_resolved","id":"1","decision":"deny","error":"why"}',
+    '{"type":"approval_auto_denied","id":"1","code":"malformed_approval"}',
+    '{"type":"turn_ended","stop_reason":"done","extra":1}',
+  ])("accepts the real serialized shape: %s", (good) => {
+    expect(classifyEvent(good).kind).toBe("known");
   });
 });
