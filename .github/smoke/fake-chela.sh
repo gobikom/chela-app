@@ -6,7 +6,8 @@
 # writes the pid first and holds the handshake until <file> exists (a known pending stage).
 # FAKE_EXIT_EARLY=1 exits 3 before the handshake, writing no pid. FAKE_REPLY=<text> (round-trip
 # arm): each prompt frame appends "prompt ok" to $FAKE_SEEN when its text is exactly $FAKE_PROMPT
-# (then turn_start, message <text>, turn_end), else "prompt mismatch"; EOF is still ignored.
+# (then turn_start, message <text>, turn_end), else "prompt mismatch"; EOF is still ignored unless
+# FAKE_EOF_BACKSTOP (reply mode only, see below).
 if [ -n "${FAKE_GATE:-}" ]; then
   echo $$ > "$PIDFILE"
   while [ ! -e "$FAKE_GATE" ]; do sleep 0.1; done
@@ -28,6 +29,9 @@ if [ -n "${FAKE_REPLY:-}" ]; then
       *) echo "prompt mismatch" >> "$FAKE_SEEN" ;;
     esac
   done
+  # EOF = the app closed its pipe. FAKE_EOF_BACKSTOP=<s> (abort cleanup only): exit after that delay, which
+  # must exceed the smoke's 5 s "chela gone" window so only the app's own stop can satisfy that check.
+  [ -z "${FAKE_EOF_BACKSTOP:-}" ] || exec sleep "$FAKE_EOF_BACKSTOP"
   while :; do sleep 1; done
 elif [ -n "${FAKE_EXIT_ON_EOF:-}" ]; then
   while read -r _; do :; done
