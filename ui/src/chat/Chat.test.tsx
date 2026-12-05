@@ -114,6 +114,86 @@ describe("Chat", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  describe("passive approval wait", () => {
+    const WAIT = /Waiting for approval in chela\./;
+    const startAndAsk = () =>
+      act(() => {
+        const s = useStore.getState();
+        s.apply({ type: "turn_started" });
+        s.apply({ type: "approval_asked", id: "secret-id", tool: "secret-tool", action: "secret-action", reason: "secret-reason" });
+      });
+
+    it("shows a localized wait with no ids, fields or approve control, and clears on the matching resolution", () => {
+      render(<Chat client={client} />);
+      expect(screen.queryByText(WAIT)).toBeNull();
+      startAndAsk();
+      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain("secret");
+      expect(screen.queryByRole("button", { name: /approve|allow|deny/i })).toBeNull();
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "allow", error: null }));
+      expect(screen.queryByText(WAIT)).toBeNull();
+    });
+
+    it("is Thai when the language is Thai", async () => {
+      await i18n.changeLanguage("th");
+      render(<Chat client={client} />);
+      startAndAsk();
+      expect(screen.getByText(/รออนุมัติใน chela/)).toBeInTheDocument();
+    });
+
+    it("stays visible next to a later non-fatal error, in its own status line", () => {
+      render(<Chat client={client} />);
+      startAndAsk();
+      act(() => useStore.getState().apply({ type: "error", code: "input_rejected" }));
+      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(screen.getByText(/input_rejected/)).toBeInTheDocument();
+      expect(screen.getByText(WAIT).closest("p")).not.toBe(screen.getByText(/input_rejected/).closest("p"));
+    });
+
+    it("stays visible when the error came first and the ask second", () => {
+      render(<Chat client={client} />);
+      act(() => {
+        useStore.getState().apply({ type: "turn_started" });
+        useStore.getState().apply({ type: "error", code: "input_rejected" });
+      });
+      expect(screen.queryByText(WAIT)).toBeNull();
+      act(() => useStore.getState().apply({ type: "approval_asked", id: "a", tool: "t", action: "x", reason: "r" }));
+      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(screen.getByText(/input_rejected/)).toBeInTheDocument();
+    });
+
+    it("keeps the wait and shows the localized failure when Stop cannot be sent, with no approval command", async () => {
+      render(<Chat client={client} />);
+      startAndAsk();
+      client.send.mockReturnValueOnce(false);
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      expect(client.send).toHaveBeenCalledTimes(1);
+      expect(client.send).toHaveBeenCalledWith({ type: "interrupt" });
+      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(screen.getByText(/Stop could not be sent/)).toBeInTheDocument();
+    });
+
+    it("control: a healthy Stop sends only interrupt and leaves no failure", async () => {
+      render(<Chat client={client} />);
+      startAndAsk();
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      expect(client.send.mock.calls).toEqual([[{ type: "interrupt" }]]);
+      expect(screen.queryByText(/Stop could not be sent/)).toBeNull();
+    });
+
+    it("control: a clean turn after the wait shows no wait and no failure", () => {
+      render(<Chat client={client} />);
+      startAndAsk();
+      act(() => {
+        const s = useStore.getState();
+        s.apply({ type: "turn_ended", stop_reason: "done" });
+        s.apply({ type: "turn_started" });
+        s.apply({ type: "text", text: "ok" });
+      });
+      expect(screen.queryByText(WAIT)).toBeNull();
+    });
+  });
+
   it("B5: keeps the draft and shows send_failed when the prompt cannot be sent", async () => {
     client.send.mockReturnValueOnce(false);
     render(<Chat client={client} />);

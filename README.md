@@ -7,6 +7,7 @@ chela client for non-technical users: one web UI + Rust bridge + Tauri desktop s
 - **0.2.1 hardening:** the bridge checks the Host header, keeps the launch token out of logs (`--url-file`), serves `/healthz`, and reaps the chela driver on exit; the UI handles dropped connections and malformed frames.
 - **0.2.3 bridge shutdown:** the bridge starts chela through a child owner and exits after the operating system has observed chela exit. A caller timeout and an unconfirmed cleanup are reported as distinct, non-confirmed outcomes, and the bridge exits non-zero for either. The desktop shell is unchanged and remains a preview; native window close and Quit have not been accepted against this shutdown path (tracking #19).
 - **Desktop shell (preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Bundled installers and the setup/settings UI come in T3/T4 (tracking #19).
+- **Approvals (passive):** while a turn waits on an approval, the UI shows a generic "waiting in chela" status and cannot approve or deny. The bridge sends no replay snapshot, so after a reconnect the UI cannot know a turn is still waiting; an ask seen with no live turn is not shown and logs one fixed warning per connection (tracking #22).
 - Not yet: streamed partial text (chela currently sends each reply as one text frame).
 
 ## Run locally

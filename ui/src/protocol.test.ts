@@ -31,6 +31,9 @@ describe("protocol mirror", () => {
   const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null" } as const;
   const shapeOf = (source: string) => {
     const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
+    // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
+    if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
     const out: Record<string, Record<string, string>> = {};
     for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
       const fields: Record<string, string> = {};
@@ -56,6 +59,15 @@ describe("protocol mirror", () => {
     expect(SHAPE).not.toEqual(shapeOf(added));
     const odd = rust.replace("Text {\n        text: String,", "Text {\n        text: Vec<u8>,");
     expect(() => shapeOf(odd)).toThrow(/unsupported Rust field type/);
+    // synthetic rename / skip attributes on the approval shapes, per field and per variant
+    const skip = rust.replace("error: Option<String>,", '#[serde(skip_serializing_if = "Option::is_none")]\n        error: Option<String>,');
+    const rename = rust.replace("ApprovalAsked {", '#[serde(rename = "ask")]\n    ApprovalAsked {');
+    const renameField = rust.replace("        reason: String,\n    },\n    ApprovalResolved", '        #[serde(rename = "why")]\n        reason: String,\n    },\n    ApprovalResolved');
+    for (const changed of [skip, rename, renameField]) {
+      expect(changed).not.toBe(rust);
+      expect(() => shapeOf(changed)).toThrow(/serde attribute/);
+    }
+    expect(() => shapeOf(rust)).not.toThrow();
   });
   it("a full frame of each variant is known and dropping any single field makes it malformed", () => {
     const rustShape = shapeOf(rust);

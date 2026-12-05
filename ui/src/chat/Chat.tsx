@@ -58,7 +58,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
 
 export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   const { t } = useTranslation();
-  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection } = useStore();
+  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals } = useStore();
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
@@ -97,6 +97,10 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   const note =
     stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
 
+  // The approval wait is its own status line, independent of `note`: an error or a failed Stop never hides it,
+  // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
+  const waiting = stopped === null && connection === "open" && running && pendingApprovals.length > 0;
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <DraftKeeper keep={restoreDraft} />
@@ -115,6 +119,11 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
           {silent && <Thinking since={turnStartedAt} />}
           {stopped !== null && <AgentStopped reason={stopped} />}
         </ThreadPrimitive.Viewport>
+        {waiting && (
+          <p role="status" className="px-4 pb-1 text-sm text-muted">
+            {t("status.approval_pending")}
+          </p>
+        )}
         {note && (
           <p role="status" className="px-4 pb-1 text-sm text-warn">
             {note}
