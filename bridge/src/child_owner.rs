@@ -228,6 +228,11 @@ impl Owner {
         }
     }
 
+    /// `true` once [`Owner::stop`] was called; never reset.
+    pub fn stop_requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+
     /// Requests stop, then blocks up to `timeout`; `None` is a caller timeout, not an exit.
     pub fn stop_and_wait(&self, timeout: Duration) -> Option<Terminal> {
         self.stop();

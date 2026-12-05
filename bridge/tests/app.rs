@@ -343,3 +343,194 @@ async fn stop_closes_a_held_controller_socket_and_frees_the_port() {
     assert_refuses(port).await;
     std::net::TcpListener::bind(("127.0.0.1", port)).expect("port rebinds after stop");
 }
+
+// ---- Staged start (C2a): `prepare` -> `Pending::ready` -> `Startup::activate`. ----
+
+/// A bind failure returns before anything is spawned.
+#[tokio::test]
+async fn bind_failure_spawns_no_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chela, pidfile) = {
+        let _guard = SPAWN.lock().await;
+        stalled_chela(dir.path(), "exec sleep 30")
+    };
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut config = config(chela, dir.path());
+    config.port = taken.local_addr().unwrap().port();
+    assert!(app::prepare(config).is_err());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!pidfile.exists(), "a child ran although the bind failed");
+}
+
+/// With the runtime's only worker pinned, the `Startup` still stops chela and observes
+/// its reaped exit from a plain OS thread; nothing here needs the runtime to progress.
+#[test]
+fn stop_blocking_reaps_while_the_only_worker_is_pinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = SPAWN.blocking_lock(); // ETXTBSY: write and exec under one lock
+    let (chela, pidfile) = stalled_chela(dir.path(), "exec sleep 30");
+    let (startup, pending) = app::prepare(config(chela, dir.path())).unwrap();
+    drop(guard);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (pinned_tx, pinned_rx) = std::sync::mpsc::channel();
+    let (unpin_tx, unpin_rx) = std::sync::mpsc::channel::<()>();
+    let pin = rt.spawn(async move {
+        pinned_tx.send(()).unwrap();
+        let _ = unpin_rx.recv(); // blocks the only worker
+    });
+    pinned_rx.recv().unwrap();
+    let work = rt.spawn(pending.ready());
+    let pid = (0..100)
+        .find_map(|_| {
+            let pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
+            let pid = pid.trim().to_owned();
+            if pid.is_empty() {
+                std::thread::sleep(Duration::from_millis(50));
+                None
+            } else {
+                Some(pid)
+            }
+        })
+        .expect("chela wrote its pid");
+    let teardown = startup.stop_blocking(Duration::from_secs(5));
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    assert!(
+        reaped(&pid),
+        "Exited is reported only after chela is reaped"
+    );
+    assert!(!pin.is_finished(), "the worker stayed pinned throughout");
+    unpin_tx.send(()).unwrap();
+    let ready = rt.block_on(work).unwrap();
+    assert!(ready.is_err(), "a stopped startup never becomes ready");
+}
+
+/// A failed handshake leaves the stop with the `Startup` holder, error intact.
+#[tokio::test]
+async fn failed_readiness_keeps_its_error_and_the_holder_reaps() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = r#"read -r init; read -r probe; echo '{"type":"nope"}'; exec sleep 30"#;
+    let (startup, pending, pidfile) = prepare_stalled(dir.path(), bad).await;
+    let err = pending.ready().await.unwrap_err();
+    assert!(err.to_string().contains("expected process_start"), "{err}");
+    let pid = read_pid(&pidfile).await;
+    let teardown = startup.stop().await;
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    assert!(reaped(&pid));
+}
+
+/// Cancelled readiness never serves: the listener goes with the work, chela with the stop.
+#[tokio::test]
+async fn cancelled_readiness_never_serves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (startup, pending, pidfile) = prepare_stalled(dir.path(), "exec sleep 30").await;
+    let port = pending.port();
+    let work = tokio::spawn(pending.ready());
+    let pid = read_pid(&pidfile).await;
+    work.abort();
+    assert!(work.await.unwrap_err().is_cancelled());
+    assert_refuses(port).await;
+    let teardown = startup.stop().await;
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    assert!(reaped(&pid));
+}
+
+/// `stalled_chela` plus `prepare`, written and spawned under one `SPAWN` lock.
+async fn prepare_stalled(
+    dir: &Path,
+    then: &str,
+) -> (app::Startup, app::Pending, std::path::PathBuf) {
+    let _guard = SPAWN.lock().await;
+    let (chela, pidfile) = stalled_chela(dir, then);
+    let (startup, pending) = app::prepare(config(chela, dir)).unwrap();
+    (startup, pending, pidfile)
+}
+
+async fn prepared(dir: &Path) -> (app::Startup, app::Pending) {
+    let _guard = SPAWN.lock().await;
+    let chela = support::fake_chela(dir, &dir.join("rec"), "cat > /dev/null");
+    app::prepare(config(chela, dir)).unwrap()
+}
+
+/// Readiness from another `prepare` is refused before serving; both stops still work.
+#[tokio::test]
+async fn activation_refuses_another_startups_readiness() {
+    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, _a_pending) = prepared(a_dir.path()).await;
+    let (b, b_pending) = prepared(b_dir.path()).await;
+    let b_port = b_pending.port();
+    let b_ready = b_pending.ready().await.unwrap();
+    let refused = a.activate(b_ready).unwrap_err();
+    assert!(
+        refused.error.to_string().contains("another startup"),
+        "{refused:?}"
+    );
+    assert_refuses(b_port).await;
+    let teardown = refused.startup.stop().await;
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    assert!(matches!(b.stop().await, Teardown::Exited(_)));
+}
+
+/// A stop requested before activation wins: no serving, and the holder observes the exit.
+#[tokio::test]
+async fn a_requested_stop_refuses_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (startup, pending) = prepared(dir.path()).await;
+    let port = pending.port();
+    let ready = pending.ready().await.unwrap();
+    startup.request_stop();
+    let refused = startup.activate(ready).unwrap_err();
+    assert!(
+        refused.error.to_string().contains("stop was requested"),
+        "{refused:?}"
+    );
+    assert_refuses(port).await;
+    let teardown = refused.startup.stop().await;
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+}
+
+/// The matching pair serves exactly like `app::start`.
+#[tokio::test]
+async fn matching_activation_serves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (startup, pending) = prepared(dir.path()).await;
+    let running = startup.activate(pending.ready().await.unwrap()).unwrap();
+    let port = running.port();
+    assert_eq!(upgrade(port, Some(&token_of(&running))).await, Ok(()));
+    let teardown = running.stop().await;
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    assert_refuses(port).await;
+}
+
+/// chela ending between readiness and activation is refused with its observed end.
+#[tokio::test]
+async fn activation_refuses_an_ended_chela_and_keeps_its_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let then = concat!(
+        "read -r init; read -r probe\n",
+        r#"echo '{"type":"process_start","seq":0,"version":"1.49.1"}'"#,
+        "\n",
+        r#"echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'"#,
+        "\nexit 3",
+    );
+    let (startup, pending, pidfile) = prepare_stalled(dir.path(), then).await;
+    let port = pending.port();
+    let ready = pending.ready().await.unwrap();
+    let pid = read_pid(&pidfile).await;
+    for _ in 0..100 {
+        if reaped(&pid) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await; // reap, then publish
+    let refused = startup.activate(ready).unwrap_err();
+    let error = refused.error.to_string();
+    assert!(error.contains("ended before activation"), "{error}");
+    assert!(error.contains("exit status: 3"), "{error}");
+    assert_refuses(port).await;
+    assert!(matches!(refused.startup.stop().await, Teardown::Exited(_)));
+}
