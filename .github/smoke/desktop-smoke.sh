@@ -31,6 +31,10 @@
 #                byte-identical (startup never writes). Separate missing-file case (errcase file-missing):
 #                the fixed "no settings: create config.json" diagnosis is RENDERED, no chela, no port
 #                file, and the app created neither the file nor its own config directory.
+#  backstop      abort cleanup of the file-only fake: FAKE_EOF_BACKSTOP (reply mode) exits it after a delay
+#                once the app's stdin pipe closes. The arm SIGKILLs the app: the fake must still be alive
+#                right after, and gone by itself within 10 s. The fileonly arm uses 20 s (> the 5 s reap
+#                window), so a normal quit can only pass through the app's own stop. No raw PID is kept.
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -85,7 +89,7 @@ start() {
   PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE")
   for _ in $(seq 50); do [ -s "$PIDFILE" ] && break; sleep 0.1; done
   [ -s "$PIDFILE" ] || fail "$1: fake chela never wrote its pid"
-  CPID=$(cat "$PIDFILE"); PIDS+=("$CPID")
+  CPID=$(cat "$PIDFILE")
   alive "$CPID" || fail "$1: fake chela not running"
 }
 
@@ -259,14 +263,27 @@ roundtrip roundtrip-wrong "native round-trip pong 0000" "roundtrip fail reply"
 CFGDIR=digital.goko.chela-app
 XCFG=$T/xdg-fileonly; FOPROJ=$T/fileonly-project
 rm -rf "$XCFG" "$FOPROJ"; mkdir -p "$XCFG/$CFGDIR" "$FOPROJ"; chmod 700 "$FOPROJ"
-printf '{"executable":"%s","working_directory":"%s","model":"smoke-model"}\n' "$HERE/fake-chela.sh" "$FOPROJ" > "$XCFG/$CFGDIR/config.json"
+# cfgjson <executable> <working directory>: the record, JSON-encoded by jq (paths may hold quotes or backslashes).
+cfgjson() { jq -n --arg e "$1" --arg w "$2" '{executable: $e, working_directory: $w, model: "smoke-model"}'; }
+odd='/tmp/a"b\\c d'
+[ "$(cfgjson "$odd" /w | jq -r .executable)" = "$odd" ] || fail "cfgjson: a path with a quote and a backslash did not round-trip"
+cfgjson "$HERE/fake-chela.sh" "$FOPROJ" > "$XCFG/$CFGDIR/config.json"
 CFGSUM=$(sha256sum < "$XCFG/$CFGDIR/config.json")
-SENV=(-u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XCFG")
+# FAKE_EOF_BACKSTOP (20 s > the 5 s reap window) only cleans up after an abort; the normal quit must reap first.
+SENV=(-u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XCFG" FAKE_EOF_BACKSTOP=20)
 roundtrip fileonly "native round-trip pong 7f3a" "roundtrip ok"
 SENV=()
 [ "$(sha256sum < "$XCFG/$CFGDIR/config.json")" = "$CFGSUM" ] || fail "fileonly: config.json changed during startup"
 [ "$(ls -A "$XCFG/$CFGDIR")" = config.json ] || fail "fileonly: the app created other files in its config dir"
 XCFG=
+
+# backstop: the abort path of the file-only fake. After SIGKILL to the app its pipe closes; the fake must
+# outlive that by its delay (so the backstop cannot stand in for the app's own reap), then exit by itself.
+FAKE_REPLY=x FAKE_PROMPT=x FAKE_SEEN=$T/seen-backstop FAKE_EOF_BACKSTOP=4 start backstop
+kill -KILL "$APP"; wait "$APP" 2>/dev/null
+alive "$CPID" || fail "backstop: the fake exited at once (the delay is what keeps it from standing in for the app's reap)"
+gone "$CPID" 100 || fail "backstop: the fake outlived its backstop 10 s after the app died"
+echo "smoke backstop ok (the fake exited by itself after the app's pipe closed)"
 
 # errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart> <env...>
 #  ready=rendered  wait for the page's rendered readback (the error reached the visible page)
