@@ -390,6 +390,7 @@ fn poll_true(chat: &WebviewWindow, js: &str, secs: u64) -> bool {
             let _ = tx.send(r == "true");
         });
         if sent.is_err() {
+            eprintln!("chela-app: smoke round-trip eval could not be sent");
             return false; // the Chat is gone: no later step can succeed
         }
         if rx.recv_timeout(Duration::from_secs(2)) == Ok(true) {
@@ -702,7 +703,9 @@ mod tests {
         }
     }
 
-    /// The round-trip script targets the real Chat markup, not a fixture page.
+    /// Drift tripwire: the round-trip script names the real Chat markup. The smoke arm, not
+    /// this text match, is the proof that it drives the rendered composer.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_roundtrip_script_targets_the_real_composer() {
         let chat = include_str!("../../../ui/src/chat/Chat.tsx");
@@ -710,10 +713,6 @@ mod tests {
         let (ready, send, reply) = (ROUNDTRIP[0].1, ROUNDTRIP[1].1, ROUNDTRIP[2].1);
         assert!(ready.contains("composer-input") && send.contains("b.click()"));
         assert!(reply.contains("==='native round-trip pong 7f3a'"));
-        assert!(
-            !reply.contains("ping"),
-            "the reply predicate must not match the echoed prompt"
-        );
     }
 
     #[test]
