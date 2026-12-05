@@ -3,11 +3,10 @@
 //! hands the bridge a raw frame (plan: chela-app-p2a-webui, Invariant).
 pub mod app;
 pub mod auth;
-// Private owner contract, not wired yet (#19/#31 prerequisite). Remove the allow when the
-// part B owner thread wires it in.
+// Private owner contract and owned child process (#19/#31), wired through `wire::start`.
+// Some contract items (blocking waits, the informational pid) are used only by tests.
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_owner;
-// Private owned child process (#19/#31 prerequisite, part B), not wired yet.
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_process;
 pub mod lifecycle;

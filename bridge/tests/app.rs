@@ -2,7 +2,7 @@
 //! invariant (i)(ii)(vi), BC2, BC4, BC9, BC11.
 #![cfg(unix)]
 mod support;
-use chela_bridge::app::{self, Config, Running};
+use chela_bridge::app::{self, Config, Running, Teardown};
 use std::{path::Path, time::Duration};
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 
@@ -221,4 +221,125 @@ async fn running_debug_redacts_url() {
     let shown = format!("{running:?}");
     assert!(!shown.contains(&token) && !shown.contains("#t="), "{shown}");
     running.shutdown().await;
+}
+
+fn config(chela: std::path::PathBuf, dir: &Path) -> Config {
+    Config {
+        chela,
+        cwd: dir.to_owned(),
+        model: "m1".into(),
+        port: 0,
+        ui_dir: None,
+    }
+}
+
+/// A fake chela that records its pid, then runs `then` without ever finishing startup.
+fn stalled_chela(dir: &Path, then: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (record, pidfile) = pid_body(dir);
+    let record = record.lines().next().unwrap().to_owned();
+    let script = dir.join("stalled-chela");
+    std::fs::write(&script, format!("#!/bin/sh\n{record}\n{then}\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (script, pidfile)
+}
+
+/// True once `pid` no longer exists at all, not even as a zombie: its owner reaped it.
+/// `/proc` is checked without forking, so a reap still pending is not missed.
+fn reaped(pid: &str) -> bool {
+    if Path::new("/proc/self").exists() {
+        return !Path::new(&format!("/proc/{pid}")).exists();
+    }
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "pid=", "-p", pid])
+        .output();
+    String::from_utf8_lossy(&ps.unwrap().stdout)
+        .trim()
+        .is_empty()
+}
+
+/// `stop` returns only after the OS owner reaped chela: no polling is needed afterwards.
+/// The fake ignores stdin EOF, so only the owner's kill can end it.
+#[tokio::test]
+async fn stop_reports_the_observed_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (body, pidfile) = pid_body(dir.path());
+    let body = body.replace("cat > /dev/null", "exec sleep 30");
+    let running = start_with(dir.path(), &body).await;
+    let pid = read_pid(&pidfile).await;
+    assert!(alive(&pid));
+    let teardown = running.stop().await;
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    assert!(
+        reaped(&pid),
+        "Exited is reported only after chela is reaped"
+    );
+}
+
+/// A failed handshake returns only after chela is gone, with the handshake error intact.
+#[tokio::test]
+async fn startup_failure_returns_after_chela_exited() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = r#"read -r init; read -r probe; echo '{"type":"nope"}'; exec sleep 30"#;
+    let (chela, pidfile) = {
+        let _guard = SPAWN.lock().await;
+        stalled_chela(dir.path(), bad)
+    };
+    let err = app::start(config(chela, dir.path())).await.unwrap_err();
+    assert!(err.to_string().contains("expected process_start"), "{err}");
+    let pid = read_pid(&pidfile).await;
+    assert!(
+        reaped(&pid),
+        "chela was not reaped before the failed startup returned"
+    );
+}
+
+/// Cancelling a pending start drops its `Owner`, and the owner thread kills chela.
+#[tokio::test]
+async fn cancelled_startup_stops_chela() {
+    let dir = tempfile::tempdir().unwrap();
+    let (chela, pidfile) = {
+        let _guard = SPAWN.lock().await;
+        stalled_chela(dir.path(), "exec sleep 30")
+    };
+    let start = tokio::spawn(app::start(config(chela, dir.path())));
+    let pid = read_pid(&pidfile).await;
+    assert!(alive(&pid), "chela runs while startup is pending");
+    start.abort();
+    assert!(start.await.unwrap_err().is_cancelled());
+    assert_dies(&pid, "cancelled startup").await;
+}
+
+/// A controller holding its accepted socket does not keep the bridge alive: `stop`
+/// closes it, chela's exit is observed, and the port can be bound again.
+#[tokio::test]
+async fn stop_closes_a_held_controller_socket_and_frees_the_port() {
+    use futures_util::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with(dir.path(), "cat > /dev/null").await;
+    let (port, token) = (running.port(), token_of(&running));
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    let origin = format!("http://127.0.0.1:{port}");
+    headers.insert("origin", origin.parse().unwrap());
+    let protocol = format!("chela.v1.{token}");
+    headers.insert("sec-websocket-protocol", protocol.parse().unwrap());
+    let (mut ws, _) = connect_async(request).await.unwrap();
+    let teardown = running.stop().await;
+    assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(frame)) = ws.next().await {
+            if frame.is_close() {
+                break;
+            }
+        }
+    });
+    assert!(
+        closed.await.is_ok(),
+        "the held socket stayed open after stop"
+    );
+    assert_refuses(port).await;
+    std::net::TcpListener::bind(("127.0.0.1", port)).expect("port rebinds after stop");
 }

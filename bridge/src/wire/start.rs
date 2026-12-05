@@ -1,12 +1,27 @@
 use super::{Events, Input, MAX_LINE, Wire, frame::Signer, read_line};
-use crate::{Result, error};
+use crate::{
+    Result,
+    child_owner::Policy,
+    child_process::{self, Handoff},
+    error, lifecycle,
+};
 use semver::{Version, VersionReq};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::VecDeque,
+    io,
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc::{Receiver, TryRecvError},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
-    process::Command,
+    process::{ChildStdin, ChildStdout},
 };
+
+/// Bounds handle acquisition and the readiness handshake together.
+const STARTUP: Duration = Duration::from_secs(10);
 
 /// I-V: outside this range the bridge refuses to serve (fails closed).
 pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
@@ -47,102 +62,147 @@ pub async fn start_with(
     model: &str,
     write_timeout: Duration,
 ) -> Result<Wire> {
-    let mut child = Command::new(executable)
-        .args(["--interactive", "--input-format", "stream-json"])
+    let mut random = [0; 32];
+    getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
+    let mut cmd = Command::new(executable);
+    cmd.args(["--interactive", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--approval-channel"])
         .args(["--model", model, "--cwd"])
         .arg(cwd)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
-    let mut random = [0; 32];
-    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
-    let mut input = Input::new(
-        child.stdin.take().unwrap(),
-        Signer::new(random),
-        write_timeout,
-    );
-    let mut lines = BufReader::new(child.stdout.take().unwrap());
-    let mut buffered = VecDeque::new();
+        .stdout(Stdio::piped());
+    // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
+    let pending = child_process::start(cmd, Policy::default())?;
+    let owner = pending.owner;
     let mut cause = None;
-    let start = tokio::time::timeout(Duration::from_secs(10), async {
-        let r: Result<Value> = async {
-            input
-                .stdin
-                .write_all(input.signer.auth_init().as_bytes())
-                .await?;
-            input.send("interrupt", Some("probe-0"), json!({})).await?;
-            let first = startup_line(&mut lines)
-                .await?
-                .ok_or_else(|| error("chela stdout closed before process_start"))?;
-            let start = startup_json(&first)?;
-            if start["type"] != "process_start" || start["seq"] != 0 {
-                return Err(error(&format!(
-                    "expected process_start at seq 0; got {:?}",
-                    start["type"].as_str()
-                ))
-                .into());
-            }
-            check_version(&start)?;
-            while let Some(line) = startup_line(&mut lines).await? {
-                let event = startup_json(&line)?;
-                match event["type"].as_str().unwrap_or_default() {
-                    "input_ack" if event["input_id"] == "probe-0" => {
-                        let reason = event["reason"].as_str().unwrap_or("missing reason");
-                        if event["status"] != "accepted"
-                            && !(event["status"] == "rejected" && reason == "no_turn_running")
-                        {
-                            return Err(
-                                error(&format!("readiness probe rejected: {reason}")).into()
-                            );
-                        }
-                        if let Some(cause) = &cause {
-                            return Err(error(&format!("chela startup failed: {cause}")).into());
-                        }
-                        return Ok(start);
-                    }
-                    "input_rejected" => {
-                        return Err(error("chela rejected the readiness probe").into());
-                    }
-                    // P3: only a fatal error (absent flag counts as fatal) blocks readiness.
-                    "error" if event["fatal"] != false => {
-                        cause
-                            .get_or_insert_with(|| event["code"].as_str().unwrap_or("").to_owned());
-                    }
-                    "process_end" => {
-                        let reason = &event["reason"];
-                        let cause = cause.as_deref().unwrap_or("no cause reported");
-                        return Err(error(&format!(
-                            "chela ended before readiness: {reason} ({cause})"
-                        ))
-                        .into());
-                    }
-                    _ if buffered.len() < 64 => buffered.push_back(event),
-                    _ => return Err(error("too many chela events before readiness").into()),
-                }
-            }
-            Err(error("chela closed stdout before readiness").into())
-        }
-        .await;
-        r
-    })
+    let signer = Signer::new(random);
+    let ready = tokio::time::timeout(
+        STARTUP,
+        ready(
+            pending.handoff,
+            executable,
+            signer,
+            write_timeout,
+            &mut cause,
+        ),
+    )
     .await
-    .map_err(|_| {
-        error(&format!(
-            "chela readiness timed out: {}",
-            cause.as_deref().unwrap_or("no cause reported")
-        ))
-    })??;
-    Ok(Wire {
-        child,
-        events: Events {
-            lines,
-            buffered,
-            ended: false,
-        },
-        start,
-        input,
-    })
+    .unwrap_or_else(|_| {
+        let cause = cause.as_deref().unwrap_or("no cause reported");
+        Err(error(&format!("chela readiness timed out: {cause}")).into())
+    });
+    match ready {
+        Ok((events, start, input)) => Ok(Wire {
+            owner,
+            events,
+            start,
+            input,
+        }),
+        // Every startup failure stops chela and waits for the OS owner to see it exit.
+        Err(e) => {
+            owner.stop();
+            let teardown = lifecycle::observe(&owner.observer(), lifecycle::STOP_DEADLINE).await;
+            match teardown.into_result() {
+                Ok(()) => Err(e),
+                Err(unconfirmed) => Err(error(&format!("{e}; {unconfirmed}")).into()),
+            }
+        }
+    }
+}
+
+/// The handoff is polled, never blocked on: a Tokio worker stays free, and dropping this
+/// future drops the receiver while the caller's `Owner` still stops chela.
+async fn handoff(
+    rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
+    executable: &Path,
+) -> Result<(ChildStdin, ChildStdout)> {
+    let handoff = loop {
+        match rx.try_recv() {
+            Ok(handoff) => break handoff,
+            Err(TryRecvError::Empty) => tokio::time::sleep(Duration::from_millis(5)).await,
+            Err(TryRecvError::Disconnected) => {
+                return Err(error("chela owner ended before handing off the child").into());
+            }
+        }
+    };
+    let handoff =
+        handoff.map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
+    let (Some(stdin), Some(stdout)) = (handoff.stdin, handoff.stdout) else {
+        return Err(error("chela stdin or stdout is not piped").into());
+    };
+    Ok((ChildStdin::from_std(stdin)?, ChildStdout::from_std(stdout)?))
+}
+
+async fn ready(
+    rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
+    executable: &Path,
+    signer: Signer,
+    write_timeout: Duration,
+    cause: &mut Option<String>,
+) -> Result<(Events, Value, Input)> {
+    let (stdin, stdout) = handoff(rx, executable).await?;
+    let mut input = Input::new(stdin, signer, write_timeout);
+    let mut lines = BufReader::new(stdout);
+    let mut buffered = VecDeque::new();
+    let start: Result<Value> = async {
+        input
+            .stdin
+            .write_all(input.signer.auth_init().as_bytes())
+            .await?;
+        input.send("interrupt", Some("probe-0"), json!({})).await?;
+        let first = startup_line(&mut lines)
+            .await?
+            .ok_or_else(|| error("chela stdout closed before process_start"))?;
+        let start = startup_json(&first)?;
+        if start["type"] != "process_start" || start["seq"] != 0 {
+            return Err(error(&format!(
+                "expected process_start at seq 0; got {:?}",
+                start["type"].as_str()
+            ))
+            .into());
+        }
+        check_version(&start)?;
+        while let Some(line) = startup_line(&mut lines).await? {
+            let event = startup_json(&line)?;
+            match event["type"].as_str().unwrap_or_default() {
+                "input_ack" if event["input_id"] == "probe-0" => {
+                    let reason = event["reason"].as_str().unwrap_or("missing reason");
+                    if event["status"] != "accepted"
+                        && !(event["status"] == "rejected" && reason == "no_turn_running")
+                    {
+                        return Err(error(&format!("readiness probe rejected: {reason}")).into());
+                    }
+                    if let Some(cause) = cause.as_deref() {
+                        return Err(error(&format!("chela startup failed: {cause}")).into());
+                    }
+                    return Ok(start);
+                }
+                "input_rejected" => {
+                    return Err(error("chela rejected the readiness probe").into());
+                }
+                // P3: only a fatal error (absent flag counts as fatal) blocks readiness.
+                "error" if event["fatal"] != false => {
+                    cause.get_or_insert_with(|| event["code"].as_str().unwrap_or("").to_owned());
+                }
+                "process_end" => {
+                    let reason = &event["reason"];
+                    let cause = cause.as_deref().unwrap_or("no cause reported");
+                    return Err(error(&format!(
+                        "chela ended before readiness: {reason} ({cause})"
+                    ))
+                    .into());
+                }
+                _ if buffered.len() < 64 => buffered.push_back(event),
+                _ => return Err(error("too many chela events before readiness").into()),
+            }
+        }
+        Err(error("chela closed stdout before readiness").into())
+    }
+    .await;
+    let events = Events {
+        lines,
+        buffered,
+        ended: false,
+    };
+    Ok((events, start?, input))
 }
