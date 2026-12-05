@@ -1,0 +1,249 @@
+//! Part A tests: isolated in-memory state only. No process is created, killed or waited on;
+//! `ExitStatus` values are synthetic.
+use super::*;
+use std::{os::unix::process::ExitStatusExt, sync::mpsc::TryRecvError, thread, time::Instant};
+
+const LONG: Duration = Duration::from_secs(10);
+
+fn quick() -> Policy {
+    Policy {
+        poll: Duration::from_millis(5),
+        kill_attempts: 2,
+        observe_after_kill: Duration::from_millis(200),
+        wait_error_budget: 2,
+    }
+}
+
+fn exited(code: i32) -> Terminal {
+    let status = ExitStatus::from_raw(code << 8);
+    Terminal::Exited {
+        status,
+        stop: None,
+        recovered: false,
+    }
+}
+
+/// `quick()` with one field changed.
+fn with(change: impl FnOnce(&mut Policy)) -> Policy {
+    let mut policy = quick();
+    change(&mut policy);
+    policy
+}
+
+#[test]
+fn budgets_inside_the_bounds_are_accepted_and_kept() {
+    let ms = Duration::from_millis;
+    let edges = [
+        Policy::default(),
+        with(|p| p.poll = ms(1)),
+        with(|p| p.poll = ms(1000)),
+        with(|p| p.kill_attempts = 1),
+        with(|p| p.kill_attempts = 10),
+        with(|p| p.observe_after_kill = Duration::ZERO),
+        with(|p| p.observe_after_kill = ms(60_000)),
+        with(|p| p.wait_error_budget = 1),
+        with(|p| p.wait_error_budget = 100),
+    ];
+    for policy in edges {
+        let (_owner, supervisor) = pair(policy).unwrap();
+        assert_eq!(format!("{:?}", supervisor.policy), format!("{policy:?}"));
+    }
+}
+
+#[test]
+fn budgets_outside_the_bounds_are_rejected_before_any_state_exists() {
+    let over = |d: u64| Duration::from_millis(d) + Duration::from_nanos(1);
+    let bad = [
+        with(|p| p.observe_after_kill = Duration::MAX),
+        with(|p| p.observe_after_kill = over(60_000)),
+        with(|p| p.poll = Duration::MAX),
+        with(|p| p.poll = Duration::ZERO),
+        with(|p| p.poll = over(1000)),
+        with(|p| p.kill_attempts = 0),
+        with(|p| p.kill_attempts = 11),
+        with(|p| p.kill_attempts = u32::MAX),
+        with(|p| p.wait_error_budget = 0),
+        with(|p| p.wait_error_budget = 101),
+    ];
+    for policy in bad {
+        let kind = pair(policy).err().map(|e| e.kind());
+        assert_eq!(kind, Some(io::ErrorKind::InvalidInput), "{policy:?}");
+    }
+}
+
+#[test]
+fn a_published_terminal_is_never_replaced() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let observer = owner.observer();
+    assert_eq!(observer.state(), State::Starting);
+    let stop = Some(StopCause::Requested);
+    supervisor.publish(State::Running { stop });
+    assert_eq!(supervisor.requested_stop(), stop);
+    let first = exited(3);
+    supervisor.publish(State::Terminal(first));
+    supervisor.publish(State::Terminal(Terminal::SpawnFailed(
+        io::ErrorKind::NotFound,
+    )));
+    supervisor.publish(State::Running { stop: None });
+    supervisor.publish(State::Starting);
+    assert_eq!(observer.state(), State::Terminal(first));
+    assert_eq!(observer.wait_blocking(LONG), Some(first));
+    assert_eq!(supervisor.requested_stop(), None);
+}
+
+#[test]
+fn an_observer_timeout_is_not_a_terminal_and_touches_no_state() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let observer = owner.observer();
+    let wait = Duration::from_millis(30);
+    for state in [State::Starting, State::Running { stop: None }] {
+        supervisor.publish(state);
+        let started = Instant::now();
+        assert_eq!(observer.wait_blocking(wait), None);
+        assert!(started.elapsed() >= wait);
+        assert_eq!(observer.state(), state);
+    }
+    let last = Failure::NoExitAfterKill;
+    let stop = Some(StopCause::OwnerDropped);
+    let t = Terminal::Unconfirmed {
+        stop,
+        last,
+        recovered: false,
+    };
+    supervisor.publish(State::Terminal(t));
+    assert_eq!(observer.wait_blocking(wait), Some(t));
+}
+
+#[test]
+fn concurrent_blocking_and_async_waiters_all_see_the_same_terminal() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_time()
+        .build()
+        .unwrap();
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let blocking: Vec<_> = (0..4)
+        .map(|_| {
+            let observer = owner.observer();
+            thread::spawn(move || observer.wait_blocking(LONG))
+        })
+        .collect();
+    let futures: Vec<_> = (0..4)
+        .map(|_| {
+            let observer = owner.observer();
+            rt.spawn(async move { observer.terminal().await })
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(30));
+    let t = exited(5);
+    supervisor.publish(State::Terminal(t));
+    for waiter in blocking {
+        assert_eq!(waiter.join().unwrap(), Some(t));
+    }
+    for future in futures {
+        let seen = rt.block_on(async { tokio::time::timeout(LONG, future).await });
+        assert_eq!(seen.unwrap().unwrap(), t);
+    }
+}
+
+#[test]
+fn a_dropped_async_wait_affects_nothing_and_a_later_one_completes() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let observer = owner.observer();
+    let early = rt.block_on(async {
+        tokio::time::timeout(Duration::from_millis(20), observer.terminal()).await
+    });
+    assert!(early.is_err());
+    assert_eq!(observer.state(), State::Starting);
+    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    let t = exited(0);
+    supervisor.publish(State::Terminal(t));
+    assert_eq!(rt.block_on(observer.terminal()), t);
+}
+
+#[test]
+fn repeated_stops_send_exactly_one_signal_then_drop_disconnects() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    owner.stop();
+    owner.stop();
+    assert_eq!(owner.stop_and_wait(Duration::from_millis(10)), None);
+    assert_eq!(supervisor.stop_rx.try_recv(), Ok(()));
+    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    drop(owner);
+    assert_eq!(
+        supervisor.stop_rx.try_recv(),
+        Err(TryRecvError::Disconnected)
+    );
+}
+
+#[test]
+fn drop_without_stop_disconnects_and_observers_never_signal() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let observer = owner.observer();
+    drop(observer.clone());
+    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    drop(owner);
+    assert_eq!(
+        supervisor.stop_rx.try_recv(),
+        Err(TryRecvError::Disconnected)
+    );
+    assert_eq!(observer.state(), State::Starting);
+}
+
+#[test]
+fn stop_after_the_supervisor_is_gone_is_a_no_op_and_keeps_the_record() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let observer = owner.observer();
+    let t = exited(1);
+    supervisor.publish(State::Terminal(t));
+    drop(supervisor);
+    assert_eq!(owner.stop_and_wait(LONG), Some(t));
+    owner.stop();
+    assert_eq!(observer.state(), State::Terminal(t));
+}
+
+#[test]
+fn every_cause_and_failure_is_published_and_observed_unchanged() {
+    let kind = io::ErrorKind::PermissionDenied;
+    let causes = [
+        StopCause::Requested,
+        StopCause::OwnerDropped,
+        StopCause::HandoffDropped,
+        StopCause::ObservationFailed(kind),
+        StopCause::SupervisorFailed,
+    ];
+    let failures = [
+        Failure::Kill(kind),
+        Failure::Wait(kind),
+        Failure::NoExitAfterKill,
+        Failure::Panicked,
+    ];
+    for (i, cause) in causes.into_iter().enumerate() {
+        let last = failures[i % failures.len()];
+        let stop = Some(cause);
+        let recovered = i % 2 == 0;
+        let status = ExitStatus::from_raw(9);
+        for t in [
+            Terminal::Unconfirmed {
+                stop,
+                last,
+                recovered,
+            },
+            Terminal::Exited {
+                status,
+                stop,
+                recovered,
+            },
+        ] {
+            let (owner, supervisor) = pair(quick()).unwrap();
+            supervisor.publish(State::Running { stop });
+            assert_eq!(supervisor.requested_stop(), stop);
+            supervisor.publish(State::Terminal(t));
+            assert_eq!(owner.observer().wait_blocking(LONG), Some(t));
+        }
+    }
+}
