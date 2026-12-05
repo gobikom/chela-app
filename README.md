@@ -7,7 +7,7 @@ chela client for non-technical users: one web UI + Rust bridge + Tauri desktop s
 - **0.2.1 hardening:** the bridge checks the Host header, keeps the launch token out of logs (`--url-file`), serves `/healthz`, and reaps the chela driver on exit; the UI handles dropped connections and malformed frames. Since 0.3.0 it tells an unknown event type (one fixed warning per connection, the turn continues) apart from a malformed frame (the turn is marked interrupted).
 - **0.2.3 bridge shutdown:** the bridge starts chela through a child owner and exits after the operating system has observed chela exit. A caller timeout and an unconfirmed cleanup are reported as distinct, non-confirmed outcomes, and the bridge exits non-zero for either.
 - **0.3.0 desktop stop (Linux):** hosted Linux CI covers native window close, Quit and a hidden Setup window against an embedded synthetic chela, checking that the chela process is reaped and that no late callbacks act after stop. The "stop exited" check relies on a debug-build smoke marker; release builds print no such marker and report only a timeout or unconfirmed stop as a diagnostic. This was not run on macOS or Windows. On hosted Linux, a debug-build native smoke also types a fixed prompt into the real built composer, the embedded synthetic chela receives it and replies, and the exact reply must render in the Chat; a wrong-reply run of the same arm must fail. No real provider is contacted.
-- **Desktop shell (preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Automatic CI runs on Linux only (macOS and Windows jobs were removed in #48), so the current macOS and Windows runtime behaviour is unverified. Bundled installers and the setup/settings UI come in T3/T4 (tracking #19). The launch settings come only from the environment variables below; a persisted settings file is validated in code but is not read at runtime yet.
+- **Desktop shell (preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Automatic CI runs on Linux only (macOS and Windows jobs were removed in #48), so the current macOS and Windows runtime behaviour is unverified. Bundled installers and the setup/settings UI come in T3/T4 (tracking #19). Launch settings come from `config.json` in the app config directory, or from the environment variables below when all three core ones are set (see Desktop). Only the Linux path is run in CI.
 - **Approvals (passive):** while a turn waits on an approval, the UI shows a generic "waiting in chela" status and cannot approve or deny. The bridge sends no replay snapshot, so after a reconnect the UI cannot know a turn is still waiting; an ask seen with no live turn is not shown and logs one fixed warning per connection (tracking #22).
 - Not yet: streamed partial text (chela currently sends each reply as one text frame).
 
@@ -32,7 +32,13 @@ Bridge flags:
 - `--bind <addr>`: only `127.0.0.1` is accepted (the default).
 
 ### Desktop (preview)
-Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`. The app has no settings screen yet, so set `CHELA_APP_CHELA=<path to chela>`, `CHELA_APP_CWD=<absolute project dir>` and `CHELA_APP_MODEL=<model id>` first (and `CHELA_APP_UI_DIR=<absolute path to ui/dist>` after building the UI; without it every page is a 404). Then:
+Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev`. The app has no settings screen yet. Each launch reads exactly one complete source:
+
+- **Environment (wins when set):** `CHELA_APP_CHELA=<path to chela>`, `CHELA_APP_CWD=<absolute project dir>` and `CHELA_APP_MODEL=<model id>`. Set all three, or none. A partial or empty set is shown as a setup error and is never mixed with the file.
+- **`config.json` (when none of the three is set):** read from the app config directory, which comes from the app identifier `digital.goko.chela-app`. On Linux that is `$XDG_CONFIG_HOME/digital.goko.chela-app/config.json`, or `~/.config/digital.goko.chela-app/config.json` when `XDG_CONFIG_HOME` is unset. It is a JSON object with exactly three string fields: `executable` (absolute path to an executable `chela`), `working_directory` (absolute path to an existing directory) and `model`. A missing, unreadable, malformed or invalid file stops the launch with a short setup error (no paths or contents); the app never creates or writes the file. The paths for macOS and Windows come from the same Tauri lookup but have not been run.
+- `CHELA_APP_UI_DIR=<absolute path to ui/dist>` is separate and optional with either source, after building the UI; without it every page is a 404.
+
+Then:
 ```sh
 cd desktop/src-tauri && cargo run
 ```

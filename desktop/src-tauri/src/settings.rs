@@ -1,4 +1,4 @@
-//! Internal T3a settings storage. No desktop startup or GUI code calls this module yet.
+//! Settings storage. Desktop startup reads it (`load` + `validate`); nothing saves yet.
 
 use serde::{Deserialize, Serialize};
 use std::{
