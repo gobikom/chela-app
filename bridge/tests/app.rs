@@ -520,6 +520,10 @@ fn running_stop_blocking_reaps_while_the_only_worker_is_pinned() {
         .unwrap();
     let (body, pidfile) = pid_body(dir.path());
     let body = body.replace("cat > /dev/null", "exec sleep 30");
+    assert!(
+        body.contains("exec sleep 30"),
+        "the fake must ignore stdin EOF"
+    );
     let running = rt.block_on(async {
         let (startup, pending) = {
             let _guard = SPAWN.lock().await;

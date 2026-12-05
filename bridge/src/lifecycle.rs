@@ -14,6 +14,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fmt,
+    future::Future,
     process::ExitStatus,
     sync::{Arc, Weak},
     time::Duration,
@@ -93,6 +94,18 @@ pub(crate) fn observe_blocking(exit: &Observer, timeout: Duration) -> Teardown {
     }
 }
 
+/// A task's outcome if it has already ended, read without a runtime and without waiting:
+/// one poll with a no-op waker. `None` means it is still running (or only cancelled).
+pub(crate) fn finished<T>(
+    task: &mut JoinHandle<T>,
+) -> Option<std::result::Result<T, tokio::task::JoinError>> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::Pin::new(task).poll(&mut cx) {
+        std::task::Poll::Ready(outcome) => Some(outcome),
+        std::task::Poll::Pending => None,
+    }
+}
+
 /// Only an observed exit becomes `Exited`.
 pub(crate) fn teardown_of(terminal: Terminal) -> Teardown {
     match terminal {
@@ -145,6 +158,12 @@ impl Handle {
     /// stalled runtime runs them later, and an observed exit does not certify them.
     pub(crate) fn stop_blocking(self, timeout: Duration) -> Teardown {
         self.abort();
+        let mut task = self.task;
+        if let Some(Err(e)) = finished(&mut task)
+            && e.is_panic()
+        {
+            tracing::warn!("the chela supervisor task panicked: {e}");
+        }
         observe_blocking(&self.owner.observer(), timeout)
     }
 }
