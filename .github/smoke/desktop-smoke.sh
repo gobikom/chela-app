@@ -371,7 +371,7 @@ CHELA_APP_UI_DIR=$SMOKE_UI_DIST CHELA_APP_SMOKE_ROUNDTRIP_FILE=$RR CHELA_APP_SMO
   FAKE_PROMPT="native round-trip ping" FAKE_REPLY="native round-trip pong 7f3a" \
   FAKE_PROMPT2="native reload ping 1" FAKE_REPLY2="native reload pong 4b9e" \
   FAKE_PROMPT3="native reload ping 2" FAKE_REPLY3="native reload pong 8d27" FAKE_SEEN=$RF FAKE_EOF_BACKSTOP=20 start reload
-reload_slot=$((${#PIDS[@]} - 1))   # this arm's app registration (start appended it)
+reload_idx=("${!PIDS[@]}"); reload_slot=${reload_idx[${#reload_idx[@]} - 1]}   # the real index start appended (PIDS may be sparse)
 probe reload
 waitfor "$RR" "" 90 || fail "reload: no round-trip outcome within 90 s"
 [ "$(cat "$RR")" = "roundtrip ok" ] || fail "reload: the first round trip ended '$(cat "$RR")'"
