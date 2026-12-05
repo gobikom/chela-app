@@ -264,7 +264,7 @@ fn unshown(chat: Option<&WebviewWindow>, stop: Stop<Startup, Running>, status: &
     smoke_status(status);
     chat.into_iter().for_each(destroy);
     if !matches!(stop, Stop::Nothing) {
-        eprintln!("chela-app: the chat window was not shown; chela is stopped");
+        eprintln!("chela-app: the chat window was not shown; stopping chela");
     }
     finish(stop);
 }

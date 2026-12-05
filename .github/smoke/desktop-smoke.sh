@@ -203,9 +203,8 @@ late() {
   waitfor "$S" "$want" 15 || fail "$tag: the released $arm callback never reached the app loop"
   sleep 2; kill -TERM "$APP"; wait "$APP" 2>/dev/null # settle: a follow-up callback would land
   [ "$(grep -c '^stop ' "$S")" = 1 ] || fail "$tag: expected exactly one stop line"
-  for bad in "ready published" "chat build" "reveal shown"; do # first line: the reveal arm's pre
-    [ -z "$(line "$S" "$bad")" ] || [ "$(line "$S" "$bad")" -lt "$(line "$S" "stop exited")" ] || fail "$tag: '$bad' after terminal intent"
-  done
+  bad=$(tail -n +"$(line "$S" "stop exited")" "$S" | grep -xF -e "ready published" -e "chat build" -e "reveal shown" | head -1)
+  [ -z "$bad" ] || fail "$tag: '$bad' after terminal intent" # every line after the stop, not a first occurrence
   [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown"
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
   [ "$(line "$S" "stop exited")" -lt "$(line "$S" "$want")" ] || fail "$tag: the $arm callback decided before the stop was recorded"
