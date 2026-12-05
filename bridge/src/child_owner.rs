@@ -1,0 +1,315 @@
+//! Private child-owner state contract (chela-app #19/#31 prerequisite, part A). NOT WIRED:
+//! no runtime caller, and nothing here creates, kills or waits on an OS process; the owner
+//! thread and its cleanup arrive in part B.
+//!
+//! Invariant: `pair` validates the `Policy` budget before any owner state exists, so an
+//! out-of-bounds budget (including `Duration::MAX`) never reaches a supervisor. A
+//! published `Terminal` is never replaced. A caller timeout returns `None` and never
+//! touches state; every waiter that sees a terminal sees the same one. The `Owner` sends
+//! at most one stop signal, and dropping it disconnects the channel, which is the only
+//! other signal. An `Observer` can never stop anything. State only moves forward
+//! (`Starting` -> `Running` -> `Terminal`). Once `Running` records a stop cause, every
+//! permitted successor carries that same cause, including the final `Exited` or
+//! `Unconfirmed`; a `SpawnFailed` terminal is only consistent with `Starting`. A rejected
+//! publication returns false and leaves the previous record intact. A `Supervisor` dropped without a terminal publishes `Unconfirmed`, so no waiter hangs.
+//!
+//! The vocabulary below describes part B's owner thread; part A only stores and publishes it.
+use std::{
+    io,
+    process::ExitStatus,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+use tokio::sync::Notify;
+
+/// Why the owner killed the child. Never conflated with how it exited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopCause {
+    /// `Owner::stop` was called.
+    Requested,
+    /// The `Owner` was dropped.
+    OwnerDropped,
+    /// The startup handoff could not be sent (receiver already gone). Send-time only.
+    HandoffDropped,
+    /// `try_wait` failed `wait_error_budget` times in a row, so observation was abandoned.
+    ObservationFailed(io::ErrorKind),
+    /// The supervisor panicked before any other cause existed; recovery killed the child.
+    SupervisorFailed,
+}
+
+/// The fixed failure classes that keep a record from being an observed exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// A `kill` call failed (takes precedence over later wait errors).
+    Kill(io::ErrorKind),
+    /// `try_wait` failed after the kill.
+    Wait(io::ErrorKind),
+    /// Every kill succeeded but no exit was observed within the bounds.
+    NoExitAfterKill,
+    /// A panic left no cleanup outcome: in spawn (no child), or inside recovery's own
+    /// cleanup after at least the first kill call.
+    Panicked,
+    /// The supervisor ended (dropped or unwound) without publishing a terminal.
+    SupervisorEnded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Terminal {
+    /// `try_wait` returned this status; the child is reaped. `stop: None` means the owner
+    /// never killed it. `recovered` means the supervisor panicked and recovery observed it.
+    Exited {
+        status: ExitStatus,
+        stop: Option<StopCause>,
+        recovered: bool,
+    },
+    /// `Command::spawn` failed on the owner thread; no child exists.
+    SpawnFailed(io::ErrorKind),
+    /// No exit was observed (cleanup bounds exhausted or interrupted): the child may still
+    /// be alive and is never reported as gone. `recovered` as for `Exited`.
+    Unconfirmed {
+        stop: Option<StopCause>,
+        last: Failure,
+        recovered: bool,
+    },
+}
+
+/// Forward-only: `Starting` -> `Running` -> `Terminal` (see `Supervisor::publish`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    Starting,
+    Running { stop: Option<StopCause> },
+    Terminal(Terminal),
+}
+
+/// Explicit bounds for observation and cleanup retries, validated by `pair`.
+/// Part A enforces only the bounds; the retry semantics are part B's contract. Worst-case
+/// cleanup time is about `kill_attempts * (observe_after_kill + poll)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Policy {
+    /// 1 ms to 1 s.
+    pub poll: Duration,
+    /// 1 to 10.
+    pub kill_attempts: u32,
+    /// At most 60 s, measured as elapsed time (no `Instant` arithmetic).
+    pub observe_after_kill: Duration,
+    /// 1 to 100 consecutive `try_wait` errors (reset by any `Ok`) before the owner kills.
+    pub wait_error_budget: u32,
+}
+
+impl Policy {
+    fn validated(self) -> io::Result<Self> {
+        let ok = (Duration::from_millis(1)..=Duration::from_secs(1)).contains(&self.poll)
+            && (1..=10).contains(&self.kill_attempts)
+            && self.observe_after_kill <= Duration::from_secs(60)
+            && (1..=100).contains(&self.wait_error_budget);
+        if ok {
+            Ok(self)
+        } else {
+            let msg = "child owner: policy out of bounds";
+            Err(io::Error::new(io::ErrorKind::InvalidInput, msg))
+        }
+    }
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            poll: Duration::from_millis(20),
+            kill_attempts: 3,
+            observe_after_kill: Duration::from_secs(2),
+            wait_error_budget: 3,
+        }
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+    notify: Notify,
+}
+
+impl Shared {
+    // Poison is tolerated everywhere: `State` is `Copy` and assigned whole, so never torn.
+    fn get(&self) -> State {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn requested_stop(&self) -> Option<StopCause> {
+        match self.get() {
+            State::Running { stop } => stop,
+            State::Starting | State::Terminal(_) => None,
+        }
+    }
+
+    fn publish(&self, next: State) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // The whole transition table; no catch-all, so a new variant must be placed here.
+        let allowed = match (*state, next) {
+            (State::Terminal(_), _) => false,
+            (State::Running { .. }, State::Starting) => false,
+            (State::Running { .. }, State::Terminal(Terminal::SpawnFailed(_))) => false,
+            (
+                State::Running { stop: Some(c) },
+                State::Running { stop }
+                | State::Terminal(Terminal::Exited { stop, .. } | Terminal::Unconfirmed { stop, .. }),
+            ) => stop == Some(c),
+            (State::Starting, _) | (State::Running { stop: None }, _) => true,
+        };
+        if allowed {
+            *state = next;
+            drop(state);
+            self.changed.notify_all();
+            self.notify.notify_waiters();
+        }
+        allowed
+    }
+}
+
+/// Read-only view: cloning or dropping it never stops the child.
+#[derive(Clone)]
+pub(crate) struct Observer(Arc<Shared>);
+
+impl Observer {
+    pub fn state(&self) -> State {
+        self.0.get()
+    }
+
+    /// Blocks the calling OS thread; `None` means the caller timed out, not that it exited.
+    pub fn wait_blocking(&self, timeout: Duration) -> Option<Terminal> {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, _) = self
+            .0
+            .changed
+            .wait_timeout_while(state, timeout, |s| !matches!(s, State::Terminal(_)))
+            .unwrap_or_else(|e| e.into_inner());
+        match *state {
+            State::Terminal(t) => Some(t),
+            State::Starting | State::Running { .. } => None,
+        }
+    }
+
+    /// Cancel-safe: dropping this future affects nothing but this caller.
+    pub async fn terminal(&self) -> Terminal {
+        loop {
+            let notified = self.0.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let State::Terminal(t) = self.0.get() {
+                return t;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// The single stop-capable handle. Not `Clone`; dropping it disconnects the stop channel.
+pub(crate) struct Owner {
+    stop: Option<mpsc::Sender<()>>,
+    requested: AtomicBool,
+    observer: Observer,
+}
+
+impl Owner {
+    pub fn observer(&self) -> Observer {
+        self.observer.clone()
+    }
+
+    /// Idempotent and non-blocking.
+    pub fn stop(&self) {
+        if !self.requested.swap(true, Ordering::SeqCst)
+            && let Some(tx) = &self.stop
+        {
+            // An error means the supervisor already ended; its terminal record stands.
+            let _ = tx.send(());
+        }
+    }
+
+    /// Requests stop, then blocks up to `timeout`; `None` is a caller timeout, not an exit.
+    pub fn stop_and_wait(&self, timeout: Duration) -> Option<Terminal> {
+        self.stop();
+        self.observer.wait_blocking(timeout)
+    }
+}
+
+impl Drop for Owner {
+    /// Non-blocking and sends no `()`; part B reads the disconnect as `OwnerDropped`.
+    fn drop(&mut self) {
+        self.stop.take();
+    }
+}
+
+/// The supervisor's side of one `Owner`: the stop channel and the state it publishes.
+pub(crate) struct Supervisor {
+    /// One `()` per `Owner::stop` (at most one); `Disconnected` once the `Owner` is dropped.
+    pub stop_rx: mpsc::Receiver<()>,
+    policy: Policy,
+    shared: Arc<Shared>,
+}
+
+impl Supervisor {
+    /// The budget `pair` validated; read-only, so it cannot leave the bounds afterwards.
+    pub fn policy(&self) -> Policy {
+        self.policy
+    }
+
+    /// Forward-only. Returns false, changing nothing, for a regression (`Running` to
+    /// `Starting`), a successor (`Running` or terminal) that erases or changes the recorded
+    /// stop cause, `SpawnFailed` after `Running`, or anything after a terminal.
+    #[must_use]
+    pub fn publish(&self, next: State) -> bool {
+        self.shared.publish(next)
+    }
+
+    /// The cause recorded in `Running`; `None` in `Starting` and after a terminal (the
+    /// cause then lives in the `Terminal`).
+    pub fn requested_stop(&self) -> Option<StopCause> {
+        self.shared.requested_stop()
+    }
+}
+
+impl Drop for Supervisor {
+    /// Backstop: never reports the child as gone, and leaves no waiter hanging.
+    fn drop(&mut self) {
+        let stop = self.requested_stop();
+        let last = Failure::SupervisorEnded;
+        let ended = Terminal::Unconfirmed {
+            stop,
+            last,
+            recovered: false,
+        };
+        // false: a terminal was already published, and it stands.
+        let _ = self.publish(State::Terminal(ended));
+    }
+}
+
+/// Validates `policy`, then creates a connected owner and supervisor in `Starting`.
+pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
+    let policy = policy.validated()?;
+    let shared = Arc::new(Shared {
+        state: Mutex::new(State::Starting),
+        changed: Condvar::new(),
+        notify: Notify::new(),
+    });
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let owner = Owner {
+        stop: Some(stop_tx),
+        requested: AtomicBool::new(false),
+        observer: Observer(shared.clone()),
+    };
+    Ok((
+        owner,
+        Supervisor {
+            stop_rx,
+            policy,
+            shared,
+        },
+    ))
+}
+
+#[cfg(all(test, unix))]
+#[path = "child_owner_tests.rs"]
+mod tests;
