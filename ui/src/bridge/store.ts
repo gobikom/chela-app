@@ -11,6 +11,8 @@ export type State = {
   turnStartedAt: number | null;
   /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
   lastEnd: "clean" | "interrupted" | null;
+  /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. */
+  pendingApprovals: string[];
   /** Plain reason once the agent has stopped; null while it is alive. */
   stopped: string | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -46,6 +48,7 @@ function endTurn(s: State, clean: boolean): Partial<State> {
   return {
     running: false,
     turnStartedAt: null,
+    pendingApprovals: [],
     lastEnd: clean ? "clean" : "interrupted",
     messages: clean ? s.messages : markLastAssistant(s.messages),
   };
@@ -61,6 +64,7 @@ export const useStore = create<State>()((set) => ({
   running: false,
   turnStartedAt: null,
   lastEnd: null,
+  pendingApprovals: [],
   stopped: null,
   error: null,
   // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
@@ -81,6 +85,7 @@ export const useStore = create<State>()((set) => ({
             running: true,
             turnStartedAt: now,
             lastEnd: null,
+            pendingApprovals: [],
             error: null,
             messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
           };
@@ -99,8 +104,14 @@ export const useStore = create<State>()((set) => ({
         case "error":
           // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
           return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
+        case "approval_asked":
+          // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
+          return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};
+        case "approval_resolved":
+        case "approval_auto_denied":
+          return s.pendingApprovals.includes(event.id) ? { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id) } : {};
         default:
-          return {}; // thinking, tools, approvals: PR-3. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
+          return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
       }
     }),
 }));

@@ -1,4 +1,4 @@
-import { parseEvent, type UiCommand } from "../protocol";
+import { classifyEvent, type UiCommand } from "../protocol";
 import { useStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
@@ -10,17 +10,8 @@ export function takeToken(win: Window = window): string | null {
   return token;
 }
 
-/** What to log for an unreadable frame: a type name or "malformed", at most 200 characters, never frame bodies. */
-function describeDrop(data: unknown): string {
-  if (typeof data !== "string") return "non-text frame";
-  try {
-    const type = (JSON.parse(data) as { type?: unknown } | null)?.type;
-    if (typeof type === "string") return `unknown:${type}`.slice(0, 200);
-  } catch {
-    /* not JSON */
-  }
-  return "malformed";
-}
+/** What to log for an unreadable frame: one of two fixed codes, never any part of the frame. */
+const describeDrop = (data: unknown): string => (typeof data === "string" ? "malformed" : "non-text frame");
 
 export type Client = {
   send: (command: UiCommand) => boolean;
@@ -87,11 +78,13 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
     };
     current.onmessage = (message) => {
       if (closed || ws !== current) return;
-      const event = typeof message.data === "string" ? parseEvent(message.data) : null;
-      if (event) {
-        store().apply(event);
+      const frame = typeof message.data === "string" ? classifyEvent(message.data) : null;
+      if (frame?.kind === "known") {
+        store().apply(frame.event);
         return;
       }
+      // A well-formed event of a type this UI does not know is benign: leave the turn and the log alone.
+      if (frame?.kind === "unknown-type") return;
       const reason = describeDrop(message.data);
       console.warn("chela-app: dropped frame", reason);
       store().drop(reason);

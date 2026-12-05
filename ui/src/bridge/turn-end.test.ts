@@ -27,6 +27,8 @@ const causes: { id: string; exit: Exit; clean: boolean }[] = [
   { id: "E6 agent_stopped", exit: ev({ type: "agent_stopped", reason: "x" }), clean: false },
   { id: "E7 events_lost", exit: ev({ type: "error", code: "events_lost" }), clean: false },
   { id: "E8 socket closed", exit: (s) => s.setConnection("closed"), clean: false },
+  { id: "E8 socket failed", exit: (s) => s.setConnection("failed"), clean: false },
+  { id: "E8 frame dropped", exit: (s) => s.drop("malformed"), clean: false },
   { id: "E8 socket connecting", exit: (s) => s.setConnection("connecting"), clean: false },
 ];
 
@@ -64,6 +66,74 @@ describe("one turn-end path", () => {
     s.apply({ type: "turn_started" });
     expect(useStore.getState().lastEnd).toBeNull();
     expect(useStore.getState().running).toBe(true);
+  });
+
+  it("a second turn_started ends the earlier turn once, marked incomplete, and starts one new turn", () => {
+    const s = useStore.getState();
+    s.apply({ type: "turn_started" });
+    s.apply({ type: "text", text: "part" });
+    s.apply({ type: "turn_started" });
+    const now = useStore.getState();
+    expect(now.running).toBe(true);
+    expect(now.messages.map((m) => [m.text, m.incomplete])).toEqual([
+      ["part", true],
+      ["", undefined],
+    ]);
+  });
+
+  it("benign events leave a streaming turn untouched", () => {
+    const s = useStore.getState();
+    s.apply({ type: "turn_started" });
+    s.apply({ type: "text", text: "part" });
+    const before = useStore.getState();
+    s.apply({ type: "diagnostic", message: "provider_usage" });
+    s.apply({ type: "thinking", text: "hm" });
+    s.apply({ type: "tool_started", id: "t", name: "n", input: "i" });
+    s.apply({ type: "tool_finished", id: "t", ok: true, output: "o" });
+    const now = useStore.getState();
+    expect(now.running).toBe(true);
+    expect(now.messages).toEqual(before.messages);
+    expect(now.error).toBeNull();
+  });
+
+  describe("passive approval wait", () => {
+    const ask = (id: string) => useStore.getState().apply({ type: "approval_asked", id, tool: "t", action: "a", reason: "r" });
+    const resolve = (id: string) => useStore.getState().apply({ type: "approval_resolved", id, decision: "allow", error: null });
+    const pending = () => useStore.getState().pendingApprovals;
+    beforeEach(() => useStore.getState().apply({ type: "turn_started" }));
+
+    it("tracks concurrent ids and clears them out of order, ignoring unknown ids", () => {
+      ask("a");
+      ask("b");
+      ask("a");
+      expect(pending()).toEqual(["a", "b"]);
+      resolve("zzz");
+      expect(pending()).toEqual(["a", "b"]);
+      useStore.getState().apply({ type: "approval_auto_denied", id: "b", code: "malformed_approval" });
+      expect(pending()).toEqual(["a"]);
+      resolve("a");
+      expect(pending()).toEqual([]);
+      resolve("a");
+      expect(pending()).toEqual([]);
+    });
+
+    it("is ignored when no turn is running", () => {
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "done" });
+      ask("a");
+      expect(pending()).toEqual([]);
+    });
+
+    it.each(causes)("is cleared by $id", ({ exit }) => {
+      ask("a");
+      exit(useStore.getState());
+      expect(pending()).toEqual([]);
+    });
+
+    it("is cleared by a new turn and creates no outbound command", () => {
+      ask("a");
+      useStore.getState().apply({ type: "turn_started" });
+      expect(pending()).toEqual([]);
+    });
   });
 
   it("events_lost still shows its error while ending the turn", () => {

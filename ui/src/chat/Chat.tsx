@@ -58,7 +58,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
 
 export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   const { t } = useTranslation();
-  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection } = useStore();
+  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals } = useStore();
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
@@ -95,7 +95,7 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   }, [lastEnd, t]);
 
   const note =
-    stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
+    stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : running && pendingApprovals.length > 0 ? t("status.approval_pending") : null;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>

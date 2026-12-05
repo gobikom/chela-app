@@ -170,22 +170,39 @@ describe("connect hardening", () => {
     expect(useStore.getState().connection).toBe("failed");
   });
 
-  it.each([["{not json", "malformed"], ['{"type":"bogus"}', "unknown:bogus"]])(
-    "frame %s while running ends the turn, warns and shows bad_frame",
-    (data, reason) => {
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const { sockets } = factory(() => plain());
-      sockets[0]!.onopen!();
-      sockets[0]!.onmessage!({ data: '{"type":"turn_started"}' });
-      expect(useStore.getState().running).toBe(true);
-      sockets[0]!.onmessage!({ data });
-      const s = useStore.getState();
-      expect(s.running).toBe(false);
-      expect(s.error).toBe("bad_frame");
-      expect(s.messages.at(-1)?.incomplete).toBe(true);
-      expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", reason);
-    },
-  );
+  it.each([
+    ["{not json", "malformed"],
+    ['{"type":"text"}', "malformed"],
+    ['{"type":"approval_asked","id":"1"}', "malformed"],
+  ])("frame %s while running ends the turn, warns and shows bad_frame", (data, reason) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    sockets[0]!.onopen!();
+    sockets[0]!.onmessage!({ data: '{"type":"turn_started"}' });
+    expect(useStore.getState().running).toBe(true);
+    sockets[0]!.onmessage!({ data });
+    const s = useStore.getState();
+    expect(s.running).toBe(false);
+    expect(s.error).toBe("bad_frame");
+    expect(s.messages.at(-1)?.incomplete).toBe(true);
+    expect(warn).toHaveBeenCalledWith("chela-app: dropped frame", reason);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("approval_asked");
+  });
+
+  it("a well-formed unknown type leaves a streaming turn and the log alone", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { sockets } = factory(() => plain());
+    sockets[0]!.onopen!();
+    sockets[0]!.onmessage!({ data: '{"type":"turn_started"}' });
+    sockets[0]!.onmessage!({ data: '{"type":"text","text":"hi"}' });
+    const before = useStore.getState();
+    sockets[0]!.onmessage!({ data: '{"type":"future-secret-type","text":"x"}' });
+    const s = useStore.getState();
+    expect(s.running).toBe(true);
+    expect(s.error).toBeNull();
+    expect(s.messages).toEqual(before.messages);
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   it("a binary frame is dropped the same way", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -373,16 +390,21 @@ describe("connect reconnect budget", () => {
     expect(err).toHaveBeenCalledTimes(2);
   });
 
-  it("after close() a late open, message and stable deadline of its socket change nothing", () => {
+  it("after close() a late open and message of its still-current socket change nothing", () => {
     vi.useFakeTimers();
     const { sockets, client } = rig();
     const s = sockets[0]!;
+    s.close = () => {}; // a real WebSocket fires onclose later: the socket is still `ws` when callbacks arrive
     client.close();
-    useStore.getState().setConnection("closed");
+    const before = useStore.getState();
     s.onopen!();
     s.onmessage!({ data: '{"type":"turn_started"}' });
     vi.advanceTimersByTime(STABLE_OPEN_MS * 2);
-    expect(useStore.getState().connection).toBe("closed");
-    expect(useStore.getState().running).toBe(false);
+    const now = useStore.getState();
+    expect(now.connection).toBe(before.connection);
+    expect(now.running).toBe(false);
+    expect(now.messages).toEqual(before.messages);
+    s.onclose!();
+    expect(sockets).toHaveLength(1);
   });
 });

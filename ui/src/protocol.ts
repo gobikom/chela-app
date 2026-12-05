@@ -36,14 +36,54 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-/** Unknown or malformed frames are dropped, never trusted. */
-export function parseEvent(raw: string): UiEvent | null {
+type Field = "string" | "boolean" | "string|null";
+
+/** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
+const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
+  turn_started: {},
+  text: { text: "string" },
+  thinking: { text: "string" },
+  tool_started: { id: "string", name: "string", input: "string" },
+  tool_finished: { id: "string", ok: "boolean", output: "string" },
+  approval_asked: { id: "string", tool: "string", action: "string", reason: "string" },
+  approval_resolved: { id: "string", decision: "string", error: "string|null" },
+  approval_auto_denied: { id: "string", code: "string" },
+  turn_ended: { stop_reason: "string" },
+  agent_stopped: { reason: "string" },
+  diagnostic: { message: "string" },
+  error: { code: "string" },
+};
+
+const fieldOk = (value: unknown, field: Field) =>
+  field === "string|null" ? value === null || typeof value === "string" : typeof value === field;
+
+/**
+ * How a text frame reads. `unknown-type` is a well-formed object with a string `type` this UI does not
+ * know (a newer bridge): benign. `malformed` is anything unreadable, including a known type with
+ * missing or mistyped fields: its content may have been lost. Neither carries the frame's content.
+ */
+export type Classified = { kind: "known"; event: UiEvent } | { kind: "unknown-type" } | { kind: "malformed" };
+
+export function classifyEvent(raw: string): Classified {
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null) return null;
-    const type = (value as { type?: unknown }).type;
-    return (EVENT_TYPES as readonly unknown[]).includes(type) ? (value as UiEvent) : null;
+    value = JSON.parse(raw);
   } catch {
-    return null;
+    return { kind: "malformed" };
   }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { kind: "malformed" };
+  const record = value as Record<string, unknown>;
+  const type = record.type;
+  if (typeof type !== "string") return { kind: "malformed" };
+  if (!(EVENT_TYPES as readonly string[]).includes(type)) return { kind: "unknown-type" };
+  const shape = SHAPE[type as UiEvent["type"]];
+  return Object.entries(shape).every(([key, field]) => fieldOk(record[key], field))
+    ? { kind: "known", event: value as UiEvent }
+    : { kind: "malformed" };
+}
+
+/** The known event, or null for anything else. */
+export function parseEvent(raw: string): UiEvent | null {
+  const c = classifyEvent(raw);
+  return c.kind === "known" ? c.event : null;
 }

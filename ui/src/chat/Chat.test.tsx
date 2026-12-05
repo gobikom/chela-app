@@ -114,6 +114,20 @@ describe("Chat", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("shows a passive waiting status while an approval is pending, with no ids or approve control", () => {
+    render(<Chat client={client} />);
+    act(() => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.apply({ type: "approval_asked", id: "secret-id", tool: "secret-tool", action: "secret-action", reason: "secret-reason" });
+    });
+    expect(screen.getByText(/Waiting for approval in chela\./)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("secret");
+    expect(screen.queryByRole("button", { name: /approve|allow/i })).toBeNull();
+    act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "allow", error: null }));
+    expect(screen.queryByText(/Waiting for approval/)).toBeNull();
+  });
+
   it("B5: keeps the draft and shows send_failed when the prompt cannot be sent", async () => {
     client.send.mockReturnValueOnce(false);
     render(<Chat client={client} />);
