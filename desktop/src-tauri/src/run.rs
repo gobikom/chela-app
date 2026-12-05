@@ -38,6 +38,8 @@ pub struct Diag(pub Option<String>);
 
 const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
+const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 /// Debug smoke holds release on their own after this, so a dead smoke never pins the app.
 const HOLD_MAX: Duration = Duration::from_secs(60);
 
@@ -79,18 +81,44 @@ pub fn start(handle: AppHandle) {
         Ok(None) => return, // an end came first: nothing was spawned
         Err(e) => return show_error(&handle, &e.to_string()),
     };
+    // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`. The
+    // supervisor below is unobserved; an app exit ends `Life`, which stops what it still holds.
+    let worker =
+        tauri::async_runtime::spawn(
+            async move { pending.ready().await.map_err(|e| e.to_string()) },
+        );
     tauri::async_runtime::spawn(async move {
-        let ready = pending.ready().await.map_err(|e| e.to_string());
+        let ready = observe(worker).await;
+        let failed = ready.as_ref().err().map(|e| diag::scrub(e));
         post_held("CHELA_APP_SMOKE_HOLD_READY", move || {
             let h = handle.clone();
             if handle
                 .run_on_main_thread(move || on_ready(&h, ready))
                 .is_err()
             {
-                eprintln!("chela-app: the app loop ended before chela was ready");
+                let why = failed.map(|f| format!(": {f}")).unwrap_or_default();
+                eprintln!("chela-app: the app loop ended before chela was ready{why}");
             }
         });
     });
+}
+
+/// The readiness result, or the fixed `WORKER_FAILED` when the worker panicked or was aborted.
+async fn observe<T>(
+    worker: tauri::async_runtime::JoinHandle<Result<T, String>>,
+) -> Result<T, String> {
+    match worker.await {
+        Ok(ready) => ready,
+        Err(e) => {
+            // Fixed cause only: the payload is never formatted.
+            let cause = match &e {
+                tauri::Error::JoinError(j) if j.is_cancelled() => "was cancelled",
+                _ => "panicked",
+            };
+            eprintln!("chela-app: the readiness worker {cause}");
+            Err(WORKER_FAILED.into())
+        }
+    }
 }
 
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
@@ -678,6 +706,39 @@ mod tests {
         );
         assert_eq!(halt(l.end()), None, "a replayed end stops nothing");
         drop(pending);
+    }
+
+    #[test]
+    fn a_panicking_readiness_worker_is_observed_with_fixed_text() {
+        use tauri::async_runtime::{block_on, spawn};
+        let seen = |w| block_on(observe::<u8>(w));
+        assert_eq!(
+            seen(spawn(async { Ok(7) })),
+            Ok(7),
+            "success passes through"
+        );
+        assert_eq!(
+            seen(spawn(async { Err("boom".into()) })),
+            Err("boom".into())
+        );
+        let aborted = spawn(std::future::pending::<Result<u8, String>>());
+        aborted.abort();
+        assert_eq!(
+            seen(aborted),
+            Err(WORKER_FAILED.into()),
+            "an abort is observed too"
+        );
+        let secret = "benign-synthetic-payload";
+        let got = seen(spawn(async move { panic!("{secret}") }));
+        assert_eq!(
+            got,
+            Err(WORKER_FAILED.into()),
+            "a panic is observed, not dropped"
+        );
+        assert!(
+            !got.unwrap_err().contains(secret),
+            "the payload is never formatted"
+        );
     }
 
     #[test]
