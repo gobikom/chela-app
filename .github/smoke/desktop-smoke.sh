@@ -57,10 +57,15 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 T=${RUNNER_TEMP:-$(mktemp -d)}
 BIN=target/debug/chela-app
-PIDS=()
 SENV=() # extra `env` arguments for start() (e.g. -u VAR, NAME=value); empty = the exported environment
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
-cleanup() { for p in "${PIDS[@]}"; do kill -KILL "$p" 2>/dev/null; done; }
+# Owned children: shell-owned $! pids not yet collected, keyed by pid. reg adds one; waitp is the only wait
+# and retires the pid at once, so neither a later failing check nor the EXIT cleanup can signal a number the
+# kernel may have reused. A child that was never collected (timeout/error) is still killed.
+declare -A OWNED=()
+reg() { OWNED[$1]=1; }
+waitp() { local rc=0; wait "$1" || rc=$?; unset "OWNED[$1]"; return "$rc"; }
+cleanup() { local p; for p in "${!OWNED[@]}"; do kill -KILL "$p" 2>/dev/null; done; }
 trap cleanup EXIT
 
 export CHELA_APP_CWD=$T CHELA_APP_MODEL=smoke-model
@@ -72,7 +77,7 @@ export CHELA_APP_UI_DIR=$SMOKE_UI_DIST
 
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
 Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
-PIDS+=($!)
+reg $!
 export DISPLAY=:99
 for _ in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
 [ -e /tmp/.X11-unix/X99 ] || fail "Xvfb did not come up (see xvfb.log)"
@@ -86,7 +91,7 @@ gone() { for _ in $(seq "$2"); do alive "$1" || return 0; sleep 0.1; done; retur
 start() {
   rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
   env "${SENV[@]}" "$BIN" 2>"$T/stderr-$1.log" &
-  APP=$!; PIDS+=("$APP")
+  APP=$!; reg "$APP"
   for _ in $(seq 60); do [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] && break; sleep 1; done
   [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$1: no port file within 60 s"
   PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE")
@@ -111,16 +116,18 @@ probe() {
 # binary included; (2) a token-shaped string in text files (-I skips binaries such as the
 # WebKit HSTS sqlite, where a shape regex only matches random bytes).
 scan() {
-  local targets=("$T/stderr-$1.log") d rc
+  local targets=("$T/stderr-$1.log") d rc pd=0 cd=0
   for d in .config .local/share .cache; do
-    [ -d "$HOME/$d/digital.goko.chela-app" ] && targets+=("$HOME/$d/digital.goko.chela-app")
+    [ -d "$HOME/$d/digital.goko.chela-app" ] && { targets+=("$HOME/$d/digital.goko.chela-app"); pd=$((pd + 1)); }
   done
-  [ -z "${XCFG:-}" ] || [ ! -d "$XCFG" ] || targets+=("$XCFG")
+  [ -z "${XCFG:-}" ] || [ ! -d "$XCFG" ] || { targets+=("$XCFG"); cd=$((cd + 1)); }
   [ -s "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$1: the smoke token file is empty (the exact-token scan would prove nothing)"
   rc=0; grep -raFq -f "$CHELA_APP_SMOKE_TOKEN_FILE" "${targets[@]}" || rc=$?
   [ "$rc" = 1 ] || fail "$1: exact session token found in app/profile/log files (grep rc $rc; 1 = clean)"
   rc=0; grep -rIEq '[A-Za-z0-9_-]{43}' "${targets[@]}" || rc=$?
   [ "$rc" = 1 ] || fail "$1: token-shaped string in a text file (grep rc $rc; 1 = clean)"
+  # Scope actually scanned (counts only; a zero is an observed limit of this run, not an absence claim).
+  echo "scan $1: profile_dirs=$pd isolated_config_dirs=$cd (plus the app stderr log)"
 }
 
 # graceful <tag> <close|quit>: act, then the app exits <=10 s with 0 and chela is removed.
@@ -128,7 +135,7 @@ graceful() {
   start "$1"; probe "$1"
   echo "$2" > "$CHELA_APP_SMOKE_ACT_FILE"
   gone "$APP" 100 || fail "$1: app still running 10 s after '$2'"
-  wait "$APP"; rc=$?
+  waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$1: app exited with $rc after '$2'"
   gone "$CPID" 50 || fail "$1: chela still alive 5 s after the app exited gracefully"
   scan "$1"
@@ -147,7 +154,7 @@ early() {
     hidden | release) CHELA_APP_SMOKE_HOLD_REVEAL=$H "$BIN" 2>"$T/stderr-$tag.log" & ;;
     *) fail "$tag: bad stage" ;;
   esac
-  APP=$!; PIDS+=("$APP")
+  APP=$!; reg "$APP"
   case "$stage" in
     pending) waitfor "$PIDFILE" "" 60 || fail "$tag: fake chela never reached its gate" ;;
     *) waitfor "$H.held" "" 60 || fail "$tag: the hidden chat window was never built"
@@ -165,7 +172,7 @@ early() {
   fi
   echo "$act" > "$CHELA_APP_SMOKE_ACT_FILE"
   gone "$APP" 100 || fail "$tag: app still running 10 s after '$act'"
-  wait "$APP"; rc=$?
+  waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$tag: app exited with $rc after '$act'"
   gone "$CPID" 50 || fail "$tag: chela still alive 5 s after the app exited"
   if [ "$stage" != release ]; then
@@ -179,7 +186,7 @@ early() {
 CHELA_APP_SMOKE_SKIP_STOP=1 start negative; probe negative
 echo close > "$CHELA_APP_SMOKE_ACT_FILE"
 gone "$APP" 100 || fail "negative: app still running"
-wait "$APP" 2>/dev/null
+waitp "$APP" 2>/dev/null
 sleep 2
 alive "$CPID" || fail "negative: chela exited WITHOUT the stop wiring; the graceful check cannot tell"
 kill -KILL "$CPID" 2>/dev/null
@@ -187,7 +194,7 @@ echo "smoke negative ok (chela survived with the stop wiring skipped)"
 
 # Hard kill is a separate claim: the EOF fallback only.
 FAKE_EXIT_ON_EOF=1 start hardkill
-kill -KILL "$APP"; wait "$APP" 2>/dev/null
+kill -KILL "$APP"; waitp "$APP" 2>/dev/null
 gone "$CPID" 50 || fail "hardkill: chela still alive 5 s after SIGKILL to the app (EOF fallback)"
 echo "smoke hardkill ok (EOF fallback; no claim about graceful shutdown)"
 
@@ -216,7 +223,7 @@ late() {
   [ "$arm" = ready ] || var=CHELA_APP_SMOKE_HOLD_REVEAL want="reveal ended" pre=$'ready published\nchat build'
   rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$S" "$H" "$H.held"
   env "$var=$H" CHELA_APP_SMOKE_KEEP=1 CHELA_APP_SMOKE_STATUS_FILE="$S" "$BIN" 2>"$T/stderr-$tag.log" &
-  APP=$!; PIDS+=("$APP")
+  APP=$!; reg "$APP"
   waitfor "$H.held" "" 60 || fail "$tag: the $arm callback was never held"
   waitfor "$PIDFILE" "" 10 || fail "$tag: fake chela never wrote its pid"
   CPID=$(cat "$PIDFILE"); alive "$CPID" || fail "$tag: fake chela not running"
@@ -227,7 +234,7 @@ late() {
   [ -z "$(line "$S" "$want")" ] || fail "$tag: a decision line before the release (control)"
   touch "$H"
   waitfor "$S" "$want" 15 || fail "$tag: the released $arm callback never reached the app loop"
-  sleep 2; kill -TERM "$APP"; wait "$APP" 2>/dev/null # settle: a follow-up callback would land
+  sleep 2; kill -TERM "$APP"; waitp "$APP" 2>/dev/null # settle: a follow-up callback would land
   [ "$(grep -c '^stop ' "$S")" = 1 ] || fail "$tag: expected exactly one stop line"
   bad=$(tail -n +"$(line "$S" "stop exited")" "$S" | grep -xF -e "ready published" -e "chat build" -e "reveal shown" | head -1)
   [ -z "$bad" ] || fail "$tag: '$bad' after terminal intent" # every line after the stop, not a first occurrence
@@ -252,7 +259,7 @@ roundtrip() {
   [ "${seen% }" = "prompt ok" ] || fail "$tag: the fake saw '${seen% }', want exactly one 'prompt ok'"
   echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
   gone "$APP" 100 || fail "$tag: app still running 10 s after 'quit'"
-  wait "$APP"; rc=$?
+  waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$tag: app exited with $rc after 'quit'"
   gone "$CPID" 50 || fail "$tag: chela still alive 5 s after the app exited gracefully"
   scan "$tag"
@@ -282,7 +289,7 @@ XCFG=
 # backstop: the abort path of the file-only fake. After SIGKILL to the app its pipe closes; the fake must
 # outlive that by its delay (so the backstop cannot stand in for the app's own reap), then exit by itself.
 FAKE_REPLY=x FAKE_PROMPT=x FAKE_SEEN=$T/seen-backstop FAKE_EOF_BACKSTOP=4 start backstop
-kill -KILL "$APP"; wait "$APP" 2>/dev/null
+kill -KILL "$APP"; waitp "$APP" 2>/dev/null
 for _ in $(seq 20); do alive "$CPID" || fail "backstop: the fake exited within 2 s of the app dying (the 4 s delay is what keeps it from standing in for the app's reap)"; sleep 0.1; done
 gone "$CPID" 100 || fail "backstop: the fake outlived its backstop 10 s after the app died"
 echo "smoke backstop ok (the fake exited by itself after the app's pipe closed)"
@@ -299,7 +306,7 @@ errcase() {
   # The act watcher is armed from launch: a stale act from an earlier scenario must not fire.
   rm -f "$D" "$D.ran" "$D.fallback" "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
   env "$@" CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-$tag.log" &
-  local pid=$! slot reaped=; slot=${#PIDS[@]}; PIDS+=("$pid")
+  local pid=$! reaped=; reg "$pid"
   # Startup under xvfb can take tens of seconds, so wait for the readiness signal, not a fixed sleep.
   case "$ready" in
     rendered) waitfor "$D" "$dwant" 60 || fail "$tag: '$dwant' was never rendered on the setup page" ;;
@@ -319,15 +326,14 @@ errcase() {
         # Normal user close: Setup closes, the app exits 0 on its own (no signal).
         echo close-setup > "$CHELA_APP_SMOKE_ACT_FILE"
         gone "$pid" 100 || fail "$tag: the app is still running 10 s after Setup was closed"
-        # wait collects the status: from here the pid is no longer ours to signal, so drop its exact slot
-        # (before any check, so a nonzero exit is not followed by a signal either).
-        wait "$pid"; local rc=$?; unset "PIDS[$slot]"; reaped=1
+        # waitp collects the status and retires the pid before any check, so a nonzero exit is not followed by a signal.
+        waitp "$pid"; local rc=$?; reaped=1
         [ "$rc" = 0 ] || fail "$tag: the app exited with $rc after Setup was closed"
       }
       ;;
   esac
   grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
-  [ -n "$reaped" ] || { kill -TERM "$pid"; wait "$pid" 2>/dev/null; }
+  [ -n "$reaped" ] || { kill -TERM "$pid"; waitp "$pid" 2>/dev/null; }
   echo "smoke $tag ok"
 }
 errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
@@ -353,12 +359,12 @@ errcase nodiag rendered "diagnostics redaction could not be installed" "diagnost
 D=$T/delivered-nostatus.txt
 rm -f "$D" "$D.ran" "$D.fallback" "$CHELA_APP_SMOKE_ACT_FILE"
 env -u CHELA_APP_CHELA CHELA_APP_SMOKE_DROP_STATUS=1 CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-nostatus.log" &
-ns=$!; PIDS+=("$ns")
+ns=$!; reg "$ns"
 waitfor "$D.ran" "" 60 || fail "nostatus: the page never reported that its eval ran, so the control proved nothing"
 alive "$ns" || fail "nostatus: app exited"
 [ ! -e "$D" ] || fail "nostatus: a rendered file exists although #status was removed (the assertion does not depend on rendering)"
 grep -qF "set CHELA_APP_CHELA" "$D.fallback" 2>/dev/null || fail "nostatus: the reason did not reach the body fallback"
-kill -TERM "$ns"; wait "$ns" 2>/dev/null
+kill -TERM "$ns"; waitp "$ns" 2>/dev/null
 echo "smoke nostatus ok (eval ran; no #status -> no rendered record, reason in the body fallback)"
 # reload regression (last, so every earlier control has run): after the first round trip the app requests two
 # genuine fragment-free location.reload() calls (the script never edits query or fragment) and, after each, needs
@@ -371,7 +377,6 @@ CHELA_APP_UI_DIR=$SMOKE_UI_DIST CHELA_APP_SMOKE_ROUNDTRIP_FILE=$RR CHELA_APP_SMO
   FAKE_PROMPT="native round-trip ping" FAKE_REPLY="native round-trip pong 7f3a" \
   FAKE_PROMPT2="native reload ping 1" FAKE_REPLY2="native reload pong 4b9e" \
   FAKE_PROMPT3="native reload ping 2" FAKE_REPLY3="native reload pong 8d27" FAKE_SEEN=$RF FAKE_EOF_BACKSTOP=20 start reload
-reload_idx=("${!PIDS[@]}"); reload_slot=${reload_idx[${#reload_idx[@]} - 1]}   # the real index start appended (PIDS may be sparse)
 probe reload
 waitfor "$RR" "" 90 || fail "reload: no round-trip outcome within 90 s"
 [ "$(cat "$RR")" = "roundtrip ok" ] || fail "reload: the first round trip ended '$(cat "$RR")'"
@@ -380,8 +385,7 @@ got=$(cat "$RL") seen=$(tr '\n' ' ' < "$RF" 2>/dev/null)
 echo "smoke reload observed: '$got' (fake saw: '${seen% }')"
 echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
 gone "$APP" 100 || fail "reload: app still running 10 s after 'quit' (observed '$got')"
-wait "$APP"; rc=$?
-unset "PIDS[$reload_slot]"   # collected: no later check or the EXIT cleanup may signal this PID (it can be reused)
+waitp "$APP"; rc=$?
 [ "$rc" = 0 ] || fail "reload: app exited with $rc after 'quit' (observed '$got')"
 gone "$CPID" 50 || fail "reload: chela still alive 5 s after the app exited (observed '$got')"
 scan reload
