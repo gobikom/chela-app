@@ -39,6 +39,8 @@ pub struct Diag(pub Option<String>);
 const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Debug smoke holds release on their own after this, so a dead smoke never pins the app.
+/// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
+const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 const HOLD_MAX: Duration = Duration::from_secs(60);
 
 pub fn launch_config() -> Result<Config, String> {
@@ -79,8 +81,13 @@ pub fn start(handle: AppHandle) {
         Ok(None) => return, // an end came first: nothing was spawned
         Err(e) => return show_error(&handle, &e.to_string()),
     };
+    // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`.
+    let worker =
+        tauri::async_runtime::spawn(
+            async move { pending.ready().await.map_err(|e| e.to_string()) },
+        );
     tauri::async_runtime::spawn(async move {
-        let ready = pending.ready().await.map_err(|e| e.to_string());
+        let ready = observe(worker).await;
         post_held("CHELA_APP_SMOKE_HOLD_READY", move || {
             let h = handle.clone();
             if handle
@@ -91,6 +98,13 @@ pub fn start(handle: AppHandle) {
             }
         });
     });
+}
+
+/// The readiness result, or the fixed `WORKER_FAILED` when the worker panicked or was aborted.
+async fn observe<T>(
+    worker: tauri::async_runtime::JoinHandle<Result<T, String>>,
+) -> Result<T, String> {
+    worker.await.unwrap_or_else(|_| Err(WORKER_FAILED.into()))
 }
 
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
@@ -678,6 +692,32 @@ mod tests {
         );
         assert_eq!(halt(l.end()), None, "a replayed end stops nothing");
         drop(pending);
+    }
+
+    #[test]
+    fn a_panicking_readiness_worker_is_observed_with_fixed_text() {
+        use tauri::async_runtime::{block_on, spawn};
+        let seen = |w| block_on(observe::<u8>(w));
+        assert_eq!(
+            seen(spawn(async { Ok(7) })),
+            Ok(7),
+            "success passes through"
+        );
+        assert_eq!(
+            seen(spawn(async { Err("boom".into()) })),
+            Err("boom".into())
+        );
+        let secret = "benign-synthetic-payload";
+        let got = seen(spawn(async move { panic!("{secret}") }));
+        assert_eq!(
+            got,
+            Err(WORKER_FAILED.into()),
+            "a panic is observed, not dropped"
+        );
+        assert!(
+            !got.unwrap_err().contains(secret),
+            "the payload is never formatted"
+        );
     }
 
     #[test]
