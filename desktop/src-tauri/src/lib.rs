@@ -9,7 +9,7 @@ mod diag;
 mod life;
 mod nav;
 mod run;
-// T3b will add callers; T3a deliberately has no runtime integration.
+// Startup only loads and validates; saving has no caller until a settings screen exists.
 #[cfg_attr(not(test), allow(dead_code))]
 mod settings;
 

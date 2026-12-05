@@ -8,13 +8,14 @@ use crate::{
     diag::{self, Notice},
     life::{Activated, Life, Stop},
     nav,
+    settings::{SettingsError, SettingsStore},
 };
 use chela_bridge::app::{self, Config, Ready, Running, Startup, Teardown};
 use std::{
     ffi::OsString,
     fs::OpenOptions,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -36,33 +37,82 @@ pub struct Setup(Mutex<Notice>);
 /// Why `diag::init` failed, if it did: the app then shows it and never starts the bridge.
 pub struct Diag(pub Option<String>);
 
-const MISSING: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL (the settings screen arrives in a later version)";
+const PARTIAL: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them to use config.json (a partial or empty override is not combined with the file)";
+const NO_FILE: &str = "no settings: create config.json in the app config directory (see the README), or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
+const NO_DIR: &str = "the app config directory could not be resolved; set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 /// Debug smoke holds release on their own after this, so a dead smoke never pins the app.
 const HOLD_MAX: Duration = Duration::from_secs(60);
 
-pub fn launch_config() -> Result<Config, String> {
-    launch_config_from(|k| std::env::var_os(k))
+/// One complete source per launch: the three core environment values, else `config.json`.
+pub fn launch_config(handle: &AppHandle) -> Result<Config, String> {
+    launch_config_from(
+        |k| std::env::var_os(k),
+        || handle.path().app_config_dir().map_err(|_| ()),
+    )
 }
 
-fn launch_config_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Config, String> {
+/// `config_dir` is only called when no core variable is set. Nothing here writes or creates files.
+fn launch_config_from(
+    get: impl Fn(&str) -> Option<OsString>,
+    config_dir: impl FnOnce() -> Result<PathBuf, ()>,
+) -> Result<Config, String> {
+    const CORE: [&str; 3] = ["CHELA_APP_CHELA", "CHELA_APP_CWD", "CHELA_APP_MODEL"];
     let var = |k: &str| get(k).filter(|v| !v.is_empty());
-    let (Some(chela), Some(cwd), Some(model)) = (
-        var("CHELA_APP_CHELA"),
-        var("CHELA_APP_CWD"),
-        var("CHELA_APP_MODEL"),
-    ) else {
-        return Err(MISSING.into());
-    };
+    let ui_dir = var("CHELA_APP_UI_DIR").map(PathBuf::from);
+    let set = CORE.iter().filter(|k| get(k).is_some()).count();
+    if set == CORE.len() && CORE.iter().all(|k| var(k).is_some()) {
+        let [chela, cwd, model] = CORE.map(|k| var(k).expect("checked"));
+        return Ok(Config {
+            chela: chela.into(),
+            cwd: cwd.into(),
+            model: model.to_string_lossy().into_owned(),
+            port: 0,
+            ui_dir,
+        });
+    }
+    if set > 0 {
+        return Err(PARTIAL.into());
+    }
+    let dir = config_dir().map_err(|()| NO_DIR.to_string())?;
+    let store = SettingsStore::new(dir.join("config.json")).map_err(describe)?;
+    let settings = store.load().map_err(describe)?.ok_or(NO_FILE)?;
+    settings.validate().map_err(describe)?;
     Ok(Config {
-        chela: chela.into(),
-        cwd: cwd.into(),
-        model: model.to_string_lossy().into_owned(),
+        chela: settings.executable,
+        cwd: settings.working_directory,
+        model: settings.model,
         port: 0,
-        ui_dir: var("CHELA_APP_UI_DIR").map(Into::into),
+        ui_dir,
     })
+}
+
+/// Fixed text per settings error kind: no record data, path, URL or OS message from reading or
+/// validating the file reaches the page. A later spawn failure is reported by the bridge as before.
+fn describe(e: SettingsError) -> String {
+    match e {
+        SettingsError::InvalidExecutable => "config.json: executable is not a runnable file",
+        SettingsError::InvalidWorkingDirectory => {
+            "config.json: working_directory is not a directory"
+        }
+        SettingsError::InvalidModel => "config.json: model is not valid",
+        SettingsError::UnsupportedPath => {
+            "config.json: a path is not supported or the settings location is unusable"
+        }
+        SettingsError::TooLarge => "config.json is too large",
+        SettingsError::Read(_) => "config.json could not be read",
+        SettingsError::Inspect(_) => {
+            "config.json: executable or working_directory could not be checked"
+        }
+        // Save-only variants cannot occur while loading or validating at startup.
+        SettingsError::InvalidRecord
+        | SettingsError::Encode
+        | SettingsError::Stage(_)
+        | SettingsError::Staged { .. } => "config.json is not a valid settings record",
+    }
+    .into()
 }
 
 fn life(handle: &AppHandle) -> &Life<Startup, Running> {
@@ -72,7 +122,7 @@ fn life(handle: &AppHandle) -> &Life<Startup, Running> {
 /// Main thread: `prepare` installs `Startup` under the lock; the task holds only `Pending`.
 pub fn start(handle: AppHandle) {
     smoke_act(&handle);
-    let cfg = match launch_config() {
+    let cfg = match launch_config(&handle) {
         Ok(cfg) => cfg,
         Err(msg) => return show_error(&handle, &msg),
     };
@@ -636,14 +686,203 @@ fn finish(stop: Stop<Startup, Running>) {
 mod tests {
     use super::*;
 
+    use crate::settings::Settings;
+    use std::{cell::Cell, fs};
+
+    const SENTINEL: &str = "sentinel-secret-9137";
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| OsString::from(*v))
+        }
+    }
+    fn full() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("CHELA_APP_CHELA", "c"),
+            ("CHELA_APP_CWD", "/w"),
+            ("CHELA_APP_MODEL", "m"),
+        ]
+    }
+    /// A temp config dir with a runnable fixture executable and a work directory.
+    fn fixture() -> (tempfile::TempDir, Settings) {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let work = dir.path().join("work");
+        fs::create_dir(&work).unwrap();
+        let settings = Settings {
+            executable: exe,
+            working_directory: work,
+            model: "m1".into(),
+        };
+        (dir, settings)
+    }
+    fn write(dir: &Path, text: &str) {
+        fs::write(dir.join("config.json"), text).unwrap();
+    }
+    fn from_dir(dir: &Path) -> Result<Config, String> {
+        let d = dir.to_path_buf();
+        launch_config_from(env(&[]), move || Ok(d))
+    }
+    fn json(s: &Settings) -> String {
+        serde_json::json!({"executable": s.executable, "working_directory": s.working_directory, "model": s.model}).to_string()
+    }
+
     #[test]
-    fn missing_config_names_the_variables() {
-        let none = |_: &str| None;
-        assert_eq!(launch_config_from(none).err().as_deref(), Some(MISSING));
-        let some_empty = |k: &str| (k != "CHELA_APP_MODEL").then(|| OsString::from("x"));
-        assert!(launch_config_from(some_empty).is_err());
-        let all = |_: &str| Some(OsString::from("x"));
-        assert!(launch_config_from(all).is_ok());
+    fn full_environment_wins_without_touching_the_file_source() {
+        let called = Cell::new(false);
+        let mut pairs = full();
+        pairs.push(("CHELA_APP_UI_DIR", "/ui"));
+        let cfg = launch_config_from(env(&pairs), || {
+            called.set(true);
+            Err(())
+        })
+        .unwrap();
+        assert!(!called.get());
+        assert_eq!(cfg.model, "m");
+        assert_eq!(cfg.ui_dir, Some(PathBuf::from("/ui")));
+    }
+
+    #[test]
+    fn partial_or_empty_environment_never_falls_back_to_the_file() {
+        let (dir, s) = fixture();
+        write(dir.path(), &json(&s));
+        let d = dir.path().to_path_buf();
+        for pairs in [
+            vec![("CHELA_APP_CHELA", "c")],
+            vec![("CHELA_APP_CWD", "/w"), ("CHELA_APP_MODEL", "m")],
+            vec![
+                ("CHELA_APP_CHELA", "c"),
+                ("CHELA_APP_CWD", "/w"),
+                ("CHELA_APP_MODEL", ""),
+            ],
+            vec![
+                ("CHELA_APP_CHELA", ""),
+                ("CHELA_APP_CWD", ""),
+                ("CHELA_APP_MODEL", ""),
+            ],
+        ] {
+            let called = Cell::new(false);
+            let d = d.clone();
+            let got = launch_config_from(env(&pairs), || {
+                called.set(true);
+                Ok(d)
+            });
+            assert_eq!(got.err().as_deref(), Some(PARTIAL), "{pairs:?}");
+            assert!(!called.get(), "{pairs:?}");
+        }
+    }
+
+    #[test]
+    fn file_only_settings_launch_and_ui_dir_stays_independent() {
+        let (dir, s) = fixture();
+        write(dir.path(), &json(&s));
+        let cfg = from_dir(dir.path()).unwrap();
+        assert_eq!(
+            (cfg.chela, cfg.cwd, cfg.model),
+            (
+                s.executable.clone(),
+                s.working_directory.clone(),
+                "m1".into()
+            )
+        );
+        assert_eq!(cfg.ui_dir, None);
+        let d = dir.path().to_path_buf();
+        let cfg = launch_config_from(env(&[("CHELA_APP_UI_DIR", "/ui")]), move || Ok(d)).unwrap();
+        assert_eq!(cfg.ui_dir, Some(PathBuf::from("/ui")));
+    }
+
+    #[test]
+    fn missing_file_and_failed_dir_lookup_are_distinct_and_create_nothing() {
+        let (dir, _) = fixture();
+        assert_eq!(from_dir(dir.path()).err().as_deref(), Some(NO_FILE));
+        assert!(!dir.path().join("config.json").exists());
+        let got = launch_config_from(env(&[]), || Err(()));
+        assert_eq!(got.err().as_deref(), Some(NO_DIR));
+        let got = launch_config_from(env(&[]), || Ok(PathBuf::from("relative")));
+        assert_eq!(
+            got.err().as_deref(),
+            Some("config.json: a path is not supported or the settings location is unusable")
+        );
+    }
+
+    #[test]
+    fn bad_files_and_records_prevent_launch_with_fixed_text() {
+        let (dir, s) = fixture();
+        let p = dir.path();
+        let cases: Vec<(String, &str)> = vec![
+            (
+                format!("{{\"executable\": \"{SENTINEL}"),
+                "not a valid settings record",
+            ),
+            (format!("[\"{SENTINEL}\"]"), "not a valid settings record"),
+            (
+                json(&Settings {
+                    model: SENTINEL.into(),
+                    executable: "/nonexistent-dir/x".into(),
+                    ..Settings {
+                        executable: s.executable.clone(),
+                        working_directory: s.working_directory.clone(),
+                        model: String::new(),
+                    }
+                }),
+                "executable is not a runnable file",
+            ),
+            (
+                json(&Settings {
+                    executable: s.executable.clone(),
+                    working_directory: p.join(SENTINEL),
+                    model: "m".into(),
+                }),
+                "working_directory is not a directory",
+            ),
+            (
+                json(&Settings {
+                    executable: p.join("work"),
+                    working_directory: s.working_directory.clone(),
+                    model: "m".into(),
+                }),
+                "executable is not a runnable file",
+            ),
+            (
+                json(&Settings {
+                    executable: s.executable.clone(),
+                    working_directory: s.working_directory.clone(),
+                    model: "  ".into(),
+                }),
+                "not a valid settings record",
+            ),
+        ];
+        for (text, want) in cases {
+            write(p, &text);
+            let err = from_dir(p).err().expect("must not launch");
+            assert!(err.contains(want), "{err}");
+            assert!(
+                !err.contains(SENTINEL) && !err.contains(p.to_str().unwrap()),
+                "{err}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            write(p, &json(&s));
+            fs::set_permissions(&s.executable, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(from_dir(p).err().unwrap().contains("not a runnable file"));
+        }
+        fs::remove_file(p.join("config.json")).unwrap();
+        fs::create_dir(p.join("config.json")).unwrap();
+        assert_eq!(
+            from_dir(p).err().as_deref(),
+            Some("config.json could not be read")
+        );
     }
 
     #[test]
