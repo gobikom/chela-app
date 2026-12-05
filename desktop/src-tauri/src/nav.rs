@@ -40,6 +40,14 @@ pub fn needs_token(target: &Url, bridge: &Url) -> bool {
 /// document by more than its fragment (a fragment-only navigation starts no new document).
 const ROUTE_QUERY: &str = "doc=2";
 
+/// The Chat document itself: a bridge page at `/` on the launch route or the alternate route. Other
+/// bridge paths (the health endpoint, for one) are allowed to load but are never restored.
+fn is_chat(target: &Url, bridge: &Url) -> bool {
+    is_bridge(target, bridge)
+        && target.path() == "/"
+        && matches!(target.query(), None | Some(ROUTE_QUERY))
+}
+
 /// What the last committed document of the Chat window was (`PageLoadEvent::Started` pairs with the
 /// next `Finished`; the UI strips the launch fragment before `Finished`, so only the committed
 /// state can tell a token-bearing document from a token-free one).
@@ -50,20 +58,18 @@ pub enum Doc {
     None,
     /// A bridge document committed with the launch fragment: nothing to restore.
     Bearing,
-    /// A bridge document committed without it (a reload): `alternate` = it is on the alternate route.
-    TokenFree { alternate: bool },
-    /// Any other origin: never acted on.
+    /// A Chat document committed without it (a reload); its route is read at `Finished`.
+    TokenFree,
+    /// Any other document (another origin, or a bridge path that is not the Chat page): never acted on.
     Foreign,
 }
 
 /// `Started`: records what committed. Replaces any unpaired earlier state.
 pub fn committed(state: &mut Doc, target: &Url, bridge: &Url) {
-    *state = if !is_bridge(target, bridge) {
+    *state = if !is_chat(target, bridge) {
         Doc::Foreign
     } else if needs_token(target, bridge) {
-        Doc::TokenFree {
-            alternate: target.query() == Some(ROUTE_QUERY),
-        }
+        Doc::TokenFree
     } else {
         Doc::Bearing
     };
@@ -74,7 +80,9 @@ pub fn committed(state: &mut Doc, target: &Url, bridge: &Url) {
 /// launch URL alone; nothing is copied from `target`.
 pub fn finished(state: &mut Doc, target: &Url, bridge: &Url) -> Option<Url> {
     match std::mem::take(state) {
-        Doc::TokenFree { alternate } if is_bridge(target, bridge) => {
+        Doc::TokenFree if is_chat(target, bridge) => {
+            // the route is read from the document that finished, never from the one that started
+            let alternate = target.query() == Some(ROUTE_QUERY);
             let mut url = bridge.clone();
             url.set_query(if alternate { None } else { Some(ROUTE_QUERY) });
             Some(url)
@@ -185,7 +193,7 @@ mod tests {
     fn reload_of_the_launch_route_restores_to_the_alternate_route_with_the_fragment() {
         let mut st = Doc::None;
         committed(&mut st, &b("http://127.0.0.1:4321/"), &bridge());
-        assert_eq!(st, Doc::TokenFree { alternate: false });
+        assert_eq!(st, Doc::TokenFree);
         let u = finished(&mut st, &b("http://127.0.0.1:4321/"), &bridge()).unwrap();
         assert_eq!(u.as_str(), "http://127.0.0.1:4321/?doc=2#t=x");
     }
@@ -193,25 +201,21 @@ mod tests {
     fn reload_of_the_alternate_route_restores_to_the_launch_route() {
         let mut st = Doc::None;
         committed(&mut st, &b("http://127.0.0.1:4321/?doc=2"), &bridge());
-        assert_eq!(st, Doc::TokenFree { alternate: true });
+        assert_eq!(st, Doc::TokenFree);
         let u = finished(&mut st, &b("http://127.0.0.1:4321/?doc=2"), &bridge()).unwrap();
         assert_eq!(u.as_str(), "http://127.0.0.1:4321/#t=x");
     }
     #[test]
-    fn the_restoration_never_copies_the_current_query_or_fragment() {
+    fn the_restoration_never_copies_the_current_fragment_and_refuses_foreign_queries() {
         let mut st = Doc::None;
-        committed(
-            &mut st,
-            &b("http://127.0.0.1:4321/?a=1&doc=2x#other"),
-            &bridge(),
-        );
-        let u = finished(
-            &mut st,
-            &b("http://127.0.0.1:4321/?a=1&doc=2x#other"),
-            &bridge(),
-        )
-        .unwrap();
+        let cur = b("http://127.0.0.1:4321/#other");
+        committed(&mut st, &cur, &bridge());
+        let u = finished(&mut st, &cur, &bridge()).unwrap();
         assert_eq!(u.as_str(), "http://127.0.0.1:4321/?doc=2#t=x");
+        // a query other than the fixed marker is not a Chat route: nothing is restored or copied
+        let odd = b("http://127.0.0.1:4321/?a=1&doc=2x#other");
+        committed(&mut st, &odd, &bridge());
+        assert_eq!(finished(&mut st, &odd, &bridge()), None);
     }
     #[test]
     fn the_restoration_differs_from_the_current_document_by_more_than_the_fragment() {
@@ -289,5 +293,34 @@ mod tests {
             finished(&mut st, &b("http://127.0.0.1:4321/"), &bridge()),
             None
         );
+    }
+    #[test]
+    fn a_non_chat_bridge_document_is_never_restored() {
+        let mut st = Doc::None;
+        for path in ["/healthz", "/api/x", "/?other=1", "/?doc=2x", "/a/"] {
+            let u = b(&format!("http://127.0.0.1:4321{path}"));
+            committed(&mut st, &u, &bridge());
+            assert_eq!(st, Doc::Foreign, "{path}");
+            assert_eq!(finished(&mut st, &u, &bridge()), None, "{path}");
+        }
+    }
+    #[test]
+    fn the_route_is_read_from_the_finished_document_not_the_started_one() {
+        let mut st = Doc::None;
+        committed(&mut st, &b("http://127.0.0.1:4321/"), &bridge());
+        // the finished document is on the alternate route: the restoration is the launch route
+        let u = finished(&mut st, &b("http://127.0.0.1:4321/?doc=2"), &bridge()).unwrap();
+        assert_eq!(u.query(), None);
+        assert_ne!(
+            u.as_str().split('#').next(),
+            Some("http://127.0.0.1:4321/?doc=2")
+        );
+        // a Started chat document whose Finished is a non-chat path restores nothing
+        committed(&mut st, &b("http://127.0.0.1:4321/"), &bridge());
+        assert_eq!(
+            finished(&mut st, &b("http://127.0.0.1:4321/healthz"), &bridge()),
+            None
+        );
+        assert_eq!(st, Doc::None);
     }
 }
