@@ -31,6 +31,14 @@ def saturate(fd):
     return capacity
 
 
+def owned_and_live(child, app_pid):
+    try:
+        state, parent, *_ = (child / "stat").read_text().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return False
+    return int(parent) == app_pid and state not in ("Z", "X", "x")
+
+
 def smoke(binary, scratch, case):
     status = scratch / "status"
     port = scratch / "port"
@@ -112,14 +120,14 @@ def smoke(binary, scratch, case):
                         until(deadline, lambda: pidfile.exists() and pidfile.stat().st_size,
                               "fake child did not reach its handshake gate")
                         child = Path("/proc") / str(int(pidfile.read_text()))
-                        if not child.exists():
-                            raise RuntimeError("fake child exited before its gate was released")
                     capacity = saturate(fill_fd)
 
                     def marks():
                         return status.read_text().splitlines() if status.exists() else []
 
                     if owned:
+                        if not owned_and_live(child, app.pid):
+                            raise RuntimeError("expected a live child owned by the app before handshake release")
                         child_gate.touch()
                         until(time.monotonic() + 10, lambda: "setup owner notice handled" in marks(),
                               "owned startup failure did not return before Setup readiness")
@@ -127,8 +135,13 @@ def smoke(binary, scratch, case):
                         observed = [line for line in marks() if line in expected]
                         if child.exists() or observed != expected:
                             raise RuntimeError("owned failure did not reject the version and then reap the fake child")
-                        if delivered.exists() or "setup owner log attempted" in marks():
-                            raise RuntimeError("notice or final log advanced before Setup readiness")
+                        notice_marks = {
+                            "setup submission attempted", "setup submitted", "setup submission failed",
+                            "setup target missing", "setup owner log attempted", "setup page ready",
+                        }
+                        before_ready = marks()
+                        if delivered.exists() or notice_marks.intersection(before_ready):
+                            raise RuntimeError("notice submission advanced before Setup readiness")
 
                     gate.touch()
                     deadline = time.monotonic() + 10
@@ -140,7 +153,7 @@ def smoke(binary, scratch, case):
                             raise RuntimeError("synchronous warning did not block the saturated sink")
                         os.read(read_fd, capacity)
                     if mode == "missing":
-                        until(deadline, lambda: "setup submission failed" in marks(),
+                        until(deadline, lambda: "setup target missing" in marks()[len(before_ready):],
                               "missing Setup target was not exercised")
                         if delivered.exists():
                             raise RuntimeError("missing Setup target unexpectedly rendered")
@@ -153,10 +166,12 @@ def smoke(binary, scratch, case):
                     act("close-setup")
                     check_exit(time.monotonic() + 10)
                     if owned:
-                        submitted, logged = "setup submitted", "setup owner log attempted"
-                        pair = [line for line in marks() if line in (submitted, logged)]
-                        if pair != ([] if mode == "missing" else [submitted, logged]):
-                            raise RuntimeError(f"unexpected final owner notice history: {pair}")
+                        expected = ["setup page ready", "setup submission attempted"]
+                        expected += (["setup target missing", "setup submission failed"] if mode == "missing"
+                                     else ["setup submitted", "setup owner log attempted"])
+                        history = [line for line in marks() if line in notice_marks]
+                        if history != expected:
+                            raise RuntimeError(f"unexpected final owner notice history: {history}")
                     return
 
                 until(time.monotonic() + 60, ready, f"{case}: app did not reach the required state")

@@ -486,14 +486,13 @@ fn fail_after_stop(
 ) {
     let end = halt(handle, stop);
     cleanup();
-    let owner_record = end.as_ref().map(stop_diagnostic);
-    publish_notice(handle, &failure_text(end, why), owner_record);
+    publish_notice(handle, why, end);
 }
 
 fn failure_text(end: Option<Teardown>, why: &str) -> String {
     match end.as_ref().and_then(unconfirmed) {
-        None => why.into(),
-        Some(end) => format!("{why}; {end}"),
+        None => diag::scrub(why),
+        Some(warning) => diag::scrub(&format!("{warning}; {why}")),
     }
 }
 
@@ -553,7 +552,12 @@ fn unconfirmed(end: &Teardown) -> Option<String> {
             "chela did not stop within {} s; it may still be running",
             EXIT_WAIT.as_secs()
         )),
-        Teardown::Unconfirmed(_) => Some(end.to_string()),
+        Teardown::Unconfirmed(why) => {
+            let reason: String = diag::scrub(why).chars().take(96).collect();
+            Some(format!(
+                "chela may still be running; exit not confirmed ({reason})"
+            ))
+        }
     }
 }
 
@@ -865,8 +869,9 @@ pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
     publish_notice(handle, raw, None);
 }
 
-fn publish_notice(handle: &AppHandle, raw: &str, owner_record: Option<&'static str>) {
-    let msg = diag::scrub(raw);
+fn publish_notice(handle: &AppHandle, raw: &str, end: Option<Teardown>) {
+    let owner_record = end.as_ref().map(stop_diagnostic);
+    let msg = failure_text(end, raw);
     let diagnostic = format!("chela-app: {msg}\n");
     if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SYNC_SETUP_ERROR").is_some() {
         smoke_status("inline Setup warning entered");
@@ -886,9 +891,13 @@ fn submit_notice(handle: &AppHandle, setup: &Setup) {
     loop {
         let attempt = setup.notice().begin();
         let Some(attempt) = attempt else { return };
+        smoke_status("setup submission attempted");
         let result = deliver(handle, &attempt);
         let (record, replaced) = setup.notice().finish(&attempt, result.is_ok());
         if let Err(why) = result {
+            if why == NO_SETUP {
+                smoke_status("setup target missing");
+            }
             smoke_status("setup submission failed");
             stop_log::warning(format!("chela-app: {why}\n"));
         } else {
@@ -925,6 +934,7 @@ pub fn setup_ready(handle: &AppHandle) {
 fn complete_setup_ready(handle: &AppHandle) {
     let setup = handle.state::<Setup>();
     setup.notice().page_ready();
+    smoke_status("setup page ready");
     submit_notice(handle, &setup);
 }
 
@@ -957,10 +967,13 @@ else if(document.body){{document.body.textContent={text_json};f=document.body.te
 }
 
 fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
-    if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_MISSING_SETUP").is_some() {
-        return Err(NO_SETUP);
-    }
-    let w = deliver_target(handle.get_webview_window("setup"))?;
+    let target =
+        if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_MISSING_SETUP").is_some() {
+            None
+        } else {
+            handle.get_webview_window("setup")
+        };
+    let w = deliver_target(target)?;
     let text =
         serde_json::to_string(msg).map_err(|_| "could not encode the error for the setup page")?;
     let smoke =
@@ -1252,6 +1265,23 @@ mod tests {
             .expect("unconfirmed is reported");
         assert!(why.contains("not confirmed (no exit after kill)"), "{why}");
         assert_ne!(late, why);
+    }
+
+    #[test]
+    fn long_startup_failure_keeps_the_uncertain_shutdown_warning() {
+        let why = format!(
+            "https://private.invalid/path {}",
+            "startup reason ".repeat(80)
+        );
+        for outcome in [
+            Teardown::TimedOut,
+            Teardown::Unconfirmed("private-diagnostic ".repeat(80)),
+        ] {
+            let visible = super::failure_text(Some(outcome), &why);
+            assert!(visible.contains("may still be running"), "{visible}");
+            assert!(visible.contains("<address> startup reason"), "{visible}");
+            assert!(visible.chars().count() <= 300, "{visible}");
+        }
     }
 
     /// Private fixture: a real child that records its pid and idles ignoring EOF, kept pending
