@@ -1,7 +1,8 @@
 //! Deadline-bound, single-delivery receipts for management intents.
+use std::{future::poll_fn, pin::pin, task::Poll};
 use tokio::{
     sync::oneshot,
-    time::{Instant, timeout_at},
+    time::{Instant, sleep_until},
 };
 
 /// The owner's disposition, or `Unknown` when no timely receipt is available.
@@ -54,17 +55,28 @@ impl ReceiptSender {
 impl ReceiptReceiver {
     /// Wait for a receipt without consuming a result when this wait is cancelled.
     pub async fn receive(&mut self) -> Disposition {
-        // A queued, already deadline-checked receipt wins even when Tokio's poll budget is spent.
-        match self.reply.try_recv() {
-            Ok(result) => return result,
-            Err(oneshot::error::TryRecvError::Closed) => return Disposition::Unknown,
-            Err(oneshot::error::TryRecvError::Empty) => {}
-        }
-        match timeout_at(self.expires, &mut self.reply).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Disposition::Unknown,
-            Err(_) => self.close_and_drain(),
-        }
+        let mut timer = pin!(sleep_until(self.expires));
+        poll_fn(|cx| {
+            // Recheck on every poll, before Tokio's cooperative receiver and timer polls.
+            match self.reply.try_recv() {
+                Ok(result) => return Poll::Ready(result),
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    return Poll::Ready(Disposition::Unknown);
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+            if Instant::now() >= self.expires {
+                return Poll::Ready(self.close_and_drain());
+            }
+            match std::pin::Pin::new(&mut self.reply).poll(cx) {
+                Poll::Ready(result) => Poll::Ready(result.unwrap_or(Disposition::Unknown)),
+                Poll::Pending if timer.as_mut().poll(cx).is_ready() => {
+                    Poll::Ready(self.close_and_drain())
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
     }
 
     /// Close admission before draining an already queued receipt.
@@ -140,6 +152,82 @@ mod tests {
             }
             assert_eq!(receiver.close_and_drain(), Disposition::Unknown);
         }
+    }
+
+    async fn resumed_after_deadline(queued: bool) {
+        tokio::spawn(async move {
+            let expires = Instant::now() + Duration::from_secs(1);
+            let (sender, mut receiver) = channel(expires);
+            let mut sender = Some(sender);
+            {
+                let mut result = std::pin::pin!(receiver.receive());
+                let cx = || std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(result.as_mut().poll(&mut cx()).is_pending());
+                if queued {
+                    assert_eq!(sender.take().unwrap().send(Disposition::Accepted), Ok(()));
+                }
+                tokio::time::advance(Duration::from_secs(2)).await;
+                assert!(Instant::now() > expires);
+                while tokio::task::coop::has_budget_remaining() {
+                    tokio::task::coop::consume_budget().await;
+                }
+                let expected = if queued {
+                    Disposition::Accepted
+                } else {
+                    Disposition::Unknown
+                };
+                assert_eq!(
+                    result.as_mut().poll(&mut cx()),
+                    std::task::Poll::Ready(expected)
+                );
+            }
+            if let Some(sender) = sender {
+                assert!(
+                    sender.send.is_closed(),
+                    "the receive must close the channel, not rely on sender time checks"
+                );
+                assert_eq!(
+                    sender.send.send(Disposition::Accepted),
+                    Err(Disposition::Accepted)
+                );
+            }
+            assert_eq!(receiver.close_and_drain(), Disposition::Unknown);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resumed_receive_delivers_timely_receipt_with_no_budget() {
+        resumed_after_deadline(true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resumed_receive_fences_empty_channel_with_no_budget() {
+        resumed_after_deadline(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_receive_can_be_cancelled_without_losing_the_single_delivery() {
+        let (sender, mut receiver) = channel(Instant::now() + Duration::from_secs(1));
+        {
+            let mut result = std::pin::pin!(receiver.receive());
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(result.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(sender.send(Disposition::Duplicate), Ok(()));
+        assert_eq!(receiver.receive().await, Disposition::Duplicate);
+        assert_eq!(receiver.close_and_drain(), Disposition::Unknown);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_timer_wakes_a_pending_receive_without_a_sender_notification() {
+        let start = Instant::now();
+        let (sender, mut receiver) = channel(start + Duration::from_secs(1));
+        let result = tokio::time::timeout(Duration::from_secs(2), receiver.receive()).await;
+        assert!(matches!(result, Ok(Disposition::Unknown)));
+        assert!(Instant::now() < start + Duration::from_secs(2));
+        assert!(sender.send.is_closed());
     }
 
     #[tokio::test]
