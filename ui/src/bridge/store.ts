@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ActivityCategory, UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
@@ -64,77 +64,84 @@ function endTurn(s: State, clean: boolean): Partial<State> {
   };
 }
 
-let counter = 0;
-let activityId = 0;
-const nextId = () => `m${++counter}`;
+/** One task's store. Everything a task owns lives here, including its message and Activity counters. */
+export type TaskStore = StoreApi<State>;
 
-/** The store is fed only by protocol events and by the user's own sent prompts. */
-export const useStore = create<State>()((set) => ({
-  connection: "connecting",
-  activity: [],
-  messages: [],
-  running: false,
-  turnStartedAt: null,
-  lastEnd: null,
-  pendingApprovals: [],
-  approvalStatus: null,
-  stopped: null,
-  error: null,
-  // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
-  // yet), so a dropped socket ends the running state; the conversation itself is kept.
-  // A drop mid-turn may have lost events, so the last reply is marked incomplete.
-  // Approval status and Activity are per socket; neither carries over on reconnect.
-  setConnection: (connection) =>
-    set((s) => ({
-      connection,
-      activity: [],
-      approvalStatus: null,
-      ...(connection === "open" ? { error: null } : endTurn(s, false)),
-    })),
-  addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }], error: null })),
-  fail: (code) => set({ error: code }),
-  drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
-  apply: (event, now = Date.now()) =>
-    set((s) => {
-      switch (event.type) {
-        case "turn_started": {
-          // A second turn_started means the earlier turn's end was lost: end it, marked incomplete.
-          const ended = endTurn(s, false);
-          return {
-            running: true,
-            turnStartedAt: now,
-            lastEnd: null,
-            pendingApprovals: [],
-            error: null,
-            messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
-          };
-        }
-        case "text": {
-          const last = s.messages[s.messages.length - 1];
-          if (!last || last.role !== "assistant") {
-            return { messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
+/**
+ * Build one task's store, fed only by protocol events and by the user's own sent prompts. There is no
+ * module-level instance: the owner creates one and hands it to its client and its views (see `owner.tsx`).
+ */
+export function createTaskStore(): TaskStore {
+  let counter = 0;
+  let activityId = 0;
+  const nextId = () => `m${++counter}`;
+  return createStore<State>()((set) => ({
+    connection: "connecting",
+    activity: [],
+    messages: [],
+    running: false,
+    turnStartedAt: null,
+    lastEnd: null,
+    pendingApprovals: [],
+    approvalStatus: null,
+    stopped: null,
+    error: null,
+    // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
+    // yet), so a dropped socket ends the running state; the conversation itself is kept.
+    // A drop mid-turn may have lost events, so the last reply is marked incomplete.
+    // Approval status and Activity are per socket; neither carries over on reconnect.
+    setConnection: (connection) =>
+      set((s) => ({
+        connection,
+        activity: [],
+        approvalStatus: null,
+        ...(connection === "open" ? { error: null } : endTurn(s, false)),
+      })),
+    addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }], error: null })),
+    fail: (code) => set({ error: code }),
+    drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
+    apply: (event, now = Date.now()) =>
+      set((s) => {
+        switch (event.type) {
+          case "turn_started": {
+            // A second turn_started means the earlier turn's end was lost: end it, marked incomplete.
+            const ended = endTurn(s, false);
+            return {
+              running: true,
+              turnStartedAt: now,
+              lastEnd: null,
+              pendingApprovals: [],
+              error: null,
+              messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
+            };
           }
-          return { messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }] };
+          case "text": {
+            const last = s.messages[s.messages.length - 1];
+            if (!last || last.role !== "assistant") {
+              return { messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
+            }
+            return { messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }] };
+          }
+          case "turn_ended":
+            return endTurn(s, CLEAN.has(event.stop_reason));
+          case "agent_stopped":
+            return { ...endTurn(s, false), stopped: event.reason };
+          case "error":
+            // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
+            return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
+          case "activity":
+            return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
+          case "approval_status":
+            return { approvalStatus: event.waiting };
+          case "approval_asked":
+            // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
+            return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};
+          case "approval_resolved":
+          case "approval_auto_denied":
+            return s.pendingApprovals.includes(event.id) ? { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id) } : {};
+          default:
+            return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
         }
-        case "turn_ended":
-          return endTurn(s, CLEAN.has(event.stop_reason));
-        case "agent_stopped":
-          return { ...endTurn(s, false), stopped: event.reason };
-        case "error":
-          // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
-          return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
-        case "activity":
-          return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
-        case "approval_status":
-          return { approvalStatus: event.waiting };
-        case "approval_asked":
-          // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
-          return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};
-        case "approval_resolved":
-        case "approval_auto_denied":
-          return s.pendingApprovals.includes(event.id) ? { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id) } : {};
-        default:
-          return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
-      }
-    }),
-}));
+      }),
+  }));
+}

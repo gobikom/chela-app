@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_ATTEMPTS, STABLE_OPEN_MS, backoff, connect, takeToken } from "./client";
-import { useStore } from "./store";
+import { createTaskStore } from "./store";
+
+const useStore = createTaskStore();
 
 class FakeSocket {
   static OPEN = 1;
@@ -49,6 +51,7 @@ describe("connect", () => {
   const harness = () => {
     const sockets: FakeSocket[] = [];
     const client = connect({
+      store: useStore,
       token: "tok",
       url: "ws://127.0.0.1:1/ws",
       socket: (url, protocols) => {
@@ -175,6 +178,7 @@ describe("connect hardening", () => {
     const sockets: FakeSocket[] = [];
     let calls = 0;
     const client = connect({
+      store: useStore,
       token: "tok",
       url: "ws://127.0.0.1:1/ws",
       socket: () => {
@@ -405,6 +409,7 @@ describe("connect reconnect budget", () => {
   const rig = (delay: (n: number) => number = () => 100) => {
     const sockets: FakeSocket[] = [];
     const client = connect({
+      store: useStore,
       token: "tok",
       url: "ws://127.0.0.1:1/ws",
       socket: () => {
@@ -556,6 +561,7 @@ describe("connect reconnect budget", () => {
     const sockets: FakeSocket[] = [];
     let broken = false;
     const client = connect({
+      store: useStore,
       token: "tok",
       url: "ws://127.0.0.1:1/ws",
       socket: () => {

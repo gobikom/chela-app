@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_LIMIT, useStore } from "./store";
+import { ACTIVITY_LIMIT, createTaskStore } from "./store";
+
+const useStore = createTaskStore();
 
 beforeEach(() => useStore.setState(useStore.getInitialState(), true));
 

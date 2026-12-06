@@ -1,15 +1,20 @@
+import type { ReactNode } from "react";
 import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { ACTIVITY_LIMIT, useStore } from "../bridge/store";
+import { ACTIVITY_LIMIT, createTaskStore } from "../bridge/store";
 import i18n from "../i18n";
 import { parseEvent } from "../protocol";
 import { Workspace } from "./Workspace";
+import { TaskOwner } from "../bridge/owner";
+
+const useStore = createTaskStore();
+const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={useStore}>{children}</TaskOwner>;
 
 beforeEach(() => useStore.setState(useStore.getInitialState(), true));
 afterEach(async () => { await i18n.changeLanguage("en"); });
 
 it("shows only localized, noninteractive activity labels and restores the empty state on reset", async () => {
-  render(<Workspace />);
+  render(<Workspace />, { wrapper });
   const pane = within(screen.getByRole("complementary", { name: "Activity" }));
   expect(pane.getByText("What chela does will show up here.")).toBeInTheDocument();
   expect(pane.queryAllByRole("listitem")).toHaveLength(0);
@@ -39,7 +44,7 @@ it("shows only localized, noninteractive activity labels and restores the empty 
 });
 
 it("keeps a focusable additions-only feed and preserves duplicate item nodes through eviction and locale changes", async () => {
-  render(<Workspace />);
+  render(<Workspace />, { wrapper });
   const aside = screen.getByRole("complementary", { name: "Activity" });
   expect(aside).toHaveAttribute("tabindex", "0");
   aside.focus();

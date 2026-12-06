@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "./client";
-import { useStore } from "./store";
+import { createTaskStore } from "./store";
+
+const useStore = createTaskStore();
 
 class FakeSocket {
   static OPEN = 1;
@@ -37,6 +39,7 @@ afterEach(() => {
 const harness = () => {
   const sockets: FakeSocket[] = [];
   const client = connect({
+    store: useStore,
     token: "tok",
     url: "ws://127.0.0.1:1/ws",
     socket: (url, protocols) => {
