@@ -3,7 +3,7 @@
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
 use crate::{
     Result, auth,
-    child_owner::{Owner, State},
+    child_owner::{Observer, Owner, State, Terminal},
     lifecycle, server,
     wire::{self, Wire},
 };
@@ -32,6 +32,21 @@ pub struct Running {
     port: u16,
     serving: Serving,
     driver: Driver,
+}
+
+/// A read-only observation of this one child, valid across readiness and driver teardown.
+#[derive(Clone)]
+pub struct ChildObservation(Observer);
+
+impl ChildObservation {
+    /// True after an observed reap or a confirmed failure to spawn. An uncertain
+    /// terminal outcome still occupies a slot.
+    pub fn confirmed_gone(&self) -> bool {
+        matches!(
+            self.0.state(),
+            State::Terminal(Terminal::Exited { .. } | Terminal::SpawnFailed(_))
+        )
+    }
 }
 
 /// Owns the serving task and thus the listening socket, not any driver.
@@ -137,6 +152,12 @@ impl Running {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Requests child stop without waiting or taking this bridge's listener.
+    /// A caller draining several owners can request every stop before the first wait.
+    pub fn request_stop(&self) {
+        self.driver.request_stop();
     }
 
     /// Resolves when the server task ends: an error if it failed, `Ok` if it was stopped.
@@ -249,6 +270,10 @@ impl fmt::Debug for Startup {
 }
 
 impl Startup {
+    pub fn child_observation(&self) -> ChildObservation {
+        ChildObservation(self.owner.observer())
+    }
+
     /// Sync, idempotent and runtime-independent. After it, `activate` refuses.
     pub fn request_stop(&self) {
         self.owner.stop();
@@ -429,6 +454,9 @@ impl fmt::Debug for Ready {
 
 #[cfg(all(test, unix))]
 mod shared_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod admission_proof;
 
 #[cfg(test)]
 mod tests {
