@@ -1,7 +1,7 @@
 //! Test rig: a fake chela (sh script) that records every stdin line after the
 //! handshake into a file, behind the real driver and server on a random port.
 #![allow(dead_code)]
-use chela_bridge::{auth, lifecycle, server, wire};
+use chela_bridge::{auth, lifecycle, protocol::UiEvent, server, wire};
 use serde_json::Value;
 use std::{
     os::unix::fs::PermissionsExt,
@@ -96,6 +96,16 @@ pub async fn get(port: u16, path: &str, host: &str) -> (u16, String) {
 }
 
 impl Rig {
+    /// The real driver's event broadcast, for deterministic lag tests (test-only access).
+    pub fn events(&self) -> &tokio::sync::broadcast::Sender<UiEvent> {
+        &self._handle.events
+    }
+
+    /// The real driver's approval watch, for tests that move it without a notification.
+    pub fn approval(&self) -> &tokio::sync::watch::Sender<bool> {
+        &self._handle.approval
+    }
+
     /// Connect with the correct Host, Origin and subprotocol except where `over`
     /// replaces a header; an empty value omits it.
     pub async fn connect_with(
