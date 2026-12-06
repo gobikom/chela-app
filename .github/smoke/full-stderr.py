@@ -57,6 +57,7 @@ def smoke(binary, scratch, case):
     server_done = scratch / "server-done"
     gate = scratch / "setup-gate"
     delivered = scratch / "delivered"
+    expected_notice = 'unsupported chela version "0.0.0" (need >=1.49.1, <2.0.0)'
     child_gate = scratch / "child-gate"
     bridge_gate = scratch / "bridge-start"
     if fault == "server":
@@ -67,14 +68,18 @@ def smoke(binary, scratch, case):
         env.update(CHELA_APP_SMOKE_HOLD_REVEAL=str(hold), CHELA_APP_SMOKE_DESTROY_ERROR="1")
     if fault == "notice":
         env["CHELA_APP_SMOKE_DELIVERED_FILE"] = str(delivered)
+        env["CHELA_APP_SMOKE_NOTICE_TRACE"] = "1"
         if mode in ("owned", "missing"):
             env.update(FAKE_GATE=str(child_gate), FAKE_OWNED_SETUP_FAILURE="1",
                        CHELA_APP_SMOKE_HOLD_BRIDGE_START=str(bridge_gate),
+                       CHELA_APP_SMOKE_EXPECT_NOTICE=expected_notice,
                        CHELA_APP_SMOKE_HOLD_SETUP_READY=str(gate))
         else:
             env.update(CHELA_APP_MODEL="", CHELA_APP_SMOKE_HOLD_SETUP_ERROR=str(gate))
         if mode == "missing":
             env["CHELA_APP_SMOKE_MISSING_SETUP"] = "1"
+        if mode == "owned":
+            env["CHELA_APP_SMOKE_RETRY_NOTICE"] = "1"
         if mode == "red":
             env["CHELA_APP_SMOKE_SYNC_SETUP_ERROR"] = "1"
     if mode == "red":
@@ -121,6 +126,9 @@ def smoke(binary, scratch, case):
                     def marks():
                         return status.read_text().splitlines() if status.exists() else []
 
+                    def rendered():
+                        return any(delivered.with_suffix(ext).exists() for ext in ("", ".ran", ".fallback"))
+
                     if mode == "red":
                         until(deadline, lambda: "setup page ready" in marks(),
                               "Setup was not ready before restoring the blocking writer")
@@ -145,11 +153,11 @@ def smoke(binary, scratch, case):
                             raise RuntimeError("owned failure did not reject the version and then reap the fake child")
                         notice_marks = {
                             "setup submission attempted", "setup submitted", "setup submission failed",
-                            "setup target missing", "setup observed owner exit handed to log", "setup page ready",
+                            "setup target missing", "setup observed owner exit queued", "setup page ready",
                             "setup retained failed owner exit",
                         }
                         before_ready = marks()
-                        if delivered.exists() or notice_marks.intersection(before_ready):
+                        if rendered() or notice_marks.intersection(before_ready):
                             raise RuntimeError("notice submission advanced before Setup readiness")
 
                     gate.touch()
@@ -165,12 +173,16 @@ def smoke(binary, scratch, case):
                     if mode == "missing":
                         until(deadline, lambda: "setup target missing" in marks()[len(before_ready):],
                               "missing Setup target was not exercised")
-                        if delivered.exists():
+                        if rendered():
                             raise RuntimeError("missing Setup target unexpectedly rendered")
                     else:
-                        want = "unsupported chela version" if owned else "a partial or empty override"
-                        until(deadline, lambda: delivered.exists() and want in delivered.read_text(),
-                              "Setup notice was not rendered with saturated stderr")
+                        def expected_render():
+                            if not delivered.exists():
+                                return False
+                            text = delivered.read_text()
+                            return text == expected_notice if owned else "a partial or empty override" in text
+
+                        until(deadline, expected_render, "Setup notice was not rendered with saturated stderr")
                     if port.exists() or (scratch / "token").exists() or (pidfile.exists() and not owned):
                         raise RuntimeError("failed startup exposed an unexpected running session")
                     act("close-setup")
@@ -178,10 +190,13 @@ def smoke(binary, scratch, case):
                     if owned:
                         expected = ["setup page ready", "setup submission attempted"]
                         expected += (["setup target missing", "setup retained failed owner exit", "setup submission failed"]
-                                     if mode == "missing" else ["setup submitted", "setup observed owner exit handed to log"])
+                                     if mode == "missing" else ["setup submission failed", "setup submission attempted",
+                                                                "setup submitted", "setup observed owner exit queued"])
                         history = [line for line in marks() if line in notice_marks]
                         if history != expected:
                             raise RuntimeError(f"unexpected final owner notice history: {history}")
+                        if mode == "missing" and rendered():
+                            raise RuntimeError("missing Setup target rendered during exit")
                     return
 
                 until(time.monotonic() + 60, ready, f"{case}: app did not reach the required state")

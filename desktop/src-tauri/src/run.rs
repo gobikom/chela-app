@@ -261,7 +261,7 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
                     && matches!(&stop, Stop::Startup(_))
                     && why.starts_with("unsupported chela version ")
                 {
-                    smoke_status("owned startup version rejected");
+                    smoke_notice_status("owned startup version rejected");
                 }
                 return fail(handle, stop, &why);
             }
@@ -507,8 +507,8 @@ fn fail_after_stop(
     publish_notice(handle, why, end);
 }
 
-fn failure_text(end: Option<Teardown>, why: &str) -> String {
-    match end.as_ref().and_then(unconfirmed) {
+fn failure_text(end: Option<&Teardown>, why: &str) -> String {
+    match end.and_then(unconfirmed) {
         None => diag::scrub(why),
         Some(warning) => diag::scrub(&format!("{warning}; {why}")),
     }
@@ -549,7 +549,7 @@ fn report_stop(end: &Teardown) {
 }
 
 // This line is also emitted in release builds. Never format the typed outcome's payload here.
-const CHILD_EXIT_OBSERVED: &str = "chela-app: stop outcome: child exit observed\n";
+pub(crate) const CHILD_EXIT_OBSERVED: &str = "chela-app: stop outcome: child exit observed\n";
 
 fn stop_diagnostic(end: &Teardown) -> &'static str {
     match end {
@@ -858,6 +858,12 @@ pub(crate) fn smoke_status(line: &str) {
     }
 }
 
+pub(crate) fn smoke_notice_status(line: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_NOTICE_TRACE").is_some() {
+        smoke_status(line);
+    }
+}
+
 /// Debug smoke: hold exit requests after the real terminal handler (late callbacks still run).
 pub fn smoke_keep() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_KEEP").is_some()
@@ -890,25 +896,22 @@ pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
 }
 
 fn publish_notice(handle: &AppHandle, raw: &str, end: Option<Teardown>) {
-    let owner_record = end.as_ref().map(stop_diagnostic);
-    let msg = failure_text(end, raw);
+    let msg = failure_text(end.as_ref(), raw);
     let diagnostic = format!("chela-app: {msg}\n");
     if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SYNC_SETUP_ERROR").is_some() {
-        smoke_status("inline Setup warning entered");
+        smoke_notice_status("inline Setup warning entered");
         eprint!("{diagnostic}");
-        smoke_status("inline Setup warning returned");
+        smoke_notice_status("inline Setup warning returned");
     }
     let setup = handle.state::<Setup>();
     let mut notice = setup.notice();
+    notice.set(msg, end);
     #[cfg(debug_assertions)]
-    let expected = msg.clone();
-    notice.set(msg, owner_record);
-    #[cfg(debug_assertions)]
-    let staged = notice.matches_pending(&expected, CHILD_EXIT_OBSERVED);
+    let staged = smoke_observed_notice(&notice);
     drop(notice);
     #[cfg(debug_assertions)]
     if staged {
-        smoke_status("setup retained staged owner exit");
+        smoke_notice_status("setup retained staged owner exit");
     }
     submit_notice(handle, &setup);
     stop_log::setup_warning(diagnostic);
@@ -918,36 +921,63 @@ fn submit_notice(handle: &AppHandle, setup: &Setup) {
     loop {
         let attempt = setup.notice().begin();
         let Some(attempt) = attempt else { return };
-        smoke_status("setup submission attempted");
-        let result = deliver(handle, &attempt);
+        smoke_notice_status("setup submission attempted");
+        let result = deliver(handle, &attempt.text);
         let mut notice = setup.notice();
-        let (record, replaced) = notice.finish(&attempt, result.is_ok());
+        let (cleared, replaced) = notice.finish(&attempt, result.is_ok());
+        let retry = result == Err(RETRYABLE_SETUP) && notice.reserve_retry(&attempt);
         #[cfg(debug_assertions)]
-        let retained = notice.matches_pending(&attempt, CHILD_EXIT_OBSERVED);
+        let retained = smoke_observed_notice(&notice);
         drop(notice);
         if let Err(why) = result {
             if why == NO_SETUP {
-                smoke_status("setup target missing");
+                smoke_notice_status("setup target missing");
                 #[cfg(debug_assertions)]
                 if retained {
-                    smoke_status("setup retained failed owner exit");
+                    smoke_notice_status("setup retained failed owner exit");
                 }
             }
-            smoke_status("setup submission failed");
+            smoke_notice_status("setup submission failed");
             stop_log::warning(format!("chela-app: {why}\n"));
         } else {
-            smoke_status("setup submitted");
+            smoke_notice_status("setup submitted");
         }
-        if let Some(record) = record {
-            if record == CHILD_EXIT_OBSERVED {
-                smoke_status("setup observed owner exit handed to log");
-            }
-            let _delivery = stop_log::report(record);
+        if cleared && let Some(end) = &attempt.outcome {
+            let _delivery = stop_log::report(stop_diagnostic(end));
+        }
+        if retry {
+            retry_notice(handle, attempt);
         }
         if !replaced {
             return;
         }
     }
+}
+
+#[cfg(debug_assertions)]
+fn smoke_observed_notice(notice: &Notice) -> bool {
+    std::env::var("CHELA_APP_SMOKE_EXPECT_NOTICE")
+        .is_ok_and(|expected| notice.matches_observed_exit(&expected))
+}
+
+fn retry_notice(handle: &AppHandle, attempt: Arc<diag::NoticeEntry>) {
+    let app = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let target = app.clone();
+        if app
+            .run_on_main_thread(move || {
+                let setup = target.state::<Setup>();
+                let pending = setup.notice().is_pending(&attempt);
+                if pending && target.get_webview_window("setup").is_some() {
+                    submit_notice(&target, &setup);
+                }
+            })
+            .is_err()
+        {
+            stop_log::warning("chela-app: the app loop ended before Setup retry\n".into());
+        }
+    });
 }
 
 /// The setup page finished loading: show an error that arrived before it.
@@ -971,11 +1001,12 @@ pub fn setup_ready(handle: &AppHandle) {
 fn complete_setup_ready(handle: &AppHandle) {
     let setup = handle.state::<Setup>();
     setup.notice().page_ready();
-    smoke_status("setup page ready");
+    smoke_notice_status("setup page ready");
     submit_notice(handle, &setup);
 }
 
 const NO_SETUP: &str = "setup window missing, error not shown";
+const RETRYABLE_SETUP: &str = "could not show the error on the setup page";
 
 fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
     win.ok_or(NO_SETUP)
@@ -1011,13 +1042,23 @@ fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
             handle.get_webview_window("setup")
         };
     let w = deliver_target(target)?;
+    #[cfg(debug_assertions)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FAIL_FIRST: AtomicBool = AtomicBool::new(true);
+        if std::env::var_os("CHELA_APP_SMOKE_RETRY_NOTICE").is_some()
+            && FAIL_FIRST.swap(false, Ordering::Relaxed)
+        {
+            return Err(RETRYABLE_SETUP);
+        }
+    }
     let text =
         serde_json::to_string(msg).map_err(|_| "could not encode the error for the setup page")?;
     let smoke =
         cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
     let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
     w.eval(render_script(&text, smoke, drop))
-        .map_err(|_| "could not show the error on the setup page")
+        .map_err(|_| RETRYABLE_SETUP)
 }
 
 /// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.
@@ -1314,7 +1355,7 @@ mod tests {
             Teardown::TimedOut,
             Teardown::Unconfirmed("private-diagnostic ".repeat(80)),
         ] {
-            let visible = super::failure_text(Some(outcome), &why);
+            let visible = super::failure_text(Some(&outcome), &why);
             assert!(visible.contains("may still be running"), "{visible}");
             assert!(visible.contains("<address> startup reason"), "{visible}");
             assert!(visible.chars().count() <= 300, "{visible}");

@@ -199,7 +199,12 @@ pub(crate) fn report(line: &'static str) -> Delivery {
         _ => Err(Delivery::Unavailable),
     };
     match queued {
-        Ok(ack) => wait(ack, ACK_WAIT),
+        Ok(ack) => {
+            if line == crate::run::CHILD_EXIT_OBSERVED {
+                crate::run::smoke_notice_status("setup observed owner exit queued");
+            }
+            wait(ack, ACK_WAIT)
+        }
         Err(delivery) => {
             add_loss(&LOST, 1);
             delivery

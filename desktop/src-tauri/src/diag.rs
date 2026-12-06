@@ -2,6 +2,7 @@
 //! level, target and the fixed `message` only: structured fields (child-supplied reasons,
 //! paths) are dropped by construction, and `scrub` removes addresses and token-shaped runs
 //! from whatever text remains. Errors shown to the user go through `scrub` too.
+use chela_bridge::app::Teardown;
 use std::{fmt::Debug, sync::Arc};
 use tracing::{
     Event, Subscriber,
@@ -122,18 +123,29 @@ pub fn init() -> Result<(), String> {
 }
 
 /// The status line stays pending until the ready Setup window accepts its submission.
+pub struct NoticeEntry {
+    pub text: String,
+    pub outcome: Option<Teardown>,
+}
+
 #[derive(Default)]
 pub struct Notice {
     loaded: bool,
-    pending: Option<Arc<str>>,
+    pending: Option<Arc<NoticeEntry>>,
     submitting: bool,
-    owner_record: Option<&'static str>,
+    retried: bool,
 }
 
 impl Notice {
-    pub fn set(&mut self, msg: String, owner_record: Option<&'static str>) {
-        self.pending = Some(Arc::from(msg));
-        self.owner_record = self.owner_record.or(owner_record);
+    pub fn set(&mut self, text: String, outcome: Option<Teardown>) {
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|entry| entry.outcome.is_some())
+        {
+            self.pending = Some(Arc::new(NoticeEntry { text, outcome }));
+            self.retried = false;
+        }
     }
 
     pub fn page_ready(&mut self) {
@@ -146,11 +158,13 @@ impl Notice {
     }
 
     #[cfg(debug_assertions)]
-    pub fn matches_pending(&self, text: &str, owner_record: &str) -> bool {
-        self.pending.as_deref() == Some(text) && self.owner_record == Some(owner_record)
+    pub fn matches_observed_exit(&self, text: &str) -> bool {
+        self.pending.as_ref().is_some_and(|entry| {
+            entry.text == text && matches!(entry.outcome, Some(Teardown::Exited(_)))
+        })
     }
 
-    pub fn begin(&mut self) -> Option<Arc<str>> {
+    pub fn begin(&mut self) -> Option<Arc<NoticeEntry>> {
         if !self.loaded || self.submitting {
             return None;
         }
@@ -159,18 +173,29 @@ impl Notice {
         Some(attempt)
     }
 
-    /// Completes one submission without clearing a replacement notice.
-    pub fn finish(&mut self, attempt: &Arc<str>, accepted: bool) -> (Option<&'static str>, bool) {
-        self.submitting = false;
-        let replaced = self
-            .pending
+    pub fn is_pending(&self, attempt: &Arc<NoticeEntry>) -> bool {
+        self.pending
             .as_ref()
-            .is_some_and(|current| !Arc::ptr_eq(current, attempt));
-        if accepted && !replaced {
-            self.pending = None;
-            return (self.owner_record.take(), false);
+            .is_some_and(|entry| Arc::ptr_eq(entry, attempt))
+    }
+
+    pub fn reserve_retry(&mut self, attempt: &Arc<NoticeEntry>) -> bool {
+        if self.retried || !self.is_pending(attempt) {
+            return false;
         }
-        (None, replaced)
+        self.retried = true;
+        true
+    }
+
+    /// Returns whether this submission cleared its exact entry and whether it was replaced.
+    pub fn finish(&mut self, attempt: &Arc<NoticeEntry>, accepted: bool) -> (bool, bool) {
+        self.submitting = false;
+        let replaced = !self.is_pending(attempt);
+        let cleared = accepted && !replaced;
+        if cleared {
+            self.pending = None;
+        }
+        (cleared, replaced)
     }
 }
 
@@ -200,28 +225,21 @@ mod tests {
     #[test]
     fn failed_submission_retains_notice_and_owner_until_ready_retry() {
         let mut n = Notice::default();
-        n.set("boom".into(), Some("owner stopped"));
-        #[cfg(debug_assertions)]
-        assert!(n.matches_pending("boom", "owner stopped"));
+        n.set("boom".into(), Some(Teardown::TimedOut));
         assert!(n.begin().is_none());
         n.page_ready();
         let attempt = n.begin().unwrap();
-        assert_eq!(&*attempt, "boom");
+        assert_eq!(attempt.text, "boom");
         assert!(n.begin().is_none());
-        assert_eq!(n.finish(&attempt, false), (None, false));
+        assert_eq!(n.finish(&attempt, false), (false, false));
         assert!(n.pending());
-        #[cfg(debug_assertions)]
-        {
-            assert!(n.matches_pending("boom", "owner stopped"));
-            assert!(!n.matches_pending("different", "owner stopped"));
-            assert!(!n.matches_pending("boom", "wrong owner"));
-        }
+        assert!(n.reserve_retry(&attempt));
+        assert!(!n.reserve_retry(&attempt));
         let retry = n.begin().unwrap();
         assert!(Arc::ptr_eq(&attempt, &retry));
-        assert_eq!(n.finish(&retry, true), (Some("owner stopped"), false));
+        assert!(matches!(retry.outcome, Some(Teardown::TimedOut)));
+        assert_eq!(n.finish(&retry, true), (true, false));
         assert!(!n.pending());
-        #[cfg(debug_assertions)]
-        assert!(!n.matches_pending("boom", "owner stopped"));
         assert!(n.begin().is_none());
     }
 
@@ -230,14 +248,17 @@ mod tests {
         let mut n = Notice::default();
         n.page_ready();
         assert!(n.begin().is_none());
-        n.set("same".into(), Some("owner stopped"));
-        let old = n.begin().unwrap();
         n.set("same".into(), None);
+        let old = n.begin().unwrap();
+        n.set("same".into(), Some(Teardown::TimedOut));
         assert!(n.begin().is_none());
-        assert_eq!(n.finish(&old, true), (None, true));
+        assert_eq!(n.finish(&old, true), (false, true));
         let new = n.begin().unwrap();
         assert!(!Arc::ptr_eq(&old, &new));
-        assert_eq!(n.finish(&new, true), (Some("owner stopped"), false));
+        n.set("unrelated".into(), None);
+        assert_eq!(new.text, "same");
+        assert!(matches!(new.outcome, Some(Teardown::TimedOut)));
+        assert_eq!(n.finish(&new, true), (true, false));
         assert!(n.begin().is_none());
     }
 }
