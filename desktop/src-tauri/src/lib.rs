@@ -80,8 +80,7 @@ pub fn run() {
         // Like Tao's Linux `run`, return through the event loop (including Tauri cleanup)
         // before exiting. Do not request another exit or override a toolkit failure.
         let code = app.run_return(on_event);
-        let _ = run::exit_status(code, uncertain.get());
-        std::process::exit(code); // private red control: discard the independent result
+        std::process::exit(run::exit_status(code, uncertain.get()));
     }
     #[cfg(not(target_os = "linux"))]
     app.run(on_event);
