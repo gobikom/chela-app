@@ -1,7 +1,9 @@
 # chela-app
 chela client for non-technical users: one web UI + Rust bridge + Tauri desktop shell (preview). Epic: gobikom/chela#1178
 
-## Status (0.4.2)
+## Status (0.5.0)
+- **0.5.0 Linux preview (source only):** Hosted Linux native smoke uses the built UI and a synthetic chela to verify the chat round trip and Setup diagnostics with normal window close for a bad executable, missing config, an empty model, and an unusable UI bundle (#19). This is a dev-build preview, not an installer or rollout.
+- **0.5.0 UI controls:** A visible English/Thai selector preserves the conversation and draft, and Chat shows **Connected** when the connection is open without overriding stop or error states. Opening additional task tabs and showing bridge diagnostics in the UI remain open in #21.
 - **bridge/** (Rust): spawns `chela` in RPC mode and serves a token-guarded WebSocket (`/ws`) plus the built UI on 127.0.0.1.
 - **ui/** (React + assistant-ui): workspace shell with task tabs and a chat over the bridge WebSocket. It has a thinking indicator, Stop, and an "incomplete" note when a reply is interrupted. English and Thai. It retries a dropped connection a few times and then offers a manual retry (tracking #22).
 - **0.2.1 hardening:** the bridge checks the Host header, keeps the launch token out of logs (`--url-file`), serves `/healthz`, and reaps the chela driver on exit; the UI handles dropped connections and malformed frames. Since 0.3.0 it tells an unknown event type (one fixed warning per connection, the turn continues) apart from a malformed frame (the turn is marked interrupted).
