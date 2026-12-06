@@ -114,6 +114,50 @@ describe("Chat", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  describe("Connected feedback", () => {
+    it("shows Connected only for an open, error-free connection, in English and Thai", async () => {
+      render(<Chat client={client} />);
+      expect(screen.getByText("✓ Connected")).toBeInTheDocument();
+      await act(() => i18n.changeLanguage("th"));
+      expect(screen.getByText("✓ เชื่อมต่อแล้ว")).toBeInTheDocument();
+    });
+
+    it("never shows while connecting, reconnecting or failed (their own text stays)", () => {
+      render(<Chat client={client} />);
+      for (const c of ["connecting", "closed", "failed"] as const) {
+        act(() => useStore.getState().setConnection(c));
+        expect(screen.queryByText(/Connected/)).toBeNull();
+      }
+      expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+    });
+
+    it("yields to an error on an open socket and returns when the error clears", () => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().fail("send_failed"));
+      expect(screen.queryByText(/Connected/)).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent("That message was not sent.");
+      act(() => useStore.getState().addUser("again"));
+      expect(screen.getByText("✓ Connected")).toBeInTheDocument();
+    });
+
+    it("never hides or replaces a stopped agent", () => {
+      render(<Chat client={client} />);
+      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" }));
+      expect(screen.queryByText(/Connected/)).toBeNull();
+      expect(screen.getByText(/Agent stopped/)).toBeInTheDocument();
+    });
+
+    it("is independent of the approval-wait line: both show together", () => {
+      render(<Chat client={client} />);
+      act(() => {
+        useStore.getState().apply({ type: "turn_started" });
+        useStore.getState().apply({ type: "approval_asked", id: "a1", tool: "t", action: "x", reason: "r" });
+      });
+      expect(screen.getByText("✓ Connected")).toBeInTheDocument();
+      expect(screen.getByText(/Waiting for approval in chela/)).toBeInTheDocument();
+    });
+  });
+
   describe("passive approval wait", () => {
     const WAIT = /Waiting for approval in chela\./;
     const startAndAsk = () =>

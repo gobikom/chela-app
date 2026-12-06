@@ -34,5 +34,7 @@
   "chat.reply_interrupted": "Reply interrupted.",
   "error.events_lost": "Some updates were missed.",
   "error.bad_frame": "An update from chela could not be read. The reply may be incomplete.",
-  "error.interrupt_failed": "Stop could not be sent. The agent may still be working."
+  "error.interrupt_failed": "Stop could not be sent. The agent may still be working.",
+  "status.connected": "Connected",
+  "lang.label": "Language"
 }
