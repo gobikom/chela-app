@@ -272,59 +272,107 @@ fn a_replaced_url_file_is_not_removed_on_exit() {
     assert_eq!(std::fs::read_to_string(&url_file).unwrap(), "foreign\n");
 }
 
-/// Owns what the next test spawned, so a failing assertion cannot strand it: the bridge it
-/// started, and the one chela pid its own wrapper recorded. Nothing else is ever signalled.
+/// Owns the bridge a test spawned and, through the pid file of its own wrapper, the chela that
+/// bridge started. Cleanup is best effort and never panics. It signals chela only while the
+/// bridge is still our unreaped child and chela's parent is that very bridge, so a pid the
+/// kernel reused for some other process is never signalled.
+#[cfg(target_os = "linux")]
 struct Spawned {
     bridge: std::process::Child,
-    chela_pid: Option<String>,
+    pidfile: std::path::PathBuf,
 }
 
+/// The parent pid of `pid`, from `/proc`; `None` when it cannot be observed.
+#[cfg(target_os = "linux")]
+fn parent_of(pid: &str) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(") ")?;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
 impl Drop for Spawned {
     fn drop(&mut self) {
+        // Only while the bridge is unreaped is its pid ours and chela's parent link meaningful.
+        if matches!(self.bridge.try_wait(), Ok(None))
+            && let Ok(text) = std::fs::read_to_string(&self.pidfile)
+        {
+            let pid = text.trim();
+            if pid.bytes().all(|b| b.is_ascii_digit())
+                && !pid.is_empty()
+                && parent_of(pid) == Some(self.bridge.id())
+            {
+                let _ = Command::new("kill").args(["-KILL", pid]).status();
+            }
+        }
         let _ = self.bridge.kill();
         let _ = self.bridge.wait();
-        if let Some(pid) = &self.chela_pid
-            && alive(pid)
-        {
-            let _ = Command::new("kill").args(["-KILL", pid]).status();
-        }
     }
 }
 
-/// True once `pid` has no `/proc` entry at all: reaped by its parent, not merely a zombie.
-/// Linux only: any `/proc` error other than "absent" fails the test instead of passing it.
+/// Starts the real bridge against a chela that ignores stdin (`exec sleep 30`), so only the
+/// bridge's own kill can end it. Returns the guard, the launch file and the chela pid file.
 #[cfg(target_os = "linux")]
-fn reaped(pid: &str) -> bool {
-    match std::fs::metadata(format!("/proc/{pid}")) {
-        Ok(_) => false,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(e) => panic!("cannot observe pid {pid}: {e}"),
-    }
-}
-
-/// #25/#28: SIGTERM to the real CLI with a controller attached ends the controller's
-/// socket, frees the port, reaps the direct chela child and removes the launch file.
-/// The fake ignores stdin (`exec sleep`), so only the bridge's own kill can end it.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn sigterm_with_a_held_controller_reaps_chela_closes_the_socket_and_cleans_up() {
-    use futures_util::StreamExt;
-    use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
-    let dir = tempfile::tempdir().unwrap();
-    let fake = support::fake_chela(dir.path(), &dir.path().join("rec"), "exec sleep 30");
-    let pidfile = dir.path().join("chela.pid");
-    let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
-    let url_file = dir.path().join("launch.url");
+fn spawn_bridge(dir: &Path) -> (Spawned, std::path::PathBuf, std::path::PathBuf) {
+    let fake = support::fake_chela(dir, &dir.join("rec"), "exec sleep 30");
+    let pidfile = dir.join("chela.pid");
+    let chela = pid_recording_chela(dir, &fake, &pidfile);
+    let url_file = dir.join("launch.url");
     let bridge = base(&chela)
         .arg("--url-file")
         .arg(&url_file)
         .spawn()
         .unwrap();
-    let bridge_pid = bridge.id().to_string();
-    let mut spawned = Spawned {
+    let spawned = Spawned {
         bridge,
-        chela_pid: None,
+        pidfile: pidfile.clone(),
     };
+    (spawned, url_file, pidfile)
+}
+
+/// Waits up to 5 s for the wrapper to record chela's numeric pid.
+#[cfg(target_os = "linux")]
+async fn chela_pid_of(pidfile: &Path) -> String {
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(pidfile) {
+            let pid = text.trim();
+            if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
+                return pid.to_owned();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("chela recorded no pid within 5 s");
+}
+
+/// Polls up to 5 s until `pid` has no `/proc` entry at all (reaped; a zombie still has one).
+/// Linux only: any `/proc` error other than "absent" fails the test.
+#[cfg(target_os = "linux")]
+async fn disappears(pid: &str) -> bool {
+    for _ in 0..100 {
+        match std::fs::metadata(format!("/proc/{pid}")) {
+            Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(e) => panic!("cannot observe pid {pid}: {e}"),
+        }
+    }
+    false
+}
+
+/// #25/#28: observed at the CLI after SIGTERM with a controller attached: the bridge exits
+/// successfully, the controller's socket is closed, the port can be bound again, no chela
+/// process (not even a zombie) survives, and the launch file is gone. These are post-exit
+/// facts of the whole process; they do not say which code released which. The stop handler
+/// itself is proved against a live process by `stop_closes_a_held_controller_socket_and_frees_the_port`
+/// in `tests/app.rs`. The fake ignores stdin, so only a kill of chela can end it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sigterm_with_a_held_controller_leaves_no_chela_socket_port_or_url_file() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut spawned, url_file, pidfile) = spawn_bridge(dir.path());
+    let bridge_pid = spawned.bridge.id().to_string();
     let mut content = String::new();
     for _ in 0..100 {
         content = std::fs::read_to_string(&url_file).unwrap_or_default();
@@ -339,10 +387,7 @@ async fn sigterm_with_a_held_controller_reaps_chela_closes_the_socket_and_cleans
         let (port, tail) = rest.split_once("/#t=").unwrap();
         (port.parse::<u16>().unwrap(), tail.trim_end().to_owned())
     };
-    spawned.chela_pid = std::fs::read_to_string(&pidfile)
-        .ok()
-        .map(|pid| pid.trim().to_owned());
-    let chela_pid = spawned.chela_pid.clone().expect("chela recorded no pid");
+    let chela_pid = chela_pid_of(&pidfile).await;
     // Positive observations before the signal: chela runs, and a controller is attached.
     assert!(alive(&chela_pid), "chela {chela_pid} was not running");
     let mut request = format!("ws://127.0.0.1:{port}/ws")
@@ -357,8 +402,9 @@ async fn sigterm_with_a_held_controller_reaps_chela_closes_the_socket_and_cleans
         "sec-websocket-protocol",
         format!("chela.v1.{token}").parse().unwrap(),
     );
-    let (mut ws, _) = connect_async(request)
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), connect_async(request))
         .await
+        .expect("the controller handshake did not finish within 5 s")
         .expect("the controller could not attach");
     assert!(
         Command::new("kill")
@@ -368,16 +414,16 @@ async fn sigterm_with_a_held_controller_reaps_chela_closes_the_socket_and_cleans
             .success()
     );
     let mut status = None;
-    for _ in 0..100 {
+    for _ in 0..200 {
         status = spawned.bridge.try_wait().unwrap();
         if status.is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let status = status.expect("the bridge ignored SIGTERM with a controller attached");
+    let status = status.expect("the bridge did not exit within 10 s of SIGTERM");
     assert!(status.success(), "{status}");
-    // The held socket ends: a close frame, a reset or end of stream, never an open socket.
+    // Closed: a close frame, a reset or end of stream ends the loop; an open socket does not.
     let closed = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(frame)) = ws.next().await {
             if frame.is_close() {
@@ -385,12 +431,44 @@ async fn sigterm_with_a_held_controller_reaps_chela_closes_the_socket_and_cleans
             }
         }
     });
+    assert!(closed.await.is_ok(), "the controller socket stayed open");
+    std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port is bound again");
     assert!(
-        closed.await.is_ok(),
-        "the controller socket stayed open after SIGTERM"
+        disappears(&chela_pid).await,
+        "chela {chela_pid} survived, or stayed a zombie, 5 s after the bridge exited"
     );
-    std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port rebinds after SIGTERM");
-    // Reaped, not a zombie: the bridge waited for its direct child before it exited.
-    assert!(reaped(&chela_pid), "chela {chela_pid} was not reaped");
     assert!(!url_file.exists(), "the url file was left behind");
+}
+
+/// A test that fails before it ever parses the launch URL still cleans up what it spawned:
+/// the guard is armed at spawn, so unwinding stops the bridge and its chela child.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_early_failure_still_stops_the_bridge_and_its_chela() {
+    let dir = tempfile::tempdir().unwrap();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let (spawned, _url_file, pidfile) = spawn_bridge(dir.path());
+        let _ = seen_tx.send(spawned.bridge.id());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let chela = rt.block_on(chela_pid_of(&pidfile));
+        let _ = seen_tx.send(chela.parse().unwrap());
+        panic!("deliberate early failure before the launch url is read");
+    }));
+    assert!(failed.is_err(), "the deliberate failure did not happen");
+    let (bridge, chela): (u32, u32) = (seen_rx.recv().unwrap(), seen_rx.recv().unwrap());
+    for pid in [bridge, chela] {
+        let mut gone = false;
+        for _ in 0..100 {
+            if !alive(&pid.to_string()) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(gone, "pid {pid} survived the early failure");
+    }
 }
