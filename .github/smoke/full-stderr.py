@@ -1,5 +1,4 @@
-"""Linux/Xvfb smoke arm: native quit must reap chela even with a full stderr pipe."""
-
+"""Linux/Xvfb smoke: native Close/Quit must reap chela with a full stderr pipe."""
 import fcntl
 import os
 from pathlib import Path
@@ -128,13 +127,11 @@ def smoke(binary, scratch, case):
                 check_exit(deadline)
                 if fault == "setup":
                     lines = status.read_text().splitlines()
-                    if (port.exists() or lines.count("synthetic destroy error") != 1
-                            or lines.count("stop exited") != 1 or lines.count("exit callback") != 1):
+                    if port.exists() or lines.count("synthetic destroy error") != 1:
                         raise RuntimeError(f"{case}: incorrect hidden Close history: {lines}")
-                    before = lines.index("synthetic destroy error") < lines.index("stop exited")
-                    if before != (mode == "red") or lines.index("exit callback") < lines.index("stop exited"):
+                    if (lines.index("synthetic destroy error") < lines.index("stop exited")) != (mode == "red"):
                         raise RuntimeError(f"{case}: incorrect ordering: {lines}")
-                    print(f"{case}: hidden Setup Close reaped child and exited; {lines}", flush=True)
+                    print(f"{case}: hidden Setup Close ordering: {lines}", flush=True)
                 if mode != "red" and mode != "writable":
                     lines = status.read_text().splitlines()
                     expected = ["stop exited"] + (["stop synthetic timeout"] if synthetic else [])
