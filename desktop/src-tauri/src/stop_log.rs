@@ -97,9 +97,13 @@ fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
 }
 
 fn add_loss(n: usize) {
-    let _ = LOST.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-        Some(count.saturating_add(n))
-    });
+    use Ordering::Relaxed;
+    let mut count = LOST.load(Relaxed);
+    while let Err(current) =
+        LOST.compare_exchange_weak(count, count.saturating_add(n), Relaxed, Relaxed)
+    {
+        count = current;
+    }
 }
 
 pub(crate) fn warning(line: String) {
