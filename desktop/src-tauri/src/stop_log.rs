@@ -27,7 +27,7 @@ pub(crate) enum Delivery {
 
 enum Record {
     Stop(&'static str),
-    Setup(String),
+    Setup(&'static str),
 }
 
 // The worker owns an independent handle, so a blocked write cannot hold Rust's stderr lock.
@@ -57,9 +57,8 @@ fn start_writer(sink: impl Write + Send + 'static) -> io::Result<mpsc::SyncSende
 fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
     while let Ok(Request { record, done }) = receive.recv() {
         // Both variants already include the newline; never split a record across write calls.
-        let line: &str = match &record {
-            Record::Stop(line) => line,
-            Record::Setup(line) => line.as_str(),
+        let line = match record {
+            Record::Stop(line) | Record::Setup(line) => line,
         };
         let _ = done.try_send(sink.write_all(line.as_bytes()));
     }
@@ -86,11 +85,9 @@ pub(crate) fn report(line: &'static str) -> Delivery {
     publish(Record::Stop(line))
 }
 
-pub(crate) fn report_setup(message: &str) -> Delivery {
-    publish(Record::Setup(format!(
-        "chela-app: {}\n",
-        crate::diag::scrub(message)
-    )))
+/// Setup text may contain paths. Its producer supplies only a fixed diagnostic record.
+pub(crate) fn report_setup(line: &'static str) -> Delivery {
+    publish(Record::Setup(line))
 }
 
 fn publish(record: Record) -> Delivery {

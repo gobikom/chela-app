@@ -833,26 +833,44 @@ else if(document.body){{document.body.textContent={text_json};f=document.body.te
     )
 }
 
+fn setup_diagnostic(msg: &str) -> &'static str {
+    // The notice may contain a path or bridge error details. Never put that text in the queue.
+    match msg {
+        PARTIAL => "chela-app: a partial or empty override is not combined with config.json\n",
+        NO_FILE => "chela-app: no settings: create config.json\n",
+        NO_UI => "chela-app: the desktop app needs the built UI\n",
+        "cannot start: diagnostics redaction could not be installed" => {
+            "chela-app: diagnostics redaction could not be installed\n"
+        }
+        msg if msg.starts_with("cannot start chela ") => "chela-app: cannot start chela\n",
+        msg if msg.starts_with("chela stdout closed before process_start") => {
+            "chela-app: chela stdout closed before process_start\n"
+        }
+        _ => "chela-app: startup failed; see the Setup window\n",
+    }
+}
+
 fn deliver(handle: &AppHandle, msg: &str) {
     let w = match deliver_target(handle.get_webview_window("setup")) {
         Ok(w) => w,
-        Err(m) => {
-            let _ = stop_log::report_setup(m);
+        Err(_) => {
+            let _ = stop_log::report_setup("chela-app: setup window missing, error not shown\n");
             return;
         }
     };
     let Ok(text) = serde_json::to_string(msg) else {
-        let _ = stop_log::report_setup("could not encode the error for the setup page");
+        let _ =
+            stop_log::report_setup("chela-app: could not encode the error for the setup page\n");
         return;
     };
     let smoke =
         cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
     let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
     if w.eval(render_script(&text, smoke, drop)).is_err() {
-        let _ = stop_log::report_setup("could not show the error on the setup page");
+        let _ = stop_log::report_setup("chela-app: could not show the error on the setup page\n");
     } else {
         // The scrubbed notice has been submitted to the page before any optional log wait.
-        let _ = stop_log::report_setup(msg);
+        let _ = stop_log::report_setup(setup_diagnostic(msg));
     }
 }
 
@@ -1228,6 +1246,18 @@ mod tests {
         assert!(
             !got.unwrap_err().contains(secret),
             "the payload is never formatted"
+        );
+    }
+
+    #[test]
+    fn setup_log_does_not_include_the_executable_path_or_raw_error() {
+        assert_eq!(
+            setup_diagnostic("cannot start chela /private/agent: operator detail"),
+            "chela-app: cannot start chela\n"
+        );
+        assert_eq!(
+            setup_diagnostic("unknown startup error: operator detail"),
+            "chela-app: startup failed; see the Setup window\n"
         );
     }
 

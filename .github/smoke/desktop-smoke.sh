@@ -380,8 +380,8 @@ errcase file-missing rendered "no settings: create config.json" "no settings: cr
 [ ! -e "$XEMPTY/$CFGDIR" ] || fail "file-missing: the app created its config dir or config.json"
 # Present but empty model with valid executable, working directory and the real built UI.
 PARTIAL='set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them to use config.json (a partial or empty override is not combined with the file)'
-errcase empty-model rendered "$PARTIAL" "$PARTIAL" 30 setup-close CHELA_APP_MODEL=
-errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
+errcase empty-model rendered "a partial or empty override is not combined with config.json" "$PARTIAL" 30 setup-close CHELA_APP_MODEL=
+errcase noconfig rendered "a partial or empty override is not combined with config.json" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
 # chela exits before its handshake: the readiness failure ends the attempt and is RENDERED.
 errcase earlyexit rendered "stdout closed before process_start" "stdout closed before process_start" 50 none FAKE_EXIT_EARLY=1
 # Unusable UI bundle (#19 AC3): Setup shows the fixed diagnostic, nothing starts, the user can close it.
