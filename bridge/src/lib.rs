@@ -1,6 +1,7 @@
 //! chela-bridge: owns the signed stream-json wire to ONE chela child and the
 //! typed events the UI sees. The UI never learns the HMAC secret and never
 //! hands the bridge a raw frame (plan: chela-app-p2a-webui, Invariant).
+pub mod admission;
 pub mod app;
 pub mod auth;
 // Private owner contract and owned child process (#19/#31), wired through `wire::start`.
