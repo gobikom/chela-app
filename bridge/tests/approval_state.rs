@@ -236,6 +236,59 @@ async fn a_late_attach_sees_the_waiting_status_and_nothing_is_answered() {
     );
 }
 
+/// The two observations a correlated stale rejection must produce, in either order: the card
+/// for request `p` resolved with `unknown_request`, and the status cleared to `waiting:false`.
+#[derive(Default, Debug)]
+struct Seen {
+    resolved: bool,
+    cleared: bool,
+}
+
+impl Seen {
+    fn note(&mut self, frame: &Value) {
+        if frame["type"] == "approval_resolved" {
+            assert_eq!(
+                frame["id"], "p",
+                "correlated to the request that was answered"
+            );
+            assert_eq!(frame["error"], "unknown_request");
+            self.resolved = true;
+        }
+        if frame["type"] == "approval_status" && frame["waiting"] == false {
+            self.cleared = true;
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.resolved && self.cleared
+    }
+}
+
+#[test]
+fn the_stale_ack_collector_needs_both_observations_in_either_order() {
+    let resolved =
+        json!({"type":"approval_resolved","id":"p","decision":"reject","error":"unknown_request"});
+    let cleared = json!({"type":"approval_status","waiting":false});
+    let still = json!({"type":"approval_status","waiting":true});
+    for order in [[&resolved, &cleared], [&cleared, &resolved]] {
+        let mut seen = Seen::default();
+        seen.note(order[0]);
+        assert!(!seen.done(), "one observation alone is not enough");
+        seen.note(order[1]);
+        assert!(seen.done());
+    }
+    let mut seen = Seen::default();
+    seen.note(&resolved);
+    seen.note(&still);
+    assert!(
+        !seen.done(),
+        "a waiting:true status never counts as cleared"
+    );
+    let mut seen = Seen::default();
+    seen.note(&cleared);
+    assert!(!seen.done(), "a clear without the resolution is incomplete");
+}
+
 #[tokio::test]
 async fn a_correlated_stale_rejection_clears_the_status_once_and_sends_no_second_answer() {
     let ack = r#"{"type":"input_ack","input_id":"bridge-answer-2","status":"rejected","reason":"unknown_request"}"#;
@@ -253,21 +306,13 @@ async fn a_correlated_stale_rejection_clears_the_status_once_and_sends_no_second
     )
     .await;
     // Both observations are required, in either order, inside one deadline.
-    let (mut resolved, mut cleared) = (false, false);
+    let mut seen = Seen::default();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !(resolved && cleared) {
+    while !seen.done() {
         let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
             .await
-            .unwrap_or_else(|_| {
-                panic!("missing observation: resolved={resolved} cleared={cleared}")
-            });
-        if frame["type"] == "approval_resolved" {
-            assert_eq!(frame["error"], "unknown_request");
-            resolved = true;
-        }
-        if frame["type"] == "approval_status" && frame["waiting"] == false {
-            cleared = true;
-        }
+            .unwrap_or_else(|_| panic!("missing observation: {seen:?}"));
+        seen.note(&frame);
     }
     drop(ws);
     let mut again = attach_when_free(&rig).await;
@@ -308,69 +353,169 @@ async fn a_controller_attaching_after_a_stop_sees_the_stop_and_no_wait() {
 }
 
 #[tokio::test]
-async fn a_lagged_controller_is_resent_the_latest_status() {
-    let flood = r#"BIG=$(head -c 16000 /dev/zero | tr '\0' x); i=0; while [ $i -lt 700 ]; do printf '{"type":"thinking","text":"%s"}\n' "$BIG"; i=$((i+1)); done; "#;
-    let rig = rig(&after_prompt(flood)).await;
+async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cannot_restore_it() {
+    // Real driver, no turn_start: the request is answered, the answer is in flight, then chela
+    // reports a fatal error, and only afterwards acks the answer.
+    let fatal = r#"{"type":"error","code":"boom","fatal":true}"#;
+    let ack =
+        r#"{"type":"input_ack","input_id":"bridge-answer-2","status":"accepted","reason":""}"#;
+    let body = format!(
+        "read -r go; printf '%s\\n' '{REQUEST}'; read -r answer; printf '%s\\n' \"$answer\" >> \"$REC\"; printf '%s\\n' '{fatal}'; read -r release; printf '%s\\n' '{ack}'; cat >> \"$REC\""
+    );
+    let rig = rig(&body).await;
     let mut ws = rig.connect().await;
-    status_of(&mut ws).await;
+    assert!(!status_of(&mut ws).await);
     send(&mut ws, PROMPT).await;
-    tokio::time::sleep(Duration::from_secs(2)).await; // do not read: let the socket back up and the channel lag
-    let mut lost = false;
-    let mut resynced = None;
-    for _ in 0..800 {
-        let frame = tokio::time::timeout(Duration::from_secs(2), next_any(&mut ws)).await;
-        let Ok(frame) = frame else { break };
-        if frame["code"] == "events_lost" {
-            lost = true;
-        } else if lost && frame["type"] == "approval_status" {
-            resynced = frame["waiting"].as_bool();
+    assert!(status_of(&mut ws).await, "the request is observed");
+    send(
+        &mut ws,
+        r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
+    )
+    .await;
+    // The child cannot emit the ack until the controller has observed the fatal clear.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("the fatal error never cleared the wait");
+        assert_ne!(frame["type"], "approval_resolved", "ack before release");
+        if frame["type"] == "approval_status" && frame["waiting"] == false {
+            break;
         }
     }
-    assert!(lost, "the controller must have lagged");
+    send(&mut ws, PROMPT).await; // The synthetic child consumes this only as the release signal.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    // The late ack then resolves the card for `p` and never makes the status true again.
+    let mut resolved = false;
+    while !resolved {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("the late ack never resolved the card");
+        assert!(
+            !(frame["type"] == "approval_status" && frame["waiting"] == true),
+            "a late ack must not resurrect the wait: {frame}"
+        );
+        if frame["type"] == "approval_resolved" {
+            assert_eq!(frame["id"], "p");
+            resolved = true;
+        }
+    }
+    drop(ws);
+    let mut again = attach_when_free(&rig).await;
+    assert!(
+        !status_of(&mut again).await,
+        "still not waiting after a re-attach"
+    );
+    let sent: Vec<Value> = rig
+        .recorded_count(1)
+        .await
+        .iter()
+        .map(|f| f["type"].clone())
+        .collect();
     assert_eq!(
-        resynced,
-        Some(true),
-        "the resync after the loss carries the still-unresolved wait"
+        sent,
+        [json!("approval_answer")],
+        "no second answer was sent"
     );
 }
 
+/// Deterministic lag: the test runs on a current-thread runtime, so the controller task cannot
+/// run between the flood and the silent status change below (there is no `await` between them).
 #[tokio::test]
-async fn a_controller_lagged_while_the_wait_clears_is_resynced_to_not_waiting() {
-    // The request is observed, a flood the stalled controller cannot have read follows, and
-    // only then does the turn's fatal error clear the wait: the resync must not report it.
-    let flood = r#"BIG=$(head -c 16000 /dev/zero | tr '\0' x); i=0; while [ $i -lt 700 ]; do printf '{"type":"thinking","text":"%s"}\n' "$BIG"; i=$((i+1)); done; printf '%s\n' '{"type":"error","code":"boom","fatal":true}'; "#;
-    let rig = rig(&after_prompt(flood)).await;
+async fn a_lagged_controller_reads_the_silent_cleared_snapshot_not_a_watch_notification() {
+    let rig = rig(&after_prompt(
+        r#"read -r barrier; printf '%s\n' "$barrier" >> "$REC"; printf '%s\n' '{"type":"error","code":"barrier","fatal":false}'; "#,
+    ))
+    .await;
     let mut ws = rig.connect().await;
-    status_of(&mut ws).await;
+    assert!(!status_of(&mut ws).await);
     send(&mut ws, PROMPT).await;
-    tokio::time::sleep(Duration::from_secs(2)).await; // do not read: the socket backs up and the channel lags
-    let mut lost = false;
-    let mut after_loss = Vec::new();
-    for _ in 0..800 {
-        let frame = tokio::time::timeout(Duration::from_secs(2), next_any(&mut ws)).await;
-        let Ok(frame) = frame else { break };
+    assert!(
+        status_of(&mut ws).await,
+        "the real controller reads waiting:true"
+    );
+    assert!(*rig.approval().borrow(), "the driver mirrors the wait");
+    let mut probe = rig.events().subscribe();
+    let watcher = rig.approval().subscribe();
+    const FLOOD: usize = 300;
+    // No await from here until the flood and the silent update are both done.
+    for _ in 0..FLOOD {
+        let _ = rig
+            .events()
+            .send(chela_bridge::protocol::UiEvent::Thinking { text: "x".into() });
+    }
+    let notified = rig.approval().send_if_modified(|waiting| {
+        *waiting = false;
+        false
+    });
+    assert!(!notified, "the update must not notify watchers");
+    assert!(
+        !watcher.has_changed().unwrap(),
+        "an ordinary watch notification cannot satisfy this test"
+    );
+    assert!(
+        !*watcher.borrow(),
+        "yet the latest value is readable as false"
+    );
+    // The channel really is over capacity: the probe is behind by the overflow.
+    let lagged = match probe.try_recv() {
+        Err(tokio::sync::broadcast::error::TryRecvError::Lagged(n)) => n as usize,
+        other => panic!("the flood did not exceed the actual capacity: {other:?}"),
+    };
+    assert!(
+        lagged >= 1 && FLOOD - lagged >= 1,
+        "capacity was {}",
+        FLOOD - lagged
+    );
+    // This fixture never stops the child, so there is no optional stop frame in this batch.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("the controller never reported events_lost");
+        assert_ne!(frame["type"], "approval_status", "status before loss");
         if frame["code"] == "events_lost" {
-            lost = true;
-        } else if lost && frame["type"] == "approval_status" {
-            after_loss.push(frame["waiting"].as_bool());
+            break;
         }
     }
-    assert!(lost, "the controller must have lagged");
+    let snapshot = tokio::time::timeout_at(deadline, next_any(&mut ws))
+        .await
+        .expect("missing immediate lag snapshot");
     assert_eq!(
-        after_loss.last(),
-        Some(&Some(false)),
-        "the resync carries the cleared wait: {after_loss:?}"
+        snapshot,
+        json!({"type":"approval_status","waiting":false}),
+        "events_lost must be immediately followed by the fresh snapshot"
     );
-    // A buffered pre-clear `true` may still be delivered first; once `false` arrives, the wait
-    // is never reported again.
-    let first_false = after_loss.iter().position(|w| *w == Some(false)).unwrap();
-    assert!(
-        after_loss[first_false..].iter().all(|w| *w == Some(false)),
-        "the cleared wait is never re-reported: {after_loss:?}"
-    );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        rig.recorded().is_empty(),
-        "the resync sent no command to chela"
-    );
+
+    // Drain a retained event before letting the child publish the barrier, so the
+    // barrier itself cannot overflow the full ring and trigger a second resync.
+    let retained = tokio::time::timeout_at(deadline, next_any(&mut ws))
+        .await
+        .expect("missing retained event after the lag snapshot");
+    assert_eq!(retained, json!({"type":"thinking","text":"x"}));
+
+    // Restore the synthetic override before asking the real driver to process the barrier.
+    // Restoring silently must not publish a stale waiting:true to the socket.
+    rig.approval().send_if_modified(|waiting| {
+        *waiting = true;
+        false
+    });
+    send(&mut ws, r#"{"type":"prompt","text":"lag-barrier"}"#).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("the synthetic child did not reach the input barrier");
+        assert_ne!(
+            frame["type"], "approval_status",
+            "unexpected status: {frame}"
+        );
+        if frame == json!({"type":"diagnostic","message":"chela: barrier"}) {
+            break;
+        }
+    }
+    let recorded = rig.recorded();
+    assert_eq!(recorded.len(), 1, "unexpected child input: {recorded:?}");
+    assert_eq!(recorded[0]["type"], "prompt");
+    assert_eq!(recorded[0]["text"], "lag-barrier");
 }
