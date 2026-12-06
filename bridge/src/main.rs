@@ -1,4 +1,6 @@
 use chela_bridge::{Result, app, error, server};
+#[cfg(all(test, windows))]
+mod windows_url_file_tests;
 use std::{
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
@@ -103,15 +105,77 @@ async fn run() -> Result<()> {
     served.and(confirmed)
 }
 
-/// Removes the launch URL file when dropped, so a restart can create it again. It holds the
-/// `File` it created: the path is unlinked only while it still names that same file
-/// (dev, ino), so a file put there since is never removed. The open handle keeps the
-/// inode from being reused while the guard lives.
+/// Keeps the created file open until shutdown or a failed write. Windows removes that
+/// object by handle; Unix checks that the original path still names its device and inode.
 struct UrlFile {
+    #[cfg(not(windows))]
     path: PathBuf,
     file: std::fs::File,
 }
 
+#[cfg(windows)]
+impl Drop for UrlFile {
+    fn drop(&mut self) {
+        if remove_owned_windows_file(&self.file).is_err() {
+            tracing::warn!("cannot remove the owned launch URL file; leaving it");
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remove_owned_windows_file(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FileDispositionInfo,
+        GetFileInformationByHandle, GetFileType, ReOpenFile, SetFileInformationByHandle,
+    };
+
+    // Request DELETE only at shutdown so active readers need not share delete access.
+    // SAFETY: the original handle stays valid for this call. No pathname is resolved.
+    let raw = unsafe {
+        ReOpenFile(
+            file.as_raw_handle(),
+            DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: ReOpenFile returned a separate handle; OwnedHandle closes it once.
+    let reopened = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: reopened is live and info is writable for the duration of both calls.
+    if unsafe { GetFileType(reopened.as_raw_handle()) } != FILE_TYPE_DISK
+        || unsafe { GetFileInformationByHandle(reopened.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    {
+        return Err(io::Error::other("cannot confirm a regular launch file"));
+    }
+
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: the buffer has the layout and length required by FileDispositionInfo, and
+    // the reopened handle holds DELETE access. Windows removes it as handles close.
+    let status = unsafe {
+        SetFileInformationByHandle(
+            reopened.as_raw_handle(),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if status == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
 impl Drop for UrlFile {
     fn drop(&mut self) {
         let path = self.path.display();
@@ -142,7 +206,7 @@ impl Drop for UrlFile {
 /// Logged when the file is left in place.
 #[cfg(unix)]
 const NOT_REMOVED: &str = "the launch URL file is not the one created here; leaving it";
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 const NOT_REMOVED: &str =
     "file identity cannot be checked on this platform; leaving the launch URL file";
 
@@ -154,19 +218,30 @@ fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn same_file(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
     false
 }
 
 /// B1/B2/B4/B5: the launch URL goes to `--url-file` (new file, mode 0600) when given,
 /// else to a terminal stdout. The file path is the only thing ever printed for a file.
-/// The returned guard removes the file again on every exit, including a failed write here.
+/// The guard attempts cleanup on every exit, including a failed write.
 fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
     let Some(path) = url_file else {
         println!("{url}");
         return Ok(None);
     };
+    announce_with(path, |mut file| {
+        file.write_all(format!("{url}\n").as_bytes())?;
+        file.sync_all()
+    })
+    .map(Some)
+}
+
+fn announce_with(
+    path: &Path,
+    write_url: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Result<UrlFile> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true); // never follows a symlink, never truncates
     #[cfg(unix)]
@@ -183,12 +258,11 @@ fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
             ))
         })?;
     let guard = UrlFile {
+        #[cfg(not(windows))]
         path: path.to_owned(),
         file,
-    }; // from here every failure removes the file again
-    (&guard.file)
-        .write_all(format!("{url}\n").as_bytes())
-        .and_then(|()| guard.file.sync_all())
+    }; // from here every failure attempts cleanup through the guard
+    write_url(&guard.file)
         .map_err(|e| error(&format!("cannot write --url-file {}: {e}", path.display())))?;
     if let Err(e) = writeln!(
         std::io::stdout(),
@@ -197,7 +271,7 @@ fn announce(url: &str, url_file: Option<&Path>) -> Result<Option<UrlFile>> {
     ) {
         tracing::warn!("cannot print the launch URL file path: {e}"); // a closed stdout is not fatal
     }
-    Ok(Some(guard))
+    Ok(guard)
 }
 
 /// Resolves on Ctrl-C or SIGTERM. The handlers are installed when this is CALLED, first in
