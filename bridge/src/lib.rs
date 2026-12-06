@@ -10,6 +10,7 @@ mod child_owner;
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_process;
 pub mod lifecycle;
+pub mod manager;
 pub mod protocol;
 pub mod server;
 pub mod session;
