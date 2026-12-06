@@ -1,9 +1,12 @@
 //! Task ownership under the caller's lifecycle lock. The slots retain ownership
 //! evidence after Close until the child is confirmed gone.
 
-const CAPACITY: usize = 2;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A single registry's opaque generation; never reuse it across registries.
+const CAPACITY: usize = 2;
+static LAST_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// An opaque generation unique within this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskId(u64);
 
@@ -14,7 +17,6 @@ struct Slot<P, O> {
 }
 
 pub struct Admission<P, O> {
-    next: u64,
     quitting: bool,
     slots: Vec<Slot<P, O>>,
 }
@@ -22,7 +24,6 @@ pub struct Admission<P, O> {
 impl<P, O> Default for Admission<P, O> {
     fn default() -> Self {
         Self {
-            next: 0,
             quitting: false,
             slots: Vec::new(),
         }
@@ -37,6 +38,15 @@ impl<P, O> Admission<P, O> {
         confirmed_gone: impl Fn(&O) -> bool,
         prepare: impl FnOnce() -> Result<(P, O, T), E>,
     ) -> Result<Option<(TaskId, T)>, E> {
+        self.admit_with_counter(&LAST_GENERATION, confirmed_gone, prepare)
+    }
+
+    fn admit_with_counter<T, E>(
+        &mut self,
+        counter: &AtomicU64,
+        confirmed_gone: impl Fn(&O) -> bool,
+        prepare: impl FnOnce() -> Result<(P, O, T), E>,
+    ) -> Result<Option<(TaskId, T)>, E> {
         if self.quitting {
             return Ok(None);
         }
@@ -45,12 +55,13 @@ impl<P, O> Admission<P, O> {
         if self.slots.len() >= CAPACITY {
             return Ok(None);
         }
-        let Some(generation) = self.next.checked_add(1) else {
+        let Ok(previous) =
+            counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        else {
             return Ok(None);
         };
         let (phase, observation, pending) = prepare()?;
-        self.next = generation;
-        let id = TaskId(generation);
+        let id = TaskId(previous + 1);
         self.slots.push(Slot {
             id,
             phase: Some(phase),
@@ -63,7 +74,20 @@ impl<P, O> Admission<P, O> {
         self.phase_slot_mut(id)?.as_mut()
     }
 
-    pub fn phase_slot_mut(&mut self, id: TaskId) -> Option<&mut Option<P>> {
+    /// Transforms an owned phase only while the generation is live. Returning no
+    /// phase detaches it permanently while retaining its observation.
+    pub fn transition<T>(
+        &mut self,
+        id: TaskId,
+        change: impl FnOnce(P) -> (Option<P>, T),
+    ) -> Option<T> {
+        let slot = self.phase_slot_mut(id)?;
+        let (next, result) = change(slot.take()?);
+        *slot = next;
+        Some(result)
+    }
+
+    fn phase_slot_mut(&mut self, id: TaskId) -> Option<&mut Option<P>> {
         Some(&mut self.slots.iter_mut().find(|slot| slot.id == id)?.phase)
     }
 
@@ -115,24 +139,76 @@ mod tests {
     }
 
     #[test]
-    fn preparation_error_does_not_publish_a_slot_or_spend_its_generation() {
+    fn detached_generations_reject_late_phase_updates() {
+        let mut tasks = Tasks::default();
+        let a = admit(&mut tasks, 1, &Gone::default()).unwrap();
+        let b = admit(&mut tasks, 2, &Gone::default()).unwrap();
+        assert_eq!(tasks.close(a), Some(1));
+        assert!(
+            tasks
+                .transition(a, |_| -> (Option<u8>, ()) {
+                    panic!("Close exposed a tombstone")
+                })
+                .is_none()
+        );
+        assert_eq!(
+            tasks.transition(b, |phase| (Some(phase + 1), phase)),
+            Some(2)
+        );
+        assert_eq!(tasks.quit(), vec![3]);
+        assert!(
+            tasks
+                .transition(b, |_| -> (Option<u8>, ()) {
+                    panic!("Quit exposed a tombstone")
+                })
+                .is_none()
+        );
+        assert!(tasks.quit().is_empty());
+    }
+
+    #[test]
+    fn foreign_generation_cannot_touch_live_or_retained_slots() {
+        let mut first = Tasks::default();
+        let mut second = Tasks::default();
+        let local = admit(&mut first, 1, &Gone::default()).unwrap();
+        let foreign = admit(&mut second, 2, &Gone::default()).unwrap();
+        assert!(
+            first.phase_mut(foreign).is_none(),
+            "foreign ID resolved locally"
+        );
+        assert!(first.close(foreign).is_none());
+        assert_eq!(first.close(local), Some(1));
+        assert!(first.phase_mut(foreign).is_none());
+        assert!(first.close(foreign).is_none());
+        assert_eq!(second.phase_mut(foreign).copied(), Some(2));
+    }
+
+    #[test]
+    fn preparation_error_does_not_publish_a_slot() {
         let mut tasks = Tasks::default();
         assert_eq!(
             tasks.admit(|o| o.get(), || Err::<(u8, Gone, ()), _>("prepare failed")),
             Err("prepare failed")
         );
         assert!(tasks.slots.is_empty());
-        assert_eq!(admit(&mut tasks, 1, &Gone::default()), Some(TaskId(1)));
+        assert!(admit(&mut tasks, 1, &Gone::default()).is_some());
     }
 
     #[test]
     fn generation_exhaustion_refuses_without_preparing() {
-        let mut tasks = Tasks {
-            next: u64::MAX,
-            ..Tasks::default()
-        };
+        let mut tasks = Tasks::default();
+        let counter = AtomicU64::new(u64::MAX - 1);
         assert_eq!(
-            tasks.admit(
+            tasks.admit_with_counter(
+                &counter,
+                |o| o.get(),
+                || Ok::<_, ()>((1, Gone::default(), ()))
+            ),
+            Ok(Some((TaskId(u64::MAX), ())))
+        );
+        assert_eq!(
+            tasks.admit_with_counter(
+                &counter,
                 |o| o.get(),
                 || -> Result<(u8, Gone, ()), ()> { panic!("prepare after generation exhaustion") }
             ),

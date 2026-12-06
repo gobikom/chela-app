@@ -199,9 +199,23 @@ fn quit_requests_both_real_children_before_readiness_and_reaps_them_once() {
     drop((pending_a, pending_b));
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum GateRelease {
+    Explicit,
+    TimedOut,
+    Disconnected,
+}
+
+struct KillGate {
+    entered: mpsc::Sender<()>,
+    wait: mpsc::Receiver<()>,
+    reported: mpsc::Sender<GateRelease>,
+    limit: Duration,
+}
+
 struct GatedChild {
     child: Child,
-    gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    gate: Option<KillGate>,
 }
 
 impl child_process::Owned for GatedChild {
@@ -210,11 +224,15 @@ impl child_process::Owned for GatedChild {
     }
 
     fn kill(&mut self) -> io::Result<()> {
-        if let Some((entered, release)) = self.gate.take() {
-            // Dropping the test-side sender on unwind releases this gate too.
-            if entered.send(()).is_ok() {
-                let _ = release.recv_timeout(FIXTURE_LIMIT);
-            }
+        if let Some(gate) = self.gate.take()
+            && gate.entered.send(()).is_ok()
+        {
+            let outcome = match gate.wait.recv_timeout(gate.limit) {
+                Ok(()) => GateRelease::Explicit,
+                Err(mpsc::RecvTimeoutError::Timeout) => GateRelease::TimedOut,
+                Err(mpsc::RecvTimeoutError::Disconnected) => GateRelease::Disconnected,
+            };
+            let _ = gate.reported.send(outcome);
         }
         self.child.kill()
     }
@@ -241,9 +259,71 @@ impl Drop for GatedChild {
     }
 }
 
+type HandoffReceiver = mpsc::Receiver<std::result::Result<child_process::Handoff, io::ErrorKind>>;
+
+fn start_gated(gate: KillGate) -> io::Result<(Startup, HandoffReceiver)> {
+    let pending = child_process::start_with(crate::child_owner::Policy::default(), move || {
+        // A private direct child blocked on a pipe. No external commands.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "IFS= read -r line"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let handoff = child_process::Handoff {
+            pid: child.id(),
+            stdin: child.stdin.take(),
+            stdout: None,
+            stderr: None,
+        };
+        Ok((
+            GatedChild {
+                child,
+                gate: Some(gate),
+            },
+            handoff,
+        ))
+    })?;
+    Ok((
+        Startup {
+            owner: pending.owner,
+            attempt: Arc::new(()),
+        },
+        pending.handoff,
+    ))
+}
+
 fn tracked(startup: Startup) -> (Startup, ChildObservation) {
     let observation = startup.child_observation();
     (startup, observation)
+}
+
+#[test]
+fn kill_gate_distinguishes_timeout_and_disconnection() {
+    for (disconnect, expected) in [
+        (false, GateRelease::TimedOut),
+        (true, GateRelease::Disconnected),
+    ] {
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let (reported, report) = mpsc::channel();
+        let (startup, handoff) = start_gated(KillGate {
+            entered,
+            wait,
+            reported,
+            limit: Duration::ZERO,
+        })
+        .unwrap();
+        let handoff = handoff.recv_timeout(FIXTURE_LIMIT).unwrap().unwrap();
+        let release = (!disconnect).then_some(release);
+        startup.request_stop();
+        entered_rx.recv_timeout(FIXTURE_LIMIT).unwrap();
+        assert_eq!(report.recv_timeout(FIXTURE_LIMIT).unwrap(), expected);
+        assert!(matches!(
+            startup.stop_blocking(FIXTURE_LIMIT),
+            Teardown::Exited(_)
+        ));
+        assert!(!Path::new("/proc").join(handoff.pid.to_string()).exists());
+        drop(release);
+    }
 }
 
 #[test]
@@ -252,33 +332,16 @@ fn timed_out_owner_holds_slot_until_real_reap_then_admits_one_replacement() {
     let mut tasks = Admission::default();
     let (entered, entered_rx) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
+    let (reported, report) = mpsc::channel();
     let (old, handoff) = tasks
         .admit(ChildObservation::confirmed_gone, || -> io::Result<_> {
-            let child_process::Pending { owner, handoff } =
-                child_process::start_with(crate::child_owner::Policy::default(), move || {
-                    // A private direct child blocked on a pipe. No external commands.
-                    let mut child = Command::new("/bin/sh")
-                        .args(["-c", "IFS= read -r line"])
-                        .stdin(Stdio::piped())
-                        .spawn()?;
-                    let handoff = child_process::Handoff {
-                        pid: child.id(),
-                        stdin: child.stdin.take(),
-                        stdout: None,
-                        stderr: None,
-                    };
-                    Ok((
-                        GatedChild {
-                            child,
-                            gate: Some((entered, release_rx)),
-                        },
-                        handoff,
-                    ))
-                })?;
-            let (startup, observation) = tracked(Startup {
-                owner,
-                attempt: Arc::new(()),
-            });
+            let (startup, handoff) = start_gated(KillGate {
+                entered,
+                wait: release_rx,
+                reported,
+                limit: FIXTURE_LIMIT,
+            })?;
+            let (startup, observation) = tracked(startup);
             Ok((startup, observation, handoff))
         })
         .unwrap()
@@ -300,12 +363,9 @@ fn timed_out_owner_holds_slot_until_real_reap_then_admits_one_replacement() {
     let observation = startup.child_observation();
     startup.request_stop();
     entered_rx.recv_timeout(FIXTURE_LIMIT).unwrap();
-    assert!(matches!(
-        startup.stop_blocking(Duration::from_millis(20)),
-        Teardown::TimedOut
-    ));
-    assert!(pid_path.exists());
-    assert!(!observation.confirmed_gone());
+    let outcome = startup.stop_blocking(Duration::from_millis(20));
+    let was_live = pid_path.exists();
+    let was_unconfirmed = !observation.confirmed_gone();
 
     let denied = |tasks: &mut Admission<Startup, ChildObservation>| {
         tasks
@@ -318,8 +378,26 @@ fn timed_out_owner_holds_slot_until_real_reap_then_admits_one_replacement() {
             .unwrap()
             .is_none()
     };
-    assert!(denied(&mut tasks));
-    release.send(()).unwrap();
+    let mut prepare_called = false;
+    let retained = tasks.admit(
+        ChildObservation::confirmed_gone,
+        || -> Result<(_, _, ())> {
+            prepare_called = true;
+            Err(crate::error("unexpected prepare before reap").into())
+        },
+    );
+    // Check the gate report before interpreting an early exit as a product failure.
+    let sent = release.send(());
+    assert_eq!(
+        report.recv_timeout(FIXTURE_LIMIT).unwrap(),
+        GateRelease::Explicit
+    );
+    sent.unwrap();
+    assert!(matches!(outcome, Teardown::TimedOut));
+    assert!(was_live);
+    assert!(was_unconfirmed);
+    assert!(!prepare_called, "prepare ran before confirmed reap");
+    assert!(matches!(retained, Ok(None)));
     assert!(matches!(
         lifecycle::observe_blocking(&observation.0, FIXTURE_LIMIT),
         Teardown::Exited(_)
