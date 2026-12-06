@@ -646,7 +646,7 @@ mod tests {
             })));
         });
 
-        let deadline = Instant::now() + Duration::from_millis(20);
+        let deadline = Instant::now() + Duration::from_millis(200);
         let delayed = Arc::new(AtomicBool::new(false));
         let subscriber = Registry::default().with(WarningDelay(deadline, delayed.clone()));
         let result = tracing::subscriber::with_default(subscriber, || running.stop_until(deadline));
@@ -654,6 +654,10 @@ mod tests {
         publisher.join().unwrap();
         assert!(delayed.load(Ordering::Relaxed), "the server diagnostic ran");
         assert_eq!(result, Teardown::TimedOut);
+        assert!(
+            !observed.waited_with_budget(),
+            "the diagnostic exhausted the deadline before observation"
+        );
         assert!(matches!(
             observed.state(),
             State::Terminal(Terminal::Exited { .. })

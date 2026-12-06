@@ -131,6 +131,8 @@ struct Shared {
     terminal: OnceLock<Terminal>,
     changed: Condvar,
     notify: Notify,
+    #[cfg(all(test, unix))]
+    waited: AtomicBool,
 }
 
 impl Shared {
@@ -185,9 +187,18 @@ impl Observer {
         self.0.get()
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn waited_with_budget(&self) -> bool {
+        self.0.waited.load(Ordering::Relaxed)
+    }
+
     /// Blocks the calling OS thread; `None` means the caller timed out, not that it exited.
     pub fn wait_blocking(&self, timeout: Duration) -> Option<Terminal> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(all(test, unix))]
+        if !timeout.is_zero() && !matches!(*state, State::Terminal(_)) {
+            self.0.waited.store(true, Ordering::Relaxed);
+        }
         let (state, _) = self
             .0
             .changed
@@ -217,6 +228,8 @@ impl Observer {
             if terminal.is_some() || remaining.is_zero() {
                 return terminal;
             }
+            #[cfg(all(test, unix))]
+            self.0.waited.store(true, Ordering::Relaxed);
             on_pending();
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(POLL));
         }
@@ -329,6 +342,8 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
         terminal: OnceLock::new(),
         changed: Condvar::new(),
         notify: Notify::new(),
+        #[cfg(all(test, unix))]
+        waited: AtomicBool::new(false),
     });
     let (stop_tx, stop_rx) = mpsc::channel();
     let owner = Owner {
