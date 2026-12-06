@@ -35,13 +35,15 @@ pub(crate) fn native_exit(
         (toolkit, _, _, _) => toolkit,
     }
 }
-// At most one warning in flight, leaving space for a stop record even on a blocked sink.
+// At most one warning of each kind in flight, leaving space for a stop record.
 static WARNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SETUP_WARNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOST: AtomicUsize = AtomicUsize::new(0);
 
 struct Request {
     record: Record,
     done: Option<mpsc::SyncSender<io::Result<()>>>,
+    release: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,7 +75,7 @@ fn owned_stderr() -> io::Result<File> {
 }
 
 fn start_writer(sink: impl Write + Send + 'static) -> io::Result<mpsc::SyncSender<Request>> {
-    let (send, receive) = mpsc::sync_channel(2);
+    let (send, receive) = mpsc::sync_channel(3);
     thread::Builder::new()
         .name("chela-stop-diagnostic".into())
         .spawn(move || drain(sink, receive))?;
@@ -81,14 +83,19 @@ fn start_writer(sink: impl Write + Send + 'static) -> io::Result<mpsc::SyncSende
 }
 
 fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
-    while let Ok(Request { record, done }) = receive.recv() {
+    while let Ok(Request {
+        record,
+        done,
+        release,
+    }) = receive.recv()
+    {
         let result = sink.write_all(record.as_bytes());
         let written = result.is_ok();
         if !written {
             add_loss(1);
         }
-        if done.is_none() {
-            WARNING.store(false, Ordering::Release);
+        if let Some(release) = release {
+            release.store(false, Ordering::Release);
         }
         if written && LOST.load(Ordering::Relaxed) != 0 {
             let lost = LOST.swap(0, Ordering::Relaxed);
@@ -113,22 +120,41 @@ fn add_loss(n: usize) {
 }
 
 pub(crate) fn warning(line: String) {
-    if WARNING.swap(true, Ordering::Acquire) {
+    try_warning(line, &WARNING);
+}
+
+pub(crate) fn setup_warning(line: String) {
+    try_warning(line, &SETUP_WARNING);
+}
+
+fn try_warning(line: String, slot: &'static std::sync::atomic::AtomicBool) {
+    if !WRITER
+        .get()
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|send| enqueue_warning(send, line, slot))
+    {
         add_loss(1);
-        return;
+    }
+}
+
+fn enqueue_warning(
+    send: &mpsc::SyncSender<Request>,
+    line: String,
+    slot: &'static std::sync::atomic::AtomicBool,
+) -> bool {
+    if slot.swap(true, Ordering::Acquire) {
+        return false;
     }
     let request = Request {
         record: line.into(),
         done: None,
+        release: Some(slot),
     };
-    if !WRITER
-        .get()
-        .and_then(|result| result.as_ref().ok())
-        .is_some_and(|send| send.try_send(request).is_ok())
-    {
-        add_loss(1);
-        WARNING.store(false, Ordering::Release);
+    if send.try_send(request).is_err() {
+        slot.store(false, Ordering::Release);
+        return false;
     }
+    true
 }
 
 #[cfg(all(target_os = "linux", debug_assertions))]
@@ -144,6 +170,7 @@ fn enqueue(
     send.try_send(Request {
         record,
         done: Some(done),
+        release: None,
     })
     .map_err(|e| match e {
         mpsc::TrySendError::Full(_) => Delivery::QueueFull,
@@ -209,6 +236,7 @@ mod tests {
         send.try_send(Request {
             record: record.into(),
             done: None,
+            release: None,
         })
         .unwrap();
         drop(send);
@@ -256,5 +284,20 @@ mod tests {
             enqueue(&send, Record::Borrowed("disconnected\n")).unwrap_err(),
             Delivery::Unavailable
         );
+    }
+
+    #[test]
+    fn setup_record_and_stop_fit_with_an_ordinary_warning_already_pending() {
+        use std::sync::atomic::AtomicBool;
+        static ORDINARY: AtomicBool = AtomicBool::new(false);
+        static SETUP: AtomicBool = AtomicBool::new(false);
+        let (send, receive) = mpsc::sync_channel(3);
+        assert!(enqueue_warning(&send, "already pending".into(), &ORDINARY));
+        assert!(!enqueue_warning(&send, "overflow".into(), &ORDINARY));
+        assert!(enqueue_warning(&send, "setup message".into(), &SETUP));
+        let _ack = enqueue(&send, Record::Borrowed("stop record")).unwrap();
+        assert_eq!(receive.try_recv().unwrap().record, "already pending");
+        assert_eq!(receive.try_recv().unwrap().record, "setup message");
+        assert_eq!(receive.try_recv().unwrap().record, "stop record");
     }
 }

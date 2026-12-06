@@ -2,7 +2,7 @@
 //! by `unused_must_use`. Each case compiles a tiny crate around the real `src/life.rs` with
 //! `rustc`; std only, so the probe needs no native toolkit. The control handles every outcome
 //! and must compile, so a failing case is the lint, not a broken harness.
-use std::io::{self, Write as _};
+use std::io;
 use std::path::Path;
 use std::process::{Command, Output};
 use tempfile::TempDir;
@@ -32,20 +32,6 @@ impl Scratch {
     fn close_with(mut self, remove: impl FnOnce(TempDir) -> io::Result<()>) -> io::Result<()> {
         // Disarm before removing: an explicit error must not cause a second removal from Drop.
         remove(self.0.take().expect("owned scratch directory"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Some(dir) = self.0.take()
-            && let Err(error) = dir.close()
-        {
-            // One best-effort removal, with no retries and no panic during an existing unwind.
-            let _ = writeln!(
-                io::stderr().lock(),
-                "outcome scratch cleanup failed: {error}"
-            );
-        }
     }
 }
 

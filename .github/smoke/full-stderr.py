@@ -58,8 +58,8 @@ def smoke(binary, scratch, case):
         env.update(CHELA_APP_SMOKE_HOLD_REVEAL=str(hold), CHELA_APP_SMOKE_DESTROY_ERROR="1")
     if fault == "notice":
         env["CHELA_APP_SMOKE_DELIVERED_FILE"] = str(delivered)
-        if mode == "owned":
-            env.update(FAKE_GATE=str(child_gate), FAKE_EXIT_EARLY="1",
+        if mode in ("owned", "missing"):
+            env.update(FAKE_GATE=str(child_gate), FAKE_OWNED_SETUP_FAILURE="1",
                        CHELA_APP_SMOKE_HOLD_SETUP_READY=str(gate))
         else:
             env.update(CHELA_APP_MODEL="", CHELA_APP_SMOKE_HOLD_SETUP_ERROR=str(gate))
@@ -105,7 +105,7 @@ def smoke(binary, scratch, case):
                         raise RuntimeError(f"{case}: expected process exit {expected}, got {result}")
 
                 if fault == "notice":
-                    owned = mode == "owned"
+                    owned = mode in ("owned", "missing")
                     deadline = time.monotonic() + 45
                     until(deadline, gate.with_suffix(".held").exists, "Setup hold was not reached")
                     if owned:
@@ -143,10 +143,10 @@ def smoke(binary, scratch, case):
                         if delivered.exists():
                             raise RuntimeError("missing Setup target unexpectedly rendered")
                     else:
-                        want = "stdout closed before process_start" if owned else "a partial or empty override"
+                        want = "unsupported chela version" if owned else "a partial or empty override"
                         until(deadline, lambda: delivered.exists() and want in delivered.read_text(),
                               "Setup notice was not rendered with saturated stderr")
-                    if owned:
+                    if owned and mode != "missing":
                         pair = [s for s in marks() if s in ("setup submitted", "setup owner log attempted")]
                         if pair != ["setup submitted", "setup owner log attempted"]:
                             raise RuntimeError(f"owner log did not follow one submission: {pair}")

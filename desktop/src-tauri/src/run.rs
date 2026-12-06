@@ -198,7 +198,9 @@ pub fn start(handle: AppHandle) {
                 .is_err()
             {
                 let why = failed.map(|f| format!(": {f}")).unwrap_or_default();
-                eprintln!("chela-app: the app loop ended before chela was ready{why}");
+                stop_log::warning(format!(
+                    "chela-app: the app loop ended before chela was ready{why}\n"
+                ));
             }
         });
     });
@@ -216,7 +218,7 @@ async fn observe<T>(
                 tauri::Error::JoinError(j) if j.is_cancelled() => "was cancelled",
                 _ => "panicked",
             };
-            eprintln!("chela-app: the readiness worker {cause}");
+            stop_log::warning(format!("chela-app: the readiness worker {cause}\n"));
             Err(WORKER_FAILED.into())
         }
     }
@@ -232,7 +234,9 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
                 // Already ended: this late failure changes nothing, but it is not silent.
                 let why = diag::scrub(&why);
                 smoke_status("ready failed-late");
-                return eprintln!("chela-app: readiness failed after the attempt ended: {why}");
+                return stop_log::warning(format!(
+                    "chela-app: readiness failed after the attempt ended: {why}\n"
+                ));
             }
             stop => return fail(handle, stop, &why),
         },
@@ -262,7 +266,9 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
         },
         Activated::Refused(startup, why) => fail(handle, Stop::Startup(startup), &why),
         // An end came first: the readiness is dropped (its startup was already stopped).
-        Activated::Late => eprintln!("chela-app: chela became ready after the attempt ended"),
+        Activated::Late => {
+            stop_log::warning("chela-app: chela became ready after the attempt ended\n".into())
+        }
     }
 }
 
@@ -372,7 +378,7 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
                 handle,
                 life.end(),
                 "could not check the setup window",
-                || destroy(&chat),
+                || destroy_before_notice(&chat),
             );
         }
     };
@@ -384,7 +390,7 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     }
     if chat.show().is_err() {
         return fail_after_stop(handle, life.end(), "could not show the chat window", || {
-            destroy(&chat)
+            destroy_before_notice(&chat)
         });
     }
     if !life.revealed() {
@@ -424,6 +430,16 @@ fn unshown(
     }
 }
 fn destroy(chat: &WebviewWindow) {
+    destroy_with_warning(chat, |line| {
+        let _delivery = stop_log::report(line);
+    });
+}
+
+fn destroy_before_notice(chat: &WebviewWindow) {
+    destroy_with_warning(chat, |line| stop_log::warning(line.into()));
+}
+
+fn destroy_with_warning(chat: &WebviewWindow, warn: impl FnOnce(&'static str)) {
     let failed = chat.destroy().is_err();
     #[cfg(all(target_os = "linux", debug_assertions))]
     let failed = if std::env::var_os("CHELA_APP_SMOKE_DESTROY_ERROR").is_some() {
@@ -439,7 +455,7 @@ fn destroy(chat: &WebviewWindow) {
         failed
     };
     if failed {
-        let _delivery = stop_log::report("chela-app: could not close the chat window\n");
+        warn("chela-app: could not close the chat window\n");
     }
 }
 
@@ -855,7 +871,7 @@ fn publish_notice(handle: &AppHandle, raw: &str, owner_record: Option<&'static s
     if owner_record.is_some() {
         smoke_status("setup owner notice handled");
     }
-    stop_log::warning(diagnostic);
+    stop_log::setup_warning(diagnostic);
 }
 
 fn submit_notice(handle: &AppHandle, setup: &Setup) {
