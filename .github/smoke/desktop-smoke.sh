@@ -59,6 +59,16 @@ T=${RUNNER_TEMP:-$(mktemp -d)}
 BIN=target/debug/chela-app
 SENV=() # extra `env` arguments for start() (e.g. -u VAR, NAME=value); empty = the exported environment
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+# Only a successful search with no match (grep exit 1) proves stderr is panic-free.
+check_panic() {
+  local rc=0
+  grep -qi 'panic' "$T/stderr-$1.log" || rc=$?
+  case "$rc" in
+    0) fail "$1: app panicked" ;;
+    1) return 0 ;;
+    *) fail "$1: stderr panic inspection failed (grep exit $rc)" ;;
+  esac
+}
 # Owned children: shell-owned $! pids not yet collected, keyed by pid. reg adds one; waitp is the only wait
 # and retires the pid at once, so neither a later failing check nor the EXIT cleanup can signal a number the
 # kernel may have reused. A child that was never collected (timeout/error) is still killed.
@@ -178,7 +188,7 @@ early() {
   if [ "$stage" != release ]; then
     [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown after '$act'"
   fi
-  grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
+  check_panic "$tag"
   echo "smoke $tag ok"
 }
 
@@ -239,7 +249,7 @@ late() {
   bad=$(tail -n +"$(line "$S" "stop exited")" "$S" | grep -xF -e "ready published" -e "chat build" -e "reveal shown" | head -1)
   [ -z "$bad" ] || fail "$tag: '$bad' after terminal intent" # every line after the stop, not a first occurrence
   [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown"
-  grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
+  check_panic "$tag"
   [ "$(line "$S" "stop exited")" -lt "$(line "$S" "$want")" ] || fail "$tag: the $arm callback decided before the stop was recorded"
   echo "smoke $tag ok ($(tr '\n' ';' < "$S"))"
 }
@@ -294,12 +304,12 @@ for _ in $(seq 20); do alive "$CPID" || fail "backstop: the fake exited within 2
 gone "$CPID" 100 || fail "backstop: the fake outlived its backstop 10 s after the app died"
 echo "smoke backstop ok (the fake exited by itself after the app's pipe closed)"
 
-# errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart> <env...>
+# errcase <tag> <ready: rendered|port> <expected stderr text> <expected rendered text> <settle tenths> <absence: none|nostart|setup-close> <env...>
 #  ready=rendered  wait for the page's rendered readback (the error reached the visible page)
 #  ready=port      wait for the bridge port file (the bridge started and the chat window was built)
 #                  (no scenario uses it today; kept so a started-bridge case can be added)
 #  absence=nostart after readiness + settle, still running: no chela pid file and no port file
-#  absence=noui    nostart, plus no token file; then the user closes Setup and the app exits 0 (no kill)
+#  absence=setup-close  nostart, plus no token marker; then the user closes Setup and the app exits 0 (no kill)
 errcase() {
   local tag=$1 ready=$2 want=$3 dwant=$4 settle=$5 absence=$6; shift 6
   local D="$T/delivered-$tag.txt"
@@ -314,15 +324,17 @@ errcase() {
     *) fail "$tag: bad ready mode" ;;
   esac
   [ -z "$want" ] || waitfor "$T/stderr-$tag.log" "chela-app: " 5 || true
-  # The bare 'chela-app:' prefix is also the GTK "(chela-app:PID)" prefix, so match the real text.
-  [ -z "$want" ] || grep -q "chela-app: .*$want" "$T/stderr-$tag.log" || fail "$tag: no '$want' error on stderr"
+  # Match the diagnostic literally on the same line as the app prefix, not the GTK prefix.
+  if [ -n "$want" ]; then
+    (set -o pipefail; grep -F 'chela-app: ' "$T/stderr-$tag.log" | grep -F -- "$want" >/dev/null) || fail "$tag: no '$want' error on stderr"
+  fi
   keepalive "$tag" "$pid" "$settle"
   case "$absence" in
-    nostart | noui)
+    nostart | setup-close)
       [ ! -e "$PIDFILE" ] || fail "$tag: chela was spawned although startup was refused"
       [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the bridge started although startup was refused"
       [ "$absence" = nostart ] || {
-        [ ! -e "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$tag: a launch token was created although the UI bundle is unusable"
+        [ ! -e "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$tag: a launch token marker exists although startup was refused"
         # Normal user close: Setup closes, the app exits 0 on its own (no signal).
         echo close-setup > "$CHELA_APP_SMOKE_ACT_FILE"
         gone "$pid" 100 || fail "$tag: the app is still running 10 s after Setup was closed"
@@ -331,27 +343,38 @@ errcase() {
         [ "$rc" = 0 ] || fail "$tag: the app exited with $rc after Setup was closed"
       }
       ;;
+    none) ;;
+    *) fail "$tag: bad absence mode '$absence'" ;;
   esac
-  grep -qi 'panic' "$T/stderr-$tag.log" && fail "$tag: app panicked"
-  [ -n "$reaped" ] || { kill -TERM "$pid"; waitp "$pid" 2>/dev/null; }
-  echo "smoke $tag ok"
+  if [ -z "$reaped" ]; then
+    kill -TERM "$pid"; waitp "$pid" 2>/dev/null
+  fi
+  check_panic "$tag"
+  if [ -n "$reaped" ]; then
+    echo "smoke $tag ok (Setup close exit 0)"
+  else
+    echo "smoke $tag ok"
+  fi
 }
-errcase badchela rendered "cannot start chela" "cannot start chela" 100 nostart CHELA_APP_CHELA=/nonexistent
+errcase badchela rendered "cannot start chela" "cannot start chela" 100 setup-close CHELA_APP_CHELA=/nonexistent
 # File-only, no file: an isolated empty config home. The distinct file-source diagnosis is rendered, no
 # chela, and the app creates neither config.json nor its directory.
 XEMPTY=$T/xdg-empty; rm -rf "$XEMPTY"; mkdir -p "$XEMPTY"
-errcase file-missing rendered "no settings: create config.json" "no settings: create config.json" 30 nostart \
+errcase file-missing rendered "no settings: create config.json" "no settings: create config.json" 30 setup-close \
   -u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XEMPTY"
 [ ! -e "$XEMPTY/$CFGDIR" ] || fail "file-missing: the app created its config dir or config.json"
+# Present but empty model with valid executable, working directory and the real built UI.
+PARTIAL='set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them to use config.json (a partial or empty override is not combined with the file)'
+errcase empty-model rendered "$PARTIAL" "$PARTIAL" 30 setup-close CHELA_APP_MODEL=
 errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
 # chela exits before its handshake: the readiness failure ends the attempt and is RENDERED.
 errcase earlyexit rendered "stdout closed before process_start" "stdout closed before process_start" 50 none FAKE_EXIT_EARLY=1
 # Unusable UI bundle (#19 AC3): Setup shows the fixed diagnostic, nothing starts, the user can close it.
 # Positive control for the guard being the cause: every other arm runs with the real bundle (above).
-errcase noui-absent rendered "needs the built UI" "needs the built UI" 30 noui -u CHELA_APP_UI_DIR
+errcase noui-absent rendered "needs the built UI" "needs the built UI" 30 setup-close -u CHELA_APP_UI_DIR
 mkdir -p "$T/emptyui" "$T/dirindex/index.html"
-errcase noui-missing-index rendered "needs the built UI" "needs the built UI" 30 noui CHELA_APP_UI_DIR="$T/emptyui"
-errcase noui-dir-index rendered "needs the built UI" "needs the built UI" 30 noui CHELA_APP_UI_DIR="$T/dirindex"
+errcase noui-missing-index rendered "needs the built UI" "needs the built UI" 30 setup-close CHELA_APP_UI_DIR="$T/emptyui"
+errcase noui-dir-index rendered "needs the built UI" "needs the built UI" 30 setup-close CHELA_APP_UI_DIR="$T/dirindex"
 errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
 
 # Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only
