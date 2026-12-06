@@ -17,7 +17,7 @@ use std::{
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 use tauri::{
@@ -52,8 +52,19 @@ impl UncertainStop {
     }
 }
 
-#[derive(Default)]
-pub struct Setup(Mutex<Notice>);
+#[derive(Clone, Default)]
+pub struct Setup(Arc<Mutex<Notice>>);
+
+impl Setup {
+    fn notice(&self) -> MutexGuard<'_, Notice> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pending(&self) -> bool {
+        self.notice().pending()
+    }
+}
 
 /// Why `diag::init` failed, if it did: the app then shows it and never starts the bridge.
 pub struct Diag(pub Option<String>);
@@ -440,7 +451,7 @@ fn smoke_old_destroy_order() -> bool {
 
 /// Stops what an end took and shows `why` (plus an unconfirmed stop) on the Setup page.
 fn fail(handle: &AppHandle, stop: Stop<Startup, Running>, why: &str) {
-    show_error(handle, &failure_text(halt(handle, stop), why));
+    fail_after_stop(handle, stop, why, || {});
 }
 
 fn fail_after_stop(
@@ -451,9 +462,8 @@ fn fail_after_stop(
 ) {
     let end = halt(handle, stop);
     cleanup();
-    let msg = diag::scrub(&failure_text(end, why));
-    stop_log::warning(format!("chela-app: {msg}\n"));
-    publish_notice(handle, msg);
+    let owner_record = end.as_ref().map(stop_diagnostic);
+    publish_notice(handle, &failure_text(end, why), owner_record);
 }
 
 fn failure_text(end: Option<Teardown>, why: &str) -> String {
@@ -812,34 +822,86 @@ fn skip_stop() -> bool {
 }
 
 pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
-    let msg = diag::scrub(raw);
-    eprintln!("chela-app: {msg}");
-    publish_notice(handle, msg);
+    if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_HOLD_SETUP_ERROR").is_some() {
+        let handle = handle.clone();
+        let text = diag::scrub(raw);
+        post_held("CHELA_APP_SMOKE_HOLD_SETUP_ERROR", move || {
+            let target = handle.clone();
+            if handle
+                .run_on_main_thread(move || publish_notice(&target, &text, None))
+                .is_err()
+            {
+                stop_log::warning(
+                    "chela-app: the app loop ended before the Setup error was staged\n".into(),
+                );
+            }
+        });
+        return;
+    }
+    publish_notice(handle, raw, None);
 }
 
-fn publish_notice(handle: &AppHandle, msg: String) {
-    let now = handle
-        .state::<Setup>()
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .set(msg);
-    if let Some(m) = now {
-        deliver(handle, &m);
+fn publish_notice(handle: &AppHandle, raw: &str, owner_record: Option<&'static str>) {
+    let msg = diag::scrub(raw);
+    let diagnostic = format!("chela-app: {msg}\n");
+    if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SYNC_SETUP_ERROR").is_some() {
+        smoke_status("inline Setup warning entered");
+        eprint!("{diagnostic}");
+        smoke_status("inline Setup warning returned");
+    }
+    let setup = handle.state::<Setup>();
+    setup.notice().set(msg, owner_record);
+    submit_notice(handle, &setup);
+    if owner_record.is_some() {
+        smoke_status("setup owner notice handled");
+    }
+    stop_log::warning(diagnostic);
+}
+
+fn submit_notice(handle: &AppHandle, setup: &Setup) {
+    loop {
+        let attempt = setup.notice().begin();
+        let Some(attempt) = attempt else { return };
+        let result = deliver(handle, &attempt);
+        let (record, replaced) = setup.notice().finish(&attempt, result.is_ok());
+        if let Err(why) = result {
+            smoke_status("setup submission failed");
+            stop_log::warning(format!("chela-app: {why}\n"));
+        } else {
+            smoke_status("setup submitted");
+        }
+        if let Some(record) = record {
+            smoke_status("setup owner log attempted");
+            let _delivery = stop_log::report(record);
+        }
+        if !replaced {
+            return;
+        }
     }
 }
 
 /// The setup page finished loading: show an error that arrived before it.
 pub fn setup_ready(handle: &AppHandle) {
-    let pending = handle
-        .state::<Setup>()
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .page_ready();
-    if let Some(m) = pending {
-        deliver(handle, &m);
+    if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_HOLD_SETUP_READY").is_some() {
+        let handle = handle.clone();
+        post_held("CHELA_APP_SMOKE_HOLD_SETUP_READY", move || {
+            let target = handle.clone();
+            if handle
+                .run_on_main_thread(move || complete_setup_ready(&target))
+                .is_err()
+            {
+                stop_log::warning("chela-app: the app loop ended before Setup readiness\n".into());
+            }
+        });
+        return;
     }
+    complete_setup_ready(handle);
+}
+
+fn complete_setup_ready(handle: &AppHandle) {
+    let setup = handle.state::<Setup>();
+    setup.notice().page_ready();
+    submit_notice(handle, &setup);
 }
 
 const NO_SETUP: &str = "setup window missing, error not shown";
@@ -870,24 +932,18 @@ else if(document.body){{document.body.textContent={text_json};f=document.body.te
     )
 }
 
-fn deliver(handle: &AppHandle, msg: &str) {
-    let w = match deliver_target(handle.get_webview_window("setup")) {
-        Ok(w) => w,
-        Err(m) => {
-            eprintln!("chela-app: {m}");
-            return;
-        }
-    };
-    let Ok(text) = serde_json::to_string(msg) else {
-        eprintln!("chela-app: could not encode the error for the setup page");
-        return;
-    };
+fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
+    if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_MISSING_SETUP").is_some() {
+        return Err(NO_SETUP);
+    }
+    let w = deliver_target(handle.get_webview_window("setup"))?;
+    let text =
+        serde_json::to_string(msg).map_err(|_| "could not encode the error for the setup page")?;
     let smoke =
         cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
     let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
-    if w.eval(render_script(&text, smoke, drop)).is_err() {
-        eprintln!("chela-app: could not show the error on the setup page");
-    }
+    w.eval(render_script(&text, smoke, drop))
+        .map_err(|_| "could not show the error on the setup page")
 }
 
 /// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.

@@ -21,12 +21,18 @@ pub(crate) enum InitFailure {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn native_exit(code: i32, uncertain: bool, init: Result<(), InitFailure>) -> i32 {
-    match (code, uncertain, init) {
-        (0, true, _) => 2,
-        (0, false, Err(InitFailure::DuplicateStderr)) => 4,
-        (0, false, Err(InitFailure::SpawnWriter)) => 5,
-        (toolkit, _, _) => toolkit,
+pub(crate) fn native_exit(
+    code: i32,
+    uncertain: bool,
+    notice_pending: bool,
+    init: Result<(), InitFailure>,
+) -> i32 {
+    match (code, uncertain, notice_pending, init) {
+        (0, true, _, _) => 2,
+        (0, false, true, _) => 3,
+        (0, false, false, Err(InitFailure::DuplicateStderr)) => 4,
+        (0, false, false, Err(InitFailure::SpawnWriter)) => 5,
+        (toolkit, _, _, _) => toolkit,
     }
 }
 // At most one warning in flight, leaving space for a stop record even on a blocked sink.
@@ -188,11 +194,13 @@ mod tests {
     #[test]
     fn logger_init_status_is_secondary_to_cleanup_and_toolkit() {
         use InitFailure::{DuplicateStderr, SpawnWriter};
-        assert_eq!(native_exit(0, false, Ok(())), 0);
+        assert_eq!(native_exit(0, false, false, Ok(())), 0);
+        assert_eq!(native_exit(0, false, true, Ok(())), 3);
         for (failure, code) in [(DuplicateStderr, 4), (SpawnWriter, 5)] {
-            assert_eq!(native_exit(0, false, Err(failure)), code);
-            assert_eq!(native_exit(0, true, Err(failure)), 2);
-            assert_eq!(native_exit(7, true, Err(failure)), 7);
+            assert_eq!(native_exit(0, false, false, Err(failure)), code);
+            assert_eq!(native_exit(0, false, true, Err(failure)), 3);
+            assert_eq!(native_exit(0, true, true, Err(failure)), 2);
+            assert_eq!(native_exit(7, true, true, Err(failure)), 7);
         }
     }
 

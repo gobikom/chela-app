@@ -47,12 +47,26 @@ def smoke(binary, scratch, case):
     warnings = {"server": "server warning seen", "owner": "owner warning seen"}
     hold = scratch / "reveal"
     server_done = scratch / "server-done"
+    gate = scratch / "setup-gate"
+    delivered = scratch / "delivered"
+    child_gate = scratch / "child-gate"
     if fault == "server":
         env["CHELA_APP_SMOKE_SERVER_ERROR"] = str(server_done)
     if fault == "owner":
         env["CHELA_APP_SMOKE_KILL_ERROR"] = "1"
     if fault == "setup":
         env.update(CHELA_APP_SMOKE_HOLD_REVEAL=str(hold), CHELA_APP_SMOKE_DESTROY_ERROR="1")
+    if fault == "notice":
+        env["CHELA_APP_SMOKE_DELIVERED_FILE"] = str(delivered)
+        if mode == "owned":
+            env.update(FAKE_GATE=str(child_gate), FAKE_EXIT_EARLY="1",
+                       CHELA_APP_SMOKE_HOLD_SETUP_READY=str(gate))
+        else:
+            env.update(CHELA_APP_MODEL="", CHELA_APP_SMOKE_HOLD_SETUP_ERROR=str(gate))
+        if mode == "missing":
+            env["CHELA_APP_SMOKE_MISSING_SETUP"] = "1"
+        if mode == "red":
+            env["CHELA_APP_SMOKE_SYNC_SETUP_ERROR"] = "1"
     if mode == "red":
         env["CHELA_APP_SMOKE_SYNC_WARNINGS"] = "1"
     if mode == "full" and fault in warnings:
@@ -86,9 +100,61 @@ def smoke(binary, scratch, case):
 
                 def check_exit(deadline):
                     result = until(deadline, exited, f"app still running 10 s after {case} with full stderr")
-                    expected = {"uncertain": 2, "toolkit-nonzero": 7}.get(case, 0)
+                    expected = {"uncertain": 2, "toolkit-nonzero": 7, "notice:missing": 3}.get(case, 0)
                     if result.si_code != os.CLD_EXITED or result.si_status != expected:
                         raise RuntimeError(f"{case}: expected process exit {expected}, got {result}")
+
+                if fault == "notice":
+                    owned = mode == "owned"
+                    deadline = time.monotonic() + 45
+                    until(deadline, gate.with_suffix(".held").exists, "Setup hold was not reached")
+                    if owned:
+                        until(deadline, lambda: pidfile.exists() and pidfile.stat().st_size,
+                              "fake child did not reach its handshake gate")
+                        child = Path("/proc") / str(int(pidfile.read_text()))
+                        if not child.exists():
+                            raise RuntimeError("fake child exited before its gate was released")
+                    capacity = saturate(fill_fd)
+
+                    def marks():
+                        return status.read_text().splitlines() if status.exists() else []
+
+                    if owned:
+                        child_gate.touch()
+                        until(time.monotonic() + 10, lambda: "setup owner notice handled" in marks(),
+                              "owned startup failure did not return before Setup readiness")
+                        if child.exists() or "stop exited" not in marks():
+                            raise RuntimeError("owned failure did not observe the fake child exit")
+                        if delivered.exists() or "setup owner log attempted" in marks():
+                            raise RuntimeError("notice or final log advanced before Setup readiness")
+
+                    gate.touch()
+                    deadline = time.monotonic() + 10
+                    if mode == "red":
+                        until(deadline, lambda: "inline Setup warning entered" in marks(),
+                              "synchronous Setup warning did not run")
+                        time.sleep(0.25)
+                        if delivered.exists() or "inline Setup warning returned" in marks():
+                            raise RuntimeError("synchronous warning did not block the saturated sink")
+                        os.read(read_fd, capacity)
+                    if mode == "missing":
+                        until(deadline, lambda: "setup submission failed" in marks(),
+                              "missing Setup target was not exercised")
+                        if delivered.exists():
+                            raise RuntimeError("missing Setup target unexpectedly rendered")
+                    else:
+                        want = "stdout closed before process_start" if owned else "a partial or empty override"
+                        until(deadline, lambda: delivered.exists() and want in delivered.read_text(),
+                              "Setup notice was not rendered with saturated stderr")
+                    if owned:
+                        pair = [s for s in marks() if s in ("setup submitted", "setup owner log attempted")]
+                        if pair != ["setup submitted", "setup owner log attempted"]:
+                            raise RuntimeError(f"owner log did not follow one submission: {pair}")
+                    if port.exists() or (scratch / "token").exists() or (pidfile.exists() and not owned):
+                        raise RuntimeError("failed startup exposed an unexpected running session")
+                    act("close-setup")
+                    check_exit(time.monotonic() + 10)
+                    return
 
                 until(time.monotonic() + 60, ready, f"{case}: app did not reach the required state")
                 child = Path("/proc") / str(int(pidfile.read_text()))
@@ -159,7 +225,8 @@ def smoke(binary, scratch, case):
 if __name__ == "__main__":
     for case in ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
                  "server:writable", "owner:red", "owner:full", "owner:writable",
-                 "setup:red", "setup:full", "setup:writable"):
+                 "setup:red", "setup:full", "setup:writable",
+                 "notice:red", "notice:healthy", "notice:owned", "notice:missing"):
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
             smoke(sys.argv[1], Path(tmpdir), case)
         print(f"smoke full-stderr-{case} ok", flush=True)
