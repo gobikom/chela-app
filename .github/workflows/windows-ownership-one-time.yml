@@ -1,0 +1,82 @@
+name: Chela App one-time Windows launch-file ownership validation
+on:
+  push:
+    branches: [ci/chela-app-windows-validation-20261206]
+    paths: [.github/workflows/windows-ownership-one-time.yml]
+permissions:
+  contents: read
+jobs:
+  windows-ownership:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 34041a85d5e1f16a18f53b375551e6f3c43bf5c3
+          persist-credentials: false
+      - name: Verify tested product revision and build
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne '34041a85d5e1f16a18f53b375551e6f3c43bf5c3') {
+            throw 'Unexpected product SHA'
+          }
+          Write-Output "Tested product SHA $head"
+          Write-Output "OS $([System.Environment]::OSVersion.VersionString)"
+          rustc --version --verbose
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain unavailable' }
+          cargo build --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Windows bridge build failed' }
+      - name: Verify all nine ownership fixtures run natively
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
+          $null = New-Item -ItemType Directory -Path $root
+          $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+          $acl = Get-Acl -LiteralPath $root
+          $acl.SetAccessRuleProtection($true, $false)
+          $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
+          )
+          $acl.AddAccessRule($rule)
+          Set-Acl -LiteralPath $root -AclObject $acl
+          $actual = Get-Acl -LiteralPath $root
+          $rules = $actual.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])
+          if (-not $actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+              $rules[0].IdentityReference.Value -cne $identity.Value) {
+            throw 'Private fixture directory ACL did not take effect'
+          }
+          $env:TMP = $root
+          $env:TEMP = $root
+          $fs = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($root)).DriveFormat
+          Write-Output "Fixture filesystem $fs; protected current-user-only directory ACL"
+          $expected = @(
+            'announce_rejects_existing_file_and_reparse_destination'
+            'cleanup_does_not_touch_reparse_replacement_or_target'
+            'cleanup_does_not_touch_replacement_at_original_path'
+            'cleanup_with_original_path_missing_still_removes_the_owned_file'
+            'disposition_denied_for_readonly_file_retains_exact_bytes'
+            'failed_announce_cleans_up_the_partially_written_file'
+            'owned_file_is_removed_and_can_be_recreated'
+            'reader_held_through_cleanup_retains_file_and_logs_fixed_diagnostic'
+            'reader_without_delete_sharing_can_read_then_close_before_cleanup'
+          )
+          $listed = @(cargo test --locked --bin chela-bridge windows_url_file_tests:: -- --list)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list Windows ownership tests' }
+          $names = @($listed | ForEach-Object {
+            if ($_ -cmatch '^windows_url_file_tests::([a-z_]+): test$') { $Matches[1] }
+          })
+          $diff = Compare-Object $expected $names -CaseSensitive
+          if ($names.Count -ne $expected.Count -or $null -ne $diff) {
+            $names | Write-Output
+            throw 'Windows fixture set did not match expectations'
+          }
+          $names | Write-Output
+          $results = @(cargo test --locked --bin chela-bridge windows_url_file_tests:: -- --test-threads=1)
+          $testExit = $LASTEXITCODE
+          $results | Write-Output
+          if ($testExit -ne 0 -or -not ($results -cmatch '^test result: ok\. 9 passed; 0 failed; 0 ignored;')) {
+            throw 'Nine native tests did not pass'
+          }
