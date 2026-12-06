@@ -9,6 +9,7 @@ use crate::{
     life::{Activated, Life, Stop},
     nav,
     settings::{SettingsError, SettingsStore},
+    stop_log,
 };
 use chela_bridge::app::{self, Config, Ready, Running, Startup, Teardown};
 use std::{
@@ -26,7 +27,39 @@ use tauri::{
 use url::Url;
 
 #[derive(Default)]
-pub struct Bridge(Life<Startup, Running>);
+pub struct Bridge {
+    life: Life<Startup, Running>,
+    #[cfg(target_os = "linux")]
+    pub(crate) uncertain: std::sync::Arc<std::sync::OnceLock<UncertainStop>>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UncertainStop {
+    Deadline,
+    Unconfirmed,
+}
+
+#[cfg(target_os = "linux")]
+impl UncertainStop {
+    fn record(first: &std::sync::OnceLock<Self>, end: &Teardown) {
+        let outcome = match end {
+            Teardown::TimedOut => Self::Deadline,
+            Teardown::Unconfirmed(_) => Self::Unconfirmed,
+            Teardown::Exited(_) | Teardown::NotSpawned => return,
+        };
+        let _ = first.set(outcome);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn exit_status(toolkit: i32, uncertain: Option<&UncertainStop>) -> i32 {
+    if toolkit == 0 && uncertain.is_some() {
+        2
+    } else {
+        toolkit
+    }
+}
 
 #[derive(Default)]
 pub struct Setup(Mutex<Notice>);
@@ -128,7 +161,7 @@ fn describe(e: SettingsError) -> String {
 }
 
 fn life(handle: &AppHandle) -> &Life<Startup, Running> {
-    &handle.state::<Bridge>().inner().0
+    &handle.state::<Bridge>().inner().life
 }
 
 /// Main thread: `prepare` installs `Startup` under the lock; the task holds only `Pending`.
@@ -261,7 +294,9 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         .on_page_load(move |window, payload| {
             let restore = {
                 let Ok(mut state) = doc.lock() else {
-                    return eprintln!("chela-app: could not restore the chat page");
+                    return stop_log::warning(
+                        "chela-app: could not restore the chat page\n".into(),
+                    );
                 };
                 match payload.event() {
                     PageLoadEvent::Started => {
@@ -274,7 +309,7 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
             if let Some(url) = restore
                 && window.navigate(url).is_err()
             {
-                eprintln!("chela-app: could not restore the chat page");
+                stop_log::warning("chela-app: could not restore the chat page\n".into());
             }
         })
         .build();
@@ -293,7 +328,9 @@ fn schedule_reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
         if h.run_on_main_thread(move || reveal(&target, port, secret))
             .is_err()
         {
-            eprintln!("chela-app: the app loop ended before the chat window was shown");
+            stop_log::warning(
+                "chela-app: the app loop ended before the chat window was shown\n".into(),
+            );
         }
     });
 }
@@ -323,28 +360,30 @@ fn post_held(var: &str, post: impl FnOnce() + Send + 'static) {
 fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     let life = life(handle);
     let Some(chat) = handle.get_webview_window("chat") else {
-        return unshown(None, life.end(), "reveal no-chat"); // a close already ended the attempt
+        return unshown(handle, None, life.end(), "reveal no-chat"); // a close already ended the attempt
     };
     let setup_up = match handle.get_webview_window("setup").map(|w| w.is_visible()) {
         Some(Ok(up)) => up,
         None => false, // Setup is gone: its close already ended the attempt
-        Some(Err(e)) => {
-            eprintln!("chela-app: {}", diag::scrub(&e.to_string()));
-            let stop = life.end();
-            destroy(&chat);
-            return fail(handle, stop, "could not check the setup window");
+        Some(Err(_)) => {
+            return fail_after_stop(
+                handle,
+                life.end(),
+                "could not check the setup window",
+                || destroy(&chat),
+            );
         }
     };
     if !setup_up {
-        return unshown(Some(&chat), life.end(), "reveal no-setup");
+        return unshown(handle, Some(&chat), life.end(), "reveal no-setup");
     }
     if !life.may_reveal() {
-        return unshown(Some(&chat), life.end(), "reveal ended");
+        return unshown(handle, Some(&chat), life.end(), "reveal ended");
     }
     if chat.show().is_err() {
-        let stop = life.end();
-        destroy(&chat);
-        return fail(handle, stop, "could not show the chat window");
+        return fail_after_stop(handle, life.end(), "could not show the chat window", || {
+            destroy(&chat)
+        });
     }
     if !life.revealed() {
         return destroy(&chat); // defensive: an end while showing (life.rs unit test) stopped chela
@@ -356,38 +395,86 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     if let Some(setup) = handle.get_webview_window("setup")
         && setup.close().is_err()
     {
-        eprintln!("chela-app: could not close the setup window");
+        stop_log::warning("chela-app: could not close the setup window\n".into());
         if setup.hide().is_err() {
-            eprintln!("chela-app: could not hide the setup window either");
+            stop_log::warning("chela-app: could not hide the setup window either\n".into());
         }
     }
 }
 
 /// A reveal that will not show: closes the Chat and reports a live attempt it ended here.
-fn unshown(chat: Option<&WebviewWindow>, stop: Stop<Startup, Running>, status: &str) {
+fn unshown(
+    handle: &AppHandle,
+    chat: Option<&WebviewWindow>,
+    stop: Stop<Startup, Running>,
+    status: &str,
+) {
+    let owned = !matches!(stop, Stop::Nothing);
+    finish(handle, stop);
     smoke_status(status);
     chat.into_iter().for_each(destroy);
-    if !matches!(stop, Stop::Nothing) {
-        eprintln!("chela-app: the chat window was not shown; stopping chela");
+    if owned {
+        stop_log::warning(
+            "chela-app: the chat window was not shown; stopped the launch attempt\n".into(),
+        );
     }
-    finish(stop);
 }
 fn destroy(chat: &WebviewWindow) {
-    if chat.destroy().is_err() {
-        eprintln!("chela-app: could not close the chat window");
+    let failed = chat.destroy().is_err();
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    let failed = if std::env::var_os("CHELA_APP_SMOKE_DESTROY_ERROR").is_some() {
+        smoke_status("synthetic destroy error");
+        if smoke_old_destroy_order() {
+            smoke_status("inline warning entered");
+            eprintln!("chela-app: could not close the chat window");
+            smoke_status("inline warning returned");
+            return;
+        }
+        true // Inject only the result; always perform native destroy above.
+    } else {
+        failed
+    };
+    if failed {
+        stop_log::warning("chela-app: could not close the chat window\n".into());
     }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn smoke_old_destroy_order() -> bool {
+    std::env::var_os("CHELA_APP_SMOKE_DESTROY_ERROR").is_some()
+        && std::env::var_os("CHELA_APP_SMOKE_SYNC_WARNINGS").is_some()
 }
 
 /// Stops what an end took and shows `why` (plus an unconfirmed stop) on the Setup page.
 fn fail(handle: &AppHandle, stop: Stop<Startup, Running>, why: &str) {
-    match halt(stop) {
-        None => show_error(handle, why),
-        Some(end) => show_error(handle, &format!("{why}; {end}")),
+    show_error(handle, &failure_text(halt(stop), why));
+}
+
+fn fail_after_stop(
+    handle: &AppHandle,
+    stop: Stop<Startup, Running>,
+    why: &str,
+    cleanup: impl FnOnce(),
+) {
+    let end = halt(stop);
+    if let Some(end) = &end {
+        remember_stop(handle, end);
+    }
+    cleanup();
+    let msg = diag::scrub(&failure_text(end, why));
+    stop_log::warning(format!("chela-app: {msg}\n"));
+    publish_notice(handle, msg);
+}
+
+fn failure_text(end: Option<Teardown>, why: &str) -> String {
+    match end.as_ref().and_then(unconfirmed) {
+        None => why.into(),
+        Some(end) => format!("{why}; {end}"),
     }
 }
 
-/// Stops what an end handed out, bounded, on this thread, with no runtime progress. `None`: gone.
-fn halt(stop: Stop<Startup, Running>) -> Option<String> {
+/// Stops what an end handed out, bounded, on this thread, with no runtime progress.
+fn halt(stop: Stop<Startup, Running>) -> Option<Teardown> {
     let end = match stop {
         Stop::Nothing => return None,
         Stop::Startup(startup) => startup.stop_blocking(EXIT_WAIT),
@@ -397,11 +484,38 @@ fn halt(stop: Stop<Startup, Running>) -> Option<String> {
         Teardown::Exited(_) => "stop exited",
         _ => "stop unobserved",
     });
-    unconfirmed(end)
+    Some(end)
+}
+
+fn remember_stop(_handle: &AppHandle, _end: &Teardown) {
+    #[cfg(target_os = "linux")]
+    UncertainStop::record(&_handle.state::<Bridge>().uncertain, _end);
+}
+
+fn report_stop(end: &Teardown) {
+    let _delivery = stop_log::report(stop_diagnostic(end));
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    if _delivery == stop_log::Delivery::AckElapsed {
+        smoke_status("stop log acknowledgement elapsed");
+    }
+}
+
+// This line is also emitted in release builds. Never format the typed outcome's payload here.
+fn stop_diagnostic(end: &Teardown) -> &'static str {
+    match end {
+        Teardown::Exited(_) => "chela-app: stop outcome: child exit observed\n",
+        Teardown::NotSpawned => "chela-app: stop outcome: no child spawned\n",
+        Teardown::TimedOut => {
+            "chela-app: stop outcome: caller deadline elapsed; exit not observed\n"
+        }
+        Teardown::Unconfirmed(_) => {
+            "chela-app: stop outcome: cleanup unconfirmed; child may still be running\n"
+        }
+    }
 }
 
 /// `None`: exit observed or never spawned; else a diagnostic (timed out ≠ unconfirmed).
-fn unconfirmed(end: Teardown) -> Option<String> {
+fn unconfirmed(end: &Teardown) -> Option<String> {
     match end {
         Teardown::Exited(_) | Teardown::NotSpawned => None,
         Teardown::TimedOut => Some(format!(
@@ -619,6 +733,7 @@ fn smoke_act(handle: &AppHandle) {
         match act.trim() {
             "close" => close("chat"),
             "close-setup" => close("setup"),
+            "quit-7" => h.exit(7),
             _ => h.exit(0),
         }
     });
@@ -673,7 +788,7 @@ pub fn smoke_rendered(
 }
 
 /// Debug smoke: appends a fixed decision or stop line to `CHELA_APP_SMOKE_STATUS_FILE`.
-fn smoke_status(line: &str) {
+pub(crate) fn smoke_status(line: &str) {
     let Some(path) =
         std::env::var_os("CHELA_APP_SMOKE_STATUS_FILE").filter(|_| cfg!(debug_assertions))
     else {
@@ -681,7 +796,7 @@ fn smoke_status(line: &str) {
     };
     let file = OpenOptions::new().append(true).create(true).open(path);
     if file.and_then(|mut f| writeln!(f, "{line}")).is_err() {
-        eprintln!("chela-app: smoke could not write the status file");
+        stop_log::warning("chela-app: smoke could not write the status file\n".into());
     }
 }
 
@@ -699,6 +814,10 @@ fn skip_stop() -> bool {
 pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
     let msg = diag::scrub(raw);
     eprintln!("chela-app: {msg}");
+    publish_notice(handle, msg);
+}
+
+fn publish_notice(handle: &AppHandle, msg: String) {
     let now = handle
         .state::<Setup>()
         .0
@@ -773,7 +892,7 @@ fn deliver(handle: &AppHandle, msg: &str) {
 
 /// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.
 pub fn stop(handle: &AppHandle) {
-    finish(life(handle).end());
+    finish(handle, life(handle).end());
 }
 
 /// Setup closing (main thread): after the reveal the handoff; earlier, terminal (Chat destroyed).
@@ -781,20 +900,37 @@ pub fn setup_closed(handle: &AppHandle) {
     let Some(stop) = life(handle).setup_closed() else {
         return;
     };
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    if smoke_old_destroy_order() {
+        if let Some(chat) = handle.get_webview_window("chat") {
+            destroy(&chat);
+        }
+        return finish(handle, stop);
+    }
+    finish(handle, stop);
     if let Some(chat) = handle.get_webview_window("chat") {
         destroy(&chat);
     }
-    finish(stop);
 }
 
-fn finish(stop: Stop<Startup, Running>) {
+fn finish(handle: &AppHandle, stop: Stop<Startup, Running>) {
     if skip_stop() {
-        std::mem::forget(stop); // negative control: chela must outlive the app
+        std::mem::forget(stop); // existing negative control, not used by the status fixture
         return;
     }
-    if let Some(end) = halt(stop) {
-        eprintln!("chela-app: {}", diag::scrub(&end));
-    }
+    let Some(end) = halt(stop) else { return };
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    let end = if matches!(end, Teardown::Exited(_))
+        && std::env::var_os("CHELA_APP_SMOKE_UNCERTAIN_STOP").is_some()
+    {
+        // Inject only after the real OS owner has confirmed exit. Never bypass cleanup.
+        smoke_status("stop synthetic timeout");
+        Teardown::TimedOut
+    } else {
+        end
+    };
+    remember_stop(handle, &end);
+    report_stop(&end);
 }
 
 #[cfg(test)]
@@ -1000,12 +1136,53 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_diagnostic_uses_only_the_typed_outcome() {
+        use std::os::unix::process::ExitStatusExt;
+
+        for (end, expected) in [
+            (
+                Teardown::Exited(std::process::ExitStatus::from_raw(9)),
+                "chela-app: stop outcome: child exit observed\n",
+            ),
+            (
+                Teardown::NotSpawned,
+                "chela-app: stop outcome: no child spawned\n",
+            ),
+            (
+                Teardown::TimedOut,
+                "chela-app: stop outcome: caller deadline elapsed; exit not observed\n",
+            ),
+            (
+                Teardown::Unconfirmed("private payload: child exit observed".into()),
+                "chela-app: stop outcome: cleanup unconfirmed; child may still be running\n",
+            ),
+        ] {
+            assert_eq!(stop_diagnostic(&end), expected);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn earliest_uncertainty_is_latched_without_overriding_toolkit_errors() {
+        let first = std::sync::OnceLock::new();
+        UncertainStop::record(&first, &Teardown::NotSpawned);
+        assert_eq!(exit_status(0, first.get()), 0);
+        UncertainStop::record(&first, &Teardown::Unconfirmed("private".into()));
+        UncertainStop::record(&first, &Teardown::TimedOut);
+        UncertainStop::record(&first, &Teardown::NotSpawned);
+        assert_eq!(first.get(), Some(&UncertainStop::Unconfirmed));
+        assert_eq!(exit_status(0, first.get()), 2);
+        assert_eq!(exit_status(7, first.get()), 7);
+    }
+
     #[test]
     fn timed_out_and_unconfirmed_stay_distinct() {
-        assert_eq!(unconfirmed(Teardown::NotSpawned), None);
-        let late = unconfirmed(Teardown::TimedOut).expect("timeout is reported");
+        assert_eq!(unconfirmed(&Teardown::NotSpawned), None);
+        let late = unconfirmed(&Teardown::TimedOut).expect("timeout is reported");
         assert!(late.contains("did not stop within 5 s"), "{late}");
-        let why = unconfirmed(Teardown::Unconfirmed("no exit after kill".into()))
+        let why = unconfirmed(&Teardown::Unconfirmed("no exit after kill".into()))
             .expect("unconfirmed is reported");
         assert!(why.contains("not confirmed (no exit after kill)"), "{why}");
         assert_ne!(late, why);
@@ -1058,7 +1235,7 @@ mod tests {
             !Path::new(&proc).exists(),
             "the child must be reaped, not a zombie"
         );
-        assert_eq!(halt(l.end()), None, "a replayed end stops nothing");
+        assert!(halt(l.end()).is_none(), "a replayed end stops nothing");
         drop(pending);
     }
 

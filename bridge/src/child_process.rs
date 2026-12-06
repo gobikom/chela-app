@@ -249,7 +249,16 @@ fn cleanup<C: Owned>(
 fn reap<C: Owned>(child: &mut C, policy: &Policy) -> Result<ExitStatus, Failure> {
     let mut last = Failure::NoExitAfterKill;
     for attempt in 1..=policy.kill_attempts {
-        if let Err(e) = child.kill() {
+        let killed = if cfg!(all(target_os = "linux", debug_assertions))
+            && attempt == 1
+            && std::env::var_os("CHELA_APP_SMOKE_KILL_ERROR").is_some()
+        {
+            // Exercise the real diagnostic and retry; the next attempt still kills the real child.
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            child.kill()
+        };
+        if let Err(e) = killed {
             tracing::warn!(error = %e, attempt, "child owner: kill failed");
             last = Failure::Kill(e.kind());
         }
