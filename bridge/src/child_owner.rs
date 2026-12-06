@@ -18,11 +18,11 @@ use std::{
     io,
     process::ExitStatus,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
@@ -128,6 +128,7 @@ impl Default for Policy {
 
 struct Shared {
     state: Mutex<State>,
+    terminal: OnceLock<Terminal>,
     changed: Condvar,
     notify: Notify,
 }
@@ -161,6 +162,12 @@ impl Shared {
         };
         if allowed {
             *state = next;
+            if let State::Terminal(terminal) = next {
+                // The transition table excludes a second terminal publication.
+                self.terminal
+                    .set(terminal)
+                    .expect("terminal published once");
+            }
             drop(state);
             self.changed.notify_all();
             self.notify.notify_waiters();
@@ -189,6 +196,29 @@ impl Observer {
         match *state {
             State::Terminal(t) => Some(t),
             State::Starting | State::Running { .. } => None,
+        }
+    }
+
+    /// Reads the immutable terminal without taking the phase lock or re-locking
+    /// after a timed condition wait.
+    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
+        self.wait_until_after_pending(deadline, || {})
+    }
+
+    fn wait_until_after_pending(
+        &self,
+        deadline: Instant,
+        mut on_pending: impl FnMut(),
+    ) -> Option<Terminal> {
+        const POLL: Duration = Duration::from_millis(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let terminal = self.0.terminal.get().copied();
+            if terminal.is_some() || remaining.is_zero() {
+                return terminal;
+            }
+            on_pending();
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(POLL));
         }
     }
 
@@ -296,6 +326,7 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
     let policy = policy.validated()?;
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Starting),
+        terminal: OnceLock::new(),
         changed: Condvar::new(),
         notify: Notify::new(),
     });
