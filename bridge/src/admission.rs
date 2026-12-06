@@ -56,7 +56,7 @@ impl<P, O> Admission<P, O> {
             return Ok(None);
         }
         let Ok(previous) =
-            counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         else {
             return Ok(None);
         };
