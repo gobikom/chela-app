@@ -9,7 +9,7 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { useOwner, useOwnerStore } from "../bridge/owner";
@@ -61,7 +61,6 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
   const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
-  const inputId = useId(); // two mounted owners must not share one element id
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
@@ -149,11 +148,11 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
           {announce}
         </div>
         <ComposerPrimitive.Root className="flex gap-2 border-t border-line p-3">
-          <label htmlFor={inputId} className="sr-only">
+          <label htmlFor="composer-input" className="sr-only">
             {t("chat.input_label")}
           </label>
           <ComposerPrimitive.Input
-            id={inputId}
+            id="composer-input"
             rows={1}
             placeholder={t("chat.placeholder")}
             className="flex-1 resize-none rounded-md border border-control bg-panel p-2 text-sm placeholder:text-muted"
