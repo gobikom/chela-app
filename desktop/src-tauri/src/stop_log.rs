@@ -12,7 +12,7 @@ static WRITER: OnceLock<Option<mpsc::SyncSender<Request>>> = OnceLock::new();
 
 struct Request {
     line: &'static str,
-    done: mpsc::SyncSender<()>,
+    done: mpsc::SyncSender<io::Result<()>>,
 }
 
 // The worker owns an independent handle, so a blocked write cannot hold Rust's stderr lock.
@@ -41,22 +41,32 @@ fn start_writer(sink: impl Write + Send + 'static) -> io::Result<mpsc::SyncSende
 
 fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
     while let Ok(Request { line, done }) = receive.recv() {
-        let _ = writeln!(sink, "{line}");
-        // Acknowledge completion, including errors; the owner may already have stopped waiting.
-        let _ = done.try_send(());
+        // The static line includes its newline: do not split a record across writes.
+        let result = sink.write_all(line.as_bytes());
+        let _ = done.try_send(result);
     }
 }
 
-fn enqueue(send: &mpsc::SyncSender<Request>, line: &'static str) -> Option<mpsc::Receiver<()>> {
+fn enqueue(
+    send: &mpsc::SyncSender<Request>,
+    line: &'static str,
+) -> Option<mpsc::Receiver<io::Result<()>>> {
     let (done, ack) = mpsc::sync_channel(1);
     send.try_send(Request { line, done }).ok()?;
     Some(ack)
 }
 
+pub(crate) fn init() {
+    WRITER.get_or_init(|| owned_stderr().and_then(start_writer).ok());
+}
+
 pub(crate) fn report(line: &'static str) {
-    let writer = WRITER.get_or_init(|| owned_stderr().and_then(start_writer).ok());
-    if let Some(ack) = writer.as_ref().and_then(|send| enqueue(send, line)) {
-        // Never retry or join: a single writer and a single queued request bound stalled work.
+    if let Some(ack) = WRITER
+        .get()
+        .and_then(Option::as_ref)
+        .and_then(|send| enqueue(send, line))
+    {
+        // No retry, join or fallback: delivery cannot change the observed owner result.
         let _ = ack.recv_timeout(ACK_WAIT);
     }
 }
@@ -79,10 +89,12 @@ mod tests {
 
         let send = start_writer(Broken).expect("start writer");
         for _ in 0..2 {
-            enqueue(&send, "fixed test line")
+            let failure = enqueue(&send, "fixed test line\n")
                 .expect("enqueue")
                 .recv_timeout(Duration::from_secs(2))
-                .expect("ack after failed write");
+                .expect("ack after failed write")
+                .expect_err("failed write must not acknowledge success");
+            assert_eq!(failure.kind(), io::ErrorKind::BrokenPipe);
         }
     }
 
@@ -93,7 +105,7 @@ mod tests {
         assert!(enqueue(&send, "second").is_none());
         let request = receive.try_recv().expect("first request retained");
         assert_eq!(request.line, "first");
-        assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert!(matches!(first.try_recv(), Err(mpsc::TryRecvError::Empty)));
         drop(receive);
         assert!(enqueue(&send, "disconnected").is_none());
     }

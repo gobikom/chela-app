@@ -404,11 +404,13 @@ fn halt(stop: Stop<Startup, Running>) -> Option<String> {
 // This line is also emitted in release builds. Never format the typed outcome's payload here.
 fn stop_diagnostic(end: &Teardown) -> &'static str {
     match end {
-        Teardown::Exited(_) => "chela-app: stop outcome: child exit observed",
-        Teardown::NotSpawned => "chela-app: stop outcome: no child spawned",
-        Teardown::TimedOut => "chela-app: stop outcome: caller deadline elapsed; exit not observed",
+        Teardown::Exited(_) => "chela-app: stop outcome: child exit observed\n",
+        Teardown::NotSpawned => "chela-app: stop outcome: no child spawned\n",
+        Teardown::TimedOut => {
+            "chela-app: stop outcome: caller deadline elapsed; exit not observed\n"
+        }
         Teardown::Unconfirmed(_) => {
-            "chela-app: stop outcome: cleanup unconfirmed; child may still be running"
+            "chela-app: stop outcome: cleanup unconfirmed; child may still be running\n"
         }
     }
 }
@@ -1020,19 +1022,19 @@ mod tests {
         for (end, expected) in [
             (
                 Teardown::Exited(std::process::ExitStatus::from_raw(9)),
-                "chela-app: stop outcome: child exit observed",
+                "chela-app: stop outcome: child exit observed\n",
             ),
             (
                 Teardown::NotSpawned,
-                "chela-app: stop outcome: no child spawned",
+                "chela-app: stop outcome: no child spawned\n",
             ),
             (
                 Teardown::TimedOut,
-                "chela-app: stop outcome: caller deadline elapsed; exit not observed",
+                "chela-app: stop outcome: caller deadline elapsed; exit not observed\n",
             ),
             (
                 Teardown::Unconfirmed("private payload: child exit observed".into()),
-                "chela-app: stop outcome: cleanup unconfirmed; child may still be running",
+                "chela-app: stop outcome: cleanup unconfirmed; child may still be running\n",
             ),
         ] {
             assert_eq!(stop_diagnostic(&end), expected);
