@@ -99,6 +99,9 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
 
   // The approval wait is its own status line, independent of `note`: an error or a failed Stop never hides it,
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
+  // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
+  // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
+  const connected = stopped === null && connection === "open" && !error;
   const waiting = stopped === null && connection === "open" && running && pendingApprovals.length > 0;
 
   return (
@@ -124,6 +127,7 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
             {t("status.approval_pending")}
           </p>
         )}
+        {connected && <p className="px-4 pb-1 text-sm text-muted">✓ {t("status.connected")}</p>}
         {note && (
           <p role="status" className="px-4 pb-1 text-sm text-warn">
             {note}

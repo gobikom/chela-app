@@ -34,5 +34,7 @@
   "chat.reply_interrupted": "คำตอบถูกขัดจังหวะ",
   "error.events_lost": "พลาดการอัปเดตบางส่วน",
   "error.bad_frame": "อ่านข้อมูลจาก chela ไม่ได้ คำตอบอาจไม่ครบ",
-  "error.interrupt_failed": "ส่งคำสั่งหยุดไม่สำเร็จ เอเจนต์อาจยังทำงานอยู่"
+  "error.interrupt_failed": "ส่งคำสั่งหยุดไม่สำเร็จ เอเจนต์อาจยังทำงานอยู่",
+  "status.connected": "เชื่อมต่อแล้ว",
+  "lang.label": "ภาษา"
 }
