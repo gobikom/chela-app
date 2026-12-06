@@ -343,6 +343,8 @@ errcase() {
         [ "$rc" = 0 ] || fail "$tag: the app exited with $rc after Setup was closed"
       }
       ;;
+    none) ;;
+    *) fail "$tag: bad absence mode '$absence'" ;;
   esac
   if [ -z "$reaped" ]; then
     kill -TERM "$pid"; waitp "$pid" 2>/dev/null
