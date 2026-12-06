@@ -81,14 +81,56 @@ async fn quiet(ws: &mut Ws, ms: u64) {
     assert!(more.is_err(), "unexpected extra event: {more:?}");
 }
 
-/// A controller that connects once the single slot is free again.
+/// A controller that connects once the single slot (B4: HTTP 409) is free again.
+/// Only the 409 is retried, and only until a deadline; anything else fails at once.
 async fn late_controller(rig: &Rig) -> Ws {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         match rig.connect_with("/ws", &[]).await {
             Ok(ws) => break ws,
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status().as_u16() == 409 => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "controller slot never freed (409)"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(other) => panic!("late controller failed to connect: {other}"),
         }
     }
+}
+
+/// Events that keep arriving after the terminal one; none may repeat the stop. The drain
+/// ends at the first 300 ms of quiet or after 20 events, whichever comes first.
+async fn no_repeated_stop(ws: &mut Ws) {
+    for _ in 0..20 {
+        match tokio::time::timeout(std::time::Duration::from_millis(300), next(ws)).await {
+            Ok(event) => assert_ne!(event["type"], "agent_stopped", "duplicate stop: {event}"),
+            Err(_) => return,
+        }
+    }
+    panic!("events never went quiet after the terminal event");
+}
+
+/// The fake's own pid, written before it blocks, so a test can see whether it was killed.
+fn pid_of(rig: &Rig) -> u32 {
+    for _ in 0..100 {
+        if let Some(pid) = std::fs::read_to_string(rig.pid_file())
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            return pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the fake never wrote its pid");
+}
+
+/// True while the process is still alive (a reaped or absent process has no /proc entry).
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| !stat.contains(") Z"))
+        .unwrap_or(false)
 }
 
 /// The fake closes its stdin before it asks, so every write to it fails (EPIPE).
@@ -151,11 +193,7 @@ async fn a_write_that_times_out_is_terminal_and_never_poisons_later_frames() {
         err("agent_stopped")
     );
     // Commands queued behind the stalled write are refused (errors), but the stop itself is never repeated.
-    while let Ok(event) =
-        tokio::time::timeout(std::time::Duration::from_millis(300), next(&mut ws)).await
-    {
-        assert_ne!(event["type"], "agent_stopped", "duplicate stop: {event}");
-    }
+    no_repeated_stop(&mut ws).await;
     // A controller that joins later is told the same terminal cause.
     drop(ws);
     let mut late = late_controller(&rig).await;
@@ -277,8 +315,7 @@ async fn a_command_after_the_stop_is_refused() {
 }
 
 /// The fake announces the end but stays alive (#25): the bridge stops it after its exit deadline.
-const OUTLIVES_END: &str =
-    "read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"";
+const OUTLIVES_END: &str = "echo $$ > \"$REC.pid\"; read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"";
 
 #[tokio::test]
 async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event() {
@@ -301,6 +338,16 @@ async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event()
         "a late controller sees the identical state"
     );
     assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
+    // Positive evidence that stop() ran: the child that outlived its end is gone (a bridge
+    // that only labelled the event would leave it alive, blocked on its stdin).
+    let pid = pid_of(&rig);
+    for _ in 0..100 {
+        if !alive(pid) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the child {pid} is still alive: stop() was not requested");
 }
 
 /// Control: a child that really exits keeps its status and never gets the request suffix.
