@@ -24,14 +24,99 @@ pub struct Config {
 /// kills chela. Dropping it without either also stops both (never blocks: chela's owner is
 /// an OS thread); `stop` additionally returns how chela's end was observed.
 ///
-/// Invariant: a `Running` owns the serve task and the chela child exactly once. The fields
-/// are `Option` so `wait`/`shutdown` can consume them and `Drop` can take what is left.
+/// A `Running` composes the serving owner and one driver owner. The serving task is
+/// dropped first if the bridge is dropped without an explicit stop.
 #[must_use = "dropping Running stops the bridge"]
 pub struct Running {
     url: String,
     port: u16,
-    serve: Option<JoinHandle<std::io::Result<()>>>,
-    handle: Option<lifecycle::Handle>,
+    serving: Serving,
+    driver: Driver,
+}
+
+/// Owns the serving task and thus the listening socket, not any driver.
+struct Serving(Option<JoinHandle<std::io::Result<()>>>);
+
+/// Owns one child and its controller shutdown, not the listening socket.
+struct Driver(Option<lifecycle::Handle>);
+
+impl Driver {
+    fn request_stop(&self) {
+        if let Some(handle) = &self.0 {
+            handle.abort();
+        }
+    }
+
+    async fn stop(mut self) -> Teardown {
+        match self.0.take() {
+            Some(handle) => handle.shutdown().await,
+            None => Teardown::NotSpawned,
+        }
+    }
+
+    fn stop_blocking(mut self, timeout: Duration) -> Teardown {
+        match self.0.take() {
+            Some(handle) => handle.stop_blocking(timeout),
+            None => Teardown::NotSpawned,
+        }
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.request_stop();
+    }
+}
+
+impl Serving {
+    fn new(task: JoinHandle<std::io::Result<()>>) -> Self {
+        Self(Some(task))
+    }
+
+    async fn wait(&mut self) -> Result<()> {
+        let Some(serve) = self.0.as_mut() else {
+            return Ok(());
+        };
+        let joined = serve.await;
+        self.0 = None;
+        match joined {
+            Ok(served) => Ok(served?),
+            Err(e) if e.is_cancelled() => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn stop(&mut self) {
+        if let Some(serve) = self.0.take() {
+            serve.abort();
+            if let Err(e) = serve.await
+                && e.is_panic()
+            {
+                tracing::warn!("the bridge server task panicked: {e}");
+            }
+        }
+    }
+
+    fn stop_blocking(&mut self) {
+        if let Some(mut serve) = self.0.take() {
+            serve.abort();
+            match lifecycle::finished(&mut serve) {
+                Some(Ok(Err(e))) => tracing::warn!("the bridge server failed: {e}"),
+                Some(Err(e)) if e.is_panic() => {
+                    tracing::warn!("the bridge server task panicked: {e}");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        if let Some(serve) = self.0.take() {
+            serve.abort();
+        }
+    }
 }
 
 /// Never prints the launch URL: it carries the per-launch token.
@@ -58,36 +143,15 @@ impl Running {
     /// The finished task is consumed, so a later `wait` returns `Ok` and `shutdown` never
     /// awaits it again.
     pub async fn wait(&mut self) -> Result<()> {
-        let Some(serve) = self.serve.as_mut() else {
-            return Ok(());
-        };
-        let joined = serve.await;
-        self.serve = None; // completed: never poll it again, whatever the outcome
-        match joined {
-            Ok(served) => Ok(served?),
-            Err(e) if e.is_cancelled() => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        self.serving.wait().await
     }
 
     /// Requests chela's stop and closes controller sockets first, then stops the server and
     /// waits for the OS owner to observe chela's exit. Only `Exited` means it is gone.
     pub async fn stop(mut self) -> Teardown {
-        if let Some(handle) = &self.handle {
-            handle.abort();
-        }
-        if let Some(serve) = self.serve.take() {
-            serve.abort();
-            if let Err(e) = serve.await
-                && e.is_panic()
-            {
-                tracing::warn!("the bridge server task panicked: {e}");
-            }
-        }
-        match self.handle.take() {
-            Some(handle) => handle.shutdown().await,
-            None => Teardown::NotSpawned,
-        }
+        self.driver.request_stop();
+        self.serving.stop().await;
+        self.driver.stop().await
     }
 
     /// [`Running::stop`] that logs, rather than returns, an unconfirmed end.
@@ -104,37 +168,9 @@ impl Running {
     /// about the listener: a stalled runtime releases it later. A server task that already
     /// ended is logged here (error or panic); one still running is only cancelled.
     pub fn stop_blocking(mut self, timeout: Duration) -> Teardown {
-        let handle = self.handle.take();
-        if let Some(handle) = &handle {
-            handle.abort();
-        }
-        if let Some(mut serve) = self.serve.take() {
-            serve.abort();
-            match lifecycle::finished(&mut serve) {
-                Some(Ok(Err(e))) => tracing::warn!("the bridge server failed: {e}"),
-                Some(Err(e)) if e.is_panic() => {
-                    tracing::warn!("the bridge server task panicked: {e}");
-                }
-                _ => {}
-            }
-        }
-        match handle {
-            Some(handle) => handle.stop_blocking(timeout),
-            None => Teardown::NotSpawned,
-        }
-    }
-}
-
-/// Never blocking (no `block_on`, no await): aborting the serve task drops the listener, and
-/// `Handle::abort` asks chela's owner thread to kill it, whatever the runtime's state.
-impl Drop for Running {
-    fn drop(&mut self) {
-        if let Some(serve) = self.serve.take() {
-            serve.abort();
-        }
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
+        self.driver.request_stop();
+        self.serving.stop_blocking();
+        self.driver.stop_blocking(timeout)
     }
 }
 
@@ -170,6 +206,17 @@ async fn fail(startup: Startup, e: Box<dyn std::error::Error + Send + Sync>) -> 
 pub fn prepare(config: Config) -> Result<(Startup, Pending)> {
     let listener = server::bind("127.0.0.1", config.port)?; // before anything is spawned
     let port = listener.local_addr()?.port();
+    let (startup, driver) = prepare_driver(&config)?;
+    let pending = Pending {
+        listener,
+        port,
+        ui_dir: config.ui_dir,
+        driver,
+    };
+    Ok((startup, pending))
+}
+
+fn prepare_driver(config: &Config) -> Result<(Startup, PendingDriver)> {
     let (owner, handshake) = wire::prepare(
         &config.chela,
         &config.cwd,
@@ -177,11 +224,8 @@ pub fn prepare(config: Config) -> Result<(Startup, Pending)> {
         wire::WRITE_TIMEOUT,
     )?;
     let attempt = Arc::new(());
-    let pending = Pending {
+    let pending = PendingDriver {
         attempt: attempt.clone(),
-        listener,
-        port,
-        ui_dir: config.ui_dir,
         handshake,
     };
     Ok((Startup { owner, attempt }, pending))
@@ -229,15 +273,8 @@ impl Startup {
     /// this `Startup` handed back, if `ready` came from another `prepare`, a stop was
     /// requested, or chela already ended. Must run inside a Tokio runtime.
     pub fn activate(self, ready: Ready) -> std::result::Result<Running, Refused> {
-        if !Arc::ptr_eq(&self.attempt, &ready.attempt) {
-            return Err(self.refuse("readiness from another startup"));
-        }
-        if self.owner.stop_requested() {
-            return Err(self.refuse("a stop was requested before activation"));
-        }
-        if let State::Terminal(end) = self.owner.observer().state() {
-            let ended = lifecycle::teardown_of(end);
-            return Err(self.refuse(&format!("chela ended before activation: {ended}")));
+        if let Err(error) = self.check_ready(&ready.driver) {
+            return Err(Refused::new(self, error));
         }
         // Every fallible step comes before the owner moves into the lifecycle handle.
         let token = match auth::new_token() {
@@ -249,24 +286,39 @@ impl Startup {
             Err(e) => return Err(Refused::new(self, e)),
         };
         let port = ready.port;
-        let handle = lifecycle::spawn(Wire {
-            owner: self.owner,
-            events: ready.events,
-            start: ready.start,
-            input: ready.input,
-        });
+        let handle = self.into_handle(ready.driver);
         let app = server::router(&handle, auth::Guard::new(token.clone(), port), ready.ui_dir);
         let serve = tokio::spawn(async move { axum::serve(listener, app).await });
         Ok(Running {
             url: format!("http://127.0.0.1:{port}/#t={token}"),
             port,
-            serve: Some(serve),
-            handle: Some(handle),
+            serving: Serving::new(serve),
+            driver: Driver(Some(handle)),
         })
     }
 
-    fn refuse(self, why: &str) -> Refused {
-        Refused::new(self, crate::error(why))
+    fn check_ready(&self, ready: &ReadyDriver) -> Result<()> {
+        if !Arc::ptr_eq(&self.attempt, &ready.attempt) {
+            return Err(crate::error("readiness from another startup").into());
+        }
+        if self.owner.stop_requested() {
+            return Err(crate::error("a stop was requested before activation").into());
+        }
+        if let State::Terminal(end) = self.owner.observer().state() {
+            let ended = lifecycle::teardown_of(end);
+            return Err(crate::error(&format!("chela ended before activation: {ended}")).into());
+        }
+        Ok(())
+    }
+
+    /// Transfer the owner only after `check_ready` and fallible listener setup succeed.
+    fn into_handle(self, ready: ReadyDriver) -> lifecycle::Handle {
+        lifecycle::spawn(Wire {
+            owner: self.owner,
+            events: ready.events,
+            start: ready.start,
+            input: ready.input,
+        })
     }
 }
 
@@ -294,11 +346,10 @@ impl fmt::Debug for Refused {
 /// Stage two: chela's handoff and readiness handshake. Holds the bound listener and the
 /// streams, never a stop capability; dropping it closes the handoff and the listener.
 pub struct Pending {
-    attempt: Arc<()>,
     listener: std::net::TcpListener,
     port: u16,
     ui_dir: Option<PathBuf>,
-    handshake: wire::Handshake,
+    driver: PendingDriver,
 }
 
 impl Pending {
@@ -308,12 +359,34 @@ impl Pending {
 
     /// Bounded by the startup timeout. On `Err`, the `Startup` holder stops chela.
     pub async fn ready(self) -> Result<Ready> {
-        let (events, start, input) = self.handshake.run().await?;
+        let driver = self.driver.ready().await?;
         Ok(Ready {
-            attempt: self.attempt,
             listener: self.listener,
             port: self.port,
             ui_dir: self.ui_dir,
+            driver,
+        })
+    }
+}
+
+/// A completed handshake, usable only by the matching [`Startup::activate`].
+pub struct Ready {
+    listener: std::net::TcpListener,
+    port: u16,
+    ui_dir: Option<PathBuf>,
+    driver: ReadyDriver,
+}
+
+struct PendingDriver {
+    attempt: Arc<()>,
+    handshake: wire::Handshake,
+}
+
+impl PendingDriver {
+    async fn ready(self) -> Result<ReadyDriver> {
+        let (events, start, input) = self.handshake.run().await?;
+        Ok(ReadyDriver {
+            attempt: self.attempt,
             events,
             start,
             input,
@@ -321,12 +394,8 @@ impl Pending {
     }
 }
 
-/// A completed handshake, usable only by the matching [`Startup::activate`].
-pub struct Ready {
+struct ReadyDriver {
     attempt: Arc<()>,
-    listener: std::net::TcpListener,
-    port: u16,
-    ui_dir: Option<PathBuf>,
     events: wire::Events,
     start: serde_json::Value,
     input: wire::Input,
@@ -340,6 +409,9 @@ impl fmt::Debug for Ready {
     }
 }
 
+#[cfg(all(test, unix))]
+mod shared_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,8 +424,8 @@ mod tests {
         let mut running = Running {
             url: String::new(),
             port: 0,
-            serve: Some(tokio::spawn(async { Ok(()) })),
-            handle: None,
+            serving: Serving::new(tokio::spawn(async { Ok(()) })),
+            driver: Driver(None),
         };
         running.wait().await.unwrap();
         running.shutdown().await;
@@ -365,10 +437,10 @@ mod tests {
         let mut running = Running {
             url: String::new(),
             port: 0,
-            serve: Some(tokio::spawn(async {
+            serving: Serving::new(tokio::spawn(async {
                 Err(std::io::Error::other("accept failed"))
             })),
-            handle: None,
+            driver: Driver(None),
         };
         let err = running.wait().await.unwrap_err().to_string();
         assert!(err.contains("accept failed"), "{err}");
@@ -467,8 +539,8 @@ mod tests {
         let running = Running {
             url: String::new(),
             port: 0,
-            serve: Some(failed),
-            handle: None,
+            serving: Serving::new(failed),
+            driver: Driver(None),
         };
         assert_eq!(
             running.stop_blocking(Duration::from_millis(10)),
@@ -502,8 +574,8 @@ mod tests {
             let running = Running {
                 url: String::new(),
                 port: 0,
-                serve: Some(serve),
-                handle: None,
+                serving: Serving::new(serve),
+                driver: Driver(None),
             };
             lifecycle::warnings::during(|| running.stop_blocking(Duration::from_millis(10)))
         };
@@ -534,8 +606,8 @@ mod tests {
         let mut running = Running {
             url: String::new(),
             port: 0,
-            serve: Some(tokio::spawn(async { Ok(()) })),
-            handle: None,
+            serving: Serving::new(tokio::spawn(async { Ok(()) })),
+            driver: Driver(None),
         };
         running.wait().await.unwrap();
         running.wait().await.unwrap();
