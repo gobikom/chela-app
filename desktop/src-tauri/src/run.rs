@@ -52,15 +52,6 @@ impl UncertainStop {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn exit_status(toolkit: i32, uncertain: Option<&UncertainStop>) -> i32 {
-    if toolkit == 0 && uncertain.is_some() {
-        2
-    } else {
-        toolkit
-    }
-}
-
 #[derive(Default)]
 pub struct Setup(Mutex<Notice>);
 
@@ -395,10 +386,12 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     if let Some(setup) = handle.get_webview_window("setup")
         && setup.close().is_err()
     {
-        stop_log::warning("chela-app: could not close the setup window\n".into());
-        if setup.hide().is_err() {
-            stop_log::warning("chela-app: could not hide the setup window either\n".into());
-        }
+        let warning = if setup.hide().is_err() {
+            "chela-app: could neither close nor hide the setup window\n"
+        } else {
+            "chela-app: could not close the setup window\n"
+        };
+        stop_log::warning(warning.into());
     }
 }
 
@@ -435,7 +428,7 @@ fn destroy(chat: &WebviewWindow) {
         failed
     };
     if failed {
-        stop_log::warning("chela-app: could not close the chat window\n".into());
+        let _delivery = stop_log::report("chela-app: could not close the chat window\n");
     }
 }
 
@@ -447,7 +440,7 @@ fn smoke_old_destroy_order() -> bool {
 
 /// Stops what an end took and shows `why` (plus an unconfirmed stop) on the Setup page.
 fn fail(handle: &AppHandle, stop: Stop<Startup, Running>, why: &str) {
-    show_error(handle, &failure_text(halt(stop), why));
+    show_error(handle, &failure_text(halt(handle, stop), why));
 }
 
 fn fail_after_stop(
@@ -456,10 +449,7 @@ fn fail_after_stop(
     why: &str,
     cleanup: impl FnOnce(),
 ) {
-    let end = halt(stop);
-    if let Some(end) = &end {
-        remember_stop(handle, end);
-    }
+    let end = halt(handle, stop);
     cleanup();
     let msg = diag::scrub(&failure_text(end, why));
     stop_log::warning(format!("chela-app: {msg}\n"));
@@ -474,7 +464,7 @@ fn failure_text(end: Option<Teardown>, why: &str) -> String {
 }
 
 /// Stops what an end handed out, bounded, on this thread, with no runtime progress.
-fn halt(stop: Stop<Startup, Running>) -> Option<Teardown> {
+fn halt(_handle: &AppHandle, stop: Stop<Startup, Running>) -> Option<Teardown> {
     let end = match stop {
         Stop::Nothing => return None,
         Stop::Startup(startup) => startup.stop_blocking(EXIT_WAIT),
@@ -484,12 +474,19 @@ fn halt(stop: Stop<Startup, Running>) -> Option<Teardown> {
         Teardown::Exited(_) => "stop exited",
         _ => "stop unobserved",
     });
-    Some(end)
-}
-
-fn remember_stop(_handle: &AppHandle, _end: &Teardown) {
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    let end = if matches!(end, Teardown::Exited(_))
+        && std::env::var_os("CHELA_APP_SMOKE_UNCERTAIN_STOP").is_some()
+    {
+        // Inject only after the real OS owner has confirmed exit. Never bypass cleanup.
+        smoke_status("stop synthetic timeout");
+        Teardown::TimedOut
+    } else {
+        end
+    };
     #[cfg(target_os = "linux")]
-    UncertainStop::record(&_handle.state::<Bridge>().uncertain, _end);
+    UncertainStop::record(&_handle.state::<Bridge>().uncertain, &end);
+    Some(end)
 }
 
 fn report_stop(end: &Teardown) {
@@ -795,7 +792,10 @@ pub(crate) fn smoke_status(line: &str) {
         return;
     };
     let file = OpenOptions::new().append(true).create(true).open(path);
-    if file.and_then(|mut f| writeln!(f, "{line}")).is_err() {
+    if file
+        .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()))
+        .is_err()
+    {
         stop_log::warning("chela-app: smoke could not write the status file\n".into());
     }
 }
@@ -897,20 +897,17 @@ pub fn stop(handle: &AppHandle) {
 
 /// Setup closing (main thread): after the reveal the handoff; earlier, terminal (Chat destroyed).
 pub fn setup_closed(handle: &AppHandle) {
-    let Some(stop) = life(handle).setup_closed() else {
+    let Some(stop @ (Stop::Startup(_) | Stop::Running(_))) = life(handle).setup_closed() else {
         return;
     };
+    let destroy_chat = || handle.get_webview_window("chat").iter().for_each(destroy);
     #[cfg(all(target_os = "linux", debug_assertions))]
     if smoke_old_destroy_order() {
-        if let Some(chat) = handle.get_webview_window("chat") {
-            destroy(&chat);
-        }
+        destroy_chat();
         return finish(handle, stop);
     }
     finish(handle, stop);
-    if let Some(chat) = handle.get_webview_window("chat") {
-        destroy(&chat);
-    }
+    destroy_chat();
 }
 
 fn finish(handle: &AppHandle, stop: Stop<Startup, Running>) {
@@ -918,18 +915,9 @@ fn finish(handle: &AppHandle, stop: Stop<Startup, Running>) {
         std::mem::forget(stop); // existing negative control, not used by the status fixture
         return;
     }
-    let Some(end) = halt(stop) else { return };
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    let end = if matches!(end, Teardown::Exited(_))
-        && std::env::var_os("CHELA_APP_SMOKE_UNCERTAIN_STOP").is_some()
-    {
-        // Inject only after the real OS owner has confirmed exit. Never bypass cleanup.
-        smoke_status("stop synthetic timeout");
-        Teardown::TimedOut
-    } else {
-        end
+    let Some(end) = halt(handle, stop) else {
+        return;
     };
-    remember_stop(handle, &end);
     report_stop(&end);
 }
 
@@ -1165,16 +1153,14 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn earliest_uncertainty_is_latched_without_overriding_toolkit_errors() {
+    fn earliest_uncertainty_is_latched() {
         let first = std::sync::OnceLock::new();
         UncertainStop::record(&first, &Teardown::NotSpawned);
-        assert_eq!(exit_status(0, first.get()), 0);
+        assert_eq!(first.get(), None);
         UncertainStop::record(&first, &Teardown::Unconfirmed("private".into()));
         UncertainStop::record(&first, &Teardown::TimedOut);
         UncertainStop::record(&first, &Teardown::NotSpawned);
         assert_eq!(first.get(), Some(&UncertainStop::Unconfirmed));
-        assert_eq!(exit_status(0, first.get()), 2);
-        assert_eq!(exit_status(7, first.get()), 7);
     }
 
     #[test]
@@ -1235,7 +1221,10 @@ mod tests {
             !Path::new(&proc).exists(),
             "the child must be reaped, not a zombie"
         );
-        assert!(halt(l.end()).is_none(), "a replayed end stops nothing");
+        assert!(
+            matches!(l.end(), Stop::Nothing),
+            "a replayed end stops nothing"
+        );
         drop(pending);
     }
 

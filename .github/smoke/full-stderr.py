@@ -55,7 +55,7 @@ def smoke(binary, scratch, case):
         env.update(CHELA_APP_SMOKE_HOLD_REVEAL=str(hold), CHELA_APP_SMOKE_DESTROY_ERROR="1")
     if mode == "red":
         env["CHELA_APP_SMOKE_SYNC_WARNINGS"] = "1"
-    if mode == "full":
+    if mode == "full" and fault in warnings:
         env["CHELA_APP_SMOKE_OVERFLOW"] = "1"
     read_fd, write_fd = os.pipe()
     try:
@@ -113,27 +113,15 @@ def smoke(binary, scratch, case):
                 until(deadline, lambda: "stop exited" in status.read_text().splitlines()
                       and not child.exists(), "native action did not observe and reap chela in 10 s")
                 print(f"full-stderr-{case}: native action observed and reaped chela", flush=True)
-                if synthetic:
-                    until(deadline, lambda: "exit callback" in status.read_text().splitlines(),
-                          "native Exit callback did not run after synthetic uncertain stop")
-                    lines = status.read_text().splitlines()
-                    stops = [line for line in lines if line.startswith("stop ")]
-                    if stops != ["stop exited", "stop synthetic timeout", "stop log acknowledgement elapsed"]:
-                        raise RuntimeError(f"expected one real and one synthetic stop with delayed log: {stops}")
-                    if lines.index("exit callback") <= lines.index("stop log acknowledgement elapsed"):
-                        raise RuntimeError("Exit callback did not follow the uncertain stop")
-                    print("full-stderr-uncertain: synthetic timeout, delayed log and native Exit callback observed",
-                          flush=True)
                 check_exit(deadline)
+                lines = status.read_text().splitlines()
                 if fault == "setup":
-                    lines = status.read_text().splitlines()
-                    if port.exists() or lines.count("synthetic destroy error") != 1:
+                    if port.exists() or lines.count("synthetic destroy error") != 1 or lines.count("stop exited") != 1:
                         raise RuntimeError(f"{case}: incorrect hidden Close history: {lines}")
                     if (lines.index("synthetic destroy error") < lines.index("stop exited")) != (mode == "red"):
                         raise RuntimeError(f"{case}: incorrect ordering: {lines}")
                     print(f"{case}: hidden Setup Close ordering: {lines}", flush=True)
                 if mode != "red" and mode != "writable":
-                    lines = status.read_text().splitlines()
                     expected = ["stop exited"] + (["stop synthetic timeout"] if synthetic else [])
                     expected += ["stop log acknowledgement elapsed"]
                     if ([line for line in lines if line.startswith("stop ")] != expected
@@ -141,23 +129,19 @@ def smoke(binary, scratch, case):
                             or lines.index("exit callback") <= lines.index(expected[-1])):
                         raise RuntimeError(f"{case}: incorrect final stop and native Exit history: {lines}")
                 if fault in warnings:
-                    lines = status.read_text().splitlines()
                     if lines.count(warnings[fault]) != 1 or lines.count("stop exited") != 1:
                         raise RuntimeError(f"{case}: expected one real warning and one observed stop: {lines}")
                     if mode == "full" and "warning loss recorded" not in lines:
                         raise RuntimeError(f"{case}: missing overflow evidence")
-                    if mode == "writable":
-                        os.close(write_fd)
-                        write_fd = None
-                        os.close(fill_fd)
-                        fill_fd = None
-                        os.set_blocking(read_fd, False)
-                        logs = os.read(read_fd, 65536)
-                        want = (b"the bridge server failed: synthetic server failure <address>\n"
-                                if fault == "server" else b"child owner: kill failed\n")
-                        records = [line for line in logs.splitlines(keepends=True) if b"stop outcome:" in line]
-                        if logs.count(want) != 1 or b"SCRUBME" in logs or records != [b"chela-app: stop outcome: child exit observed\n"]:
-                            raise RuntimeError(f"{case}: redacted warning or fixed stop record missing")
+                if mode == "writable":
+                    os.set_blocking(read_fd, False)
+                    logs = os.read(read_fd, 65536)
+                    want = {"server": b"the bridge server failed: synthetic server failure <address>\n",
+                            "owner": b"child owner: kill failed\n",
+                            "setup": b"chela-app: could not close the chat window\n"}[fault]
+                    records = [line for line in logs.splitlines(keepends=True) if b"stop outcome:" in line]
+                    if logs.count(want) != 1 or b"SCRUBME" in logs or records != [b"chela-app: stop outcome: child exit observed\n"]:
+                        raise RuntimeError(f"{case}: redacted warning or fixed stop record missing")
             finally:
                 # On failure this also retires the fake; the App PID is still unreaped.
                 try:
@@ -166,17 +150,16 @@ def smoke(binary, scratch, case):
                     pass
                 app.wait(timeout=5)
         finally:
-            if fill_fd is not None:
-                os.close(fill_fd)
+            os.close(fill_fd)
     finally:
-        if write_fd is not None:
-            os.close(write_fd)
+        os.close(write_fd)
         os.close(read_fd)
 
 
 if __name__ == "__main__":
     for case in ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
-                 "server:writable", "owner:red", "owner:full", "owner:writable", "setup:red", "setup:full"):
+                 "server:writable", "owner:red", "owner:full", "owner:writable",
+                 "setup:red", "setup:full", "setup:writable"):
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
             smoke(sys.argv[1], Path(tmpdir), case)
         print(f"smoke full-stderr-{case} ok", flush=True)

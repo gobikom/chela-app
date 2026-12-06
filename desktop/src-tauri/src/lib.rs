@@ -19,7 +19,7 @@ use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 pub fn run() {
     // A failed init never exits: in a GUI launch stderr is invisible. The reason is kept in
     // app state and shown on the setup page; the bridge does not start without the redactor.
-    stop_log::init();
+    let _writer_init = stop_log::init();
     let init_err = diag::init().err();
     let bridge = run::Bridge::default();
     #[cfg(target_os = "linux")]
@@ -80,8 +80,11 @@ pub fn run() {
     {
         // Like Tao's Linux `run`, return through the event loop (including Tauri cleanup)
         // before exiting. Do not request another exit or override a toolkit failure.
-        let code = app.run_return(on_event);
-        std::process::exit(run::exit_status(code, uncertain.get()));
+        std::process::exit(stop_log::native_exit(
+            app.run_return(on_event),
+            uncertain.get().is_some(),
+            _writer_init,
+        ));
     }
     #[cfg(not(target_os = "linux"))]
     app.run(on_event);
