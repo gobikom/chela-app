@@ -271,3 +271,126 @@ fn a_replaced_url_file_is_not_removed_on_exit() {
     assert!(status.success(), "{status}");
     assert_eq!(std::fs::read_to_string(&url_file).unwrap(), "foreign\n");
 }
+
+/// Owns what the next test spawned, so a failing assertion cannot strand it: the bridge it
+/// started, and the one chela pid its own wrapper recorded. Nothing else is ever signalled.
+struct Spawned {
+    bridge: std::process::Child,
+    chela_pid: Option<String>,
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let _ = self.bridge.kill();
+        let _ = self.bridge.wait();
+        if let Some(pid) = &self.chela_pid
+            && alive(pid)
+        {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
+    }
+}
+
+/// True once `pid` has no `/proc` entry at all: reaped by its parent, not merely a zombie.
+/// Linux only: any `/proc` error other than "absent" fails the test instead of passing it.
+#[cfg(target_os = "linux")]
+fn reaped(pid: &str) -> bool {
+    match std::fs::metadata(format!("/proc/{pid}")) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => panic!("cannot observe pid {pid}: {e}"),
+    }
+}
+
+/// #25/#28: SIGTERM to the real CLI with a controller attached ends the controller's
+/// socket, frees the port, reaps the direct chela child and removes the launch file.
+/// The fake ignores stdin (`exec sleep`), so only the bridge's own kill can end it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sigterm_with_a_held_controller_reaps_chela_closes_the_socket_and_cleans_up() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let fake = support::fake_chela(dir.path(), &dir.path().join("rec"), "exec sleep 30");
+    let pidfile = dir.path().join("chela.pid");
+    let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
+    let url_file = dir.path().join("launch.url");
+    let bridge = base(&chela)
+        .arg("--url-file")
+        .arg(&url_file)
+        .spawn()
+        .unwrap();
+    let bridge_pid = bridge.id().to_string();
+    let mut spawned = Spawned {
+        bridge,
+        chela_pid: None,
+    };
+    let mut content = String::new();
+    for _ in 0..100 {
+        content = std::fs::read_to_string(&url_file).unwrap_or_default();
+        if content.ends_with('\n') {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(is_launch_url(&content), "no launch url was written");
+    let (port, token) = {
+        let rest = content.strip_prefix("http://127.0.0.1:").unwrap();
+        let (port, tail) = rest.split_once("/#t=").unwrap();
+        (port.parse::<u16>().unwrap(), tail.trim_end().to_owned())
+    };
+    spawned.chela_pid = std::fs::read_to_string(&pidfile)
+        .ok()
+        .map(|pid| pid.trim().to_owned());
+    let chela_pid = spawned.chela_pid.clone().expect("chela recorded no pid");
+    // Positive observations before the signal: chela runs, and a controller is attached.
+    assert!(alive(&chela_pid), "chela {chela_pid} was not running");
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    headers.insert(
+        "sec-websocket-protocol",
+        format!("chela.v1.{token}").parse().unwrap(),
+    );
+    let (mut ws, _) = connect_async(request)
+        .await
+        .expect("the controller could not attach");
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &bridge_pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut status = None;
+    for _ in 0..100 {
+        status = spawned.bridge.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let status = status.expect("the bridge ignored SIGTERM with a controller attached");
+    assert!(status.success(), "{status}");
+    // The held socket ends: a close frame, a reset or end of stream, never an open socket.
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(frame)) = ws.next().await {
+            if frame.is_close() {
+                break;
+            }
+        }
+    });
+    assert!(
+        closed.await.is_ok(),
+        "the controller socket stayed open after SIGTERM"
+    );
+    std::net::TcpListener::bind(("127.0.0.1", port)).expect("the port rebinds after SIGTERM");
+    // Reaped, not a zombie: the bridge waited for its direct child before it exited.
+    assert!(reaped(&chela_pid), "chela {chela_pid} was not reaped");
+    assert!(!url_file.exists(), "the url file was left behind");
+}

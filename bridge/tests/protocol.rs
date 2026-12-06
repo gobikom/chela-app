@@ -113,7 +113,8 @@ async fn no_repeated_stop(ws: &mut Ws) {
 }
 
 /// The fake's own pid, written before it blocks, so a test can see whether it was killed.
-fn pid_of(rig: &Rig) -> u32 {
+#[cfg(target_os = "linux")]
+async fn pid_of(rig: &Rig) -> u32 {
     for _ in 0..100 {
         if let Some(pid) = std::fs::read_to_string(rig.pid_file())
             .ok()
@@ -121,16 +122,20 @@ fn pid_of(rig: &Rig) -> u32 {
         {
             return pid;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("the fake never wrote its pid");
 }
 
-/// True while the process is still alive (a reaped or absent process has no /proc entry).
+/// True while the process exists and is not a zombie. Linux only (`/proc`): an absent entry
+/// means gone, and any other read error fails the test rather than counting as "gone".
+#[cfg(target_os = "linux")]
 fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map(|stat| !stat.contains(") Z"))
-        .unwrap_or(false)
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => !stat.contains(") Z"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => panic!("cannot observe pid {pid}: {e}"),
+    }
 }
 
 /// The fake closes its stdin before it asks, so every write to it fails (EPIPE).
@@ -317,10 +322,14 @@ async fn a_command_after_the_stop_is_refused() {
 /// The fake announces the end but stays alive (#25): the bridge stops it after its exit deadline.
 const OUTLIVES_END: &str = "echo $$ > \"$REC.pid\"; read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"";
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event() {
     let rig = rig(OUTLIVES_END).await;
     let mut ws = rig.connect().await;
+    // Positive observation before the stop: the child exists and runs.
+    let pid = pid_of(&rig).await;
+    assert!(alive(pid), "the fake {pid} was not running before the stop");
     let stopped = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
     assert_eq!(stopped["type"], "agent_stopped");
     // The original reason is kept; the fixed suffix says the bridge asked it to stop (not that it exited).
@@ -340,7 +349,6 @@ async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event()
     assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
     // Positive evidence that stop() ran: the child that outlived its end is gone (a bridge
     // that only labelled the event would leave it alive, blocked on its stdin).
-    let pid = pid_of(&rig);
     for _ in 0..100 {
         if !alive(pid) {
             return;
