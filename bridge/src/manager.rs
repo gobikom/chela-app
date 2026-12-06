@@ -20,6 +20,7 @@ use tokio::{
 
 const MAX_MESSAGE: usize = 256;
 const RECEIPT_WAIT: Duration = Duration::from_secs(2);
+const WRITE_WAIT: Duration = Duration::from_secs(2);
 
 // The ID is a wire selector. The app registry, not the client, determines
 // whether it names an admitted task.
@@ -88,6 +89,8 @@ pub enum Disposition {
 
 pub struct Intent {
     pub command: Command,
+    /// Before applying queued work, skip it if this receiver has already gone away.
+    /// An operation already underway can still complete after the client sees unknown.
     pub reply: oneshot::Sender<Disposition>,
 }
 
@@ -193,19 +196,16 @@ async fn send_snapshot(socket: &mut WebSocket, tasks: &mut watch::Receiver<Snaps
             failed: tasks.failed.as_ref(),
         })
     };
-    match event {
-        Ok(event) => socket.send(Message::text(event)).await.is_ok(),
-        Err(_) => false,
-    }
+    send_frame(socket, event).await
 }
 
 fn submit(manager: &Manager, command: Command) -> Result<Pending, &'static str> {
     let (operation, id) = command.identity();
     let (reply, receipt) = oneshot::channel();
-    if manager
-        .commands
-        .try_send(Intent { command, reply })
-        .is_err()
+    // A closed owner drops the reply sender, so this command resolves to correlated
+    // unknown like any other command that lost its owner before reporting a result.
+    if let Err(mpsc::error::TrySendError::Full(_)) =
+        manager.commands.try_send(Intent { command, reply })
     {
         return Err("busy");
     }
@@ -229,10 +229,53 @@ async fn receive_result(pending: &mut Option<Pending>) -> Disposition {
 }
 
 async fn send_event(socket: &mut WebSocket, event: Event<'_>) -> bool {
-    match serde_json::to_string(&event) {
-        Ok(event) => socket.send(Message::text(event)).await.is_ok(),
-        Err(_) => false,
+    send_frame(socket, serde_json::to_string(&event)).await
+}
+
+async fn write_before_deadline<E>(
+    write: impl std::future::Future<Output = Result<(), E>>,
+    limit: Duration,
+) -> bool {
+    match tokio::time::timeout(limit, write).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => {
+            tracing::debug!("management socket write failed");
+            false
+        }
+        Err(_) => {
+            tracing::debug!("management socket write deadline elapsed");
+            false
+        }
     }
+}
+
+async fn send_frame(socket: &mut WebSocket, event: Result<String, serde_json::Error>) -> bool {
+    let Ok(event) = event else {
+        tracing::debug!("management event encoding failed");
+        return false;
+    };
+    write_before_deadline(socket.send(Message::text(event)), WRITE_WAIT).await
+}
+
+async fn send_result(socket: &mut WebSocket, pending: Pending, disposition: Disposition) -> bool {
+    drop(pending.reply);
+    send_event(
+        socket,
+        Event::Result {
+            operation: pending.operation,
+            id: pending.id,
+            disposition,
+        },
+    )
+    .await
+}
+
+async fn report_owner_exit(socket: &mut WebSocket, pending: Option<Pending>) {
+    if let Some(mut pending) = pending {
+        let disposition = pending.reply.try_recv().unwrap_or(Disposition::Unknown);
+        send_result(socket, pending, disposition).await;
+    }
+    tracing::debug!("management task owner disconnected");
 }
 
 async fn manage(mut socket: WebSocket, manager: Arc<Manager>) {
@@ -243,19 +286,22 @@ async fn manage(mut socket: WebSocket, manager: Arc<Manager>) {
     let mut pending = None;
     loop {
         tokio::select! {
-            _ = manager.commands.closed() => return,
+            _ = manager.commands.closed() => {
+                report_owner_exit(&mut socket, pending.take()).await;
+                return;
+            }
             disposition = receive_result(&mut pending) => {
                 let Some(finished) = pending.take() else { return };
-                if !send_event(&mut socket, Event::Result {
-                    operation: finished.operation,
-                    id: finished.id,
-                    disposition,
-                }).await {
+                if !send_result(&mut socket, finished, disposition).await {
                     return;
                 }
             }
             changed = tasks.changed() => {
-                if changed.is_err() || !send_snapshot(&mut socket, &mut tasks).await {
+                if changed.is_err() {
+                    report_owner_exit(&mut socket, pending.take()).await;
+                    return;
+                }
+                if !send_snapshot(&mut socket, &mut tasks).await {
                     return;
                 }
             }
@@ -273,7 +319,11 @@ async fn manage(mut socket: WebSocket, manager: Arc<Manager>) {
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     Some(Ok(Message::Binary(_) | Message::Text(_))) => "invalid",
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    Some(Err(_)) => {
+                        tracing::debug!("management socket receive failed");
+                        return;
+                    }
+                    Some(Ok(Message::Close(_))) | None => return,
                 };
                 if !send_event(&mut socket, Event::Rejected { reason }).await {
                     return;
@@ -470,7 +520,33 @@ mod tests {
         .unwrap();
         assert_eq!(event(&mut reconnected).await["tasks"][0]["task"], task);
         assert!(received.try_recv().is_err());
+
+        reconnected
+            .send(ClientMessage::text(
+                json!({"type":"close","task":task}).to_string(),
+            ))
+            .await
+            .unwrap();
+        let abandoned = timeout(LIMIT, received.recv()).await.unwrap().unwrap();
+        drop(received);
+        assert_eq!(
+            event(&mut reconnected).await,
+            json!({"type":"result","operation":"close","id":task,"disposition":"unknown"})
+        );
+        assert!(abandoned.reply.send(Disposition::Accepted).is_err());
+        let _ = timeout(LIMIT, reconnected.next()).await.unwrap();
+        let mut after_owner_exit = connect(port, &origin, Some(&protocol)).await.unwrap();
+        assert_eq!(event(&mut after_owner_exit).await["tasks"][0]["task"], task);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_stalled_write_expires_without_rounding_up_to_success() {
+        assert!(
+            !write_before_deadline(std::future::pending::<Result<(), ()>>(), Duration::ZERO).await
+        );
+        assert!(!write_before_deadline(std::future::ready(Err(())), LIMIT).await);
+        assert!(write_before_deadline(std::future::ready(Ok::<(), ()>(())), LIMIT).await);
     }
 
     #[test]
