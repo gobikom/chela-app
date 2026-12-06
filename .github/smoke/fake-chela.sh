@@ -16,6 +16,12 @@ fi
 read -r _init
 read -r _probe
 [ -z "${FAKE_EXIT_EARLY:-}" ] || exit 3
+if [ -n "${FAKE_OWNED_SETUP_FAILURE:-}" ]; then
+  echo $$ > "$PIDFILE"
+  printf '%s\n' '{"type":"process_start","seq":0,"version":"0.0.0"}'
+  # A rejected handshake leaves this owned process alive despite a closed input pipe.
+  exec sleep 60
+fi
 printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 [ -n "${FAKE_GATE:-}" ] || echo $$ > "$PIDFILE"
@@ -29,11 +35,11 @@ if [ -n "${FAKE_REPLY:-}" ]; then
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *"\"text\":\"${FAKE_PROMPT2:-@@none@@}\""*)
         echo "prompt2 ok" >> "$FAKE_SEEN"
-        printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"$FAKE_REPLY2\"}" \
+        printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"${FAKE_REPLY2-}\"}" \
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *"\"text\":\"${FAKE_PROMPT3:-@@none@@}\""*)
         echo "prompt3 ok" >> "$FAKE_SEEN"
-        printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"$FAKE_REPLY3\"}" \
+        printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"${FAKE_REPLY3-}\"}" \
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *) echo "prompt mismatch" >> "$FAKE_SEEN" ;;
     esac

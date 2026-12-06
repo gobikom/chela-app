@@ -21,21 +21,29 @@ pub(crate) enum InitFailure {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn native_exit(code: i32, uncertain: bool, init: Result<(), InitFailure>) -> i32 {
-    match (code, uncertain, init) {
-        (0, true, _) => 2,
-        (0, false, Err(InitFailure::DuplicateStderr)) => 4,
-        (0, false, Err(InitFailure::SpawnWriter)) => 5,
-        (toolkit, _, _) => toolkit,
+pub(crate) fn native_exit(
+    code: i32,
+    uncertain: bool,
+    notice_pending: bool,
+    init: Result<(), InitFailure>,
+) -> i32 {
+    match (code, uncertain, notice_pending, init) {
+        (0, true, _, _) => 2,
+        (0, false, true, _) => 3,
+        (0, false, false, Err(InitFailure::DuplicateStderr)) => 4,
+        (0, false, false, Err(InitFailure::SpawnWriter)) => 5,
+        (toolkit, _, _, _) => toolkit,
     }
 }
-// At most one warning in flight, leaving space for a stop record even on a blocked sink.
+// At most one warning of each kind in flight, leaving space for a stop record.
 static WARNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SETUP_WARNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOST: AtomicUsize = AtomicUsize::new(0);
 
 struct Request {
     record: Record,
     done: Option<mpsc::SyncSender<io::Result<()>>>,
+    release: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,28 +74,36 @@ fn owned_stderr() -> io::Result<File> {
         .map(File::from)
 }
 
-fn start_writer(sink: impl Write + Send + 'static) -> io::Result<mpsc::SyncSender<Request>> {
-    let (send, receive) = mpsc::sync_channel(2);
+fn start_writer(
+    sink: impl Write + Send + 'static,
+    lost: &'static AtomicUsize,
+) -> io::Result<mpsc::SyncSender<Request>> {
+    let (send, receive) = mpsc::sync_channel(3);
     thread::Builder::new()
         .name("chela-stop-diagnostic".into())
-        .spawn(move || drain(sink, receive))?;
+        .spawn(move || drain(sink, receive, lost))?;
     Ok(send)
 }
 
-fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
-    while let Ok(Request { record, done }) = receive.recv() {
+fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>, lost: &AtomicUsize) {
+    while let Ok(Request {
+        record,
+        done,
+        release,
+    }) = receive.recv()
+    {
         let result = sink.write_all(record.as_bytes());
         let written = result.is_ok();
         if !written {
-            add_loss(1);
+            add_loss(lost, 1);
         }
-        if done.is_none() {
-            WARNING.store(false, Ordering::Release);
+        if let Some(release) = release {
+            release.store(false, Ordering::Release);
         }
-        if written && LOST.load(Ordering::Relaxed) != 0 {
-            let lost = LOST.swap(0, Ordering::Relaxed);
-            if writeln!(sink, "chela-app: diagnostics lost: {lost}").is_err() {
-                add_loss(lost);
+        if written && lost.load(Ordering::Relaxed) != 0 {
+            let count = lost.swap(0, Ordering::Relaxed);
+            if writeln!(sink, "chela-app: diagnostics lost: {count}").is_err() {
+                add_loss(lost, count);
             }
         }
         if let Some(done) = done {
@@ -96,33 +112,52 @@ fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
     }
 }
 
-fn add_loss(n: usize) {
+fn add_loss(lost: &AtomicUsize, n: usize) {
     use Ordering::Relaxed;
-    let mut count = LOST.load(Relaxed);
+    let mut count = lost.load(Relaxed);
     while let Err(current) =
-        LOST.compare_exchange_weak(count, count.saturating_add(n), Relaxed, Relaxed)
+        lost.compare_exchange_weak(count, count.saturating_add(n), Relaxed, Relaxed)
     {
         count = current;
     }
 }
 
 pub(crate) fn warning(line: String) {
-    if WARNING.swap(true, Ordering::Acquire) {
-        add_loss(1);
-        return;
+    try_warning(line, &WARNING);
+}
+
+pub(crate) fn setup_warning(line: String) {
+    try_warning(line, &SETUP_WARNING);
+}
+
+fn try_warning(line: String, slot: &'static std::sync::atomic::AtomicBool) {
+    if !WRITER
+        .get()
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|send| enqueue_warning(send, line, slot))
+    {
+        add_loss(&LOST, 1);
+    }
+}
+
+fn enqueue_warning(
+    send: &mpsc::SyncSender<Request>,
+    line: String,
+    slot: &'static std::sync::atomic::AtomicBool,
+) -> bool {
+    if slot.swap(true, Ordering::Acquire) {
+        return false;
     }
     let request = Request {
         record: line.into(),
         done: None,
+        release: Some(slot),
     };
-    if !WRITER
-        .get()
-        .and_then(|result| result.as_ref().ok())
-        .is_some_and(|send| send.try_send(request).is_ok())
-    {
-        add_loss(1);
-        WARNING.store(false, Ordering::Release);
+    if send.try_send(request).is_err() {
+        slot.store(false, Ordering::Release);
+        return false;
     }
+    true
 }
 
 #[cfg(all(target_os = "linux", debug_assertions))]
@@ -138,6 +173,7 @@ fn enqueue(
     send.try_send(Request {
         record,
         done: Some(done),
+        release: None,
     })
     .map_err(|e| match e {
         mpsc::TrySendError::Full(_) => Delivery::QueueFull,
@@ -150,7 +186,7 @@ pub(crate) fn init() -> Result<(), InitFailure> {
     WRITER
         .get_or_init(|| {
             let sink = owned_stderr().map_err(|_| InitFailure::DuplicateStderr)?;
-            start_writer(sink).map_err(|_| InitFailure::SpawnWriter)
+            start_writer(sink, &LOST).map_err(|_| InitFailure::SpawnWriter)
         })
         .as_ref()
         .map(|_| ())
@@ -163,9 +199,14 @@ pub(crate) fn report(line: &'static str) -> Delivery {
         _ => Err(Delivery::Unavailable),
     };
     match queued {
-        Ok(ack) => wait(ack, ACK_WAIT),
+        Ok(ack) => {
+            if line == crate::run::CHILD_EXIT_OBSERVED {
+                crate::run::smoke_notice_status("setup observed owner exit queued");
+            }
+            wait(ack, ACK_WAIT)
+        }
         Err(delivery) => {
-            add_loss(1);
+            add_loss(&LOST, 1);
             delivery
         }
     }
@@ -188,23 +229,26 @@ mod tests {
     #[test]
     fn logger_init_status_is_secondary_to_cleanup_and_toolkit() {
         use InitFailure::{DuplicateStderr, SpawnWriter};
-        assert_eq!(native_exit(0, false, Ok(())), 0);
+        assert_eq!(native_exit(0, false, false, Ok(())), 0);
+        assert_eq!(native_exit(0, false, true, Ok(())), 3);
         for (failure, code) in [(DuplicateStderr, 4), (SpawnWriter, 5)] {
-            assert_eq!(native_exit(0, false, Err(failure)), code);
-            assert_eq!(native_exit(0, true, Err(failure)), 2);
-            assert_eq!(native_exit(7, true, Err(failure)), 7);
+            assert_eq!(native_exit(0, false, false, Err(failure)), code);
+            assert_eq!(native_exit(0, false, true, Err(failure)), 3);
+            assert_eq!(native_exit(0, true, true, Err(failure)), 2);
+            assert_eq!(native_exit(7, true, true, Err(failure)), 7);
         }
     }
 
-    fn drain_record(output: impl Write, record: &'static str) {
+    fn drain_record(output: impl Write, record: &'static str, lost: &AtomicUsize) {
         let (send, receive) = mpsc::sync_channel(1);
         send.try_send(Request {
             record: record.into(),
             done: None,
+            release: None,
         })
         .unwrap();
         drop(send);
-        drain(output, receive);
+        drain(output, receive, lost);
     }
 
     #[test]
@@ -219,16 +263,17 @@ mod tests {
             }
         }
 
-        let send = start_writer(Broken).expect("start writer");
+        static FIXTURE_LOST: AtomicUsize = AtomicUsize::new(0);
+        let send = start_writer(Broken, &FIXTURE_LOST).expect("start writer");
         for _ in 0..2 {
             let ack = enqueue(&send, Record::Borrowed("fixed test line\n")).expect("enqueue");
             assert_eq!(wait(ack, Duration::from_secs(2)), Delivery::WriteFailed);
         }
         // Closing the channel lets the worker finish restoring the count; do not sample it
         // while it is reporting the loss to the broken sink.
-        drain_record(Broken, "failed warning\n");
+        drain_record(Broken, "failed warning\n", &FIXTURE_LOST);
         let mut output = Vec::new();
-        drain_record(&mut output, "sink recovered\n");
+        drain_record(&mut output, "sink recovered\n", &FIXTURE_LOST);
         assert_eq!(output, b"sink recovered\nchela-app: diagnostics lost: 3\n");
     }
 
@@ -248,5 +293,20 @@ mod tests {
             enqueue(&send, Record::Borrowed("disconnected\n")).unwrap_err(),
             Delivery::Unavailable
         );
+    }
+
+    #[test]
+    fn setup_record_and_stop_fit_with_an_ordinary_warning_already_pending() {
+        use std::sync::atomic::AtomicBool;
+        static ORDINARY: AtomicBool = AtomicBool::new(false);
+        static SETUP: AtomicBool = AtomicBool::new(false);
+        let (send, receive) = mpsc::sync_channel(3);
+        assert!(enqueue_warning(&send, "already pending".into(), &ORDINARY));
+        assert!(!enqueue_warning(&send, "overflow".into(), &ORDINARY));
+        assert!(enqueue_warning(&send, "setup message".into(), &SETUP));
+        let _ack = enqueue(&send, Record::Borrowed("stop record")).unwrap();
+        assert_eq!(receive.try_recv().unwrap().record, "already pending");
+        assert_eq!(receive.try_recv().unwrap().record, "setup message");
+        assert_eq!(receive.try_recv().unwrap().record, "stop record");
     }
 }
