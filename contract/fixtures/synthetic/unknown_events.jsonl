@@ -1,5 +1,8 @@
 {"type":"error","fatal":false,"code":"policy_waived"}
 {"type":"provider_usage","tokens":3}
 {"type":"policy_evaluated","rule":"r"}
+{"type":"input_ack","input_id":"zz","status":"accepted","reason":"ignored"}
 {"type":"input_ack","input_id":"zz","status":"rejected","reason":"no_turn_running"}
+{"type":"input_ack","input_id":"SYNTHETIC_TOKEN","status":"rejected","reason":"echo SYNTHETIC_COMMAND && https://example.invalid"}
+{"type":"error","fatal":false,"code":"SYNTHETIC_TOKEN","message":"echo SYNTHETIC_COMMAND"}
 {"type":"error","code":"provider_auth"}

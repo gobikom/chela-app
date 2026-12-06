@@ -26,6 +26,14 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
     }
 }
 
+/// Passive observations only; never carry upstream text or identifiers.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityCategory {
+    InputNotAccepted,
+    UpstreamWarning,
+}
+
 /// bridge -> UI events. Closed set.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -69,6 +77,9 @@ pub enum UiEvent {
     },
     AgentStopped {
         reason: String,
+    },
+    Activity {
+        category: ActivityCategory,
     },
     Diagnostic {
         message: String,

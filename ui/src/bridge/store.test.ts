@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { useStore } from "./store";
+import { ACTIVITY_LIMIT, useStore } from "./store";
 
 beforeEach(() => useStore.setState(useStore.getInitialState(), true));
 
@@ -23,6 +23,23 @@ describe("store gap handling", () => {
     s.apply({ type: "turn_ended", stop_reason: "end_turn" });
     s.setConnection("closed");
     expect(useStore.getState().messages.at(-1)?.incomplete).toBeUndefined();
+  });
+});
+
+describe("passive Activity", () => {
+  it("keeps only the newest entries in arrival order", () => {
+    const { apply } = useStore.getState();
+    apply({ type: "activity", category: "input_not_accepted" });
+    for (let i = 0; i < ACTIVITY_LIMIT - 1; i++) {
+      apply({ type: "activity", category: "upstream_warning" });
+    }
+    expect(useStore.getState().activity).toHaveLength(ACTIVITY_LIMIT);
+    expect(useStore.getState().activity[0]?.category).toBe("input_not_accepted");
+    apply({ type: "activity", category: "input_not_accepted" });
+    expect(useStore.getState().activity.map((entry) => entry.category)).toEqual([
+      ...Array(ACTIVITY_LIMIT - 1).fill("upstream_warning"),
+      "input_not_accepted",
+    ]);
   });
 });
 

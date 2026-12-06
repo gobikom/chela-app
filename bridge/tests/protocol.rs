@@ -30,6 +30,46 @@ fn parse_rejects_what_the_schema_does_not_name() {
     assert!(parse_command(r#"{"type":"interrupt"}"#).is_ok());
 }
 
+#[tokio::test]
+async fn passive_activity_frames_leave_the_running_chat_and_terminal_events_intact() {
+    let rig = rig(r#"
+        read -r prompt
+        printf '%s\n' "$prompt" >> "$REC"
+        printf '%s\n' \
+          '{"type":"turn_start"}' \
+          '{"type":"message","text":"first "}' \
+          '{"type":"input_ack","input_id":"SYNTHETIC_TOKEN","status":"rejected","reason":"echo SYNTHETIC_COMMAND"}' \
+          '{"type":"error","fatal":false,"code":"SYNTHETIC_TOKEN","message":"echo SYNTHETIC_COMMAND"}' \
+          '{"type":"alien_event","detail":"SYNTHETIC_TOKEN"}' \
+          '{"type":"message","text":"second"}' \
+          '{"type":"turn_end","stop_reason":"done"}'
+        read -r next_prompt
+        printf '%s\n' '{"type":"input_rejected"}'
+        cat >> "$REC"
+    "#).await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
+    for expected in [
+        json!({"type":"turn_started"}),
+        json!({"type":"text","text":"first "}),
+        json!({"type":"activity","category":"input_not_accepted"}),
+        json!({"type":"activity","category":"upstream_warning"}),
+        json!({"type":"diagnostic","message":"unhandled chela event: \"alien_event\""}),
+        json!({"type":"text","text":"second"}),
+        json!({"type":"turn_ended","stop_reason":"done"}),
+    ] {
+        assert_eq!(next(&mut ws).await, expected);
+    }
+    let recorded = rig.recorded_count(1).await;
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["type"], "prompt");
+    assert_eq!(recorded[0]["text"], "control");
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"prompt","text":"refused"}"#).await,
+        err("input_rejected")
+    );
+}
+
 const ONCE: &str = r#"{"type":"approval_reply","id":"p","decision":"once"}"#;
 
 #[tokio::test]

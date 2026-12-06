@@ -1,4 +1,6 @@
-{"type":"diagnostic","message":"chela: policy_waived"}
+{"type":"activity","category":"upstream_warning"}
 {"type":"diagnostic","message":"unhandled chela event: \"policy_evaluated\""}
-{"type":"diagnostic","message":"chela rejected input: no_turn_running"}
+{"type":"activity","category":"input_not_accepted"}
+{"type":"activity","category":"input_not_accepted"}
+{"type":"activity","category":"upstream_warning"}
 {"type":"error","code":"provider_auth"}
