@@ -7,7 +7,7 @@ export type Message = { id: string; role: "user" | "assistant"; text: string; in
 export type Connection = "connecting" | "open" | "closed" | "failed";
 
 export type State = {
-  activity: ActivityCategory[];
+  activity: { id: number; category: ActivityCategory }[];
   connection: Connection;
   messages: Message[];
   running: boolean;
@@ -65,6 +65,7 @@ function endTurn(s: State, clean: boolean): Partial<State> {
 }
 
 let counter = 0;
+let activityId = 0;
 const nextId = () => `m${++counter}`;
 
 /** The store is fed only by protocol events and by the user's own sent prompts. */
@@ -123,7 +124,7 @@ export const useStore = create<State>()((set) => ({
           // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
           return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
         case "activity":
-          return { activity: [...s.activity, event.category].slice(-ACTIVITY_LIMIT) };
+          return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
         case "approval_status":
           return { approvalStatus: event.waiting };
         case "approval_asked":

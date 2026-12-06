@@ -54,8 +54,11 @@ describe("protocol mirror", () => {
       expect(parseEvent(JSON.stringify({ type: "activity", category, message: "SYNTHETIC_TOKEN && echo marker" })))
         .toEqual({ type: "activity", category });
     }
-    for (const category of [undefined, null, 4, "__proto__", "SYNTHETIC_TOKEN && echo marker"]) {
-      expect(classifyEvent(JSON.stringify({ type: "activity", category }))).toEqual({ kind: "ignored-activity" });
+    for (const category of [undefined, null, 4, { detail: "SYNTHETIC_TOKEN" }]) {
+      expect(classifyEvent(JSON.stringify({ type: "activity", category }))).toEqual({ kind: "ignored-activity", reason: "malformed-category" });
+    }
+    for (const category of ["__proto__", "SYNTHETIC_TOKEN && echo marker"]) {
+      expect(classifyEvent(JSON.stringify({ type: "activity", category }))).toEqual({ kind: "ignored-activity", reason: "unknown-category" });
     }
   });
 

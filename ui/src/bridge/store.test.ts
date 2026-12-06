@@ -34,9 +34,9 @@ describe("passive Activity", () => {
       apply({ type: "activity", category: "upstream_warning" });
     }
     expect(useStore.getState().activity).toHaveLength(ACTIVITY_LIMIT);
-    expect(useStore.getState().activity[0]).toBe("input_not_accepted");
+    expect(useStore.getState().activity[0]?.category).toBe("input_not_accepted");
     apply({ type: "activity", category: "input_not_accepted" });
-    expect(useStore.getState().activity).toEqual([
+    expect(useStore.getState().activity.map((entry) => entry.category)).toEqual([
       ...Array(ACTIVITY_LIMIT - 1).fill("upstream_warning"),
       "input_not_accepted",
     ]);

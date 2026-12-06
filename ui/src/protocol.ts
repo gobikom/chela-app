@@ -68,14 +68,14 @@ const fieldOk = (value: unknown, field: Field) =>
 
 /**
  * How a text frame reads. `unknown-type` is a well-formed object with a string `type` this UI does not
- * know (a newer bridge): benign. `ignored-activity` is a passive frame without a recognized category.
+ * know (a newer bridge): benign. `ignored-activity` carries only a fixed reason for rejection.
  * `malformed` is unreadable or violates the shape of another known event: a turn update may have
  * been lost. None of these dispositions carries the frame's content.
  */
 export type Classified =
   | { kind: "known"; event: UiEvent }
   | { kind: "unknown-type" }
-  | { kind: "ignored-activity" }
+  | { kind: "ignored-activity"; reason: "malformed-category" | "unknown-category" }
   | { kind: "malformed"; cause: string };
 
 export function classifyEvent(raw: string): Classified {
@@ -92,8 +92,9 @@ export function classifyEvent(raw: string): Classified {
   if (!(EVENT_TYPES as readonly string[]).includes(type)) return { kind: "unknown-type" };
   // Passive frames must never enter the chat's malformed-frame path. Project only fixed fields.
   if (type === "activity") {
+    if (typeof record.category !== "string") return { kind: "ignored-activity", reason: "malformed-category" };
     const category = ACTIVITY_CATEGORIES.find((allowed) => allowed === record.category);
-    return category ? { kind: "known", event: { type, category } } : { kind: "ignored-activity" };
+    return category ? { kind: "known", event: { type, category } } : { kind: "ignored-activity", reason: "unknown-category" };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.

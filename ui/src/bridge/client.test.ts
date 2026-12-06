@@ -128,11 +128,18 @@ describe("connect", () => {
     expect(before).toMatchObject({ running: true, pendingApprovals: ["a1"], approvalStatus: true, error: "input_rejected" });
 
     receive(first, { type: "activity", category: "upstream_warning", message: marker, id: marker });
-    receive(first, { type: "activity", category: marker, detail: marker });
+    const malformed = { type: "activity", category: { detail: marker } };
+    const unknown = { type: "activity", category: marker, detail: marker };
+    const notices = [
+      ["chela-app: ignored activity frame", "malformed-category"],
+      ["chela-app: ignored activity frame", "unknown-category"],
+    ];
+    for (const frame of [malformed, { type: "activity" }, unknown, unknown]) receive(first, frame);
     receive(first, { type: "diagnostic", message: marker });
-    expect(useStore.getState()).toEqual({ ...before, activity: ["upstream_warning"] });
+    expect(useStore.getState()).toEqual({ ...before, activity: [expect.objectContaining({ category: "upstream_warning" })] });
     expect(first.sent).toEqual(['{"type":"prompt","text":"ordinary chat"}']);
-    expect(logs.flatMap((log) => log.mock.calls)).toEqual([["chela-app: event not shown", "diagnostic"]]);
+    expect(logs[2]!.mock.calls).toEqual(notices);
+    expect(logs.flatMap((log) => log.mock.calls)).toEqual([["chela-app: event not shown", "diagnostic"], ...notices]);
 
     first.onclose!();
     expect(useStore.getState().activity).toEqual([]);
@@ -140,12 +147,20 @@ describe("connect", () => {
     const replacement = sockets[1]!;
     replacement.onopen!();
     receive(first, { type: "activity", category: "upstream_warning" });
+    receive(first, malformed);
+    receive(first, unknown);
     expect(useStore.getState().activity).toEqual([]);
+    expect(logs[2]!.mock.calls).toEqual(notices);
     const interrupted = useStore.getState();
     expect(interrupted).toMatchObject({ running: false, lastEnd: "interrupted", pendingApprovals: [], approvalStatus: null, error: null });
     expect(interrupted.messages.at(-1)).toMatchObject({ text: "partial reply", incomplete: true });
+    receive(replacement, malformed);
+    receive(replacement, unknown);
+    receive(replacement, unknown);
+    expect(logs[2]!.mock.calls).toEqual([...notices, ...notices]);
+    expect(useStore.getState()).toEqual(interrupted);
     receive(replacement, { type: "activity", category: "input_not_accepted" });
-    expect(useStore.getState()).toEqual({ ...interrupted, activity: ["input_not_accepted"] });
+    expect(useStore.getState()).toEqual({ ...interrupted, activity: [expect.objectContaining({ category: "input_not_accepted" })] });
     expect(replacement.sent).toEqual([]);
     client.close();
   });
