@@ -140,6 +140,16 @@ scan() {
   echo "scan $1: profile_dirs=$pd isolated_config_dirs=$cd (plus the app stderr log)"
 }
 
+# The Linux debug binary exercises the same unconditional log site as a release build.
+# This is not a packaged release run.
+check_observed_stop() {
+  local outcomes
+  outcomes=$(grep '^chela-app: stop outcome: ' "$T/stderr-$1.log") ||
+    fail "$1: could not read a stop outcome from stderr"
+  [ "$outcomes" = 'chela-app: stop outcome: child exit observed' ] ||
+    fail "$1: expected exactly one observed child exit diagnostic"
+}
+
 # graceful <tag> <close|quit>: act, then the app exits <=10 s with 0 and chela is removed.
 graceful() {
   start "$1"; probe "$1"
@@ -148,9 +158,13 @@ graceful() {
   waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$1: app exited with $rc after '$2'"
   gone "$CPID" 50 || fail "$1: chela still alive 5 s after the app exited gracefully"
+  check_observed_stop "$1"
   scan "$1"
-  echo "smoke $1 ok"
+  echo "smoke $1 ok (one observed child exit diagnostic)"
 }
+
+# The full-pipe regression has its own app, pipe and temporary files under the same Xvfb.
+python3 "$HERE/full-stderr.py" "$BIN" "$T" || fail "full-stderr: native quit regression"
 
 graceful close close
 graceful quit quit
@@ -250,6 +264,7 @@ late() {
   [ -z "$bad" ] || fail "$tag: '$bad' after terminal intent" # every line after the stop, not a first occurrence
   [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown"
   check_panic "$tag"
+  check_observed_stop "$tag"
   [ "$(line "$S" "stop exited")" -lt "$(line "$S" "$want")" ] || fail "$tag: the $arm callback decided before the stop was recorded"
   echo "smoke $tag ok ($(tr '\n' ';' < "$S"))"
 }

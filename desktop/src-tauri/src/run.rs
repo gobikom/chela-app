@@ -136,7 +136,17 @@ pub fn start(handle: AppHandle) {
     smoke_act(&handle);
     let cfg = match launch_config(&handle) {
         Ok(cfg) => cfg,
-        Err(msg) => return show_error(&handle, &msg),
+        Err(msg) => {
+            #[cfg(debug_assertions)]
+            if std::env::var_os("CHELA_APP_SMOKE_HOLD_SETUP_ERROR").is_some() {
+                post_held("CHELA_APP_SMOKE_HOLD_SETUP_ERROR", move || {
+                    let target = handle.clone();
+                    let _ = handle.run_on_main_thread(move || show_error(&target, &msg));
+                });
+                return;
+            }
+            return show_error(&handle, &msg);
+        }
     };
     // Before `prepare`: an unusable UI bundle must not create a child, port or token.
     if let Err(msg) = check_ui(cfg.ui_dir.as_deref()) {
@@ -397,7 +407,22 @@ fn halt(stop: Stop<Startup, Running>) -> Option<String> {
         Teardown::Exited(_) => "stop exited",
         _ => "stop unobserved",
     });
+    crate::stop_log::report(stop_diagnostic(&end));
     unconfirmed(end)
+}
+
+// This line is also emitted in release builds. Never format the typed outcome's payload here.
+fn stop_diagnostic(end: &Teardown) -> &'static str {
+    match end {
+        Teardown::Exited(_) => "chela-app: stop outcome: child exit observed\n",
+        Teardown::NotSpawned => "chela-app: stop outcome: no child spawned\n",
+        Teardown::TimedOut => {
+            "chela-app: stop outcome: caller deadline elapsed; exit not observed\n"
+        }
+        Teardown::Unconfirmed(_) => {
+            "chela-app: stop outcome: cleanup unconfirmed; child may still be running\n"
+        }
+    }
 }
 
 /// `None`: exit observed or never spawned; else a diagnostic (timed out ≠ unconfirmed).
@@ -792,9 +817,8 @@ fn finish(stop: Stop<Startup, Running>) {
         std::mem::forget(stop); // negative control: chela must outlive the app
         return;
     }
-    if let Some(end) = halt(stop) {
-        eprintln!("chela-app: {}", diag::scrub(&end));
-    }
+    // `halt` reports the typed outcome. The richer text is for the existing Setup error path.
+    let _ = halt(stop);
 }
 
 #[cfg(test)]
@@ -998,6 +1022,33 @@ mod tests {
             from_dir(p).err().as_deref(),
             Some("config.json could not be read")
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stop_diagnostic_uses_only_the_typed_outcome() {
+        use std::os::unix::process::ExitStatusExt;
+
+        for (end, expected) in [
+            (
+                Teardown::Exited(std::process::ExitStatus::from_raw(9)),
+                "chela-app: stop outcome: child exit observed\n",
+            ),
+            (
+                Teardown::NotSpawned,
+                "chela-app: stop outcome: no child spawned\n",
+            ),
+            (
+                Teardown::TimedOut,
+                "chela-app: stop outcome: caller deadline elapsed; exit not observed\n",
+            ),
+            (
+                Teardown::Unconfirmed("private payload: child exit observed".into()),
+                "chela-app: stop outcome: cleanup unconfirmed; child may still be running\n",
+            ),
+        ] {
+            assert_eq!(stop_diagnostic(&end), expected);
+        }
     }
 
     #[test]

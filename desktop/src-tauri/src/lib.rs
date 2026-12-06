@@ -12,6 +12,7 @@ mod run;
 // Startup only loads and validates; saving has no caller until a settings screen exists.
 #[cfg_attr(not(test), allow(dead_code))]
 mod settings;
+mod stop_log;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 
@@ -19,6 +20,7 @@ pub fn run() {
     // A failed init never exits: in a GUI launch stderr is invisible. The reason is kept in
     // app state and shown on the setup page; the bridge does not start without the redactor.
     let init_err = diag::init().err();
+    stop_log::init();
     let builder = tauri::Builder::default()
         .manage(run::Diag(init_err))
         .manage(run::Bridge::default())
