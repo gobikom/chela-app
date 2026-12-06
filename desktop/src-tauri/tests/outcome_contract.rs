@@ -62,7 +62,12 @@ fn compile(name: &str, body: &str) -> io::Result<(bool, String)> {
          fn main() {{\n    let l = Life::<u8, u8>::default();\n    let _ = l.prepare(|| Ok::<_, ()>((7, ())));\n{body}\n}}\n"
     );
     let compiled = (|| {
-        std::fs::write(&src, text)?;
+        std::fs::write(&src, text).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{name}: write compiler input: {error}"),
+            )
+        })?;
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
         Command::new(rustc)
             .args([
@@ -74,6 +79,7 @@ fn compile(name: &str, body: &str) -> io::Result<(bool, String)> {
             .arg(dir)
             .arg(&src)
             .output()
+            .map_err(|error| io::Error::new(error.kind(), format!("{name}: start rustc: {error}")))
     })();
     let out = cleaned_compile(name, compiled, scratch.close())?;
     Ok((
