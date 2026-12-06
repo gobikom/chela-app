@@ -238,7 +238,15 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
                     "chela-app: readiness failed after the attempt ended: {why}\n"
                 ));
             }
-            stop => return fail(handle, stop, &why),
+            stop => {
+                if cfg!(debug_assertions)
+                    && matches!(&stop, Stop::Startup(_))
+                    && why.starts_with("unsupported chela version ")
+                {
+                    smoke_status("owned startup version rejected");
+                }
+                return fail(handle, stop, &why);
+            }
         },
     };
     let mut launch = None;

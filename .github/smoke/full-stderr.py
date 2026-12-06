@@ -123,8 +123,10 @@ def smoke(binary, scratch, case):
                         child_gate.touch()
                         until(time.monotonic() + 10, lambda: "setup owner notice handled" in marks(),
                               "owned startup failure did not return before Setup readiness")
-                        if child.exists() or "stop exited" not in marks():
-                            raise RuntimeError("owned failure did not observe the fake child exit")
+                        expected = ["owned startup version rejected", "stop exited", "setup owner notice handled"]
+                        observed = [line for line in marks() if line in expected]
+                        if child.exists() or observed != expected:
+                            raise RuntimeError("owned failure did not reject the version and then reap the fake child")
                         if delivered.exists() or "setup owner log attempted" in marks():
                             raise RuntimeError("notice or final log advanced before Setup readiness")
 
@@ -146,14 +148,15 @@ def smoke(binary, scratch, case):
                         want = "unsupported chela version" if owned else "a partial or empty override"
                         until(deadline, lambda: delivered.exists() and want in delivered.read_text(),
                               "Setup notice was not rendered with saturated stderr")
-                    if owned and mode != "missing":
-                        pair = [s for s in marks() if s in ("setup submitted", "setup owner log attempted")]
-                        if pair != ["setup submitted", "setup owner log attempted"]:
-                            raise RuntimeError(f"owner log did not follow one submission: {pair}")
                     if port.exists() or (scratch / "token").exists() or (pidfile.exists() and not owned):
                         raise RuntimeError("failed startup exposed an unexpected running session")
                     act("close-setup")
                     check_exit(time.monotonic() + 10)
+                    if owned:
+                        submitted, logged = "setup submitted", "setup owner log attempted"
+                        pair = [line for line in marks() if line in (submitted, logged)]
+                        if pair != ([] if mode == "missing" else [submitted, logged]):
+                            raise RuntimeError(f"unexpected final owner notice history: {pair}")
                     return
 
                 until(time.monotonic() + 60, ready, f"{case}: app did not reach the required state")

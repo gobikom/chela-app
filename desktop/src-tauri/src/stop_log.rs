@@ -74,15 +74,18 @@ fn owned_stderr() -> io::Result<File> {
         .map(File::from)
 }
 
-fn start_writer(sink: impl Write + Send + 'static) -> io::Result<mpsc::SyncSender<Request>> {
+fn start_writer(
+    sink: impl Write + Send + 'static,
+    lost: &'static AtomicUsize,
+) -> io::Result<mpsc::SyncSender<Request>> {
     let (send, receive) = mpsc::sync_channel(3);
     thread::Builder::new()
         .name("chela-stop-diagnostic".into())
-        .spawn(move || drain(sink, receive))?;
+        .spawn(move || drain(sink, receive, lost))?;
     Ok(send)
 }
 
-fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
+fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>, lost: &AtomicUsize) {
     while let Ok(Request {
         record,
         done,
@@ -92,15 +95,15 @@ fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
         let result = sink.write_all(record.as_bytes());
         let written = result.is_ok();
         if !written {
-            add_loss(1);
+            add_loss(lost, 1);
         }
         if let Some(release) = release {
             release.store(false, Ordering::Release);
         }
-        if written && LOST.load(Ordering::Relaxed) != 0 {
-            let lost = LOST.swap(0, Ordering::Relaxed);
-            if writeln!(sink, "chela-app: diagnostics lost: {lost}").is_err() {
-                add_loss(lost);
+        if written && lost.load(Ordering::Relaxed) != 0 {
+            let count = lost.swap(0, Ordering::Relaxed);
+            if writeln!(sink, "chela-app: diagnostics lost: {count}").is_err() {
+                add_loss(lost, count);
             }
         }
         if let Some(done) = done {
@@ -109,11 +112,11 @@ fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
     }
 }
 
-fn add_loss(n: usize) {
+fn add_loss(lost: &AtomicUsize, n: usize) {
     use Ordering::Relaxed;
-    let mut count = LOST.load(Relaxed);
+    let mut count = lost.load(Relaxed);
     while let Err(current) =
-        LOST.compare_exchange_weak(count, count.saturating_add(n), Relaxed, Relaxed)
+        lost.compare_exchange_weak(count, count.saturating_add(n), Relaxed, Relaxed)
     {
         count = current;
     }
@@ -133,7 +136,7 @@ fn try_warning(line: String, slot: &'static std::sync::atomic::AtomicBool) {
         .and_then(|result| result.as_ref().ok())
         .is_some_and(|send| enqueue_warning(send, line, slot))
     {
-        add_loss(1);
+        add_loss(&LOST, 1);
     }
 }
 
@@ -183,7 +186,7 @@ pub(crate) fn init() -> Result<(), InitFailure> {
     WRITER
         .get_or_init(|| {
             let sink = owned_stderr().map_err(|_| InitFailure::DuplicateStderr)?;
-            start_writer(sink).map_err(|_| InitFailure::SpawnWriter)
+            start_writer(sink, &LOST).map_err(|_| InitFailure::SpawnWriter)
         })
         .as_ref()
         .map(|_| ())
@@ -198,7 +201,7 @@ pub(crate) fn report(line: &'static str) -> Delivery {
     match queued {
         Ok(ack) => wait(ack, ACK_WAIT),
         Err(delivery) => {
-            add_loss(1);
+            add_loss(&LOST, 1);
             delivery
         }
     }
@@ -231,7 +234,7 @@ mod tests {
         }
     }
 
-    fn drain_record(output: impl Write, record: &'static str) {
+    fn drain_record(output: impl Write, record: &'static str, lost: &AtomicUsize) {
         let (send, receive) = mpsc::sync_channel(1);
         send.try_send(Request {
             record: record.into(),
@@ -240,7 +243,7 @@ mod tests {
         })
         .unwrap();
         drop(send);
-        drain(output, receive);
+        drain(output, receive, lost);
     }
 
     #[test]
@@ -255,16 +258,17 @@ mod tests {
             }
         }
 
-        let send = start_writer(Broken).expect("start writer");
+        static FIXTURE_LOST: AtomicUsize = AtomicUsize::new(0);
+        let send = start_writer(Broken, &FIXTURE_LOST).expect("start writer");
         for _ in 0..2 {
             let ack = enqueue(&send, Record::Borrowed("fixed test line\n")).expect("enqueue");
             assert_eq!(wait(ack, Duration::from_secs(2)), Delivery::WriteFailed);
         }
         // Closing the channel lets the worker finish restoring the count; do not sample it
         // while it is reporting the loss to the broken sink.
-        drain_record(Broken, "failed warning\n");
+        drain_record(Broken, "failed warning\n", &FIXTURE_LOST);
         let mut output = Vec::new();
-        drain_record(&mut output, "sink recovered\n");
+        drain_record(&mut output, "sink recovered\n", &FIXTURE_LOST);
         assert_eq!(output, b"sink recovered\nchela-app: diagnostics lost: 3\n");
     }
 
