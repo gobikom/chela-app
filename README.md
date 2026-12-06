@@ -52,6 +52,8 @@ cd desktop/src-tauri && cargo run
 ```
 Tests: `cargo test --locked` (in `desktop/src-tauri`).
 
+On Linux, if the app would otherwise exit successfully but it could not confirm that its chela child stopped, it exits with status `2`. Check whether that child is still running. A stop diagnostic on stderr is best effort; the status does not depend on stderr and there is no notification after Quit. An existing nonzero toolkit status is preserved.
+
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
 - Bridge: `cd bridge && cargo test`

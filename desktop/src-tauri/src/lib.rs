@@ -21,9 +21,12 @@ pub fn run() {
     // app state and shown on the setup page; the bridge does not start without the redactor.
     let init_err = diag::init().err();
     stop_log::init();
+    let bridge = run::Bridge::default();
+    #[cfg(target_os = "linux")]
+    let uncertain = bridge.uncertain.clone();
     let builder = tauri::Builder::default()
         .manage(run::Diag(init_err))
-        .manage(run::Bridge::default())
+        .manage(bridge)
         .manage(run::Setup::default())
         // App-level hooks exist before any window does, so none can be missed.
         // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
@@ -58,14 +61,28 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    app.run(|handle, event| {
+    let on_event = |handle: &tauri::AppHandle, event: RunEvent| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             run::stop(handle); // idempotent: the second event finds the attempt ended
+        }
+        #[cfg(all(target_os = "linux", debug_assertions))]
+        if matches!(event, RunEvent::Exit) {
+            run::smoke_status("exit callback");
         }
         if let RunEvent::ExitRequested { api, .. } = event
             && run::smoke_keep()
         {
             api.prevent_exit(); // debug smoke only, after the real terminal handler
         }
-    });
+    };
+    #[cfg(target_os = "linux")]
+    {
+        // Like Tao's Linux `run`, return through the event loop (including Tauri cleanup)
+        // before exiting. Do not request another exit or override a toolkit failure.
+        let code = app.run_return(on_event);
+        let _ = run::exit_status(code, uncertain.get());
+        std::process::exit(code); // private red control: discard the independent result
+    }
+    #[cfg(not(target_os = "linux"))]
+    app.run(on_event);
 }

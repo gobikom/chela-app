@@ -4,7 +4,7 @@
 //! and must compile, so a failing case is the lint, not a broken harness.
 use std::io::{self, Write as _};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const LIFE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/life.rs");
@@ -79,16 +79,19 @@ fn compile(name: &str, body: &str) -> io::Result<(bool, String)> {
     ))
 }
 
-fn cleaned_compile<T>(
+fn cleaned_compile(
     name: &str,
-    compiled: io::Result<T>,
+    compiled: io::Result<Output>,
     cleanup: io::Result<()>,
-) -> io::Result<T> {
+) -> io::Result<Output> {
     match (compiled, cleanup) {
         (result, Ok(())) => result,
-        (Ok(_), Err(cleanup)) => Err(io::Error::new(
+        (Ok(out), Err(cleanup)) => Err(io::Error::new(
             cleanup.kind(),
-            format!("{name}: scratch cleanup failed: {cleanup}"),
+            format!(
+                "{name}: compiler status: {}; scratch cleanup failed: {cleanup}",
+                out.status
+            ),
         )),
         (Err(compile), Err(cleanup)) => Err(io::Error::new(
             cleanup.kind(),
@@ -101,7 +104,7 @@ fn cleaned_compile<T>(
 
 #[test]
 fn compile_and_cleanup_errors_are_both_reported() {
-    let error = cleaned_compile::<()>(
+    let error = cleaned_compile(
         "dual failure",
         Err(io::Error::other("rustc launch failed")),
         Err(io::Error::new(
@@ -114,6 +117,25 @@ fn compile_and_cleanup_errors_are_both_reported() {
     assert_eq!(
         error.to_string(),
         "dual failure: compile operation failed: rustc launch failed; scratch cleanup failed: removal denied"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nonzero_compiler_status_is_reported_with_cleanup_failure() {
+    use std::os::unix::process::ExitStatusExt;
+    let out = Output {
+        status: std::process::ExitStatus::from_raw(7 << 8),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    let error =
+        cleaned_compile("probe", Ok(out), Err(io::Error::other("removal denied"))).unwrap_err();
+    assert!(error.to_string().contains("exit status: 7"));
+    assert!(
+        error
+            .to_string()
+            .contains("scratch cleanup failed: removal denied")
     );
 }
 

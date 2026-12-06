@@ -41,6 +41,9 @@ def smoke(binary, scratch, case):
                CHELA_APP_SMOKE_PORT_FILE=str(port), CHELA_APP_SMOKE_ACT_FILE=str(action),
                CHELA_APP_SMOKE_TOKEN_FILE=str(scratch / "token"),
                CHELA_APP_SMOKE_STATUS_FILE=str(status))
+    synthetic = case in ("uncertain", "toolkit-nonzero")
+    if synthetic:
+        env["CHELA_APP_SMOKE_UNCERTAIN_STOP"] = "1"
     delivered = scratch / "delivered"
     gate = scratch / "setup-gate"
     if case == "setup":
@@ -71,8 +74,9 @@ def smoke(binary, scratch, case):
 
                 def check_exit(deadline):
                     result = until(deadline, exited, f"app still running 10 s after {case} with full stderr")
-                    if result.si_code != os.CLD_EXITED or result.si_status != 0:
-                        raise RuntimeError(f"{case} was not a clean exit: {result}")
+                    expected = {"uncertain": 2, "toolkit-nonzero": 7}.get(case, 0)
+                    if result.si_code != os.CLD_EXITED or result.si_status != expected:
+                        raise RuntimeError(f"{case}: expected process exit {expected}, got {result}")
 
                 if case == "setup":
                     held = gate.with_suffix(".held")
@@ -97,10 +101,21 @@ def smoke(binary, scratch, case):
                 capacity = saturate(fill_fd)
                 print(f"full-stderr: saturated {capacity}-byte pipe after Chat reveal", flush=True)
                 deadline = time.monotonic() + 10
-                act("quit")
+                act("quit-7" if case == "toolkit-nonzero" else "quit")
                 until(deadline, lambda: "stop exited" in status.read_text().splitlines()
                       and not child.exists(), "native quit did not observe and reap chela in 10 s")
-                print("full-stderr: native quit observed and reaped chela", flush=True)
+                print(f"full-stderr-{case}: native quit observed and reaped chela", flush=True)
+                if synthetic:
+                    until(deadline, lambda: "exit callback" in status.read_text().splitlines(),
+                          "native Exit callback did not run after synthetic uncertain stop")
+                    lines = status.read_text().splitlines()
+                    stops = [line for line in lines if line.startswith("stop ")]
+                    if stops != ["stop exited", "stop synthetic timeout", "stop log acknowledgement elapsed"]:
+                        raise RuntimeError(f"expected one real and one synthetic stop with delayed log: {stops}")
+                    if lines.index("exit callback") <= lines.index("stop log acknowledgement elapsed"):
+                        raise RuntimeError("Exit callback did not follow the uncertain stop")
+                    print("full-stderr-uncertain: synthetic timeout, delayed log and native Exit callback observed",
+                          flush=True)
                 check_exit(deadline)
             finally:
                 # On failure this also retires the fake; the App PID is still unreaped.
@@ -117,7 +132,7 @@ def smoke(binary, scratch, case):
 
 
 if __name__ == "__main__":
-    for case in ("quit", "setup"):
+    for case in ("quit", "setup", "uncertain", "toolkit-nonzero"):
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
             smoke(sys.argv[1], Path(tmpdir), case)
         print(f"smoke full-stderr-{case} ok", flush=True)
