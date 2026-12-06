@@ -148,6 +148,27 @@ fn an_answered_request_does_not_stay_waiting_past_the_turn() {
     assert!(s.waiting());
     s.on_event(&json!({"type":"error","code":"boom","fatal":true}));
     assert!(!s.waiting());
+    // An answer in flight with no live turn also stops counting at a fatal error, yet a late
+    // ack still resolves it and cannot make it wait again.
+    let mut s = Session::default();
+    ask(&mut s, "a");
+    s.reply("a", "once").unwrap();
+    s.correlate("bridge-answer-1", "a", "once");
+    assert!(s.waiting(), "in flight until ack or boundary");
+    s.on_event(&json!({"type":"error","code":"boom","fatal":true}));
+    assert!(
+        !s.waiting(),
+        "a fatal error with no turn start ends the wait"
+    );
+    let out = ack(&mut s, "bridge-answer-1", "accepted", "");
+    assert!(
+        out.iter().any(|e| matches!(
+            e,
+            chela_bridge::protocol::UiEvent::ApprovalResolved { id, .. } if id == "a"
+        )),
+        "late ack must still resolve the card"
+    );
+    assert!(!s.waiting(), "a late ack never resurrects the wait");
     // A new turn's answer counts again.
     let mut s = Session::default();
     s.on_event(&json!({"type":"turn_start"}));
@@ -231,14 +252,21 @@ async fn a_correlated_stale_rejection_clears_the_status_once_and_sends_no_second
         r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
     )
     .await;
-    loop {
-        let frame = next_any(&mut ws).await;
+    // Both observations are required, in either order, inside one deadline.
+    let (mut resolved, mut cleared) = (false, false);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !(resolved && cleared) {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .unwrap_or_else(|_| {
+                panic!("missing observation: resolved={resolved} cleared={cleared}")
+            });
         if frame["type"] == "approval_resolved" {
             assert_eq!(frame["error"], "unknown_request");
+            resolved = true;
         }
-        if frame["type"] == "approval_status" {
-            assert_eq!(frame["waiting"], false, "{frame}");
-            break;
+        if frame["type"] == "approval_status" && frame["waiting"] == false {
+            cleared = true;
         }
     }
     drop(ws);
@@ -303,5 +331,46 @@ async fn a_lagged_controller_is_resent_the_latest_status() {
         resynced,
         Some(true),
         "the resync after the loss carries the still-unresolved wait"
+    );
+}
+
+#[tokio::test]
+async fn a_controller_lagged_while_the_wait_clears_is_resynced_to_not_waiting() {
+    // The request is observed, a flood the stalled controller cannot have read follows, and
+    // only then does the turn's fatal error clear the wait: the resync must not report it.
+    let flood = r#"BIG=$(head -c 16000 /dev/zero | tr '\0' x); i=0; while [ $i -lt 700 ]; do printf '{"type":"thinking","text":"%s"}\n' "$BIG"; i=$((i+1)); done; printf '%s\n' '{"type":"error","code":"boom","fatal":true}'; "#;
+    let rig = rig(&after_prompt(flood)).await;
+    let mut ws = rig.connect().await;
+    status_of(&mut ws).await;
+    send(&mut ws, PROMPT).await;
+    tokio::time::sleep(Duration::from_secs(2)).await; // do not read: the socket backs up and the channel lags
+    let mut lost = false;
+    let mut after_loss = Vec::new();
+    for _ in 0..800 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), next_any(&mut ws)).await;
+        let Ok(frame) = frame else { break };
+        if frame["code"] == "events_lost" {
+            lost = true;
+        } else if lost && frame["type"] == "approval_status" {
+            after_loss.push(frame["waiting"].as_bool());
+        }
+    }
+    assert!(lost, "the controller must have lagged");
+    assert_eq!(
+        after_loss.last(),
+        Some(&Some(false)),
+        "the resync carries the cleared wait: {after_loss:?}"
+    );
+    // A buffered pre-clear `true` may still be delivered first; once `false` arrives, the wait
+    // is never reported again.
+    let first_false = after_loss.iter().position(|w| *w == Some(false)).unwrap();
+    assert!(
+        after_loss[first_false..].iter().all(|w| *w == Some(false)),
+        "the cleared wait is never re-reported: {after_loss:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        rig.recorded().is_empty(),
+        "the resync sent no command to chela"
     );
 }
