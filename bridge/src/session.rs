@@ -1,7 +1,7 @@
 //! chela event -> UiEvent + session state. Approval rules: B7-B11, B16.
 use crate::protocol::UiEvent;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ReplyError {
@@ -15,11 +15,17 @@ pub enum ReplyError {
 pub struct Session {
     pending: BTreeMap<String, String>, // approval id -> recorded action_hash
     answered: BTreeMap<String, (String, String)>, // frame id -> (approval id, UI decision)
+    /// Answered frames whose turn already ended: a late ack still resolves them, but they no
+    /// longer count as waiting.
+    ended: BTreeSet<String>,
     auto_denials: Vec<Value>,
     last_tool: String,
     active: bool,
     gone: bool,
 }
+
+/// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
+pub const AUTO_DENY_PREFIX: &str = "bridge-deny-";
 
 fn s(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
@@ -39,6 +45,17 @@ fn shown<'a>(v: &'a Value, display: &str, plain: &str) -> Option<&'a str> {
 impl Session {
     pub fn pending_ids(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
+    }
+
+    /// Whether a displayed approval is unresolved: still pending, or answered with its ack not
+    /// yet seen. Auto-denials of never-displayed requests do not count. This is what the bridge
+    /// has observed, not a query of chela, which alone decides and expires requests.
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
+            || self
+                .answered
+                .keys()
+                .any(|frame| !frame.starts_with(AUTO_DENY_PREFIX) && !self.ended.contains(frame))
     }
 
     /// Bodies of `approval_answer` frames the bridge must send itself (B9).
@@ -68,6 +85,7 @@ impl Session {
     /// put it back (answerable again, with its recorded hash) and drop the frame's entry.
     pub fn restore(&mut self, frame: &str, id: &str, body: &Value) {
         self.answered.remove(frame);
+        self.ended.remove(frame);
         if !self.gone
             && let Some(hash) = body["action_hash"].as_str()
         {
@@ -78,6 +96,7 @@ impl Session {
     /// Drop a frame whose write failed, so no `input_ack` can ever resolve it.
     pub fn forget(&mut self, frame: &str) {
         self.answered.remove(frame);
+        self.ended.remove(frame);
     }
 
     /// Remember which frame carried the answer so its `input_ack` can resolve it.
@@ -86,7 +105,14 @@ impl Session {
             .insert(frame.into(), (id.into(), decision.into()));
     }
 
+    /// The turn is over: answers still awaiting an ack stop counting as waiting, but a late
+    /// ack still resolves them.
+    fn end_answers(&mut self) {
+        self.ended.extend(self.answered.keys().cloned());
+    }
+
     fn clear_pending(&mut self, why: &str, out: &mut Vec<UiEvent>) {
+        self.end_answers();
         for id in std::mem::take(&mut self.pending).into_keys() {
             let error = Some(why.to_owned());
             out.push(UiEvent::ApprovalResolved {
@@ -106,6 +132,7 @@ impl Session {
         }
         self.clear_pending("chela stopped", &mut out);
         self.answered.clear();
+        self.ended.clear();
         self.auto_denials.clear();
         self.active = false;
         self.gone = true;
@@ -150,7 +177,9 @@ impl Session {
             }
             "approval_request" => self.on_approval(v, &mut out),
             "input_ack" => {
-                if let Some((id, decision)) = self.answered.remove(&s(v, "input_id")) {
+                let input_id = s(v, "input_id");
+                self.ended.remove(&input_id);
+                if let Some((id, decision)) = self.answered.remove(&input_id) {
                     let rejected = v["status"] != "accepted";
                     let error = rejected.then(|| s(v, "reason"));
                     let decision = if rejected { "reject".into() } else { decision };
@@ -187,6 +216,11 @@ impl Session {
                 let was_active = self.active;
                 if was_active {
                     self.clear_pending("chela error", &mut out);
+                } else {
+                    // Never displayed (no live turn): nothing to resolve in the UI, but the
+                    // bridge must not keep reporting it as waiting.
+                    self.pending.clear();
+                    self.end_answers();
                 }
                 self.active = false;
                 out.push(UiEvent::Error { code: s(v, "code") });

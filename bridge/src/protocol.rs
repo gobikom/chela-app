@@ -73,6 +73,12 @@ pub enum UiEvent {
     Diagnostic {
         message: String,
     },
+    /// Read-only state, not an event: whether the bridge currently observes an approval request
+    /// that chela has not resolved. Sent on attach, on every change and after a lag. It carries
+    /// no id, action, reason or hash, and answers nothing; chela alone decides and expires.
+    ApprovalStatus {
+        waiting: bool,
+    },
     Error {
         code: String,
     },

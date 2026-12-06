@@ -11,8 +11,15 @@ export type State = {
   turnStartedAt: number | null;
   /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
   lastEnd: "clean" | "interrupted" | null;
-  /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. A reconnect forgets them (the bridge sends no snapshot yet). */
+  /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. A reconnect forgets them; an older bridge sends no status, so they are its only source. */
   pendingApprovals: string[];
+  /**
+   * The bridge's last observed approval wait, from its `approval_status` frame on THIS socket; null until that
+   * frame arrives (an older bridge never sends it) and again whenever the socket changes. Once set it is the
+   * only source of the passive wait: the live approval events and turn state no longer move it. It is a bridge
+   * observation, not a query of chela, and it answers nothing.
+   */
+  approvalStatus: boolean | null;
   /** Plain reason once the agent has stopped; null while it is alive. */
   stopped: string | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -65,13 +72,15 @@ export const useStore = create<State>()((set) => ({
   turnStartedAt: null,
   lastEnd: null,
   pendingApprovals: [],
+  approvalStatus: null,
   stopped: null,
   error: null,
   // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
   // yet), so a dropped socket ends the running state; the conversation itself is kept.
   // A drop mid-turn may have lost events, so the last reply is marked incomplete.
+  // The approval status is per socket: any change of connection forgets it until the new socket sends one.
   setConnection: (connection) =>
-    set((s) => (connection === "open" ? { connection, error: null } : { connection, ...endTurn(s, false) })),
+    set((s) => (connection === "open" ? { connection, error: null, approvalStatus: null } : { connection, approvalStatus: null, ...endTurn(s, false) })),
   addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }], error: null })),
   fail: (code) => set({ error: code }),
   drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
@@ -104,6 +113,8 @@ export const useStore = create<State>()((set) => ({
         case "error":
           // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
           return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
+        case "approval_status":
+          return { approvalStatus: event.waiting };
         case "approval_asked":
           // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
           return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};

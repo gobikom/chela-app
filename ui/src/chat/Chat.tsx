@@ -58,7 +58,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
 
 export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   const { t } = useTranslation();
-  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals } = useStore();
+  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals, approvalStatus } = useStore();
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
@@ -102,7 +102,9 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
   // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
   const connected = stopped === null && connection === "open" && !error;
-  const waiting = stopped === null && connection === "open" && running && pendingApprovals.length > 0;
+  // A bridge that sends `approval_status` is the only source (it survives a reconnect, needs no running turn here
+  // and starts none); an older bridge falls back to the live approval events of a running turn.
+  const waiting = stopped === null && connection === "open" && (approvalStatus ?? (running && pendingApprovals.length > 0));
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
