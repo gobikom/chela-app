@@ -1,5 +1,5 @@
 //! chela event -> UiEvent + session state. Approval rules: B7-B11, B16.
-use crate::protocol::UiEvent;
+use crate::protocol::{ActivityCategory, UiEvent};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -189,8 +189,8 @@ impl Session {
                         error,
                     });
                 } else if v["status"] != "accepted" {
-                    out.push(UiEvent::Diagnostic {
-                        message: format!("chela rejected input: {}", s(v, "reason")),
+                    out.push(UiEvent::Activity {
+                        category: ActivityCategory::InputNotAccepted,
                     });
                 }
             }
@@ -206,8 +206,8 @@ impl Session {
                 code: "input_rejected".into(),
             }),
             "error" if v["fatal"] == false => {
-                out.push(UiEvent::Diagnostic {
-                    message: format!("chela: {}", s(v, "code")),
+                out.push(UiEvent::Activity {
+                    category: ActivityCategory::UpstreamWarning,
                 });
             }
             "error" => {

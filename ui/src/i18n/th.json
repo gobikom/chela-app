@@ -4,6 +4,8 @@
   "tabs.new": "งานใหม่",
   "tabs.soon": "เร็ว ๆ นี้",
   "workspace.activity": "กิจกรรม",
+  "workspace.activity.input_not_accepted": "ไม่ได้รับข้อมูลที่ส่งเข้าไป",
+  "workspace.activity.upstream_warning": "Chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน",
   "workspace.empty": "สิ่งที่ chela ทำจะแสดงที่นี่",
   "chat.placeholder": "บอก chela ว่าต้องการให้ทำอะไร…",
   "chat.send": "ส่ง",

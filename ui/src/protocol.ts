@@ -5,6 +5,9 @@ export type UiCommand =
   | { type: "approval_reply"; id: string; decision: string }
   | { type: "interrupt" };
 
+export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning"] as const;
+export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
+
 export type UiEvent =
   | { type: "turn_started" }
   | { type: "text"; text: string }
@@ -16,6 +19,7 @@ export type UiEvent =
   | { type: "approval_auto_denied"; id: string; code: string }
   | { type: "turn_ended"; stop_reason: string }
   | { type: "agent_stopped"; reason: string }
+  | { type: "activity"; category: ActivityCategory }
   | { type: "diagnostic"; message: string }
   | { type: "approval_status"; waiting: boolean }
   | { type: "error"; code: string };
@@ -31,6 +35,7 @@ export const EVENT_TYPES = [
   "approval_auto_denied",
   "turn_ended",
   "agent_stopped",
+  "activity",
   "diagnostic",
   "approval_status",
   "error",
@@ -38,7 +43,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "boolean" | "string|null";
+type Field = "string" | "boolean" | "string|null" | "activity-category";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -52,6 +57,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_auto_denied: { id: "string", code: "string" },
   turn_ended: { stop_reason: "string" },
   agent_stopped: { reason: "string" },
+  activity: { category: "activity-category" },
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
   error: { code: "string" },
@@ -62,12 +68,14 @@ const fieldOk = (value: unknown, field: Field) =>
 
 /**
  * How a text frame reads. `unknown-type` is a well-formed object with a string `type` this UI does not
- * know (a newer bridge): benign. `malformed` is anything unreadable, including a known type with
- * missing or mistyped fields: its content may have been lost. Neither carries the frame's content.
+ * know (a newer bridge): benign. `ignored-activity` is a passive frame without a recognized category.
+ * `malformed` is unreadable or violates the shape of another known event: a turn update may have
+ * been lost. None of these dispositions carries the frame's content.
  */
 export type Classified =
   | { kind: "known"; event: UiEvent }
   | { kind: "unknown-type" }
+  | { kind: "ignored-activity" }
   | { kind: "malformed"; cause: string };
 
 export function classifyEvent(raw: string): Classified {
@@ -82,6 +90,11 @@ export function classifyEvent(raw: string): Classified {
   const type = record.type;
   if (typeof type !== "string") return { kind: "malformed", cause: "no-type" };
   if (!(EVENT_TYPES as readonly string[]).includes(type)) return { kind: "unknown-type" };
+  // Passive frames must never enter the chat's malformed-frame path. Project only fixed fields.
+  if (type === "activity") {
+    const category = ACTIVITY_CATEGORIES.find((allowed) => allowed === record.category);
+    return category ? { kind: "known", event: { type, category } } : { kind: "ignored-activity" };
+  }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.
   const bad = Object.entries(shape).find(([key, field]) => !fieldOk(record[key], field));

@@ -110,6 +110,7 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
         }
         return;
       }
+      if (frame?.kind === "ignored-activity") return;
       const reason = describeDrop(frame);
       console.warn("chela-app: dropped frame", reason);
       store().drop(reason);

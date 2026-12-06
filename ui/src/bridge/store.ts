@@ -1,10 +1,13 @@
 import { create } from "zustand";
-import type { UiEvent } from "../protocol";
+import type { ActivityCategory, UiEvent } from "../protocol";
+
+export const ACTIVITY_LIMIT = 20;
 
 export type Message = { id: string; role: "user" | "assistant"; text: string; incomplete?: boolean };
 export type Connection = "connecting" | "open" | "closed" | "failed";
 
 export type State = {
+  activity: ActivityCategory[];
   connection: Connection;
   messages: Message[];
   running: boolean;
@@ -67,6 +70,7 @@ const nextId = () => `m${++counter}`;
 /** The store is fed only by protocol events and by the user's own sent prompts. */
 export const useStore = create<State>()((set) => ({
   connection: "connecting",
+  activity: [],
   messages: [],
   running: false,
   turnStartedAt: null,
@@ -78,9 +82,14 @@ export const useStore = create<State>()((set) => ({
   // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
   // yet), so a dropped socket ends the running state; the conversation itself is kept.
   // A drop mid-turn may have lost events, so the last reply is marked incomplete.
-  // The approval status is per socket: any change of connection forgets it until the new socket sends one.
+  // Approval status and Activity are per socket; neither carries over on reconnect.
   setConnection: (connection) =>
-    set((s) => (connection === "open" ? { connection, error: null, approvalStatus: null } : { connection, approvalStatus: null, ...endTurn(s, false) })),
+    set((s) => ({
+      connection,
+      activity: [],
+      approvalStatus: null,
+      ...(connection === "open" ? { error: null } : endTurn(s, false)),
+    })),
   addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }], error: null })),
   fail: (code) => set({ error: code }),
   drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
@@ -113,6 +122,8 @@ export const useStore = create<State>()((set) => ({
         case "error":
           // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
           return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
+        case "activity":
+          return { activity: [...s.activity, event.category].slice(-ACTIVITY_LIMIT) };
         case "approval_status":
           return { approvalStatus: event.waiting };
         case "approval_asked":

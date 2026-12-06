@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { useStore } from "./bridge/store";
-import { COMMAND_TYPES, EVENT_TYPES, SHAPE, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, SHAPE, classifyEvent, parseEvent } from "./protocol";
 
 const rust = readFileSync(resolve(process.cwd(), "../bridge/src/protocol.rs"), "utf8");
 const snake = (name: string) => name.replace(/(?<!^)([A-Z])/g, "_$1").toLowerCase();
@@ -28,7 +28,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category" } as const;
   const shapeOf = (source: string) => {
     const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
@@ -46,7 +46,18 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning" } as const;
+
+  it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
+    expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
+    for (const category of ACTIVITY_CATEGORIES) {
+      expect(parseEvent(JSON.stringify({ type: "activity", category, message: "SYNTHETIC_TOKEN && echo marker" })))
+        .toEqual({ type: "activity", category });
+    }
+    for (const category of [undefined, null, 4, "__proto__", "SYNTHETIC_TOKEN && echo marker"]) {
+      expect(classifyEvent(JSON.stringify({ type: "activity", category }))).toEqual({ kind: "ignored-activity" });
+    }
+  });
 
   it("SHAPE equals the Rust field names and types of every UiEvent variant", () => {
     expect(SHAPE).toEqual(shapeOf(rust));
@@ -76,11 +87,13 @@ describe("protocol mirror", () => {
       const frame = (omit?: string) =>
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
-      for (const f of Object.keys(fields)) expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe("malformed");
+      for (const f of Object.keys(fields)) {
+        expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : "malformed");
+      }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status"];
+    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status", "activity"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied"]; // next slice: approval state
     const quiet = [...QUIET];
     expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());
