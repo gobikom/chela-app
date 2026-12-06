@@ -246,11 +246,18 @@ async fn receive_result(pending: &mut Option<Pending>) -> Disposition {
     let Some(pending) = pending else {
         return std::future::pending().await;
     };
-    timeout_at(pending.expires, &mut pending.reply)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or(Disposition::Unknown)
+    match pending.reply.try_recv() {
+        Ok(receipt) => return receipt,
+        Err(oneshot::error::TryRecvError::Closed) => return Disposition::Unknown,
+        Err(oneshot::error::TryRecvError::Empty) => {}
+    }
+    match timeout_at(pending.expires, &mut pending.reply).await {
+        Ok(result) => result.unwrap_or(Disposition::Unknown),
+        Err(_) => {
+            pending.reply.close();
+            pending.reply.try_recv().unwrap_or(Disposition::Unknown)
+        }
+    }
 }
 
 async fn send_event(socket: &mut WebSocket, event: Event<'_>) -> bool {
@@ -553,11 +560,13 @@ mod tests {
             .await
             .unwrap();
         let abandoned = timeout(LIMIT, received.recv()).await.unwrap().unwrap();
+        assert!(!abandoned.reply.is_closed());
         drop(received);
         assert_eq!(
             event(&mut reconnected).await,
             json!({"type":"result","operation":"close","id":task,"disposition":"unknown"})
         );
+        assert!(abandoned.reply.is_closed());
         assert!(abandoned.reply.send(Disposition::Accepted).is_err());
         let _ = timeout(LIMIT, reconnected.next()).await.unwrap();
         let mut after_owner_exit = connect(port, &origin, Some(&protocol)).await.unwrap();
@@ -600,6 +609,36 @@ mod tests {
                 (Disposition::Accepted, true) | (Disposition::Unknown, false)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn confirmed_receipt_survives_expiry_with_an_exhausted_poll_budget() {
+        tokio::spawn(async {
+            let expires = Instant::now();
+            let (send, reply) = oneshot::channel();
+            let sender = ReceiptSender { send, expires };
+            sender
+                .send_at(Disposition::Accepted, expires - Duration::from_millis(1))
+                .ok()
+                .unwrap();
+            let mut pending = Some(Pending {
+                operation: Operation::Create,
+                id: WireId(REQUEST.into()),
+                reply,
+                expires,
+            });
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::coop::consume_budget().await;
+            }
+            let mut result = std::pin::pin!(receive_result(&mut pending));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(matches!(
+                result.as_mut().poll(&mut cx),
+                std::task::Poll::Ready(Disposition::Accepted)
+            ));
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
