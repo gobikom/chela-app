@@ -12,6 +12,7 @@ mod run;
 // Startup only loads and validates; saving has no caller until a settings screen exists.
 #[cfg_attr(not(test), allow(dead_code))]
 mod settings;
+mod stop_log;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 

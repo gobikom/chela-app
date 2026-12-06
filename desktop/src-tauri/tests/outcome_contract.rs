@@ -2,63 +2,165 @@
 //! by `unused_must_use`. Each case compiles a tiny crate around the real `src/life.rs` with
 //! `rustc`; std only, so the probe needs no native toolkit. The control handles every outcome
 //! and must compile, so a failing case is the lint, not a broken harness.
-use std::path::PathBuf;
+use std::io::{self, Write as _};
+use std::path::Path;
 use std::process::Command;
+use tempfile::TempDir;
 
 const LIFE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/life.rs");
 
-/// A scratch directory this invocation created: removed on drop, never one it did not create.
-struct Scratch(PathBuf);
+/// Only the private directory allocated by this fixture is registered for cleanup.
+struct Scratch(Option<TempDir>);
 
 impl Scratch {
-    /// `create_dir` (not `create_dir_all`) fails if the path already exists, so a leftover or
-    /// foreign directory is reported, never reused or deleted.
     fn create(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("chela-outcome-{}-{name}", std::process::id()));
-        std::fs::create_dir(&dir)
-            .unwrap_or_else(|e| panic!("{name}: cannot create scratch dir {dir:?}: {e}"));
-        Self(dir)
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("chela-outcome-{name}-"))
+            .tempdir()
+            .unwrap_or_else(|e| panic!("{name}: cannot create private scratch dir: {e}"));
+        Self(Some(dir))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_ref().expect("owned scratch directory").path()
+    }
+
+    fn close(self) -> io::Result<()> {
+        self.close_with(TempDir::close)
+    }
+
+    fn close_with(mut self, remove: impl FnOnce(TempDir) -> io::Result<()>) -> io::Result<()> {
+        // Disarm before removing: an explicit error must not cause a second removal from Drop.
+        remove(self.0.take().expect("owned scratch directory"))
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(dir) = self.0.take()
+            && let Err(error) = dir.close()
+        {
+            // One best-effort removal, with no retries and no panic during an existing unwind.
+            let _ = writeln!(
+                io::stderr().lock(),
+                "outcome scratch cleanup failed: {error}"
+            );
+        }
     }
 }
 
 /// Compiles `body` as `main` next to `mod life;` under `deny(unused_must_use)`: (success, stderr).
-fn compile(name: &str, body: &str) -> (bool, String) {
+fn compile(name: &str, body: &str) -> io::Result<(bool, String)> {
     let scratch = Scratch::create(name);
-    let dir = &scratch.0;
+    let dir = scratch.path();
     let src = dir.join("main.rs");
     let text = format!(
         "#![deny(unused_must_use)]\n#![allow(dead_code)]\n#[path = {LIFE:?}]\nmod life;\nuse life::{{Activated, Life, Stop}};\n\
          fn main() {{\n    let l = Life::<u8, u8>::default();\n    let _ = l.prepare(|| Ok::<_, ()>((7, ())));\n{body}\n}}\n"
     );
-    std::fs::write(&src, text).unwrap();
-    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let out = Command::new(rustc)
-        .args([
-            "--edition=2024",
-            "--crate-type=bin",
-            "--emit=metadata",
-            "--out-dir",
-        ])
-        .arg(dir)
-        .arg(&src)
-        .output()
-        .expect("rustc runs");
-    (
+    let compiled = (|| {
+        std::fs::write(&src, text)?;
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        Command::new(rustc)
+            .args([
+                "--edition=2024",
+                "--crate-type=bin",
+                "--emit=metadata",
+                "--out-dir",
+            ])
+            .arg(dir)
+            .arg(&src)
+            .output()
+    })();
+    let out = cleaned_compile(name, compiled, scratch.close())?;
+    Ok((
         out.status.success(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+fn cleaned_compile<T>(
+    name: &str,
+    compiled: io::Result<T>,
+    cleanup: io::Result<()>,
+) -> io::Result<T> {
+    match (compiled, cleanup) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(cleanup)) => Err(io::Error::new(
+            cleanup.kind(),
+            format!("{name}: scratch cleanup failed: {cleanup}"),
+        )),
+        (Err(compile), Err(cleanup)) => Err(io::Error::new(
+            cleanup.kind(),
+            format!(
+                "{name}: compile operation failed: {compile}; scratch cleanup failed: {cleanup}"
+            ),
+        )),
+    }
+}
+
+#[test]
+fn compile_and_cleanup_errors_are_both_reported() {
+    let error = cleaned_compile::<()>(
+        "dual failure",
+        Err(io::Error::other("rustc launch failed")),
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "removal denied",
+        )),
     )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        error.to_string(),
+        "dual failure: compile operation failed: rustc launch failed; scratch cleanup failed: removal denied"
+    );
+}
+
+#[test]
+fn owned_scratch_cleanup_removes_only_the_owned_directory() -> io::Result<()> {
+    let neighbor = Scratch::create("neighbor");
+    let scratch = Scratch::create("owned");
+    let path = scratch.path().to_owned();
+    std::fs::write(path.join("fixture"), b"owned")?;
+    scratch.close()?;
+    assert!(!path.exists());
+    assert!(neighbor.path().is_dir());
+    neighbor.close()
+}
+
+#[test]
+fn a_scratch_removal_error_is_returned_without_retry() -> io::Result<()> {
+    let scratch = Scratch::create("failed-removal");
+    let path = scratch.path().to_owned();
+    let mut retained = None;
+    let err = scratch
+        .close_with(|dir| {
+            retained = Some(dir);
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+        .expect_err("must report the removal failure");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert!(path.is_dir(), "Drop must not retry an explicit close");
+    retained.expect("test retains the original owner").close()
+}
+
+#[test]
+fn unwind_removes_the_owned_scratch() {
+    let scratch = Scratch::create("unwind");
+    let path = scratch.path().to_owned();
+    let result = std::panic::catch_unwind(move || {
+        let _scratch = scratch;
+        panic!("fixture unwind");
+    });
+    assert!(result.is_err());
+    assert!(!path.exists());
 }
 
 /// Fails with exactly one error, the unused-result lint naming `what` (no E-coded error such as
 /// an unresolved import or a private item).
-fn rejects(name: &str, body: &str, what: &str) {
-    let (ok, err) = compile(name, body);
+fn rejects(name: &str, body: &str, what: &str) -> io::Result<()> {
+    let (ok, err) = compile(name, body)?;
     assert!(!ok, "{name}: an ignored outcome compiled\n{err}");
     assert!(err.contains(what), "{name}: expected `{what}`\n{err}");
     assert!(
@@ -69,10 +171,11 @@ fn rejects(name: &str, body: &str, what: &str) {
         !err.contains("error[E"),
         "{name}: a coded error, not the lint\n{err}"
     );
+    Ok(())
 }
 
 #[test]
-fn every_outcome_handled_compiles() {
+fn every_outcome_handled_compiles() -> io::Result<()> {
     let (ok, err) = compile(
         "control",
         "    match l.activate(|s| Err((s, String::from(\"refused\")))) {\n\
@@ -81,38 +184,39 @@ fn every_outcome_handled_compiles() {
          \x20   if !l.revealed() {}\n\
          \x20   if let Some(stop) = l.setup_closed() { let _ = stop; }\n\
          \x20   let _ = l.end();",
-    );
+    )?;
     assert!(ok, "the explicit-handling control must compile\n{err}");
+    Ok(())
 }
 
 #[test]
-fn an_ignored_end_is_rejected() {
-    rejects("end", "    l.end();", "unused `Stop` that must be used");
+fn an_ignored_end_is_rejected() -> io::Result<()> {
+    rejects("end", "    l.end();", "unused `Stop` that must be used")
 }
 
 #[test]
-fn an_ignored_activation_is_rejected() {
+fn an_ignored_activation_is_rejected() -> io::Result<()> {
     rejects(
         "activate",
         "    l.activate(|s| Err((s, String::from(\"refused\"))));",
         "unused `Activated` that must be used",
-    );
+    )
 }
 
 #[test]
-fn an_ignored_setup_close_is_rejected() {
+fn an_ignored_setup_close_is_rejected() -> io::Result<()> {
     rejects(
         "setup_closed",
         "    l.setup_closed();",
         "setup_closed` that must be used",
-    );
+    )
 }
 
 #[test]
-fn an_ignored_reveal_is_rejected() {
+fn an_ignored_reveal_is_rejected() -> io::Result<()> {
     rejects(
         "revealed",
         "    l.revealed();",
         "revealed` that must be used",
-    );
+    )
 }
