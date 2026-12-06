@@ -10,6 +10,15 @@ static LAST_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskId(u64);
 
+/// Why admission did not publish a slot.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdmissionError<E> {
+    Quitting,
+    AtCapacity,
+    GenerationExhausted,
+    Prepare(E),
+}
+
 struct Slot<P, O> {
     id: TaskId,
     phase: Option<P>,
@@ -32,12 +41,13 @@ impl<P, O> Default for Admission<P, O> {
 
 impl<P, O> Admission<P, O> {
     /// Schedules preparation and registers the phase before releasing the lifecycle
-    /// lock. No readiness, endpoint, or child wait belongs in `prepare`.
+    /// lock. No readiness, endpoint, or child wait belongs in `prepare`. If preparation
+    /// fails, it must leave no live child or outstanding work that could still spawn one.
     pub fn admit<T, E>(
         &mut self,
         confirmed_gone: impl Fn(&O) -> bool,
         prepare: impl FnOnce() -> Result<(P, O, T), E>,
-    ) -> Result<Option<(TaskId, T)>, E> {
+    ) -> Result<(TaskId, T), AdmissionError<E>> {
         self.admit_with_counter(&LAST_GENERATION, confirmed_gone, prepare)
     }
 
@@ -46,28 +56,38 @@ impl<P, O> Admission<P, O> {
         counter: &AtomicU64,
         confirmed_gone: impl Fn(&O) -> bool,
         prepare: impl FnOnce() -> Result<(P, O, T), E>,
-    ) -> Result<Option<(TaskId, T)>, E> {
+    ) -> Result<(TaskId, T), AdmissionError<E>> {
         if self.quitting {
-            return Ok(None);
+            return Err(AdmissionError::Quitting);
         }
         self.slots
             .retain(|slot| slot.phase.is_some() || !confirmed_gone(&slot.observation));
         if self.slots.len() >= CAPACITY {
-            return Ok(None);
+            return Err(AdmissionError::AtCapacity);
         }
-        let Ok(previous) =
-            counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-        else {
-            return Ok(None);
+        // This counter only assigns IDs; the caller's lock publishes lifecycle state.
+        let mut previous = counter.load(Ordering::Relaxed);
+        let id = loop {
+            let next = previous
+                .checked_add(1)
+                .ok_or(AdmissionError::GenerationExhausted)?;
+            match counter.compare_exchange_weak(
+                previous,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break TaskId(next),
+                Err(actual) => previous = actual,
+            }
         };
-        let (phase, observation, pending) = prepare()?;
-        let id = TaskId(previous + 1);
+        let (phase, observation, pending) = prepare().map_err(AdmissionError::Prepare)?;
         self.slots.push(Slot {
             id,
             phase: Some(phase),
             observation,
         });
-        Ok(Some((id, pending)))
+        Ok((id, pending))
     }
 
     pub fn phase_mut(&mut self, id: TaskId) -> Option<&mut P> {
@@ -112,10 +132,9 @@ mod tests {
     type Gone = Rc<Cell<bool>>;
     type Tasks = Admission<u8, Gone>;
 
-    fn admit(tasks: &mut Tasks, phase: u8, gone: &Gone) -> Option<TaskId> {
+    fn admit(tasks: &mut Tasks, phase: u8, gone: &Gone) -> Result<TaskId, AdmissionError<()>> {
         tasks
             .admit(|o| o.get(), || Ok::<_, ()>((phase, gone.clone(), ())))
-            .unwrap()
             .map(|(id, ())| id)
     }
 
@@ -128,7 +147,10 @@ mod tests {
         let b = admit(&mut tasks, 2, &b_gone).unwrap();
         assert_eq!(tasks.close(a), Some(1));
         assert!(tasks.phase_mut(a).is_none());
-        assert!(admit(&mut tasks, 3, &Gone::default()).is_none());
+        assert_eq!(
+            admit(&mut tasks, 3, &Gone::default()),
+            Err(AdmissionError::AtCapacity)
+        );
         a_gone.set(true);
         let c = admit(&mut tasks, 3, &Gone::default()).unwrap();
         assert_ne!(a, c);
@@ -184,14 +206,29 @@ mod tests {
     }
 
     #[test]
+    fn refusals_are_distinct_and_ordered() {
+        let mut tasks = Tasks::default();
+        let a = admit(&mut tasks, 1, &Gone::default()).unwrap();
+        admit(&mut tasks, 2, &Gone::default()).unwrap();
+        assert_eq!(tasks.close(a), Some(1));
+        let exhausted = AtomicU64::new(u64::MAX);
+        let prepare = || -> Result<(u8, Gone, ()), ()> { panic!("prepared after refusal") };
+        let full = tasks.admit_with_counter(&exhausted, |o| o.get(), prepare);
+        tasks.quit();
+        let quit = tasks.admit_with_counter(&exhausted, |_| panic!("observed after Quit"), prepare);
+        assert_eq!(full, Err(AdmissionError::AtCapacity));
+        assert_eq!(quit, Err(AdmissionError::Quitting));
+    }
+
+    #[test]
     fn preparation_error_does_not_publish_a_slot() {
         let mut tasks = Tasks::default();
         assert_eq!(
             tasks.admit(|o| o.get(), || Err::<(u8, Gone, ()), _>("prepare failed")),
-            Err("prepare failed")
+            Err(AdmissionError::Prepare("prepare failed"))
         );
         assert!(tasks.slots.is_empty());
-        assert!(admit(&mut tasks, 1, &Gone::default()).is_some());
+        assert!(admit(&mut tasks, 1, &Gone::default()).is_ok());
     }
 
     #[test]
@@ -204,16 +241,21 @@ mod tests {
                 |o| o.get(),
                 || Ok::<_, ()>((1, Gone::default(), ()))
             ),
-            Ok(Some((TaskId(u64::MAX), ())))
+            Ok((TaskId(u64::MAX), ()))
         );
-        assert_eq!(
-            tasks.admit_with_counter(
-                &counter,
-                |o| o.get(),
-                || -> Result<(u8, Gone, ()), ()> { panic!("prepare after generation exhaustion") }
-            ),
-            Ok(None)
-        );
+        for _ in 0..2 {
+            assert_eq!(
+                tasks.admit_with_counter(
+                    &counter,
+                    |o| o.get(),
+                    || -> Result<(u8, Gone, ()), ()> {
+                        panic!("prepare after generation exhaustion")
+                    }
+                ),
+                Err(AdmissionError::GenerationExhausted)
+            );
+            assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+        }
     }
 
     #[test]
@@ -234,7 +276,7 @@ mod tests {
                 |o| o.get(),
                 || -> Result<(u8, Gone, ()), ()> { panic!("prepare after Quit") }
             ),
-            Ok(None)
+            Err(AdmissionError::Quitting)
         );
     }
 }
