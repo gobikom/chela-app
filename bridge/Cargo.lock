@@ -111,6 +111,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "windows-sys",
 ]
 
 [[package]]
