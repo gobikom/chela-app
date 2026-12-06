@@ -4,7 +4,9 @@
 # Claims, each its own scenario:
 #  close / quit  graceful: closing the chat window, or quitting, exits the app within 10 s
 #                and removes chela. The fake chela ignores stdin EOF, so only the app's own
-#                shutdown can remove it.
+#                shutdown can remove it. Both arms require exactly one observed-exit diagnostic
+#                from the same unconditional stderr site used in release builds. This is not a
+#                packaged release run.
 #  early         terminal intent before the Chat is shown, each at a known stage: Setup close
 #                and quit while startup is pending (fake chela holds its handshake behind a
 #                gate), and Setup close while the hidden Chat is registered (the app holds its
@@ -140,6 +142,16 @@ scan() {
   echo "scan $1: profile_dirs=$pd isolated_config_dirs=$cd (plus the app stderr log)"
 }
 
+# Checks the release-enabled stderr site, using the debug binary in hosted Linux smoke.
+# Exactly one typed line: a missing, duplicate, or conflicting outcome fails.
+check_observed_stop() {
+  local outcomes
+  outcomes=$(grep '^chela-app: stop outcome: ' "$T/stderr-$1.log") ||
+    fail "$1: could not read a stop outcome from stderr"
+  [ "$outcomes" = 'chela-app: stop outcome: child exit observed' ] ||
+    fail "$1: expected exactly one observed child exit diagnostic"
+}
+
 # graceful <tag> <close|quit>: act, then the app exits <=10 s with 0 and chela is removed.
 graceful() {
   start "$1"; probe "$1"
@@ -148,8 +160,9 @@ graceful() {
   waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$1: app exited with $rc after '$2'"
   gone "$CPID" 50 || fail "$1: chela still alive 5 s after the app exited gracefully"
+  check_observed_stop "$1"
   scan "$1"
-  echo "smoke $1 ok"
+  echo "smoke $1 ok (one observed child exit diagnostic)"
 }
 
 graceful close close
@@ -250,6 +263,7 @@ late() {
   [ -z "$bad" ] || fail "$tag: '$bad' after terminal intent" # every line after the stop, not a first occurrence
   [ ! -e "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$tag: the chat window was shown"
   check_panic "$tag"
+  check_observed_stop "$tag"
   [ "$(line "$S" "stop exited")" -lt "$(line "$S" "$want")" ] || fail "$tag: the $arm callback decided before the stop was recorded"
   echo "smoke $tag ok ($(tr '\n' ';' < "$S"))"
 }
