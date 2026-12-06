@@ -22,12 +22,13 @@ pub fn run() {
     let _writer_init = stop_log::init();
     let init_err = diag::init().err();
     let bridge = run::Bridge::default();
+    let setup = run::Setup::default();
     #[cfg(target_os = "linux")]
     let uncertain = bridge.uncertain.clone();
     let builder = tauri::Builder::default()
         .manage(run::Diag(init_err))
         .manage(bridge)
-        .manage(run::Setup::default())
+        .manage(setup.clone())
         // App-level hooks exist before any window does, so none can be missed.
         // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
         .on_window_event(|window, event| match (window.label(), event) {
@@ -83,6 +84,7 @@ pub fn run() {
         std::process::exit(stop_log::native_exit(
             app.run_return(on_event),
             uncertain.get().is_some(),
+            setup.pending(),
             _writer_init,
         ));
     }

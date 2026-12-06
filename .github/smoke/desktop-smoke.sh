@@ -338,10 +338,17 @@ errcase() {
     port) waitfor "$CHELA_APP_SMOKE_PORT_FILE" "" 60 || fail "$tag: the bridge never started (no port file within 60 s)" ;;
     *) fail "$tag: bad ready mode" ;;
   esac
-  [ -z "$want" ] || waitfor "$T/stderr-$tag.log" "chela-app: " 5 || true
-  # Match the diagnostic literally on the same line as the app prefix, not the GTK prefix.
   if [ -n "$want" ]; then
-    (set -o pipefail; grep -F 'chela-app: ' "$T/stderr-$tag.log" | grep -F -- "$want" >/dev/null) || fail "$tag: no '$want' error on stderr"
+    # Another app warning may precede the asynchronously written Setup diagnostic.
+    local found=
+    for _ in $(seq 5); do
+      if (set -o pipefail; grep -F 'chela-app: ' "$T/stderr-$tag.log" | grep -F -- "$want" >/dev/null); then
+        found=1
+        break
+      fi
+      sleep 1
+    done
+    [ -n "$found" ] || fail "$tag: no '$want' error on stderr"
   fi
   keepalive "$tag" "$pid" "$settle"
   case "$absence" in

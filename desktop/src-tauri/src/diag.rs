@@ -2,7 +2,7 @@
 //! level, target and the fixed `message` only: structured fields (child-supplied reasons,
 //! paths) are dropped by construction, and `scrub` removes addresses and token-shaped runs
 //! from whatever text remains. Errors shown to the user go through `scrub` too.
-use std::fmt::Debug;
+use std::{fmt::Debug, sync::Arc};
 use tracing::{
     Event, Subscriber,
     field::{Field, Visit},
@@ -121,26 +121,56 @@ pub fn init() -> Result<(), String> {
         .map_err(|_| FAILED.to_string())
 }
 
-/// The setup page's status line: a message that arrives before the page is ready waits for it.
+/// The status line stays pending until the ready Setup window accepts its submission.
 #[derive(Default)]
 pub struct Notice {
     loaded: bool,
-    pending: Option<String>,
+    pending: Option<Arc<str>>,
+    submitting: bool,
+    owner_record: Option<&'static str>,
 }
 
 impl Notice {
-    /// Returns the text to show now, or keeps it until `page_ready`.
-    pub fn set(&mut self, msg: String) -> Option<String> {
-        if self.loaded {
-            Some(msg)
-        } else {
-            self.pending = Some(msg);
-            None
-        }
+    pub fn set(&mut self, msg: String, owner_record: Option<&'static str>) {
+        self.pending = Some(Arc::from(msg));
+        self.owner_record = self.owner_record.or(owner_record);
     }
-    pub fn page_ready(&mut self) -> Option<String> {
+
+    pub fn page_ready(&mut self) {
         self.loaded = true;
-        self.pending.take()
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn matches_pending(&self, text: &str, owner_record: &str) -> bool {
+        self.pending.as_deref() == Some(text) && self.owner_record == Some(owner_record)
+    }
+
+    pub fn begin(&mut self) -> Option<Arc<str>> {
+        if !self.loaded || self.submitting {
+            return None;
+        }
+        let attempt = self.pending.clone()?;
+        self.submitting = true;
+        Some(attempt)
+    }
+
+    /// Completes one submission without clearing a replacement notice.
+    pub fn finish(&mut self, attempt: &Arc<str>, accepted: bool) -> (Option<&'static str>, bool) {
+        self.submitting = false;
+        let replaced = self
+            .pending
+            .as_ref()
+            .is_some_and(|current| !Arc::ptr_eq(current, attempt));
+        if accepted && !replaced {
+            self.pending = None;
+            return (self.owner_record.take(), false);
+        }
+        (None, replaced)
     }
 }
 
@@ -168,14 +198,46 @@ mod tests {
         assert_eq!(scrub(&"ab ".repeat(500)).chars().count(), MAX_LEN);
     }
     #[test]
-    fn notice_waits_for_the_page() {
+    fn failed_submission_retains_notice_and_owner_until_ready_retry() {
         let mut n = Notice::default();
-        assert_eq!(n.set("boom".into()), None);
-        assert_eq!(n.page_ready(), Some("boom".into()));
-        assert_eq!(n.set("later".into()), Some("later".into()));
+        n.set("boom".into(), Some("owner stopped"));
+        #[cfg(debug_assertions)]
+        assert!(n.matches_pending("boom", "owner stopped"));
+        assert!(n.begin().is_none());
+        n.page_ready();
+        let attempt = n.begin().unwrap();
+        assert_eq!(&*attempt, "boom");
+        assert!(n.begin().is_none());
+        assert_eq!(n.finish(&attempt, false), (None, false));
+        assert!(n.pending());
+        #[cfg(debug_assertions)]
+        {
+            assert!(n.matches_pending("boom", "owner stopped"));
+            assert!(!n.matches_pending("different", "owner stopped"));
+            assert!(!n.matches_pending("boom", "wrong owner"));
+        }
+        let retry = n.begin().unwrap();
+        assert!(Arc::ptr_eq(&attempt, &retry));
+        assert_eq!(n.finish(&retry, true), (Some("owner stopped"), false));
+        assert!(!n.pending());
+        #[cfg(debug_assertions)]
+        assert!(!n.matches_pending("boom", "owner stopped"));
+        assert!(n.begin().is_none());
     }
+
     #[test]
-    fn notice_without_error_shows_nothing() {
-        assert_eq!(Notice::default().page_ready(), None);
+    fn equal_text_replacement_survives_old_submission_and_keeps_owner_once() {
+        let mut n = Notice::default();
+        n.page_ready();
+        assert!(n.begin().is_none());
+        n.set("same".into(), Some("owner stopped"));
+        let old = n.begin().unwrap();
+        n.set("same".into(), None);
+        assert!(n.begin().is_none());
+        assert_eq!(n.finish(&old, true), (None, true));
+        let new = n.begin().unwrap();
+        assert!(!Arc::ptr_eq(&old, &new));
+        assert_eq!(n.finish(&new, true), (Some("owner stopped"), false));
+        assert!(n.begin().is_none());
     }
 }

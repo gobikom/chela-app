@@ -31,6 +31,14 @@ def saturate(fd):
     return capacity
 
 
+def owned_and_live(child, app_pid):
+    try:
+        state, parent, *_ = (child / "stat").read_text().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return False
+    return int(parent) == app_pid and state not in ("Z", "X", "x")
+
+
 def smoke(binary, scratch, case):
     status = scratch / "status"
     port = scratch / "port"
@@ -47,12 +55,28 @@ def smoke(binary, scratch, case):
     warnings = {"server": "server warning seen", "owner": "owner warning seen"}
     hold = scratch / "reveal"
     server_done = scratch / "server-done"
+    gate = scratch / "setup-gate"
+    delivered = scratch / "delivered"
+    child_gate = scratch / "child-gate"
+    bridge_gate = scratch / "bridge-start"
     if fault == "server":
         env["CHELA_APP_SMOKE_SERVER_ERROR"] = str(server_done)
     if fault == "owner":
         env["CHELA_APP_SMOKE_KILL_ERROR"] = "1"
     if fault == "setup":
         env.update(CHELA_APP_SMOKE_HOLD_REVEAL=str(hold), CHELA_APP_SMOKE_DESTROY_ERROR="1")
+    if fault == "notice":
+        env["CHELA_APP_SMOKE_DELIVERED_FILE"] = str(delivered)
+        if mode in ("owned", "missing"):
+            env.update(FAKE_GATE=str(child_gate), FAKE_OWNED_SETUP_FAILURE="1",
+                       CHELA_APP_SMOKE_HOLD_BRIDGE_START=str(bridge_gate),
+                       CHELA_APP_SMOKE_HOLD_SETUP_READY=str(gate))
+        else:
+            env.update(CHELA_APP_MODEL="", CHELA_APP_SMOKE_HOLD_SETUP_ERROR=str(gate))
+        if mode == "missing":
+            env["CHELA_APP_SMOKE_MISSING_SETUP"] = "1"
+        if mode == "red":
+            env["CHELA_APP_SMOKE_SYNC_SETUP_ERROR"] = "1"
     if mode == "red":
         env["CHELA_APP_SMOKE_SYNC_WARNINGS"] = "1"
     if mode == "full" and fault in warnings:
@@ -86,9 +110,79 @@ def smoke(binary, scratch, case):
 
                 def check_exit(deadline):
                     result = until(deadline, exited, f"app still running 10 s after {case} with full stderr")
-                    expected = {"uncertain": 2, "toolkit-nonzero": 7}.get(case, 0)
+                    expected = {"uncertain": 2, "toolkit-nonzero": 7, "notice:missing": 3}.get(case, 0)
                     if result.si_code != os.CLD_EXITED or result.si_status != expected:
                         raise RuntimeError(f"{case}: expected process exit {expected}, got {result}")
+
+                if fault == "notice":
+                    owned = mode in ("owned", "missing")
+                    deadline = time.monotonic() + 45
+                    until(deadline, gate.with_suffix(".held").exists, "Setup hold was not reached")
+                    def marks():
+                        return status.read_text().splitlines() if status.exists() else []
+
+                    if mode == "red":
+                        until(deadline, lambda: "setup page ready" in marks(),
+                              "Setup was not ready before restoring the blocking writer")
+                    capacity = saturate(fill_fd)
+                    if owned:
+                        until(deadline, bridge_gate.with_suffix(".held").exists, "bridge start hold was not reached")
+                        if pidfile.exists():
+                            raise RuntimeError("bridge prepared a child before the Setup hold")
+                        bridge_gate.touch()
+                        until(deadline, lambda: pidfile.exists() and pidfile.stat().st_size,
+                              "fake child did not reach its handshake gate")
+                        child = Path("/proc") / str(int(pidfile.read_text()))
+                        if not owned_and_live(child, app.pid):
+                            raise RuntimeError("expected a live child owned by the app before handshake release")
+                        child_gate.touch()
+                        staged = "setup retained staged owner exit"
+                        until(time.monotonic() + 10, lambda: staged in marks(),
+                              "owned startup failure did not preserve its state before Setup readiness")
+                        expected = ["owned startup version rejected", "stop exited", staged]
+                        observed = [line for line in marks() if line in expected]
+                        if child.exists() or observed != expected:
+                            raise RuntimeError("owned failure did not reject the version and then reap the fake child")
+                        notice_marks = {
+                            "setup submission attempted", "setup submitted", "setup submission failed",
+                            "setup target missing", "setup observed owner exit handed to log", "setup page ready",
+                            "setup retained failed owner exit",
+                        }
+                        before_ready = marks()
+                        if delivered.exists() or notice_marks.intersection(before_ready):
+                            raise RuntimeError("notice submission advanced before Setup readiness")
+
+                    gate.touch()
+                    deadline = time.monotonic() + 10
+                    if mode == "red":
+                        until(deadline, lambda: "inline Setup warning entered" in marks(),
+                              "synchronous Setup warning did not run")
+                        time.sleep(0.25)
+                        if (delivered.exists() or "inline Setup warning returned" in marks()
+                                or "setup submission attempted" in marks()):
+                            raise RuntimeError("synchronous warning did not block the saturated sink")
+                        os.read(read_fd, capacity)
+                    if mode == "missing":
+                        until(deadline, lambda: "setup target missing" in marks()[len(before_ready):],
+                              "missing Setup target was not exercised")
+                        if delivered.exists():
+                            raise RuntimeError("missing Setup target unexpectedly rendered")
+                    else:
+                        want = "unsupported chela version" if owned else "a partial or empty override"
+                        until(deadline, lambda: delivered.exists() and want in delivered.read_text(),
+                              "Setup notice was not rendered with saturated stderr")
+                    if port.exists() or (scratch / "token").exists() or (pidfile.exists() and not owned):
+                        raise RuntimeError("failed startup exposed an unexpected running session")
+                    act("close-setup")
+                    check_exit(time.monotonic() + 10)
+                    if owned:
+                        expected = ["setup page ready", "setup submission attempted"]
+                        expected += (["setup target missing", "setup retained failed owner exit", "setup submission failed"]
+                                     if mode == "missing" else ["setup submitted", "setup observed owner exit handed to log"])
+                        history = [line for line in marks() if line in notice_marks]
+                        if history != expected:
+                            raise RuntimeError(f"unexpected final owner notice history: {history}")
+                    return
 
                 until(time.monotonic() + 60, ready, f"{case}: app did not reach the required state")
                 child = Path("/proc") / str(int(pidfile.read_text()))
@@ -159,7 +253,8 @@ def smoke(binary, scratch, case):
 if __name__ == "__main__":
     for case in ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
                  "server:writable", "owner:red", "owner:full", "owner:writable",
-                 "setup:red", "setup:full", "setup:writable"):
+                 "setup:red", "setup:full", "setup:writable",
+                 "notice:red", "notice:healthy", "notice:owned", "notice:missing"):
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
             smoke(sys.argv[1], Path(tmpdir), case)
         print(f"smoke full-stderr-{case} ok", flush=True)
