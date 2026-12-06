@@ -2,8 +2,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
-import { useStore } from "./bridge/store";
+import { createTaskStore } from "./bridge/store";
 import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, SHAPE, classifyEvent, parseEvent } from "./protocol";
+
+const useStore = createTaskStore();
 
 const rust = readFileSync(resolve(process.cwd(), "../bridge/src/protocol.rs"), "utf8");
 const snake = (name: string) => name.replace(/(?<!^)([A-Z])/g, "_$1").toLowerCase();

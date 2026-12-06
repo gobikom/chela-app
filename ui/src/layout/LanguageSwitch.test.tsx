@@ -2,9 +2,11 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
-import { useStore } from "../bridge/store";
+import { createTaskStore } from "../bridge/store";
 import { App } from "../App";
 import { LanguageSwitch } from "./LanguageSwitch";
+
+const useStore = createTaskStore();
 
 function stub() {
   const sockets: { close: ReturnType<typeof vi.fn> }[] = [];
@@ -72,7 +74,7 @@ describe("LanguageSwitch", () => {
 
   it("sits in the app header outside the tablist, and switching keeps the live socket and the conversation", async () => {
     const { sockets, open } = stub();
-    render(<App token="tok" open={open as unknown as (u: string, p: string[]) => WebSocket} />);
+    render(<App store={useStore} token="tok" open={open as unknown as (u: string, p: string[]) => WebSocket} />);
     act(() => useStore.getState().addUser("kept message"));
     const select = screen.getByRole("combobox", { name: "Language" });
     expect(screen.getByRole("tablist")).not.toContainElement(select);

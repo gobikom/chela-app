@@ -1,9 +1,14 @@
+import type { ReactNode } from "react";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
-import { useStore } from "../bridge/store";
+import { createTaskStore } from "../bridge/store";
 import { Chat } from "./Chat";
+import { TaskOwner } from "../bridge/owner";
+
+const useStore = createTaskStore();
+const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={useStore}>{children}</TaskOwner>;
 
 const client = { send: vi.fn(() => true), retry: vi.fn() };
 
@@ -20,7 +25,7 @@ describe("Chat", () => {
   it("shows thinking… with elapsed seconds while a turn runs with no text, then the text", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }, Date.now()));
     expect(screen.getByText("thinking…").closest("p")).toHaveTextContent("thinking… 0s");
     act(() => {
@@ -30,7 +35,7 @@ describe("Chat", () => {
   });
 
   it("replaces thinking… with the streamed text", async () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
     expect(screen.getByRole("status")).toHaveTextContent("thinking…");
     act(() => useStore.getState().apply({ type: "text", text: "Hello there" }));
@@ -40,14 +45,14 @@ describe("Chat", () => {
 
   it("renders the thinking line in Thai too", async () => {
     await i18n.changeLanguage("th");
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
     expect(screen.getByRole("status")).toHaveTextContent("กำลังคิด…");
     expect(screen.getByRole("status").closest("p")).toHaveTextContent("กำลังคิด… 0 วินาที");
   });
 
   it("sends a typed prompt as a prompt command and records it", async () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     await userEvent.type(screen.getByRole("textbox"), "list files");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(client.send).toHaveBeenCalledWith({ type: "prompt", text: "list files" });
@@ -56,28 +61,28 @@ describe("Chat", () => {
 
   it("does not record a prompt that could not be sent", async () => {
     client.send.mockReturnValueOnce(false);
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     await userEvent.type(screen.getByRole("textbox"), "x");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(useStore.getState().messages).toEqual([]);
   });
 
   it("offers Stop while running and sends interrupt", async () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect(client.send).toHaveBeenCalledWith({ type: "interrupt" });
   });
 
   it("shows Agent stopped with the reason and no restart control (I-L)", () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "agent_stopped", reason: "could not write to chela" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Agent stopped — could not write to chela");
     expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
   });
 
   it("maps a refused command to plain text and an unknown code to a generic line", () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "error", code: "write_failed" }));
     expect(screen.getByText("chela could not be reached.")).toBeInTheDocument();
     act(() => useStore.getState().apply({ type: "error", code: "brand_new" }));
@@ -85,14 +90,14 @@ describe("Chat", () => {
   });
 
   it("says when the connection is lost", () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().setConnection("closed"));
     expect(screen.getByText("Connection lost. Trying again…")).toBeInTheDocument();
   });
 
   it("offers an accessible retry once failed, keeps the conversation and calls retry", async () => {
     useStore.getState().addUser("kept");
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     act(() => useStore.getState().setConnection("failed"));
     expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
@@ -102,7 +107,7 @@ describe("Chat", () => {
   });
 
   it("shows no retry while connecting, closed, or when the agent has stopped", () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     for (const c of ["connecting", "closed"] as const) {
       act(() => useStore.getState().setConnection(c));
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
@@ -116,14 +121,14 @@ describe("Chat", () => {
 
   describe("Connected feedback", () => {
     it("shows Connected only for an open, error-free connection, in English and Thai", async () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       expect(screen.getByText("✓ Connected")).toBeInTheDocument();
       await act(() => i18n.changeLanguage("th"));
       expect(screen.getByText("✓ เชื่อมต่อแล้ว")).toBeInTheDocument();
     });
 
     it("never shows while connecting, reconnecting or failed (their own text stays)", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       for (const c of ["connecting", "closed", "failed"] as const) {
         act(() => useStore.getState().setConnection(c));
         expect(screen.queryByText(/Connected/)).toBeNull();
@@ -132,7 +137,7 @@ describe("Chat", () => {
     });
 
     it("yields to an error on an open socket and returns when the error clears", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().fail("send_failed"));
       expect(screen.queryByText(/Connected/)).toBeNull();
       expect(screen.getByRole("status")).toHaveTextContent("That message was not sent.");
@@ -141,14 +146,14 @@ describe("Chat", () => {
     });
 
     it("never hides or replaces a stopped agent", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" }));
       expect(screen.queryByText(/Connected/)).toBeNull();
       expect(screen.getByText(/Agent stopped/)).toBeInTheDocument();
     });
 
     it("is independent of the approval-wait line: both show together", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
         useStore.getState().apply({ type: "approval_asked", id: "a1", tool: "t", action: "x", reason: "r" });
@@ -163,7 +168,7 @@ describe("Chat", () => {
     const status = (waiting: boolean) => act(() => useStore.getState().apply({ type: "approval_status", waiting }));
 
     it("shows the wait from the bridge's status alone, with no turn, no message and no control", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       status(true);
       expect(screen.getByText(WAIT)).toBeInTheDocument();
       expect(useStore.getState().running).toBe(false);
@@ -174,7 +179,7 @@ describe("Chat", () => {
     });
 
     it("is the only source once received: a live ask cannot show it, a live resolve cannot hide it", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       status(false);
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
@@ -187,7 +192,7 @@ describe("Chat", () => {
     });
 
     it("never shows for a stopped agent or a closed connection, and is Thai in Thai", async () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       status(true);
       act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" }));
       expect(screen.queryByText(WAIT)).toBeNull();
@@ -213,7 +218,7 @@ describe("Chat", () => {
       });
 
     it("shows a localized wait with no ids, fields or approve control, and clears on the matching resolution", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       expect(screen.queryByText(WAIT)).toBeNull();
       startAndAsk();
       expect(screen.getByText(WAIT)).toBeInTheDocument();
@@ -225,13 +230,13 @@ describe("Chat", () => {
 
     it("is Thai when the language is Thai", async () => {
       await i18n.changeLanguage("th");
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       startAndAsk();
       expect(screen.getByText(/รออนุมัติใน chela/)).toBeInTheDocument();
     });
 
     it("stays visible next to a later non-fatal error, in its own status line", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       startAndAsk();
       act(() => useStore.getState().apply({ type: "error", code: "input_rejected" }));
       expect(screen.getByText(WAIT)).toBeInTheDocument();
@@ -240,7 +245,7 @@ describe("Chat", () => {
     });
 
     it("stays visible when the error came first and the ask second", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
         useStore.getState().apply({ type: "error", code: "input_rejected" });
@@ -252,7 +257,7 @@ describe("Chat", () => {
     });
 
     it("keeps the wait and shows the localized failure when Stop cannot be sent, with no approval command", async () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       startAndAsk();
       client.send.mockReturnValueOnce(false);
       await userEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -263,7 +268,7 @@ describe("Chat", () => {
     });
 
     it("control: a healthy Stop sends only interrupt and leaves no failure", async () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       startAndAsk();
       await userEvent.click(screen.getByRole("button", { name: "Stop" }));
       expect(client.send.mock.calls).toEqual([[{ type: "interrupt" }]]);
@@ -271,7 +276,7 @@ describe("Chat", () => {
     });
 
     it("control: a clean turn after the wait shows no wait and no failure", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       startAndAsk();
       act(() => {
         const s = useStore.getState();
@@ -285,7 +290,7 @@ describe("Chat", () => {
 
   it("B5: keeps the draft and shows send_failed when the prompt cannot be sent", async () => {
     client.send.mockReturnValueOnce(false);
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     const box = screen.getByRole("textbox");
     await userEvent.type(box, "keep me");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -296,7 +301,7 @@ describe("Chat", () => {
   });
 
   it("B6: shows interrupt_failed when the interrupt cannot be sent", async () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
     client.send.mockReturnValueOnce(false);
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -304,7 +309,7 @@ describe("Chat", () => {
   });
 
   it("marks an incomplete reply and exposes a labelled log and composer", () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     act(() => {
       useStore.getState().apply({ type: "turn_started" });
       useStore.getState().apply({ type: "text", text: "part" });
@@ -316,7 +321,7 @@ describe("Chat", () => {
   });
 
   it("announces completion politely once the turn ends", () => {
-    render(<Chat client={client} />);
+    render(<Chat client={client} />, { wrapper });
     const live = () => document.querySelector('[aria-live="polite"]');
     act(() => useStore.getState().apply({ type: "turn_started" }));
     expect(live()).toHaveTextContent("");
@@ -336,7 +341,7 @@ describe("Chat", () => {
       ["E8", (s) => s.setConnection("closed"), "Reply interrupted."],
     ];
     it.each(ends)("%s", (_id, end, text) => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "turn_started" }));
       expect(live()).toHaveTextContent("");
       act(() => end(useStore.getState()));
@@ -350,7 +355,7 @@ describe("Chat", () => {
       ["socket drop", (s) => s.setConnection("closed")],
     ];
     it.each(emptyEnds)("E11: a %s before any text leaves a visible interrupted reply", (_id, end) => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "turn_started" }));
       act(() => end(useStore.getState()));
       expect(screen.getByText("No reply \u2014 interrupted before any text.")).toBeInTheDocument();
@@ -358,7 +363,7 @@ describe("Chat", () => {
     });
 
     it("E12: a clean end with no text shows no empty bubble", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "turn_started" }));
       act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
       expect(screen.queryByText(/No reply/)).toBeNull();
@@ -367,14 +372,14 @@ describe("Chat", () => {
     });
 
     it("E9: an end while idle announces nothing", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().setConnection("closed"));
       act(() => useStore.getState().apply({ type: "agent_stopped", reason: "x" }));
       expect(live()).toHaveTextContent("");
     });
 
     it("says the stop could not be sent in its own words", async () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "turn_started" }));
       client.send.mockReturnValueOnce(false);
       await userEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -383,7 +388,7 @@ describe("Chat", () => {
     });
 
     it("explains events_lost in plain words", () => {
-      render(<Chat client={client} />);
+      render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "error", code: "events_lost" }));
       expect(screen.getByText("Some updates were missed.")).toBeInTheDocument();
     });

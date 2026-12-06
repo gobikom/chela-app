@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { UiEvent } from "../protocol";
-import { useStore, type State } from "./store";
+import { createTaskStore, type State } from "./store";
+
+const useStore = createTaskStore();
 
 beforeEach(() => useStore.setState(useStore.getInitialState(), true));
 

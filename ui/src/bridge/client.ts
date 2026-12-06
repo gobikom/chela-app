@@ -1,5 +1,5 @@
 import { classifyEvent, type Classified, type UiCommand } from "../protocol";
-import { useStore } from "./store";
+import type { TaskStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
 
@@ -25,6 +25,8 @@ export type Client = {
 };
 
 type Options = {
+  /** The owning task's store: the only place this client writes. There is no default. */
+  store: TaskStore;
   token: string;
   url?: string;
   socket?: (url: string, protocols: string[]) => WebSocket;
@@ -45,7 +47,7 @@ const safeCode = (code: unknown): number | undefined =>
 
 export const backoff = (attempt: number) => Math.min(500 * 2 ** attempt, 8000);
 
-export function connect({ token, url, socket, delay = backoff, stableMs = STABLE_OPEN_MS }: Options): Client {
+export function connect({ store: owner, token, url, socket, delay = backoff, stableMs = STABLE_OPEN_MS }: Options): Client {
   const target = url ?? `ws://${window.location.host}/ws`;
   const open = socket ?? ((u, p) => new WebSocket(u, p));
   let ws: WebSocket | null = null;
@@ -53,7 +55,7 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stable: ReturnType<typeof setTimeout> | undefined;
-  const store = useStore.getState;
+  const store = owner.getState;
 
   const dial = () => {
     if (closed) return;

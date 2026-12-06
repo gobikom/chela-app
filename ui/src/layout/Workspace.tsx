@@ -1,10 +1,10 @@
 import { useTranslation } from "react-i18next";
-import { useStore } from "../bridge/store";
+import { useOwner } from "../bridge/owner";
 
 /** Right pane: only "Activity" until the timeline and changed-files views land. */
 export function Workspace() {
   const { t } = useTranslation();
-  const activity = useStore((s) => s.activity);
+  const activity = useOwner((s) => s.activity);
   return (
     <aside
       aria-label={t("workspace.activity")}

@@ -12,7 +12,8 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
-import { useStore, type Message } from "../bridge/store";
+import { useOwner, useOwnerStore } from "../bridge/owner";
+import type { Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
 import { Thinking } from "./Thinking";
@@ -58,7 +59,8 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
 
 export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   const { t } = useTranslation();
-  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals, approvalStatus } = useStore();
+  const owner = useOwnerStore();
+  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
@@ -75,15 +77,15 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
       const text = textOf(message).trim();
       if (!text) return;
       if (!client.send({ type: "prompt", text })) {
-        useStore.getState().fail("send_failed");
+        owner.getState().fail("send_failed");
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(text), 0);
         throw new Error("send_failed");
       }
-      useStore.getState().addUser(text);
+      owner.getState().addUser(text);
     },
     onCancel: async () => {
-      if (!client.send({ type: "interrupt" })) useStore.getState().fail("interrupt_failed");
+      if (!client.send({ type: "interrupt" })) owner.getState().fail("interrupt_failed");
     },
   });
 
