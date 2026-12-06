@@ -1,7 +1,7 @@
 # chela-app
 chela client for non-technical users: one web UI + Rust bridge + Tauri desktop shell (preview). Epic: gobikom/chela#1178
 
-## Status (0.6.0)
+## Status (0.6.1)
 - **0.5.1 approval status (read-only):** the bridge now sends a small `approval_status` frame (`waiting` true/false, no ids or content) on attach, on change and after a lag recovery, so after a reconnect the Chat can show the generic waiting status again. It is derived from the approvals the bridge has seen and not yet seen answered or ended; the UI still cannot approve or deny. chela alone decides and expires approvals, and it sends no expiry notice, so a waiting status can remain until the turn ends, an answer is acknowledged, or chela reports the request gone. Older bridges keep the previous behaviour. Tracking #3 and #13.
 - **0.5.0 Linux preview (source only):** Hosted Linux native smoke uses the built UI and a synthetic chela to verify the chat round trip and Setup diagnostics with normal window close for a bad executable, missing config, an empty model, and an unusable UI bundle (#19). This is a dev-build preview, not an installer or rollout.
 - **Activity:** the Workspace shows fixed English and Thai summaries when Chela rejects uncorrelated input or reports a nonfatal error. It keeps the latest 20 entries for the current connection, clears on disconnect, and never displays raw diagnostic text or offers actions. Chat errors and approval status are unchanged. Tracking #3, #13 and #21.
