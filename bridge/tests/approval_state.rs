@@ -108,6 +108,60 @@ fn every_terminal_boundary_clears_the_status() {
     assert!(!s.waiting());
 }
 
+/// An answer still awaiting its ack stops counting once the turn ends (the ack may never come
+/// for an expired request), yet a late ack still resolves the card.
+#[test]
+fn an_answered_request_does_not_stay_waiting_past_the_turn() {
+    for terminal in [
+        json!({"type":"turn_end","stop_reason":"interrupted"}),
+        json!({"type":"error","code":"boom","fatal":true}),
+        json!({"type":"process_end","reason":"x"}),
+    ] {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        ask(&mut s, "a");
+        s.reply("a", "once").unwrap();
+        s.correlate("bridge-answer-1", "a", "once");
+        assert!(s.waiting(), "in flight until ack or boundary");
+        s.on_event(&terminal);
+        assert!(!s.waiting(), "{terminal}");
+    }
+    // A late accepted ack still resolves the answer after the boundary, and stays not waiting.
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "a");
+    s.reply("a", "once").unwrap();
+    s.correlate("bridge-answer-1", "a", "once");
+    s.on_event(&json!({"type":"turn_end","stop_reason":"end"}));
+    let out = ack(&mut s, "bridge-answer-1", "accepted", "");
+    assert!(
+        out.iter().any(|e| matches!(
+            e,
+            chela_bridge::protocol::UiEvent::ApprovalResolved { id, .. } if id == "a"
+        )),
+        "late ack must still resolve the card"
+    );
+    assert!(!s.waiting());
+    // A request seen with no live turn does not survive a fatal error.
+    let mut s = Session::default();
+    ask(&mut s, "a");
+    assert!(s.waiting());
+    s.on_event(&json!({"type":"error","code":"boom","fatal":true}));
+    assert!(!s.waiting());
+    // A new turn's answer counts again.
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "a");
+    s.reply("a", "once").unwrap();
+    s.correlate("bridge-answer-1", "a", "once");
+    s.on_event(&json!({"type":"turn_end","stop_reason":"end"}));
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "b");
+    s.reply("b", "once").unwrap();
+    s.correlate("bridge-answer-2", "b", "once");
+    assert!(s.waiting());
+}
+
 /// Frames up to and including the first `approval_status` (every socket starts with one).
 async fn status_of(ws: &mut Ws) -> bool {
     loop {
