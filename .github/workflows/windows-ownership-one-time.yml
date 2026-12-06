@@ -35,17 +35,19 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
           $null = New-Item -ItemType Directory -Path $root
           $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-          $acl = Get-Acl -LiteralPath $root
+          $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+          $acl.SetOwner($identity)
           $acl.SetAccessRuleProtection($true, $false)
           $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
             $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'
           )
-          $acl.AddAccessRule($rule)
+          $acl.SetAccessRule($rule)
           Set-Acl -LiteralPath $root -AclObject $acl
           $actual = Get-Acl -LiteralPath $root
-          $rules = $actual.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])
+          $rules = $actual.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
           if (-not $actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or
               $rules[0].IdentityReference.Value -cne $identity.Value) {
+            Write-Output "Private ACL check: protected=$($actual.AreAccessRulesProtected); rules=$($rules.Count)"
             throw 'Private fixture directory ACL did not take effect'
           }
           $env:TMP = $root
