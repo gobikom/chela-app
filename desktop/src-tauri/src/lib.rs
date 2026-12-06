@@ -64,7 +64,7 @@ pub fn run() {
     };
     let on_event = |handle: &tauri::AppHandle, event: RunEvent| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            run::stop(handle); // idempotent: the second event finds the attempt ended
+            run::quit(handle); // a repeated exit finds all admitted owners drained
         }
         #[cfg(all(target_os = "linux", debug_assertions))]
         if matches!(event, RunEvent::Exit) {

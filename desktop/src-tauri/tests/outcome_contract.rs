@@ -2,9 +2,9 @@
 //! by `unused_must_use`. Each case compiles a tiny crate around the real `src/life.rs` with
 //! `rustc`; std only, so the probe needs no native toolkit. The control handles every outcome
 //! and must compile, so a failing case is the lint, not a broken harness.
-use std::io;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::{ffi::OsStr, io};
 use tempfile::TempDir;
 
 const LIFE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/life.rs");
@@ -61,31 +61,71 @@ fn compile(name: &str, body: &str) -> io::Result<(bool, String)> {
         "#![deny(unused_must_use)]\n#![allow(dead_code)]\n#[path = {LIFE:?}]\nmod life;\nuse life::{{Activated, Life, Stop}};\n\
          fn main() {{\n    let l = Life::<u8, u8>::default();\n    let _ = l.prepare(|| Ok::<_, ()>((7, ())));\n{body}\n}}\n"
     );
-    let compiled = (|| {
-        std::fs::write(&src, text).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("{name}: write compiler input: {error}"),
-            )
-        })?;
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        Command::new(rustc)
-            .args([
-                "--edition=2024",
-                "--crate-type=bin",
-                "--emit=metadata",
-                "--out-dir",
-            ])
-            .arg(dir)
-            .arg(&src)
-            .output()
-            .map_err(|error| io::Error::new(error.kind(), format!("{name}: start rustc: {error}")))
-    })();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compiled = run_compiler(name, &rustc, dir, &src, &text);
     let out = cleaned_compile(name, compiled, scratch.close())?;
     Ok((
         out.status.success(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     ))
+}
+
+fn run_compiler(
+    name: &str,
+    rustc: &OsStr,
+    dir: &Path,
+    src: &Path,
+    text: &str,
+) -> io::Result<Output> {
+    std::fs::write(src, text).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("{name}: write compiler input: {error}"),
+        )
+    })?;
+    let tool = if rustc == "rustc" {
+        "rustc on PATH"
+    } else {
+        "configured rustc"
+    };
+    Command::new(rustc)
+        .args([
+            "--edition=2024",
+            "--crate-type=bin",
+            "--emit=metadata",
+            "--out-dir",
+        ])
+        .arg(dir)
+        .arg(src)
+        .output()
+        .map_err(|error| io::Error::new(error.kind(), format!("{name}: start {tool}: {error}")))
+}
+
+#[test]
+fn compiler_setup_errors_preserve_step_and_kind_after_owned_cleanup() {
+    for (file, expected) in [
+        ("absent/main.rs", "write compiler input"),
+        ("main.rs", "start configured rustc"),
+    ] {
+        let scratch = Scratch::create("setup-error");
+        let dir = scratch.path().to_owned();
+        let program = dir.join("missing-rustc");
+        let result = run_compiler(
+            "probe",
+            program.as_os_str(),
+            &dir,
+            &dir.join(file),
+            "fn main() {}",
+        );
+        let error = cleaned_compile("probe", result, scratch.close()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("probe: {expected}:"))
+        );
+        assert!(!dir.exists());
+    }
 }
 
 fn cleaned_compile(

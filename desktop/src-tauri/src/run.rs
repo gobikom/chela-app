@@ -6,12 +6,12 @@
 //! thread; a terminal event records the end first, then stops what it took (bounded OS wait).
 use crate::{
     diag::{self, Notice},
-    life::{Activated, Life, Stop},
+    life::{self, Activated, Life, Stop},
     nav,
     settings::{SettingsError, SettingsStore},
     stop_log,
 };
-use chela_bridge::app::{self, Config, Ready, Running, Startup, Teardown};
+use chela_bridge::app::{self, ChildObservation, Config, Ready, Running, Startup, Teardown};
 use std::{
     ffi::OsString,
     fs::OpenOptions,
@@ -26,11 +26,20 @@ use tauri::{
 };
 use url::Url;
 
-#[derive(Default)]
 pub struct Bridge {
-    life: Life<Startup, Running>,
+    life: Life<Startup, Running, ChildObservation>,
     #[cfg(target_os = "linux")]
     pub(crate) uncertain: std::sync::Arc<std::sync::OnceLock<UncertainStop>>,
+}
+
+impl Default for Bridge {
+    fn default() -> Self {
+        Self {
+            life: Life::new(Startup::child_observation, ChildObservation::confirmed_gone),
+            #[cfg(target_os = "linux")]
+            uncertain: Default::default(),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -162,7 +171,7 @@ fn describe(e: SettingsError) -> String {
     .into()
 }
 
-fn life(handle: &AppHandle) -> &Life<Startup, Running> {
+fn life(handle: &AppHandle) -> &Life<Startup, Running, ChildObservation> {
     &handle.state::<Bridge>().inner().life
 }
 
@@ -515,11 +524,19 @@ fn failure_text(end: Option<&Teardown>, why: &str) -> String {
 }
 
 /// Stops what an end handed out, bounded, on this thread, with no runtime progress.
-fn halt(_handle: &AppHandle, stop: Stop<Startup, Running>) -> Option<Teardown> {
+fn halt(handle: &AppHandle, stop: Stop<Startup, Running>) -> Option<Teardown> {
+    halt_with_budget(handle, stop, EXIT_WAIT)
+}
+
+fn halt_with_budget(
+    _handle: &AppHandle,
+    stop: Stop<Startup, Running>,
+    remaining: Duration,
+) -> Option<Teardown> {
     let end = match stop {
         Stop::Nothing => return None,
-        Stop::Startup(startup) => startup.stop_blocking(EXIT_WAIT),
-        Stop::Running(running) => running.stop_blocking(EXIT_WAIT),
+        Stop::Startup(startup) => startup.stop_blocking(remaining),
+        Stop::Running(running) => running.stop_blocking(remaining),
     };
     smoke_status(match end {
         Teardown::Exited(_) => "stop exited",
@@ -1061,9 +1078,36 @@ fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
         .map_err(|_| RETRYABLE_SETUP)
 }
 
-/// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.
+/// The initial Chat window stops its own task.
 pub fn stop(handle: &AppHandle) {
     finish(handle, life(handle).end());
+}
+
+/// Application Quit closes admission and signals all owners before waiting.
+pub fn quit(handle: &AppHandle) {
+    let started = Instant::now();
+    let stops = life(handle).quit();
+    if skip_stop() {
+        for stop in stops {
+            std::mem::forget(stop); // existing debug smoke negative control
+        }
+        return;
+    }
+    life::drain_stops(
+        stops,
+        started,
+        EXIT_WAIT,
+        |stop| match stop {
+            Stop::Startup(startup) => startup.request_stop(),
+            Stop::Running(running) => running.request_stop(),
+            Stop::Nothing => {}
+        },
+        |stop, remaining| {
+            if let Some(end) = halt_with_budget(handle, stop, remaining) {
+                report_stop(&end);
+            }
+        },
+    );
 }
 
 /// Setup closing (main thread): after the reveal the handoff; earlier, terminal (Chat destroyed).

@@ -1,14 +1,27 @@
-//! One owner for the one launch: idle -> starting(S) -> running(R) -> ended (final). Every
-//! transition goes through here, so exactly one end takes the stop capability and every later
-//! result finds `Ended`. No native call or stop wait runs under the lock (`prepare`/`activate`
-//! closures do). The reveal pair assumes the main thread; `revealed` re-checks, so an end wins.
-use std::sync::{Mutex, MutexGuard, PoisonError};
+//! Native task ownership. Admission, readiness publication and taking stop capabilities
+//! use the same lock. No stop wait or window call runs inside it.
+#[path = "admission.rs"]
+mod admission;
+use admission::{Admission, TaskId};
+use std::{
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
 
 enum Phase<S, R> {
-    Idle,
     Starting(S),
     Running { r: R, shown: bool },
+}
+
+enum Initial {
+    Idle,
+    Installed(TaskId),
     Ended,
+}
+
+struct State<S, R, O> {
+    tasks: Admission<Phase<S, R>, O>,
+    initial: Initial,
 }
 
 /// What an end took out of the state, at most once: the caller stops it.
@@ -18,6 +31,23 @@ pub enum Stop<S, R> {
     Nothing,
     Startup(S),
     Running(R),
+}
+
+/// The caller has taken the stops from the registry. Signal them all before
+/// spending any of the one caller-side deadline on waiting or reporting.
+pub fn drain_stops<S, R>(
+    stops: Vec<Stop<S, R>>,
+    started: Instant,
+    timeout: Duration,
+    mut request: impl FnMut(&Stop<S, R>),
+    mut finish: impl FnMut(Stop<S, R>, Duration),
+) {
+    for stop in &stops {
+        request(stop);
+    }
+    for stop in stops {
+        finish(stop, timeout.saturating_sub(started.elapsed()));
+    }
 }
 
 /// Readiness handed to [`Life::activate`].
@@ -32,25 +62,57 @@ pub enum Activated<S> {
     Refused(S, String),
 }
 
-pub struct Life<S, R>(Mutex<Phase<S, R>>);
+pub struct Life<S, R, O = ()> {
+    state: Mutex<State<S, R, O>>,
+    observe: fn(&S) -> O,
+    confirmed_gone: fn(&O) -> bool,
+}
 
-impl<S, R> Default for Life<S, R> {
+impl<S, R> Default for Life<S, R, ()> {
     fn default() -> Self {
-        Self(Mutex::new(Phase::Idle))
+        Self::new(|_| (), |_| false)
     }
 }
 
-fn take<S, R>(p: &mut Phase<S, R>) -> Stop<S, R> {
-    match std::mem::replace(p, Phase::Ended) {
-        Phase::Starting(s) => Stop::Startup(s),
-        Phase::Running { r, .. } => Stop::Running(r),
-        Phase::Idle | Phase::Ended => Stop::Nothing,
+impl<S, R> Phase<S, R> {
+    fn into_stop(self) -> Stop<S, R> {
+        match self {
+            Self::Starting(s) => Stop::Startup(s),
+            Self::Running { r, .. } => Stop::Running(r),
+        }
     }
 }
 
-impl<S, R> Life<S, R> {
-    fn lock(&self) -> MutexGuard<'_, Phase<S, R>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+impl<S, R, O> State<S, R, O> {
+    fn initial_phase(&mut self) -> Option<&mut Phase<S, R>> {
+        let Initial::Installed(id) = self.initial else {
+            return None;
+        };
+        self.tasks.phase_mut(id)
+    }
+
+    fn end_initial(&mut self) -> Stop<S, R> {
+        let Initial::Installed(id) = std::mem::replace(&mut self.initial, Initial::Ended) else {
+            return Stop::Nothing;
+        };
+        self.tasks.close(id).map_or(Stop::Nothing, Phase::into_stop)
+    }
+}
+
+impl<S, R, O> Life<S, R, O> {
+    pub fn new(observe: fn(&S) -> O, confirmed_gone: fn(&O) -> bool) -> Self {
+        Self {
+            state: Mutex::new(State {
+                tasks: Admission::default(),
+                initial: Initial::Idle,
+            }),
+            observe,
+            confirmed_gone,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State<S, R, O>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Idle -> Starting, `prepare` under the lock. `Ok(None)`: an end came first, nothing ran.
@@ -59,17 +121,22 @@ impl<S, R> Life<S, R> {
         &self,
         prepare: impl FnOnce() -> Result<(S, P), E>,
     ) -> Result<Option<P>, E> {
-        let mut p = self.lock();
-        if !matches!(*p, Phase::Idle) {
+        let mut state = self.lock();
+        if !matches!(state.initial, Initial::Idle) {
             return Ok(None);
         }
-        match prepare() {
-            Ok((s, pending)) => {
-                *p = Phase::Starting(s);
+        match state.tasks.admit(self.confirmed_gone, || {
+            let (s, pending) = prepare()?;
+            let observation = (self.observe)(&s);
+            Ok((Phase::Starting(s), observation, pending))
+        }) {
+            Ok(Some((id, pending))) => {
+                state.initial = Initial::Installed(id);
                 Ok(Some(pending))
             }
+            Ok(None) => Ok(None),
             Err(e) => {
-                *p = Phase::Ended;
+                state.initial = Initial::Ended;
                 Err(e)
             }
         }
@@ -77,17 +144,26 @@ impl<S, R> Life<S, R> {
 
     /// Starting -> Running via `activate` (under the lock, only while starting); a refusal ends.
     pub fn activate(&self, activate: impl FnOnce(S) -> Result<R, (S, String)>) -> Activated<S> {
-        let mut p = self.lock();
-        match std::mem::replace(&mut *p, Phase::Ended) {
-            Phase::Starting(s) => match activate(s) {
+        let mut state = self.lock();
+        let Initial::Installed(id) = state.initial else {
+            return Activated::Late;
+        };
+        let Some(slot) = state.tasks.phase_slot_mut(id) else {
+            return Activated::Late;
+        };
+        match slot.take() {
+            Some(Phase::Starting(s)) => match activate(s) {
                 Ok(r) => {
-                    *p = Phase::Running { r, shown: false };
+                    *slot = Some(Phase::Running { r, shown: false });
                     Activated::Published
                 }
-                Err((s, why)) => Activated::Refused(s, why),
+                Err((s, why)) => {
+                    state.initial = Initial::Ended;
+                    Activated::Refused(s, why)
+                }
             },
             other => {
-                *p = other;
+                *slot = other;
                 Activated::Late
             }
         }
@@ -95,14 +171,17 @@ impl<S, R> Life<S, R> {
 
     /// Running and not yet shown: the hidden Chat may be shown.
     pub fn may_reveal(&self) -> bool {
-        matches!(*self.lock(), Phase::Running { shown: false, .. })
+        matches!(
+            self.lock().initial_phase(),
+            Some(Phase::Running { shown: false, .. })
+        )
     }
 
     /// After a show: the next Setup close is the handoff. `false`: an end came first.
     #[must_use = "`false`: an end came first and the shown Chat must be torn down"]
     pub fn revealed(&self) -> bool {
-        match &mut *self.lock() {
-            Phase::Running { shown, .. } if !*shown => {
+        match self.lock().initial_phase() {
+            Some(Phase::Running { shown, .. }) if !*shown => {
                 *shown = true;
                 true
             }
@@ -110,19 +189,35 @@ impl<S, R> Life<S, R> {
         }
     }
 
-    /// Terminal intent (Chat close, native exit, a failure): any -> Ended.
+    /// Chat close or failure of the initial task. Other admitted tasks stay owned.
     pub fn end(&self) -> Stop<S, R> {
-        take(&mut self.lock())
+        self.lock().end_initial()
+    }
+
+    /// Closes admission and takes every outstanding stop capability for application Quit.
+    #[must_use = "the caller must process all admitted stop capabilities"]
+    pub fn quit(&self) -> Vec<Stop<S, R>> {
+        let mut state = self.lock();
+        state.initial = Initial::Ended;
+        state
+            .tasks
+            .quit()
+            .into_iter()
+            .map(Phase::into_stop)
+            .collect()
     }
 
     /// Setup closed: after `revealed` the handoff (`None`); before it terminal, like `end`.
     #[must_use = "a terminal Setup close carries the Stop; `None` is the handoff"]
     pub fn setup_closed(&self) -> Option<Stop<S, R>> {
-        let mut p = self.lock();
-        if matches!(*p, Phase::Running { shown: true, .. }) {
+        let mut state = self.lock();
+        if matches!(
+            state.initial_phase(),
+            Some(Phase::Running { shown: true, .. })
+        ) {
             return None;
         }
-        Some(take(&mut p))
+        Some(state.end_initial())
     }
 }
 
@@ -139,6 +234,65 @@ mod tests {
             Ok(Some("pending"))
         );
         l
+    }
+
+    #[test]
+    fn initial_close_keeps_another_task_owned_until_global_quit() {
+        let l = started();
+        let (other, ()) = l
+            .lock()
+            .tasks
+            .admit(
+                |_| false,
+                || Ok::<_, ()>((Phase::Starting("other"), (), ())),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(l.end(), Stop::Startup("startup"));
+        assert!(matches!(
+            l.lock().tasks.phase_mut(other),
+            Some(Phase::Starting("other"))
+        ));
+        assert_eq!(l.quit(), vec![Stop::Startup("other")]);
+        assert!(l.quit().is_empty());
+        assert_eq!(l.prepare(never::<(&str, ())>), Ok(None));
+    }
+
+    #[test]
+    fn native_quit_before_prepare_or_readiness_denies_the_pending_transition() {
+        let empty = L::default();
+        assert!(empty.quit().is_empty());
+        assert_eq!(empty.prepare(never::<(&str, ())>), Ok(None));
+        let l = started();
+        assert_eq!(l.quit(), vec![Stop::Startup("startup")]);
+        assert_eq!(
+            l.activate(|_| unreachable!("late readiness must not activate")),
+            Activated::Late
+        );
+    }
+
+    #[test]
+    fn first_quit_wait_sees_every_request_and_a_later_owner_gets_the_remaining_budget() {
+        use std::cell::Cell;
+        let requests = Cell::new(0);
+        let mut budgets = Vec::new();
+        let window = Duration::from_millis(25);
+        drain_stops(
+            vec![Stop::Startup(1u8), Stop::Running(2u8)],
+            Instant::now(),
+            window,
+            |_| requests.set(requests.get() + 1),
+            |_, remaining| {
+                assert_eq!(requests.get(), 2);
+                if budgets.is_empty() {
+                    std::thread::sleep(window);
+                }
+                budgets.push(remaining);
+            },
+        );
+        assert_eq!(budgets.len(), 2);
+        assert!(budgets[0] <= window);
+        assert_eq!(budgets[1], Duration::ZERO);
     }
 
     fn never<T>() -> Result<T, ()> {
@@ -240,7 +394,7 @@ mod tests {
         let l = std::sync::Arc::new(started());
         let l2 = l.clone();
         let _ = std::thread::spawn(move || {
-            let _g = l2.0.lock().unwrap();
+            let _g = l2.state.lock().unwrap();
             panic!("poison");
         })
         .join();

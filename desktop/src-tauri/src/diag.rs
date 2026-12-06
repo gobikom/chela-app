@@ -261,4 +261,32 @@ mod tests {
         assert_eq!(n.finish(&new, true), (true, false));
         assert!(n.begin().is_none());
     }
+
+    #[test]
+    fn a_failed_retry_keeps_its_notice_without_a_new_retry_budget() {
+        let mut notice = Notice::default();
+        notice.page_ready();
+        notice.set("owned".into(), Some(Teardown::TimedOut));
+        let first = notice.begin().unwrap();
+        assert_eq!(notice.finish(&first, false), (false, false));
+        assert!(notice.reserve_retry(&first));
+        let retry = notice.begin().unwrap();
+        assert_eq!(notice.finish(&retry, false), (false, false));
+        assert!(notice.is_pending(&first));
+        assert!(!notice.reserve_retry(&retry));
+    }
+
+    #[test]
+    fn a_replacement_fences_a_retry_scheduled_for_an_old_notice() {
+        let mut notice = Notice::default();
+        notice.page_ready();
+        notice.set("old".into(), None);
+        let old = notice.begin().unwrap();
+        assert_eq!(notice.finish(&old, false), (false, false));
+        assert!(notice.reserve_retry(&old));
+        notice.set("new".into(), Some(Teardown::TimedOut));
+        assert!(!notice.is_pending(&old));
+        assert!(!notice.reserve_retry(&old));
+        assert_eq!(notice.begin().unwrap().text, "new");
+    }
 }
