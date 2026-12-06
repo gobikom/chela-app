@@ -63,12 +63,46 @@ impl<S: Subscriber> Layer<S> for Redacted {
         let mut m = Message(String::new());
         event.record(&mut m);
         let meta = event.metadata();
-        eprintln!(
-            "chela-app: {} {}: {}",
+        let line = format!(
+            "chela-app: {} {}: {}\n",
             meta.level(),
             meta.target(),
             scrub(&m.0)
         );
+        #[cfg(all(target_os = "linux", debug_assertions))]
+        {
+            let marker = if m
+                .0
+                .starts_with("the bridge server failed: synthetic server failure")
+            {
+                Some("server warning seen")
+            } else if m.0 == "child owner: kill failed" {
+                Some("owner warning seen")
+            } else {
+                None
+            };
+            if let Some(marker) = marker {
+                crate::run::smoke_status(marker);
+                // Private negative control restores the old sink for these faults only.
+                if std::env::var_os("CHELA_APP_SMOKE_SYNC_WARNINGS").is_some() {
+                    crate::run::smoke_status("inline warning entered");
+                    eprint!("{line}");
+                    crate::run::smoke_status("inline warning returned");
+                    return;
+                }
+            }
+        }
+        crate::stop_log::warning(line);
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(crate) fn smoke_warnings() {
+    if std::env::var_os("CHELA_APP_SMOKE_OVERFLOW").is_some() {
+        crate::stop_log::warning("chela-app: synthetic overflow probe\n".into());
+        if crate::stop_log::lost() != 0 {
+            crate::run::smoke_status("warning loss recorded");
+        }
     }
 }
 

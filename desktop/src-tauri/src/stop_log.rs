@@ -1,0 +1,252 @@
+//! Best-effort delivery of desktop diagnostics, outside the native event loop.
+use std::{
+    fs::File,
+    io::{self, Write},
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+const ACK_WAIT: Duration = Duration::from_millis(50);
+static WRITER: OnceLock<Result<mpsc::SyncSender<Request>, InitFailure>> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+pub(crate) enum InitFailure {
+    DuplicateStderr,
+    SpawnWriter,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn native_exit(code: i32, uncertain: bool, init: Result<(), InitFailure>) -> i32 {
+    match (code, uncertain, init) {
+        (0, true, _) => 2,
+        (0, false, Err(InitFailure::DuplicateStderr)) => 4,
+        (0, false, Err(InitFailure::SpawnWriter)) => 5,
+        (toolkit, _, _) => toolkit,
+    }
+}
+// At most one warning in flight, leaving space for a stop record even on a blocked sink.
+static WARNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOST: AtomicUsize = AtomicUsize::new(0);
+
+struct Request {
+    record: Record,
+    done: Option<mpsc::SyncSender<io::Result<()>>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) enum Delivery {
+    Written,
+    WriteFailed,
+    Unavailable,
+    QueueFull,
+    AckElapsed,
+}
+
+type Record = std::borrow::Cow<'static, str>;
+
+// The worker owns an independent handle, so a blocked write cannot hold Rust's stderr lock.
+#[cfg(unix)]
+fn owned_stderr() -> io::Result<File> {
+    use std::os::fd::AsFd;
+    io::stderr().as_fd().try_clone_to_owned().map(File::from)
+}
+
+#[cfg(windows)]
+fn owned_stderr() -> io::Result<File> {
+    use std::os::windows::io::AsHandle;
+    io::stderr()
+        .as_handle()
+        .try_clone_to_owned()
+        .map(File::from)
+}
+
+fn start_writer(sink: impl Write + Send + 'static) -> io::Result<mpsc::SyncSender<Request>> {
+    let (send, receive) = mpsc::sync_channel(2);
+    thread::Builder::new()
+        .name("chela-stop-diagnostic".into())
+        .spawn(move || drain(sink, receive))?;
+    Ok(send)
+}
+
+fn drain(mut sink: impl Write, receive: mpsc::Receiver<Request>) {
+    while let Ok(Request { record, done }) = receive.recv() {
+        let result = sink.write_all(record.as_bytes());
+        let written = result.is_ok();
+        if !written {
+            add_loss(1);
+        }
+        if done.is_none() {
+            WARNING.store(false, Ordering::Release);
+        }
+        if written && LOST.load(Ordering::Relaxed) != 0 {
+            let lost = LOST.swap(0, Ordering::Relaxed);
+            if writeln!(sink, "chela-app: diagnostics lost: {lost}").is_err() {
+                add_loss(lost);
+            }
+        }
+        if let Some(done) = done {
+            let _ = done.try_send(result);
+        }
+    }
+}
+
+fn add_loss(n: usize) {
+    use Ordering::Relaxed;
+    let mut count = LOST.load(Relaxed);
+    while let Err(current) =
+        LOST.compare_exchange_weak(count, count.saturating_add(n), Relaxed, Relaxed)
+    {
+        count = current;
+    }
+}
+
+pub(crate) fn warning(line: String) {
+    if WARNING.swap(true, Ordering::Acquire) {
+        add_loss(1);
+        return;
+    }
+    let request = Request {
+        record: line.into(),
+        done: None,
+    };
+    if !WRITER
+        .get()
+        .and_then(|result| result.as_ref().ok())
+        .is_some_and(|send| send.try_send(request).is_ok())
+    {
+        add_loss(1);
+        WARNING.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(crate) fn lost() -> usize {
+    LOST.load(Ordering::Relaxed)
+}
+
+fn enqueue(
+    send: &mpsc::SyncSender<Request>,
+    record: Record,
+) -> Result<mpsc::Receiver<io::Result<()>>, Delivery> {
+    let (done, ack) = mpsc::sync_channel(1);
+    send.try_send(Request {
+        record,
+        done: Some(done),
+    })
+    .map_err(|e| match e {
+        mpsc::TrySendError::Full(_) => Delivery::QueueFull,
+        mpsc::TrySendError::Disconnected(_) => Delivery::Unavailable,
+    })?;
+    Ok(ack)
+}
+
+pub(crate) fn init() -> Result<(), InitFailure> {
+    WRITER
+        .get_or_init(|| {
+            let sink = owned_stderr().map_err(|_| InitFailure::DuplicateStderr)?;
+            start_writer(sink).map_err(|_| InitFailure::SpawnWriter)
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(|stage| *stage)
+}
+
+pub(crate) fn report(line: &'static str) -> Delivery {
+    let queued = match WRITER.get() {
+        Some(Ok(send)) => enqueue(send, Record::Borrowed(line)),
+        _ => Err(Delivery::Unavailable),
+    };
+    match queued {
+        Ok(ack) => wait(ack, ACK_WAIT),
+        Err(delivery) => {
+            add_loss(1);
+            delivery
+        }
+    }
+}
+
+fn wait(ack: mpsc::Receiver<io::Result<()>>, deadline: Duration) -> Delivery {
+    match ack.recv_timeout(deadline) {
+        Ok(Ok(())) => Delivery::Written,
+        Ok(Err(_)) => Delivery::WriteFailed,
+        Err(mpsc::RecvTimeoutError::Timeout) => Delivery::AckElapsed,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Delivery::Unavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn logger_init_status_is_secondary_to_cleanup_and_toolkit() {
+        use InitFailure::{DuplicateStderr, SpawnWriter};
+        assert_eq!(native_exit(0, false, Ok(())), 0);
+        for (failure, code) in [(DuplicateStderr, 4), (SpawnWriter, 5)] {
+            assert_eq!(native_exit(0, false, Err(failure)), code);
+            assert_eq!(native_exit(0, true, Err(failure)), 2);
+            assert_eq!(native_exit(7, true, Err(failure)), 7);
+        }
+    }
+
+    fn drain_record(output: impl Write, record: &'static str) {
+        let (send, receive) = mpsc::sync_channel(1);
+        send.try_send(Request {
+            record: record.into(),
+            done: None,
+        })
+        .unwrap();
+        drop(send);
+        drain(output, receive);
+    }
+
+    #[test]
+    fn failed_sink_does_not_stop_the_writer() {
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let send = start_writer(Broken).expect("start writer");
+        for _ in 0..2 {
+            let ack = enqueue(&send, Record::Borrowed("fixed test line\n")).expect("enqueue");
+            assert_eq!(wait(ack, Duration::from_secs(2)), Delivery::WriteFailed);
+        }
+        // Closing the channel lets the worker finish restoring the count; do not sample it
+        // while it is reporting the loss to the broken sink.
+        drain_record(Broken, "failed warning\n");
+        let mut output = Vec::new();
+        drain_record(&mut output, "sink recovered\n");
+        assert_eq!(output, b"sink recovered\nchela-app: diagnostics lost: 3\n");
+    }
+
+    #[test]
+    fn full_queue_rejects_a_request_without_waiting() {
+        let (send, receive) = mpsc::sync_channel(1);
+        let first = enqueue(&send, Record::Borrowed("first\n")).expect("first request fits");
+        assert_eq!(
+            enqueue(&send, Record::Borrowed("second\n")).unwrap_err(),
+            Delivery::QueueFull
+        );
+        let request = receive.try_recv().expect("first request retained");
+        assert!(matches!(request.record, Record::Borrowed("first\n")));
+        assert_eq!(wait(first, Duration::ZERO), Delivery::AckElapsed);
+        drop(receive);
+        assert_eq!(
+            enqueue(&send, Record::Borrowed("disconnected\n")).unwrap_err(),
+            Delivery::Unavailable
+        );
+    }
+}

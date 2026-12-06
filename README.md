@@ -53,6 +53,8 @@ cd desktop/src-tauri && cargo run
 ```
 Tests: `cargo test --locked` (in `desktop/src-tauri`).
 
+On Linux, if a Close or Quit would otherwise exit successfully but the app could not confirm that its chela child stopped, it exits with status `2`. Check whether that child is still running. If cleanup is confirmed but desktop logging could not initialize, status `4` signals stderr handle setup failed and `5` signals logger startup failed. These statuses do not depend on stderr, and an existing nonzero toolkit status is preserved.
+
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
 - Bridge: `cd bridge && cargo test`
