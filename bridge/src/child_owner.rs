@@ -22,7 +22,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
@@ -180,11 +180,19 @@ impl Observer {
 
     /// Blocks the calling OS thread; `None` means the caller timed out, not that it exited.
     pub fn wait_blocking(&self, timeout: Duration) -> Option<Terminal> {
+        self.wait_with_budget(|| timeout)
+    }
+
+    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
+        self.wait_with_budget(|| deadline.saturating_duration_since(Instant::now()))
+    }
+
+    fn wait_with_budget(&self, remaining: impl FnOnce() -> Duration) -> Option<Terminal> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, _) = self
             .0
             .changed
-            .wait_timeout_while(state, timeout, |s| !matches!(s, State::Terminal(_)))
+            .wait_timeout_while(state, remaining(), |s| !matches!(s, State::Terminal(_)))
             .unwrap_or_else(|e| e.into_inner());
         match *state {
             State::Terminal(t) => Some(t),

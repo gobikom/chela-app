@@ -8,7 +8,12 @@ use crate::{
     wire::{self, Wire},
 };
 pub use lifecycle::Teardown;
-use std::{fmt, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::task::JoinHandle;
 
 pub struct Config {
@@ -54,11 +59,8 @@ impl Driver {
         }
     }
 
-    fn stop_blocking(mut self, timeout: Duration) -> Teardown {
-        match self.0.take() {
-            Some(handle) => handle.stop_blocking(timeout),
-            None => Teardown::NotSpawned,
-        }
+    fn stop_blocking(mut self, stop: impl FnOnce(lifecycle::Handle) -> Teardown) -> Teardown {
+        self.0.take().map_or(Teardown::NotSpawned, stop)
     }
 }
 
@@ -167,10 +169,22 @@ impl Running {
     /// consumes the bridge, so a later wait is not possible. An observed exit says nothing
     /// about the listener: a stalled runtime releases it later. A server task that already
     /// ended is logged here (error or panic); one still running is only cancelled.
-    pub fn stop_blocking(mut self, timeout: Duration) -> Teardown {
+    pub fn stop_blocking(self, timeout: Duration) -> Teardown {
+        self.stop_driver()
+            .stop_blocking(|handle| handle.stop_blocking(timeout))
+    }
+
+    /// Requests stop and observes the owner up to the caller's absolute deadline.
+    /// A deadline already reached allows only observing a published terminal result.
+    pub fn stop_until(self, deadline: Instant) -> Teardown {
+        self.stop_driver()
+            .stop_blocking(|handle| handle.stop_until(deadline))
+    }
+
+    fn stop_driver(mut self) -> Driver {
         self.driver.request_stop();
         self.serving.stop_blocking();
-        self.driver.stop_blocking(timeout)
+        self.driver
     }
 }
 
@@ -267,6 +281,12 @@ impl Startup {
             Some(terminal) => lifecycle::teardown_of(terminal),
             None => Teardown::TimedOut,
         }
+    }
+
+    /// Requests stop and observes the startup owner up to an absolute deadline.
+    pub fn stop_until(self, deadline: Instant) -> Teardown {
+        self.owner.stop();
+        lifecycle::observe_until(&self.owner.observer(), deadline)
     }
 
     /// Stage three: moves the stop capability into a serving [`Running`]. Refused, with

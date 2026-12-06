@@ -17,7 +17,7 @@ use std::{
     future::Future,
     process::ExitStatus,
     sync::{Arc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -88,10 +88,13 @@ pub(crate) async fn observe(exit: &Observer, deadline: Duration) -> Teardown {
 /// [`observe`] that blocks the calling OS thread instead: it needs no runtime progress.
 /// `TimedOut` means the caller's `timeout` passed first; the record is unchanged.
 pub(crate) fn observe_blocking(exit: &Observer, timeout: Duration) -> Teardown {
-    match exit.wait_blocking(timeout) {
-        Some(terminal) => teardown_of(terminal),
-        None => Teardown::TimedOut,
-    }
+    exit.wait_blocking(timeout)
+        .map_or(Teardown::TimedOut, teardown_of)
+}
+
+pub(crate) fn observe_until(exit: &Observer, deadline: Instant) -> Teardown {
+    exit.wait_until(deadline)
+        .map_or(Teardown::TimedOut, teardown_of)
 }
 
 /// A task's outcome if it has already ended, read without a runtime and without waiting:
@@ -160,6 +163,14 @@ impl Handle {
     /// progress. The driver's cancellation and the socket closes are only scheduled: a
     /// stalled runtime runs them later, and an observed exit does not certify them.
     pub(crate) fn stop_blocking(self, timeout: Duration) -> Teardown {
+        self.stop_and_observe(|observer| observe_blocking(observer, timeout))
+    }
+
+    pub(crate) fn stop_until(self, deadline: Instant) -> Teardown {
+        self.stop_and_observe(|observer| observe_until(observer, deadline))
+    }
+
+    fn stop_and_observe(self, wait: impl FnOnce(&Observer) -> Teardown) -> Teardown {
         self.abort();
         let mut task = self.task;
         if let Some(Err(e)) = finished(&mut task)
@@ -167,7 +178,7 @@ impl Handle {
         {
             tracing::warn!("the chela supervisor task panicked: {e}");
         }
-        observe_blocking(&self.owner.observer(), timeout)
+        wait(&self.owner.observer())
     }
 }
 
@@ -453,6 +464,93 @@ mod tests {
     use super::*;
     use crate::child_owner::{Failure, Policy, State, StopCause, pair};
     use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn expired_absolute_wait_observes_only_a_published_terminal() {
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let stop = Some(StopCause::Requested);
+        assert!(supervisor.publish(State::Running { stop }));
+        let observer = owner.observer();
+        let expired = std::time::Instant::now();
+        assert_eq!(observe_until(&observer, expired), Teardown::TimedOut);
+        assert_eq!(observer.state(), State::Running { stop });
+        let status = ExitStatus::from_raw(9);
+        assert!(supervisor.publish(State::Terminal(Terminal::Exited {
+            status,
+            stop,
+            recovered: false,
+        })));
+        assert_eq!(observe_until(&observer, expired), Teardown::Exited(status));
+    }
+
+    #[test]
+    fn expired_wait_leaves_live_child_termination_with_its_owner() {
+        use crate::child_process::{self, Handoff, Owned};
+        use std::{io, process, sync::mpsc};
+
+        struct HeldChild {
+            child: process::Child,
+            before_kill: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+        }
+
+        impl Owned for HeldChild {
+            fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+                self.child.try_wait()
+            }
+
+            fn kill(&mut self) -> io::Result<()> {
+                if let Some((entered, release)) = self.before_kill.take() {
+                    let _ = entered.send(());
+                    let _ = release.recv_timeout(Duration::from_secs(2));
+                }
+                self.child.kill()
+            }
+        }
+
+        impl Drop for HeldChild {
+            fn drop(&mut self) {
+                if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                }
+            }
+        }
+
+        let (entered, waiting) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let pending = child_process::start_with(Policy::default(), move || {
+            let child = process::Command::new("sleep").arg("20").spawn()?;
+            let handoff = Handoff {
+                pid: child.id(),
+                stdin: None,
+                stdout: None,
+                stderr: None,
+            };
+            Ok((
+                HeldChild {
+                    child,
+                    before_kill: Some((entered, hold)),
+                },
+                handoff,
+            ))
+        })
+        .unwrap();
+        let _handoff = pending
+            .handoff
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        let observer = pending.owner.observer();
+        pending.owner.stop();
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(observe_until(&observer, Instant::now()), Teardown::TimedOut);
+        assert!(matches!(observer.state(), State::Running { .. }));
+        release.send(()).unwrap();
+        assert!(matches!(
+            observe_blocking(&observer, Duration::from_secs(2)),
+            Teardown::Exited(_)
+        ));
+    }
 
     /// A caller deadline is `TimedOut`, changes no state, and the owner's later record
     /// (here a bounded reap that saw no exit) still reaches the caller as `Unconfirmed`.
