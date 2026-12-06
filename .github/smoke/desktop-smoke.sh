@@ -152,6 +152,9 @@ graceful() {
   echo "smoke $1 ok"
 }
 
+# The full-pipe regression has its own app, pipe and temporary files under the same Xvfb.
+python3 "$HERE/full-stderr.py" "$BIN" "$T" || fail "full-stderr: native quit regression"
+
 graceful close close
 graceful quit quit
 
