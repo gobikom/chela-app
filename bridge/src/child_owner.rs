@@ -18,7 +18,7 @@ use std::{
     io,
     process::ExitStatus,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -128,6 +128,7 @@ impl Default for Policy {
 
 struct Shared {
     state: Mutex<State>,
+    terminal: OnceLock<Terminal>,
     changed: Condvar,
     notify: Notify,
 }
@@ -161,6 +162,12 @@ impl Shared {
         };
         if allowed {
             *state = next;
+            if let State::Terminal(terminal) = next {
+                // The transition table excludes a second terminal publication.
+                self.terminal
+                    .set(terminal)
+                    .expect("terminal published once");
+            }
             drop(state);
             self.changed.notify_all();
             self.notify.notify_waiters();
@@ -180,23 +187,29 @@ impl Observer {
 
     /// Blocks the calling OS thread; `None` means the caller timed out, not that it exited.
     pub fn wait_blocking(&self, timeout: Duration) -> Option<Terminal> {
-        self.wait_with_budget(|| timeout)
-    }
-
-    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
-        self.wait_with_budget(|| deadline.saturating_duration_since(Instant::now()))
-    }
-
-    fn wait_with_budget(&self, remaining: impl FnOnce() -> Duration) -> Option<Terminal> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, _) = self
             .0
             .changed
-            .wait_timeout_while(state, remaining(), |s| !matches!(s, State::Terminal(_)))
+            .wait_timeout_while(state, timeout, |s| !matches!(s, State::Terminal(_)))
             .unwrap_or_else(|e| e.into_inner());
         match *state {
             State::Terminal(t) => Some(t),
             State::Starting | State::Running { .. } => None,
+        }
+    }
+
+    /// Reads the immutable terminal without taking the phase lock or re-locking
+    /// after a timed condition wait.
+    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
+        const POLL: Duration = Duration::from_millis(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let terminal = self.0.terminal.get().copied();
+            if terminal.is_some() || remaining.is_zero() {
+                return terminal;
+            }
+            std::thread::sleep(remaining.min(POLL));
         }
     }
 
@@ -304,6 +317,7 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
     let policy = policy.validated()?;
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Starting),
+        terminal: OnceLock::new(),
         changed: Condvar::new(),
         notify: Notify::new(),
     });

@@ -138,6 +138,19 @@ pub struct Handle {
 }
 
 impl Handle {
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_test_owner(owner: Owner, task: JoinHandle<()>) -> Self {
+        Self {
+            commands: mpsc::channel(1).0,
+            events: broadcast::channel(1).0,
+            stopped: watch::channel(None).0,
+            approval: watch::channel(false).0,
+            closing: watch::channel(false).0,
+            task,
+            owner: Arc::new(owner),
+        }
+    }
+
     /// Sync, non-blocking and runtime-independent: chela's owner thread kills it, and
     /// controller sockets and the driver are told to stop.
     pub fn abort(&self) {

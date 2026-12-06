@@ -174,8 +174,9 @@ impl Running {
             .stop_blocking(|handle| handle.stop_blocking(timeout))
     }
 
-    /// Requests stop and observes the owner up to the caller's absolute deadline.
-    /// A deadline already reached allows only observing a published terminal result.
+    /// Requests stop, then observes the owner within the remaining absolute budget.
+    /// An expired observer reads only an already-published terminal result. This budget
+    /// does not cap earlier synchronous teardown or operating-system scheduling delays.
     pub fn stop_until(self, deadline: Instant) -> Teardown {
         self.stop_driver()
             .stop_blocking(|handle| handle.stop_until(deadline))
@@ -584,6 +585,78 @@ mod tests {
             running.stop_blocking(Duration::from_millis(10)),
             Teardown::NotSpawned
         );
+    }
+
+    #[test]
+    fn running_stop_carries_the_deadline_across_server_failure_reporting() {
+        use crate::child_owner::{Policy, Terminal, pair};
+        use std::{
+            os::unix::process::ExitStatusExt,
+            process::ExitStatus,
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                mpsc,
+            },
+            thread,
+        };
+        use tracing_subscriber::{Layer, Registry, layer::SubscriberExt};
+
+        struct WarningDelay(Instant, Arc<AtomicBool>);
+
+        impl Layer<Registry> for WarningDelay {
+            fn on_event(
+                &self,
+                _: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, Registry>,
+            ) {
+                thread::sleep(self.0.saturating_duration_since(Instant::now()));
+                self.1.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let failed =
+            runtime.spawn(async { Err::<(), _>(std::io::Error::other("fixture server failure")) });
+        runtime.block_on(async {
+            while !failed.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        });
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        assert!(supervisor.publish(State::Running { stop: None }));
+        let observed = owner.observer();
+        let driver =
+            lifecycle::Handle::with_test_owner(owner, runtime.spawn(std::future::pending()));
+        let running = Running {
+            url: String::new(),
+            port: 0,
+            serving: Serving::new(failed),
+            driver: Driver(Some(driver)),
+        };
+        let (release, gate) = mpsc::channel();
+        let publisher = thread::spawn(move || {
+            let _ = gate.recv_timeout(Duration::from_secs(2));
+            assert!(supervisor.publish(State::Terminal(Terminal::Exited {
+                status: ExitStatus::from_raw(9),
+                stop: None,
+                recovered: false,
+            })));
+        });
+
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let delayed = Arc::new(AtomicBool::new(false));
+        let subscriber = Registry::default().with(WarningDelay(deadline, delayed.clone()));
+        let result = tracing::subscriber::with_default(subscriber, || running.stop_until(deadline));
+        let _ = release.send(());
+        publisher.join().unwrap();
+        assert!(delayed.load(Ordering::Relaxed), "the server diagnostic ran");
+        assert_eq!(result, Teardown::TimedOut);
+        assert!(matches!(
+            observed.state(),
+            State::Terminal(Terminal::Exited { .. })
+        ));
     }
 
     /// The actual blocking stop warns for a server task that already failed (I/O error) or
