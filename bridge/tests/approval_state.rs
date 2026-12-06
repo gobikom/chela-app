@@ -292,27 +292,51 @@ fn the_stale_ack_collector_needs_both_observations_in_either_order() {
 #[tokio::test]
 async fn a_correlated_stale_rejection_clears_the_status_once_and_sends_no_second_answer() {
     let ack = r#"{"type":"input_ack","input_id":"bridge-answer-2","status":"rejected","reason":"unknown_request"}"#;
+    let marker = r#"{"type":"thinking","text":"post-ack-marker"}"#;
     let body = format!(
-        "read -r go; printf '%s\\n' '{REQUEST}'; read -r answer; printf '%s\\n' \"$answer\" >> \"$REC\"; printf '%s\\n' '{ack}'; cat >> \"$REC\""
+        "read -r go; printf '%s\\n' '{REQUEST}'; read -r answer; printf '%s\\n' \"$answer\" >> \"$REC\"; printf '%s\\n' '{ack}'; read -r barrier; printf '%s\\n' \"$barrier\" >> \"$REC\"; printf '%s\\n' '{marker}'; cat >> \"$REC\""
     );
     let rig = rig(&body).await;
     let mut ws = rig.connect().await;
-    status_of(&mut ws).await;
+    assert!(!status_of(&mut ws).await, "nothing waiting before prompt");
     send(&mut ws, PROMPT).await;
-    assert!(status_of(&mut ws).await);
+    assert!(
+        status_of(&mut ws).await,
+        "the request is observed as waiting"
+    );
     send(
         &mut ws,
         r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
     )
     .await;
-    // Both observations are required, in either order, inside one deadline.
+    // Both observations required, in either order. Reject stale waiting:true in the window.
     let mut seen = Seen::default();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !seen.done() {
         let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
             .await
             .unwrap_or_else(|_| panic!("missing observation: {seen:?}"));
+        assert!(
+            !(frame["type"] == "approval_status" && frame["waiting"] == true),
+            "stale waiting:true during resolution window: {frame}"
+        );
         seen.note(&frame);
+    }
+    tokio::time::timeout_at(deadline, send(&mut ws, PROMPT))
+        .await
+        .expect("could not request the post-ack marker");
+    // Continue until the child's post-ack marker, still rejecting stale waiting:true.
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("the child never emitted the post-ack marker");
+        assert!(
+            !(frame["type"] == "approval_status" && frame["waiting"] == true),
+            "stale waiting:true after resolution: {frame}"
+        );
+        if frame == json!({"type":"thinking","text":"post-ack-marker"}) {
+            break;
+        }
     }
     drop(ws);
     let mut again = attach_when_free(&rig).await;
@@ -321,14 +345,14 @@ async fn a_correlated_stale_rejection_clears_the_status_once_and_sends_no_second
         "an expired request is not resurrected"
     );
     let sent: Vec<Value> = rig
-        .recorded_count(1)
+        .recorded_count(2)
         .await
         .iter()
         .map(|f| f["type"].clone())
         .collect();
     assert_eq!(
         sent,
-        [json!("approval_answer")],
+        [json!("approval_answer"), json!("prompt")],
         "exactly the one answer the user sent"
     );
 }
@@ -359,14 +383,18 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
     let fatal = r#"{"type":"error","code":"boom","fatal":true}"#;
     let ack =
         r#"{"type":"input_ack","input_id":"bridge-answer-2","status":"accepted","reason":""}"#;
+    let marker = r#"{"type":"thinking","text":"post-ack-marker"}"#;
     let body = format!(
-        "read -r go; printf '%s\\n' '{REQUEST}'; read -r answer; printf '%s\\n' \"$answer\" >> \"$REC\"; printf '%s\\n' '{fatal}'; read -r release; printf '%s\\n' '{ack}'; cat >> \"$REC\""
+        "read -r go; printf '%s\\n' '{REQUEST}'; read -r answer; printf '%s\\n' \"$answer\" >> \"$REC\"; printf '%s\\n' '{fatal}'; read -r release; printf '%s\\n' '{ack}'; read -r barrier; printf '%s\\n' \"$barrier\" >> \"$REC\"; printf '%s\\n' '{marker}'; cat >> \"$REC\""
     );
     let rig = rig(&body).await;
     let mut ws = rig.connect().await;
-    assert!(!status_of(&mut ws).await);
+    assert!(!status_of(&mut ws).await, "nothing waiting before prompt");
     send(&mut ws, PROMPT).await;
-    assert!(status_of(&mut ws).await, "the request is observed");
+    assert!(
+        status_of(&mut ws).await,
+        "the request is observed as waiting"
+    );
     send(
         &mut ws,
         r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
@@ -393,11 +421,27 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
             .expect("the late ack never resolved the card");
         assert!(
             !(frame["type"] == "approval_status" && frame["waiting"] == true),
-            "a late ack must not resurrect the wait: {frame}"
+            "stale waiting:true after fatal clear: {frame}"
         );
         if frame["type"] == "approval_resolved" {
             assert_eq!(frame["id"], "p");
             resolved = true;
+        }
+    }
+    tokio::time::timeout_at(deadline, send(&mut ws, PROMPT))
+        .await
+        .expect("could not request the post-ack marker");
+    // Continue until the child's post-ack marker, rejecting any stale waiting:true.
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("the child never emitted the post-ack marker");
+        assert!(
+            !(frame["type"] == "approval_status" && frame["waiting"] == true),
+            "stale waiting:true after late resolution: {frame}"
+        );
+        if frame == json!({"type":"thinking","text":"post-ack-marker"}) {
+            break;
         }
     }
     drop(ws);
@@ -407,14 +451,14 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
         "still not waiting after a re-attach"
     );
     let sent: Vec<Value> = rig
-        .recorded_count(1)
+        .recorded_count(2)
         .await
         .iter()
         .map(|f| f["type"].clone())
         .collect();
     assert_eq!(
         sent,
-        [json!("approval_answer")],
+        [json!("approval_answer"), json!("prompt")],
         "no second answer was sent"
     );
 }
@@ -424,7 +468,7 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
 #[tokio::test]
 async fn a_lagged_controller_reads_the_silent_cleared_snapshot_not_a_watch_notification() {
     let rig = rig(&after_prompt(
-        r#"read -r barrier; printf '%s\n' "$barrier" >> "$REC"; printf '%s\n' '{"type":"error","code":"barrier","fatal":false}'; "#,
+        r#"read -r barrier; printf '%s\n' "$barrier" >> "$REC"; printf '%s\n' '{"type":"thinking","text":"lag-barrier-ack"}'; "#,
     ))
     .await;
     let mut ws = rig.connect().await;
@@ -510,7 +554,7 @@ async fn a_lagged_controller_reads_the_silent_cleared_snapshot_not_a_watch_notif
             frame["type"], "approval_status",
             "unexpected status: {frame}"
         );
-        if frame == json!({"type":"diagnostic","message":"chela: barrier"}) {
+        if frame == json!({"type":"thinking","text":"lag-barrier-ack"}) {
             break;
         }
     }
