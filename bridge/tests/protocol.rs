@@ -2,7 +2,7 @@
 #![cfg(unix)]
 mod support;
 use serde_json::json;
-use support::{ask, err, next, rig, rig_with, send};
+use support::{Rig, Ws, ask, err, next, rig, rig_with, send};
 
 const AUTH: &str = "read -r go; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; cat >> \"$REC\"";
 
@@ -75,6 +75,64 @@ async fn approval_replies_are_checked_against_the_recorded_approval() {
     );
 }
 
+/// No further UI event arrives within `ms` (a duplicate terminal event would show up here).
+async fn quiet(ws: &mut Ws, ms: u64) {
+    let more = tokio::time::timeout(std::time::Duration::from_millis(ms), next(ws)).await;
+    assert!(more.is_err(), "unexpected extra event: {more:?}");
+}
+
+/// A controller that connects once the single slot (B4: HTTP 409) is free again.
+/// Only the 409 is retried, and only until a deadline; anything else fails at once.
+async fn late_controller(rig: &Rig) -> Ws {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match rig.connect_with("/ws", &[]).await {
+            Ok(ws) => break ws,
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status().as_u16() == 409 => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "controller slot never freed (409)"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(other) => panic!("late controller failed to connect: {other}"),
+        }
+    }
+}
+
+/// Events that keep arriving after the terminal one; none may repeat the stop. The drain
+/// ends at the first 300 ms of quiet or after 20 events, whichever comes first.
+async fn no_repeated_stop(ws: &mut Ws) {
+    for _ in 0..20 {
+        match tokio::time::timeout(std::time::Duration::from_millis(300), next(ws)).await {
+            Ok(event) => assert_ne!(event["type"], "agent_stopped", "duplicate stop: {event}"),
+            Err(_) => return,
+        }
+    }
+    panic!("events never went quiet after the terminal event");
+}
+
+/// The fake's own pid, written before it blocks, so a test can see whether it was killed.
+fn pid_of(rig: &Rig) -> u32 {
+    for _ in 0..100 {
+        if let Some(pid) = std::fs::read_to_string(rig.pid_file())
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            return pid;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the fake never wrote its pid");
+}
+
+/// True while the process is still alive (a reaped or absent process has no /proc entry).
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| !stat.contains(") Z"))
+        .unwrap_or(false)
+}
+
 /// The fake closes its stdin before it asks, so every write to it fails (EPIPE).
 const DEAF: &str = "read -r go; exec 0<&-; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; sleep 30";
 
@@ -94,17 +152,17 @@ async fn a_failed_write_is_terminal() {
     assert_eq!(resolved["id"], "p");
     let stopped = next(&mut ws).await;
     assert_eq!(stopped["type"], "agent_stopped");
+    assert_eq!(stopped["reason"], "could not write to chela");
     // Later commands are refused as stopped, not retried into a poisoned stream.
     assert_eq!(ask(&mut ws, ONCE).await, err("agent_stopped"));
+    // The refusal does not repeat the stop to the active controller.
+    quiet(&mut ws, 300).await;
     // A late controller learns the stop from state.
     drop(ws); // the single controller slot (B4) frees once the socket is gone
-    let mut late = loop {
-        match rig.connect_with("/ws", &[]).await {
-            Ok(ws) => break ws,
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
-        }
-    };
+    let mut late = late_controller(&rig).await;
     assert_eq!(next(&mut late).await, stopped);
+    // ... and a refused command there still names the same stop, writing nothing.
+    assert_eq!(ask(&mut late, ONCE).await, err("agent_stopped"));
 }
 
 /// The fake stops reading stdin but keeps it open, so writes block once the pipe is full.
@@ -134,6 +192,14 @@ async fn a_write_that_times_out_is_terminal_and_never_poisons_later_frames() {
         ask(&mut ws, r#"{"type":"prompt","text":"after"}"#).await,
         err("agent_stopped")
     );
+    // Commands queued behind the stalled write are refused (errors), but the stop itself is never repeated.
+    no_repeated_stop(&mut ws).await;
+    // A controller that joins later is told the same terminal cause.
+    drop(ws);
+    let mut late = late_controller(&rig).await;
+    let told = next(&mut late).await;
+    assert_eq!(told["type"], "agent_stopped");
+    assert_eq!(told["reason"], "could not write to chela");
 }
 
 #[tokio::test]
@@ -246,4 +312,57 @@ async fn a_command_after_the_stop_is_refused() {
     );
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
+}
+
+/// The fake announces the end but stays alive (#25): the bridge stops it after its exit deadline.
+const OUTLIVES_END: &str = "echo $$ > \"$REC.pid\"; read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"";
+
+#[tokio::test]
+async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event() {
+    let rig = rig(OUTLIVES_END).await;
+    let mut ws = rig.connect().await;
+    let stopped = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
+    assert_eq!(stopped["type"], "agent_stopped");
+    // The original reason is kept; the fixed suffix says the bridge asked it to stop (not that it exited).
+    assert_eq!(stopped["reason"], "x (stop requested after exit deadline)");
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"prompt","text":"late"}"#).await,
+        err("agent_stopped")
+    );
+    quiet(&mut ws, 300).await; // exactly one terminal event for the active controller
+    drop(ws);
+    let mut late = late_controller(&rig).await;
+    assert_eq!(
+        next(&mut late).await,
+        stopped,
+        "a late controller sees the identical state"
+    );
+    assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
+    // Positive evidence that stop() ran: the child that outlived its end is gone (a bridge
+    // that only labelled the event would leave it alive, blocked on its stdin).
+    let pid = pid_of(&rig);
+    for _ in 0..100 {
+        if !alive(pid) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the child {pid} is still alive: stop() was not requested");
+}
+
+/// Control: a child that really exits keeps its status and never gets the request suffix.
+#[tokio::test]
+async fn a_child_that_exits_in_time_has_its_status_and_no_request_suffix() {
+    let rig =
+        rig("read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; exit 3")
+            .await;
+    let mut ws = rig.connect().await;
+    let stopped = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
+    assert_eq!(stopped["type"], "agent_stopped");
+    let reason = stopped["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("x (") && reason.contains("exit status: 3"),
+        "{reason}"
+    );
+    assert!(!reason.contains("stop requested"), "{reason}");
 }

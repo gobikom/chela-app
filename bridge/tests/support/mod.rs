@@ -129,6 +129,13 @@ impl Rig {
         self.connect_with("/ws", &[]).await.unwrap()
     }
 
+    /// Where a fake that wrote `echo $$ > "$REC.pid"` left its pid.
+    pub fn pid_file(&self) -> PathBuf {
+        let mut name = self.rec.clone().into_os_string();
+        name.push(".pid");
+        name.into()
+    }
+
     pub fn recorded(&self) -> Vec<Value> {
         let text = std::fs::read_to_string(&self.rec).unwrap_or_default();
         // The fake may be mid-write: a line without its newline is not recorded yet.

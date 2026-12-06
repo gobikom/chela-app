@@ -300,6 +300,9 @@ async fn drive(
                             // agent declared stopped is never left running.
                             tracing::warn!("chela announced process_end but was still running after 500 ms; stopping it");
                             stop();
+                            // A request, not a confirmed exit: say so in the one terminal event, keeping the reason.
+                            let reason = event["reason"].as_str().unwrap_or_default();
+                            event["reason"] = json!(format!("{reason} (stop requested after exit deadline)"));
                         }
                     }
                 }
