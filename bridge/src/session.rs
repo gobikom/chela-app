@@ -21,6 +21,9 @@ pub struct Session {
     gone: bool,
 }
 
+/// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
+pub const AUTO_DENY_PREFIX: &str = "bridge-deny-";
+
 fn s(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
 }
@@ -39,6 +42,17 @@ fn shown<'a>(v: &'a Value, display: &str, plain: &str) -> Option<&'a str> {
 impl Session {
     pub fn pending_ids(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
+    }
+
+    /// Whether a displayed approval is unresolved: still pending, or answered with its ack not
+    /// yet seen. Auto-denials of never-displayed requests do not count. This is what the bridge
+    /// has observed, not a query of chela, which alone decides and expires requests.
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
+            || self
+                .answered
+                .keys()
+                .any(|frame| !frame.starts_with(AUTO_DENY_PREFIX))
     }
 
     /// Bodies of `approval_answer` frames the bridge must send itself (B9).

@@ -91,7 +91,7 @@ export function connect({ token, url, socket, delay = backoff, stableMs = STABLE
           noted.add(type);
           console.info("chela-app: event not shown", type);
         }
-        // An ask with no live turn here (for example after a reconnect, since the bridge sends no snapshot) is
+        // An ask with no live turn here (an older bridge sends no approval status after a reconnect) is
         // not shown and starts nothing; say so once per socket, with a fixed line and no ids or fields.
         if (type === "approval_asked" && !store().running && !noted.has("approval-orphan")) {
           noted.add("approval-orphan");

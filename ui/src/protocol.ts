@@ -17,6 +17,7 @@ export type UiEvent =
   | { type: "turn_ended"; stop_reason: string }
   | { type: "agent_stopped"; reason: string }
   | { type: "diagnostic"; message: string }
+  | { type: "approval_status"; waiting: boolean }
   | { type: "error"; code: string };
 
 export const EVENT_TYPES = [
@@ -31,6 +32,7 @@ export const EVENT_TYPES = [
   "turn_ended",
   "agent_stopped",
   "diagnostic",
+  "approval_status",
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
@@ -51,6 +53,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_ended: { stop_reason: "string" },
   agent_stopped: { reason: "string" },
   diagnostic: { message: "string" },
+  approval_status: { waiting: "boolean" },
   error: { code: "string" },
 };
 

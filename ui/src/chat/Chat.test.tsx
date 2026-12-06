@@ -158,6 +158,51 @@ describe("Chat", () => {
     });
   });
 
+  describe("recovered approval status", () => {
+    const WAIT = /Waiting for approval in chela\./;
+    const status = (waiting: boolean) => act(() => useStore.getState().apply({ type: "approval_status", waiting }));
+
+    it("shows the wait from the bridge's status alone, with no turn, no message and no control", () => {
+      render(<Chat client={client} />);
+      status(true);
+      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(useStore.getState().running).toBe(false);
+      expect(useStore.getState().messages).toEqual([]);
+      expect(screen.queryByRole("button", { name: /approve|allow|deny/i })).toBeNull();
+      status(false);
+      expect(screen.queryByText(WAIT)).toBeNull();
+    });
+
+    it("is the only source once received: a live ask cannot show it, a live resolve cannot hide it", () => {
+      render(<Chat client={client} />);
+      status(false);
+      act(() => {
+        useStore.getState().apply({ type: "turn_started" });
+        useStore.getState().apply({ type: "approval_asked", id: "a", tool: "t", action: "x", reason: "r" });
+      });
+      expect(screen.queryByText(WAIT)).toBeNull();
+      status(true);
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: null }));
+      expect(screen.getByText(WAIT)).toBeInTheDocument();
+    });
+
+    it("never shows for a stopped agent or a closed connection, and is Thai in Thai", async () => {
+      render(<Chat client={client} />);
+      status(true);
+      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" }));
+      expect(screen.queryByText(WAIT)).toBeNull();
+      act(() => useStore.setState({ stopped: null }));
+      act(() => useStore.getState().setConnection("closed"));
+      expect(screen.queryByText(WAIT)).toBeNull();
+      await i18n.changeLanguage("th");
+      act(() => {
+        useStore.getState().setConnection("open");
+        useStore.getState().apply({ type: "approval_status", waiting: true });
+      });
+      expect(screen.getByText(/รออนุมัติใน chela/)).toBeInTheDocument();
+    });
+  });
+
   describe("passive approval wait", () => {
     const WAIT = /Waiting for approval in chela\./;
     const startAndAsk = () =>

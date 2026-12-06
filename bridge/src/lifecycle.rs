@@ -8,7 +8,7 @@
 use crate::{
     child_owner::{Observer, Owner, Terminal},
     protocol::{UiCommand, UiEvent},
-    session::{ReplyError, Session},
+    session::{AUTO_DENY_PREFIX, ReplyError, Session},
     wire::{Events, Input, Wire},
 };
 use serde_json::{Value, json};
@@ -122,6 +122,9 @@ pub struct Handle {
     pub events: broadcast::Sender<UiEvent>,
     /// `Some(reason)` once chela is gone (or the driver died). Never reset.
     pub stopped: watch::Sender<Option<String>>,
+    /// Whether an unresolved approval is observed (see `Session::waiting`); `false` once chela
+    /// is gone. A read-only mirror for controller sockets; it answers nothing.
+    pub approval: watch::Sender<bool>,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
     pub(crate) closing: watch::Sender<bool>,
@@ -172,6 +175,7 @@ pub fn spawn(wire: Wire) -> Handle {
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
+    let (approval, _) = watch::channel(false);
     let (closing, _) = watch::channel(false);
     let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
@@ -181,16 +185,27 @@ pub fn spawn(wire: Wire) -> Handle {
         wire.input,
         rx,
         events.clone(),
-        stopped.clone(),
+        Shared {
+            stopped: stopped.clone(),
+            approval: approval.clone(),
+        },
     ));
     Handle {
         commands,
         events,
         stopped,
+        approval,
         closing,
         task,
         owner,
     }
+}
+
+/// The state the driver publishes for controller sockets.
+#[derive(Clone)]
+struct Shared {
+    stopped: watch::Sender<Option<String>>,
+    approval: watch::Sender<bool>,
 }
 
 /// Aborts the wrapped task when dropped, so aborting the supervisor also kills chela.
@@ -210,7 +225,7 @@ async fn supervise(
     input: Input,
     commands: mpsc::Receiver<UiCommand>,
     out: broadcast::Sender<UiEvent>,
-    state: watch::Sender<Option<String>>,
+    state: Shared,
 ) {
     let (drive_out, drive_state) = (out.clone(), state.clone());
     let mut driver = AbortOnDrop(tokio::spawn(drive(
@@ -222,12 +237,14 @@ async fn supervise(
         drive_out,
         drive_state,
     )));
-    if let Err(e) = (&mut driver.0).await
+    let outcome = (&mut driver.0).await;
+    state.approval.send_replace(false); // the driver is gone: nothing is awaited from here
+    if let Err(e) = outcome
         && e.is_panic()
     {
         tracing::error!("driver task panicked: {e}");
         let reason = "driver failed".to_owned();
-        state.send_replace(Some(reason.clone()));
+        state.stopped.send_replace(Some(reason.clone()));
         let _ = out.send(UiEvent::AgentStopped { reason });
     }
 }
@@ -239,7 +256,7 @@ async fn drive(
     mut input: Input,
     mut commands: mpsc::Receiver<UiCommand>,
     out: broadcast::Sender<UiEvent>,
-    state: watch::Sender<Option<String>>,
+    state: Shared,
 ) {
     // Gone only once the `Handle` dropped it, which already stopped chela.
     let stop = || {
@@ -261,9 +278,18 @@ async fn drive(
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = &event {
             tracing::warn!(%reason, "chela stopped");
-            state.send_replace(Some(reason.clone())); // before the broadcast: late joiners read it
+            state.stopped.send_replace(Some(reason.clone())); // before the broadcast: late joiners read it
         }
         let _ = out.send(event); // no listener = no controller connected; `state` still holds a stop
+    };
+    // Mirror what the session observed; only a change wakes the sockets. Read-only: sends nothing to chela.
+    let publish = |session: &Session| {
+        let waiting = session.waiting();
+        state.approval.send_if_modified(|current| {
+            let changed = *current != waiting;
+            *current = waiting;
+            changed
+        });
     };
     let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
     loop {
@@ -310,9 +336,10 @@ async fn drive(
                     stopped |= matches!(ui, UiEvent::AgentStopped { .. });
                     emit(ui);
                 }
+                publish(&session);
                 for body in session.take_auto_denials() {
                     n += 1;
-                    let frame = format!("bridge-deny-{n}");
+                    let frame = format!("{AUTO_DENY_PREFIX}{n}");
                     session.correlate(&frame, body["request_id"].as_str().unwrap_or_default(), "reject");
                     if let Err(e) = input.send("approval_answer", Some(&frame), body).await {
                         tracing::warn!("auto-deny not delivered: {e}");
@@ -357,6 +384,7 @@ async fn drive(
                     tracing::warn!("write to chela failed: {e}");
                     write_failed = true;
                 }
+                publish(&session);
             }
         }
         if write_failed {
@@ -367,6 +395,7 @@ async fn drive(
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
             stopped = true;
+            publish(&session);
             stop();
             write_failed = false;
         }
@@ -519,6 +548,7 @@ mod tests {
                 commands: mpsc::channel(1).0,
                 events: broadcast::channel(1).0,
                 stopped: watch::channel(None).0,
+                approval: watch::channel(false).0,
                 closing: watch::channel(false).0,
                 task,
                 owner: Arc::new(owner),

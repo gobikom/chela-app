@@ -80,7 +80,7 @@ describe("protocol mirror", () => {
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error"];
+    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied"]; // next slice: approval state
     const quiet = [...QUIET];
     expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());

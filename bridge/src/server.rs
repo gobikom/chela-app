@@ -34,6 +34,7 @@ struct App {
     commands: mpsc::Sender<UiCommand>,
     events: broadcast::Sender<UiEvent>,
     stopped: watch::Sender<Option<String>>,
+    approval: watch::Sender<bool>,
     closing: watch::Receiver<bool>,
 }
 
@@ -66,6 +67,7 @@ pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router 
         commands: handle.commands.clone(),
         events: handle.events.clone(),
         stopped: handle.stopped.clone(),
+        approval: handle.approval.clone(),
         closing: handle.closing.subscribe(),
     });
     if let Some(dir) = &ui_dir
@@ -145,13 +147,29 @@ fn stop_frame(app: &App) -> Option<String> {
     Some(to_json(&UiEvent::AgentStopped { reason }))
 }
 
+/// The approval status as the latest value, read at send time (so a burst of changes coalesces
+/// and a buffered older event can never put an older value after a newer one).
+fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
+    to_json(&UiEvent::ApprovalStatus {
+        waiting: *approval.borrow_and_update(),
+    })
+}
+
 async fn control(mut socket: WebSocket, slot: Slot) {
     let mut events = slot.0.events.subscribe();
+    let mut approval = slot.0.approval.subscribe();
     let mut closing = slot.0.closing.clone();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
     // `agent_stopped` is harmless, a missing one is not).
     if let Some(json) = stop_frame(&slot.0)
         && socket.send(Message::text(json)).await.is_err()
+    {
+        return;
+    }
+    if socket
+        .send(Message::text(approval_frame(&mut approval)))
+        .await
+        .is_err()
     {
         return;
     }
@@ -175,6 +193,10 @@ async fn control(mut socket: WebSocket, slot: Slot) {
                 }
                 Some(Ok(_)) => vec![], // ping/pong are answered by axum
             },
+            changed = approval.changed() => match changed {
+                Ok(()) => vec![approval_frame(&mut approval)],
+                Err(_) => break, // the bridge is gone
+            },
             event = events.recv() => match event {
                 Ok(event) => vec![to_json(&event)],
                 Err(broadcast::error::RecvError::Lagged(lost)) => {
@@ -182,6 +204,7 @@ async fn control(mut socket: WebSocket, slot: Slot) {
                     // The dropped events may have held the stop: resend it from state.
                     let mut replies = vec![error_json("events_lost")];
                     replies.extend(stop_frame(&slot.0));
+                    replies.push(approval_frame(&mut approval));
                     replies
                 }
                 Err(broadcast::error::RecvError::Closed) => break,

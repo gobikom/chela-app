@@ -172,7 +172,8 @@ pub async fn send(ws: &mut Ws, text: &str) {
     ws.send(Message::text(text)).await.unwrap();
 }
 
-pub async fn next(ws: &mut Ws) -> Value {
+/// The next UI frame of any type, including the passive `approval_status` snapshots.
+pub async fn next_any(ws: &mut Ws) -> Value {
     use futures_util::StreamExt;
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
@@ -182,6 +183,16 @@ pub async fn next(ws: &mut Ws) -> Value {
             .unwrap();
         if let Message::Text(text) = frame {
             return serde_json::from_str(text.as_str()).unwrap();
+        }
+    }
+}
+
+/// The next UI event, skipping `approval_status` (read-only state with its own tests).
+pub async fn next(ws: &mut Ws) -> Value {
+    loop {
+        let frame = next_any(ws).await;
+        if frame["type"] != "approval_status" {
+            return frame;
         }
     }
 }
