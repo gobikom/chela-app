@@ -256,7 +256,15 @@ impl Startup {
             input: ready.input,
         });
         let app = server::router(&handle, auth::Guard::new(token.clone(), port), ready.ui_dir);
-        let serve = tokio::spawn(async move { axum::serve(listener, app).await });
+        let serve = tokio::spawn(async move {
+            #[cfg(all(target_os = "linux", debug_assertions))]
+            if std::env::var_os("CHELA_APP_SMOKE_SERVER_ERROR").is_some() {
+                return Err(std::io::Error::other(
+                    "synthetic server failure http://smoke.invalid/SCRUBME",
+                ));
+            }
+            axum::serve(listener, app).await
+        });
         Ok(Running {
             url: format!("http://127.0.0.1:{port}/#t={token}"),
             port,

@@ -63,12 +63,59 @@ impl<S: Subscriber> Layer<S> for Redacted {
         let mut m = Message(String::new());
         event.record(&mut m);
         let meta = event.metadata();
-        eprintln!(
-            "chela-app: {} {}: {}",
+        let line = format!(
+            "chela-app: {} {}: {}\n",
             meta.level(),
             meta.target(),
             scrub(&m.0)
         );
+        #[cfg(all(target_os = "linux", debug_assertions))]
+        {
+            let fault = if m
+                .0
+                .starts_with("the bridge server failed: synthetic server failure")
+            {
+                1
+            } else if m.0 == "child owner: kill failed" {
+                2
+            } else {
+                0
+            };
+            SMOKE_WARNINGS.fetch_or(fault, std::sync::atomic::Ordering::Relaxed);
+            // Private negative control: restore the old inline sink for these fault arms only.
+            if fault != 0 && std::env::var_os("CHELA_APP_SMOKE_SYNC_WARNINGS").is_some() {
+                crate::run::smoke_status("inline warning entered");
+                eprint!("{line}");
+                crate::run::smoke_status("inline warning returned");
+                return;
+            }
+        }
+        crate::stop_log::warning(line);
+    }
+}
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+static SMOKE_WARNINGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(crate) fn smoke_warnings() {
+    if std::env::var_os("CHELA_APP_SMOKE_SERVER_ERROR").is_none()
+        && std::env::var_os("CHELA_APP_SMOKE_KILL_ERROR").is_none()
+    {
+        return;
+    }
+    let seen = SMOKE_WARNINGS.load(std::sync::atomic::Ordering::Relaxed);
+    if seen & 1 != 0 {
+        crate::run::smoke_status("server warning seen");
+    }
+    if seen & 2 != 0 {
+        crate::run::smoke_status("owner warning seen");
+    }
+    if std::env::var_os("CHELA_APP_SMOKE_OVERFLOW").is_some() {
+        crate::stop_log::warning("chela-app: synthetic overflow probe\n".into());
+        if crate::stop_log::lost() != 0 {
+            crate::run::smoke_status("warning loss recorded");
+        }
     }
 }
 
