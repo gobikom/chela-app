@@ -397,7 +397,8 @@ fn halt(stop: Stop<Startup, Running>) -> Option<String> {
         Teardown::Exited(_) => "stop exited",
         _ => "stop unobserved",
     });
-    eprintln!("{}", stop_diagnostic(&end));
+    // An unavailable stderr sink must not interrupt shutdown or the Setup error path.
+    let _ = writeln!(std::io::stderr().lock(), "{}", stop_diagnostic(&end));
     unconfirmed(end)
 }
 
