@@ -18,7 +18,7 @@ use std::{
     io,
     panic::{self, AssertUnwindSafe},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus},
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::mpsc,
     thread,
     time::Instant,
 };
@@ -141,17 +141,14 @@ fn finish(sup: Supervisor, end: Terminal) {
 }
 
 /// `supervise` panicked while the child is still owned here. Keep a cause that was already
-/// recorded or queued, else `SupervisorFailed`, then run the same cleanup. A second panic
+/// recorded or selected, else `SupervisorFailed`, then run the same cleanup. A second panic
 /// inside that cleanup is caught so the record still says it was interrupted.
 fn recover<C: Owned>(child: &mut C, sup: &Supervisor) -> Terminal {
-    let cause = sup
+    let candidate = sup
         .requested_stop()
-        .or_else(|| match sup.stop_rx.try_recv() {
-            Ok(()) => Some(StopCause::Requested),
-            Err(mpsc::TryRecvError::Disconnected) => Some(StopCause::OwnerDropped),
-            Err(mpsc::TryRecvError::Empty) => None,
-        })
+        .or_else(|| sup.selected_stop())
         .unwrap_or(StopCause::SupervisorFailed);
+    let cause = sup.select_stop(candidate);
     tracing::error!(
         ?cause,
         "child owner: supervisor panicked; killing the owned child"
@@ -202,11 +199,10 @@ fn observe<C: Owned>(child: &mut C, sup: &Supervisor) -> Result<ExitStatus, Stop
                 }
             }
         }
-        match sup.stop_rx.recv_timeout(policy.poll) {
-            Ok(()) => return Err(StopCause::Requested),
-            Err(RecvTimeoutError::Disconnected) => return Err(StopCause::OwnerDropped),
-            Err(RecvTimeoutError::Timeout) => {}
+        if let Some(cause) = sup.selected_stop() {
+            return Err(cause);
         }
+        thread::sleep(policy.poll);
     }
 }
 
@@ -218,6 +214,7 @@ fn cleanup<C: Owned>(
     cause: StopCause,
     recovered: bool,
 ) -> Terminal {
+    let cause = sup.select_stop(cause);
     let cause = match checked(sup, State::Running { stop: Some(cause) }) {
         true => cause,
         false => sup.requested_stop().unwrap_or(cause),

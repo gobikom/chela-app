@@ -1,9 +1,28 @@
 //! Part A tests: isolated in-memory state only. No process is created, killed or waited on;
 //! `ExitStatus` values are synthetic.
 use super::*;
-use std::{os::unix::process::ExitStatusExt, sync::mpsc::TryRecvError, thread, time::Instant};
+use std::{os::unix::process::ExitStatusExt, thread, time::Instant};
 
 const LONG: Duration = Duration::from_secs(10);
+
+#[test]
+fn published_terminal_is_visible_while_phase_lock_is_held() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(0);
+    assert!(supervisor.publish(State::Terminal(terminal)));
+    let phase = observer.0.state.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reading = observer.clone();
+    let caller = thread::spawn(move || {
+        let _ = tx.send(reading.try_terminal());
+    });
+    let contended = rx.recv_timeout(Duration::from_secs(2));
+    drop(phase);
+    assert_eq!(contended, Ok(Some(terminal)));
+    caller.join().unwrap();
+    assert_eq!(observer.try_terminal(), Some(terminal));
+}
 
 #[test]
 fn absolute_observation_expires_while_phase_lock_is_held() {
@@ -410,25 +429,37 @@ fn a_dropped_async_wait_affects_nothing_and_a_later_one_completes() {
     });
     assert!(early.is_err());
     assert_eq!(observer.state(), State::Starting);
-    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(supervisor.selected_stop(), None);
     let t = exited(0);
     assert!(supervisor.publish(State::Terminal(t)));
     assert_eq!(rt.block_on(observer.terminal()), t);
 }
 
 #[test]
-fn repeated_stops_send_exactly_one_signal_then_drop_disconnects() {
+fn repeated_stops_and_drop_keep_the_first_cause() {
+    for (first, expected) in [
+        (StopRequest::Requested, StopCause::Requested),
+        (StopRequest::EventStreamEnded, StopCause::EventStreamEnded),
+    ] {
+        let (owner, supervisor) = pair(quick()).unwrap();
+        owner.stop_with_cause(first);
+        owner.stop();
+        owner.stop_with_cause(StopRequest::DriverEnded);
+        assert_eq!(owner.stop_and_wait(Duration::from_millis(10)), None);
+        assert_eq!(supervisor.selected_stop(), Some(expected));
+        drop(owner);
+        assert_eq!(supervisor.select_stop(StopCause::HandoffDropped), expected);
+    }
+}
+
+#[test]
+fn caller_cannot_replace_a_supervisor_fallback() {
     let (owner, supervisor) = pair(quick()).unwrap();
+    let fallback = StopCause::ObservationFailed(io::ErrorKind::Interrupted);
+    assert_eq!(supervisor.select_stop(fallback), fallback);
     owner.stop();
-    owner.stop();
-    assert_eq!(owner.stop_and_wait(Duration::from_millis(10)), None);
-    assert_eq!(supervisor.stop_rx.try_recv(), Ok(()));
-    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
-    drop(owner);
-    assert_eq!(
-        supervisor.stop_rx.try_recv(),
-        Err(TryRecvError::Disconnected)
-    );
+    assert!(owner.stop_requested());
+    assert_eq!(supervisor.select_stop(StopCause::OwnerDropped), fallback);
 }
 
 #[test]
@@ -437,24 +468,24 @@ fn stop_and_wait_signals_before_it_blocks() {
     let t = exited(2);
     thread::scope(|s| {
         let waiter = s.spawn(|| owner.stop_and_wait(LONG));
-        let signal = supervisor.stop_rx.recv_timeout(LONG / 2);
-        assert_eq!(signal, Ok(()));
+        let deadline = Instant::now() + LONG / 2;
+        while supervisor.selected_stop().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
         assert!(supervisor.publish(State::Terminal(t)));
         assert_eq!(waiter.join().unwrap(), Some(t));
     });
 }
 
 #[test]
-fn drop_without_stop_disconnects_and_observers_never_signal() {
+fn drop_without_stop_is_observable_and_observers_never_signal() {
     let (owner, supervisor) = pair(quick()).unwrap();
     let observer = owner.observer();
     drop(observer.clone());
-    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(supervisor.selected_stop(), None);
     drop(owner);
-    assert_eq!(
-        supervisor.stop_rx.try_recv(),
-        Err(TryRecvError::Disconnected)
-    );
+    assert_eq!(supervisor.selected_stop(), Some(StopCause::OwnerDropped));
     assert_eq!(observer.state(), State::Starting);
 }
 
