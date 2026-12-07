@@ -87,9 +87,18 @@ struct CallbackFailures(AtomicUsize);
 impl CallbackFailures {
     fn contain(&self, callback: impl FnOnce()) {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(callback)) {
-            let _ = self
-                .0
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+            let mut previous = self.0.load(Ordering::Relaxed);
+            while let Some(next) = previous.checked_add(1) {
+                match self.0.compare_exchange_weak(
+                    previous,
+                    next,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => previous = actual,
+                }
+            }
             // Dispose of ordinary panic messages, but never run a caller's
             // arbitrary payload destructor on this stack (even in unwind).
             if !payload.is::<&'static str>() && !payload.is::<String>() {
