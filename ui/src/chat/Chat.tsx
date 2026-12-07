@@ -57,7 +57,11 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
+export function Chat({ client, composerId = "composer-input", interactive = true }: {
+  client: Pick<Client, "send" | "retry">;
+  composerId?: string;
+  interactive?: boolean;
+}) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
   const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
@@ -148,11 +152,12 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
           {announce}
         </div>
         <ComposerPrimitive.Root className="flex gap-2 border-t border-line p-3">
-          <label htmlFor="composer-input" className="sr-only">
+          <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
           <ComposerPrimitive.Input
-            id="composer-input"
+            id={composerId}
+            disabled={!interactive}
             rows={1}
             placeholder={t("chat.placeholder")}
             className="flex-1 resize-none rounded-md border border-control bg-panel p-2 text-sm placeholder:text-muted"
@@ -160,12 +165,12 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
           {running ? (
             <ThreadPrimitive.If running>
               <ComposerPrimitive.Cancel asChild>
-                <Button variant="ghost">{t("chat.interrupt")}</Button>
+                <Button variant="ghost" disabled={!interactive}>{t("chat.interrupt")}</Button>
               </ComposerPrimitive.Cancel>
             </ThreadPrimitive.If>
           ) : (
             <ComposerPrimitive.Send asChild>
-              <Button>{t("chat.send")}</Button>
+              <Button disabled={!interactive}>{t("chat.send")}</Button>
             </ComposerPrimitive.Send>
           )}
         </ComposerPrimitive.Root>
