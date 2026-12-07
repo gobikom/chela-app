@@ -5,6 +5,131 @@ use std::{os::unix::process::ExitStatusExt, sync::mpsc::TryRecvError, thread, ti
 
 const LONG: Duration = Duration::from_secs(10);
 
+#[test]
+fn absolute_observation_expires_while_phase_lock_is_held() {
+    let (owner, _supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let held = observer.0.state.lock().unwrap();
+    let waiting = observer.clone();
+    let (done, result) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let _ = done.send(waiting.wait_until(deadline));
+    });
+    let before_unlock = result.recv_timeout(Duration::from_secs(2));
+    drop(held);
+    waiter.join().unwrap();
+    assert_eq!(before_unlock, Ok(None));
+}
+
+#[test]
+fn absolute_observation_reads_the_terminal_published_during_its_budget() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    assert!(supervisor.publish(State::Running { stop: None }));
+    let observer = owner.observer();
+    let expected = exited(7);
+    let (waiting, start) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let mut first_empty = Some(waiting);
+        observer.wait_until_after_pending(Instant::now() + LONG, || {
+            if let Some(waiting) = first_empty.take() {
+                waiting.send(()).unwrap();
+            }
+        })
+    });
+    start.recv_timeout(LONG).unwrap();
+    assert!(supervisor.publish(State::Terminal(expected)));
+    assert_eq!(waiter.join().unwrap(), Some(expected));
+    assert_eq!(owner.observer().wait_until(Instant::now()), Some(expected));
+}
+
+#[test]
+fn absolute_observation_rejects_a_terminal_recorded_after_pending_expiry() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(7);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let outcome = observer.wait_until_after_pending(deadline, || {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(remaining + Duration::from_millis(1));
+        assert!(Instant::now() > deadline);
+        assert!(supervisor.publish(State::Terminal(terminal)));
+    });
+    assert_eq!(outcome, None, "an active wait observed a late publication");
+    assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
+}
+
+#[test]
+fn absolute_observation_rejects_a_store_delayed_across_the_deadline() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(7);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let outcome = observer.wait_until_after_pending(deadline, || {
+        assert!(
+            supervisor
+                .shared
+                .publish_before_terminal_store(State::Terminal(terminal), || {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(
+                        deadline.saturating_duration_since(Instant::now())
+                            + Duration::from_millis(1),
+                    );
+                    assert!(observer.0.terminal.get().is_none());
+                },)
+        );
+    });
+    assert_eq!(
+        outcome, None,
+        "terminal only became visible after the deadline"
+    );
+    assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
+}
+
+#[test]
+fn absolute_observation_recovers_proven_timely_publication_after_cutoff() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(7);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let outcome = observer.wait_until_after_pending(deadline, || {
+        assert!(supervisor.publish(State::Terminal(terminal)));
+        assert!(observer.0.terminal.get().unwrap().visible_by(deadline));
+        thread::sleep(
+            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+        );
+        assert!(Instant::now() > deadline);
+    });
+    assert_eq!(outcome, Some(terminal));
+}
+
+#[test]
+fn absolute_observation_does_not_infer_visibility_time_from_terminal_alone() {
+    let (owner, _supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(7);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let outcome = observer.wait_until_after_pending(deadline, || {
+        // Simulate a publisher paused after the terminal store but before its
+        // clock sample. Make the state terminal so drop cannot republish it.
+        *observer.0.state.lock().unwrap() = State::Terminal(terminal);
+        observer
+            .0
+            .terminal
+            .set(TerminalRecord {
+                result: terminal,
+                visible_at_latest: OnceLock::new(),
+            })
+            .unwrap();
+        thread::sleep(
+            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+        );
+        assert!(Instant::now() > deadline);
+    });
+    assert_eq!(outcome, None);
+    assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
+}
+
 fn quick() -> Policy {
     Policy {
         poll: Duration::from_millis(5),
