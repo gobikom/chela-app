@@ -2,6 +2,7 @@
 use crate::{
     Result,
     auth::Guard,
+    child_owner::Observer,
     error,
     lifecycle::Handle,
     protocol::{MAX_TEXT, UiCommand, UiEvent, parse_command},
@@ -35,6 +36,7 @@ struct App {
 }
 
 pub(crate) struct Controller {
+    child: Observer,
     busy: AtomicBool,
     commands: mpsc::Sender<UiCommand>,
     events: broadcast::Sender<UiEvent>,
@@ -46,6 +48,7 @@ pub(crate) struct Controller {
 impl Controller {
     pub(crate) fn new(handle: &Handle) -> Arc<Self> {
         Arc::new(Self {
+            child: handle.child_observer(),
             busy: AtomicBool::new(false),
             commands: handle.commands.clone(),
             events: handle.events.clone(),
@@ -57,6 +60,10 @@ impl Controller {
 
     fn is_closing(&self) -> bool {
         self.closing.load(Ordering::Relaxed)
+    }
+
+    fn is_managed_live(&self) -> bool {
+        !self.is_closing() && self.child.try_terminal().is_none() && self.stopped.borrow().is_none()
     }
 }
 

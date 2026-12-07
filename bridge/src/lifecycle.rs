@@ -143,6 +143,10 @@ pub struct Handle {
 }
 
 impl Handle {
+    pub(crate) fn child_observer(&self) -> Observer {
+        self.owner.observer()
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn with_test_owner(owner: Owner, task: JoinHandle<()>) -> Self {
         Self {

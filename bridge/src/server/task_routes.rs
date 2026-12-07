@@ -26,7 +26,8 @@ impl Routes {
         activate: impl FnOnce(T) -> (Arc<Controller>, R),
     ) -> std::result::Result<(Arc<Controller>, R), T> {
         let mut entries = self.0.write().unwrap_or_else(|error| error.into_inner());
-        if initial && entries.initial.is_some() {
+        // Keep the initial alias tied to this ownership lifetime even after withdrawal.
+        if entries.initial == Some(task) || (initial && entries.initial.is_some()) {
             return Err(owned);
         }
         let std::collections::btree_map::Entry::Vacant(slot) = entries.controllers.entry(task)
@@ -61,7 +62,7 @@ impl Routes {
             .unwrap_or_else(|error| error.into_inner())
             .controllers
             .values()
-            .any(|controller| !controller.is_closing() && controller.stopped.borrow().is_none())
+            .any(|controller| controller.is_managed_live())
     }
 
     pub(crate) fn withdraw(&self, task: u64, owner: &Arc<Controller>) {
@@ -107,7 +108,9 @@ async fn ws(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     upgrade_for(&server, &headers, upgrade, |routes| {
-        decode(&id).and_then(|task| routes.lookup(task))
+        decode(&id)
+            .and_then(|task| routes.lookup(task))
+            .filter(|controller| controller.is_managed_live())
     })
 }
 
@@ -116,6 +119,7 @@ async fn initial(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    // Keep late stopped-frame replay for the original legacy controller only.
     upgrade_for(&server, &headers, upgrade, Routes::lookup_initial)
 }
 
@@ -149,6 +153,7 @@ fn upgrade_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::child_owner::{Owner, Policy, State as ChildState, Supervisor, Terminal, pair};
     use futures_util::{SinkExt, StreamExt};
     use std::time::Duration;
     use tokio::{net::TcpListener, time::timeout};
@@ -162,19 +167,26 @@ mod tests {
     const TOKEN: &str = "private-fixture-token";
 
     struct Fixture {
+        _owner: Owner,
+        supervisor: Supervisor,
         controller: Arc<Controller>,
         received: mpsc::Receiver<UiCommand>,
         closing: Arc<AtomicBool>,
     }
 
     fn fixture() -> Fixture {
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let child = owner.observer();
         let (commands, received) = mpsc::channel(4);
         let (events, _) = broadcast::channel(4);
         let (stopped, _) = watch::channel(None);
         let (approval, _) = watch::channel(false);
         let closing = Arc::new(AtomicBool::new(false));
         Fixture {
+            _owner: owner,
+            supervisor,
             controller: Arc::new(Controller {
+                child,
                 busy: AtomicBool::new(false),
                 commands,
                 events,
@@ -219,7 +231,11 @@ mod tests {
         let a = fixture();
         let mut b = fixture();
         let foreign = fixture();
-        assert!(routes.install(1, a.controller.clone()));
+        assert!(
+            routes
+                .publish(1, true, a.controller.clone(), |controller| (controller, ()))
+                .is_ok()
+        );
         assert!(routes.install(2, b.controller.clone()));
         assert!(!routes.install(2, foreign.controller.clone()));
         let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes.clone());
@@ -233,8 +249,22 @@ mod tests {
         routes.withdraw(2, &foreign.controller);
         assert!(Arc::ptr_eq(&routes.lookup(2).unwrap(), &b.controller));
 
+        assert!(a.supervisor.publish(ChildState::Terminal(Terminal::Exited {
+            status: std::process::ExitStatus::default(),
+            stop: None,
+            recovered: false,
+        })));
+        assert!(a.controller.stopped.borrow().is_none());
+        assert_eq!(status(connect(port, "0000000000000001", true).await), 404);
+        assert!(routes.has_live_controller());
+        let lone = Routes::default();
+        assert!(lone.install(1, a.controller.clone()));
+        assert!(!lone.has_live_controller());
+
         routes.withdraw(1, &a.controller);
         a.closing.store(true, Ordering::Relaxed);
+        assert!(!routes.install(1, foreign.controller.clone()));
+        assert!(routes.lookup_initial().is_none());
         assert_eq!(status(connect(port, "0000000000000001", true).await), 404);
         b_socket
             .send(ClientMessage::text(r#"{"type":"prompt","text":"only B"}"#))
@@ -246,6 +276,9 @@ mod tests {
         ));
         let mut a = a;
         assert!(a.received.try_recv().is_err());
+        b.controller.stopped.send_replace(Some("ended".into()));
+        assert!(!routes.has_live_controller());
+        assert_eq!(status(connect(port, "0000000000000002", true).await), 404);
         timeout(LIMIT, async {
             while let Some(Ok(_)) = a_socket.next().await {}
         })

@@ -31,13 +31,13 @@ async fn b1_b2_b3_rejected_upgrades_write_nothing() {
         );
     }
     let (host, origin) = (format!("localhost:{p}"), format!("http://localhost:{p}"));
-    let local = rig
+    // Keep the accepted localhost session for the positive control. The server
+    // releases a dropped connection's controller slot asynchronously (B4).
+    let mut ws = rig
         .connect_with("/ws", &[("host", &host), ("origin", &origin)])
-        .await;
-    assert!(local.is_ok(), "the bridge's own localhost origin must pass");
-    drop(local);
+        .await
+        .expect("the bridge's own localhost origin must pass");
     // Positive control: a valid session writes exactly one frame, so the rejects wrote none.
-    let mut ws = rig.connect().await;
     for bad in [r#"{"type":"nope"}"#, r#"{"type":"prompt","text":"  "}"#] {
         assert_eq!(ask(&mut ws, bad).await, err("bad_command")); // B5, B6 over the wire
     }
