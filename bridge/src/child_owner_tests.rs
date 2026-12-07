@@ -386,3 +386,21 @@ fn every_cause_and_failure_is_published_and_observed_unchanged() {
         }
     }
 }
+
+#[test]
+fn try_terminal_preserves_capacity_while_the_phase_lock_is_held() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(0);
+    assert!(supervisor.publish(State::Terminal(terminal)));
+    let phase = observer.0.state.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reading = observer.clone();
+    let caller = thread::spawn(move || tx.send(reading.try_terminal()).unwrap());
+    let contended = rx.recv_timeout(Duration::from_secs(2));
+    drop(phase);
+    caller.join().unwrap();
+
+    assert_eq!(contended, Ok(None));
+    assert_eq!(observer.try_terminal(), Some(terminal));
+}

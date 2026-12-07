@@ -204,6 +204,19 @@ impl Observer {
             notified.await;
         }
     }
+
+    /// A busy phase means the owner has no immediately usable teardown proof.
+    pub(crate) fn try_terminal(&self) -> Option<Terminal> {
+        let phase = match self.0.state.try_lock() {
+            Ok(phase) => phase,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        match *phase {
+            State::Terminal(terminal) => Some(terminal),
+            State::Starting | State::Running { .. } => None,
+        }
+    }
 }
 
 /// The single stop-capable handle. Not `Clone`; dropping it disconnects the stop channel.
