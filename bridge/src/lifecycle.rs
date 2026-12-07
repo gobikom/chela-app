@@ -16,7 +16,10 @@ use std::{
     fmt,
     future::Future,
     process::ExitStatus,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -132,7 +135,7 @@ pub struct Handle {
     pub approval: watch::Sender<bool>,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
-    pub(crate) closing: watch::Sender<bool>,
+    pub(crate) closing: Arc<AtomicBool>,
     task: JoinHandle<()>,
     /// The only stop-capable handle on chela, held outside every task (the driver has a
     /// `Weak`), so a cancelled or stalled task cannot take it away. Dropping it stops chela.
@@ -147,17 +150,20 @@ impl Handle {
             events: broadcast::channel(1).0,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
-            closing: watch::channel(false).0,
+            closing: Arc::new(AtomicBool::new(false)),
             task,
             owner: Arc::new(owner),
         }
     }
 
-    /// Sync, non-blocking and runtime-independent: chela's owner thread kills it, and
-    /// controller sockets and the driver are told to stop.
-    pub fn abort(&self) {
+    /// Publish the child and controller stop intentions before runtime teardown.
+    pub(crate) fn request_stop(&self) {
         self.owner.stop();
-        self.closing.send_replace(true);
+        self.closing.store(true, Ordering::Relaxed);
+    }
+
+    pub fn abort(&self) {
+        self.request_stop();
         self.task.abort();
     }
 
@@ -202,7 +208,7 @@ pub fn spawn(wire: Wire) -> Handle {
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
     let (approval, _) = watch::channel(false);
-    let (closing, _) = watch::channel(false);
+    let closing = Arc::new(AtomicBool::new(false));
     let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
         Arc::downgrade(&owner),
@@ -707,7 +713,7 @@ mod tests {
                 events: broadcast::channel(1).0,
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
-                closing: watch::channel(false).0,
+                closing: Arc::new(AtomicBool::new(false)),
                 task,
                 owner: Arc::new(owner),
             };

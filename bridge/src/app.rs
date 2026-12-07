@@ -80,7 +80,7 @@ struct Driver(Option<lifecycle::Handle>);
 impl Driver {
     fn request_stop(&self) {
         if let Some(handle) = &self.0 {
-            handle.abort();
+            handle.request_stop();
         }
     }
 
@@ -98,7 +98,9 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        self.request_stop();
+        if let Some(handle) = &self.0 {
+            handle.abort();
+        }
     }
 }
 

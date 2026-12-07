@@ -24,6 +24,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::services::ServeDir;
@@ -35,7 +36,7 @@ struct App {
     events: broadcast::Sender<UiEvent>,
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
-    closing: watch::Receiver<bool>,
+    closing: Arc<AtomicBool>,
 }
 
 /// B18: only `127.0.0.1` may be bound. Other loopback addresses (`::1`, `127.0.0.2`)
@@ -68,7 +69,7 @@ pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router 
         events: handle.events.clone(),
         stopped: handle.stopped.clone(),
         approval: handle.approval.clone(),
-        closing: handle.closing.subscribe(),
+        closing: handle.closing.clone(),
     });
     if let Some(dir) = &ui_dir
         && !dir.is_dir()
@@ -97,7 +98,7 @@ async fn host_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
 }
 
 async fn healthz(State(app): State<Arc<App>>) -> Response {
-    if *app.closing.borrow() || app.stopped.borrow().is_some() {
+    if app.closing.load(Ordering::Relaxed) || app.stopped.borrow().is_some() {
         (StatusCode::SERVICE_UNAVAILABLE, "stopped").into_response()
     } else {
         (StatusCode::OK, "ok").into_response()
@@ -130,6 +131,9 @@ async fn ws(
             return status.into_response();
         }
     };
+    if app.closing.load(Ordering::Relaxed) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if app.busy.swap(true, Ordering::SeqCst) {
         tracing::warn!("rejected /ws upgrade: a controller is already connected");
         return StatusCode::CONFLICT.into_response(); // B4: one controller
@@ -155,10 +159,24 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
     })
 }
 
-async fn control(mut socket: WebSocket, slot: Slot) {
+async fn wait_for_close(closing: &AtomicBool) {
+    while !closing.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn control(socket: WebSocket, slot: Slot) {
+    // Close fences the whole controller, including initial or backpressured I/O.
+    tokio::select! {
+        biased;
+        () = wait_for_close(&slot.0.closing) => {},
+        () = serve_controller(socket, &slot) => {},
+    }
+}
+
+async fn serve_controller(mut socket: WebSocket, slot: &Slot) {
     let mut events = slot.0.events.subscribe();
     let mut approval = slot.0.approval.subscribe();
-    let mut closing = slot.0.closing.clone();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
     // `agent_stopped` is harmless, a missing one is not).
     if let Some(json) = stop_frame(&slot.0)
@@ -175,8 +193,6 @@ async fn control(mut socket: WebSocket, slot: Slot) {
     }
     loop {
         let replies: Vec<String> = tokio::select! {
-            // The bridge is stopping: release this socket even though the task holds senders.
-            () = async { drop(closing.wait_for(|closing| *closing).await) } => break,
             frame = socket.recv() => match frame {
                 Some(Ok(Message::Text(raw))) => match parse_command(raw.as_str()) {
                     Ok(command) => match slot.0.commands.send(command).await {

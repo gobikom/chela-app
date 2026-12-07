@@ -18,7 +18,7 @@ use std::{
     io,
     panic::{self, AssertUnwindSafe},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus},
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::mpsc,
     thread,
     time::Instant,
 };
@@ -141,17 +141,12 @@ fn finish(sup: Supervisor, end: Terminal) {
 }
 
 /// `supervise` panicked while the child is still owned here. Keep a cause that was already
-/// recorded or queued, else `SupervisorFailed`, then run the same cleanup. A second panic
+/// recorded or selected, else `SupervisorFailed`, then run the same cleanup. A second panic
 /// inside that cleanup is caught so the record still says it was interrupted.
 fn recover<C: Owned>(child: &mut C, sup: &Supervisor) -> Terminal {
     let candidate = sup
         .requested_stop()
         .or_else(|| sup.selected_stop())
-        .or_else(|| match sup.stop_rx.try_recv() {
-            Ok(()) => sup.selected_stop(),
-            Err(mpsc::TryRecvError::Disconnected) => Some(StopCause::OwnerDropped),
-            Err(mpsc::TryRecvError::Empty) => None,
-        })
         .unwrap_or(StopCause::SupervisorFailed);
     let cause = sup.select_stop(candidate);
     tracing::error!(
@@ -207,15 +202,7 @@ fn observe<C: Owned>(child: &mut C, sup: &Supervisor) -> Result<ExitStatus, Stop
         if let Some(cause) = sup.selected_stop() {
             return Err(cause);
         }
-        match sup.stop_rx.recv_timeout(policy.poll) {
-            Ok(()) => {
-                if let Some(cause) = sup.selected_stop() {
-                    return Err(cause);
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => return Err(StopCause::OwnerDropped),
-            Err(RecvTimeoutError::Timeout) => {}
-        }
+        thread::sleep(policy.poll);
     }
 }
 

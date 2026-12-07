@@ -227,9 +227,51 @@ async fn running_stop_request_does_not_take_listener_and_keeps_startup_observati
     let running = startup.activate(ready).unwrap();
     let pid = wait_for_pid(dir.path(), Instant::now() + Duration::from_secs(4));
     let port = running.port();
+    use futures_util::StreamExt;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message, client::IntoClientRequest},
+    };
+    let token = running.url().split_once("#t=").unwrap().1;
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        format!("chela.v1.{token}").parse().unwrap(),
+    );
+    let (mut controller, _) = tokio::time::timeout(FIXTURE_LIMIT, connect_async(request.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        tokio::time::timeout(FIXTURE_LIMIT, controller.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .is_text()
+    );
     assert!(!observation.confirmed_gone());
     running.request_stop();
     running.request_stop();
+    let closed = tokio::time::timeout(FIXTURE_LIMIT, controller.next())
+        .await
+        .unwrap();
+    assert!(matches!(
+        closed,
+        None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+    ));
+    let retry = tokio::time::timeout(FIXTURE_LIMIT, connect_async(request))
+        .await
+        .unwrap();
+    assert!(
+        matches!(retry, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 503)
+    );
     assert!(matches!(
         lifecycle::observe(&observation.0, Duration::from_secs(4)).await,
         Teardown::Exited(_)

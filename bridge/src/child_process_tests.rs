@@ -157,7 +157,7 @@ fn dropping_the_owner_stops_once_but_cloned_observers_never_do() {
 #[test]
 fn os_supervisor_reaps_after_a_publication_with_no_wake() {
     let (owner, h) = running(Fixture::Sleep);
-    assert!(owner.publish_stop(StopRequest::EventStreamEnded));
+    owner.stop_with_cause(StopRequest::EventStreamEnded);
     owner.stop();
     killed(
         owner.observer().wait_blocking(LONG),
@@ -436,7 +436,7 @@ fn panic_after_an_explicit_stop_keeps_that_cause_and_records_the_recovered_exit(
 fn a_panic_before_any_child_exists_is_recorded_without_a_kill() {
     let pending = start_with::<Scripted, _>(quick(), || panic!("scripted spawn panic")).unwrap();
     let recv = pending.handoff.recv_timeout(LONG);
-    assert_eq!(recv.err(), Some(RecvTimeoutError::Disconnected));
+    assert_eq!(recv.err(), Some(mpsc::RecvTimeoutError::Disconnected));
     let t = pending.owner.observer().wait_blocking(LONG);
     let (stop, last, recovered) = (None, Failure::Panicked, false);
     assert_eq!(t, unconfirmed(stop, last, recovered));

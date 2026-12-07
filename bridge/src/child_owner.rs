@@ -5,9 +5,9 @@
 //! Invariant: `pair` validates the `Policy` budget before any owner state exists, so an
 //! out-of-bounds budget (including `Duration::MAX`) never reaches a supervisor. A
 //! published `Terminal` is never replaced. A caller timeout returns `None` and never
-//! touches state; every waiter that sees a terminal sees the same one. The `Owner` sends
-//! at most one stop signal, and dropping it disconnects the channel, which is the only
-//! other signal. An `Observer` can never stop anything. State only moves forward
+//! touches state; every waiter that sees a terminal sees the same one. The `Owner` publishes
+//! a stop request or its own drop for the OS supervisor to poll independently.
+//! An `Observer` can never stop anything. State only moves forward
 //! (`Starting` -> `Running` -> `Terminal`). Once `Running` records a stop cause, every
 //! permitted successor carries that same cause, including the final `Exited` or
 //! `Unconfirmed`; a `SpawnFailed` terminal is only consistent with `Starting`. A rejected
@@ -15,7 +15,7 @@
 //!
 //! The vocabulary below describes part B's owner thread; part A only stores and publishes it.
 #[cfg(all(test, unix))]
-use std::sync::atomic::AtomicBool;
+use std::sync::{atomic::AtomicBool, mpsc};
 use std::{
     cell::Cell,
     io,
@@ -23,7 +23,6 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU8, Ordering},
-        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -56,6 +55,7 @@ const STREAM_ENDED: u8 = 2;
 const END_DEADLINE: u8 = 3;
 const DRIVER_ENDED: u8 = 4;
 const SUPERVISOR_STOP: u8 = 5;
+const OWNER_DROPPED: u8 = 6;
 
 /// Request causes that can be published across threads in one atomic operation.
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +73,7 @@ fn requested_cause(slot: u8) -> Option<StopCause> {
         STREAM_ENDED => Some(StopCause::EventStreamEnded),
         END_DEADLINE => Some(StopCause::ProcessEndDeadline),
         DRIVER_ENDED => Some(StopCause::DriverEnded),
+        OWNER_DROPPED => Some(StopCause::OwnerDropped),
         NO_STOP | SUPERVISOR_STOP => None,
         _ => unreachable!("unknown child stop selection"),
     }
@@ -349,9 +350,8 @@ impl Observer {
     }
 }
 
-/// The single stop-capable handle. Not `Clone`; dropping it disconnects the stop channel.
+/// The single stop-capable handle. Dropping it selects `OwnerDropped` if still idle.
 pub(crate) struct Owner {
-    stop: Option<mpsc::SyncSender<()>>,
     observer: Observer,
 }
 
@@ -365,23 +365,17 @@ impl Owner {
         self.stop_with_cause(StopRequest::Requested);
     }
 
-    pub(super) fn publish_stop(&self, cause: StopRequest) -> bool {
-        self.observer
-            .0
-            .stop_cause
-            .compare_exchange(NO_STOP, cause as u8, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
+    fn publish_stop(&self, code: u8) {
+        let _ = self.observer.0.stop_cause.compare_exchange(
+            NO_STOP,
+            code,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 
     pub(crate) fn stop_with_cause(&self, cause: StopRequest) {
-        // Publish the cause before trying to wake the OS owner. A racing stop
-        // can return while this thread is preempted, but the cause is readable.
-        if self.publish_stop(cause)
-            && let Some(tx) = &self.stop
-        {
-            // The OS supervisor also polls the selection independently of the wake.
-            let _ = tx.try_send(());
-        }
+        self.publish_stop(cause as u8);
     }
 
     /// `true` once cleanup has been selected by either side; never reset.
@@ -397,16 +391,13 @@ impl Owner {
 }
 
 impl Drop for Owner {
-    /// Non-blocking and sends no `()`; part B reads the disconnect as `OwnerDropped`.
     fn drop(&mut self) {
-        self.stop.take();
+        self.publish_stop(OWNER_DROPPED);
     }
 }
 
-/// The supervisor's side of one `Owner`: the stop channel and the state it publishes.
+/// The supervisor's side of one `Owner` and the state it publishes.
 pub(crate) struct Supervisor {
-    /// One `()` per `Owner::stop` (at most one); `Disconnected` once the `Owner` is dropped.
-    pub stop_rx: mpsc::Receiver<()>,
     policy: Policy,
     shared: Arc<Shared>,
     // The same OS supervisor selects and consumes the fallback detail.
@@ -485,15 +476,12 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
         #[cfg(all(test, unix))]
         first_wait: Mutex::new(None),
     });
-    let (stop_tx, stop_rx) = mpsc::sync_channel(1);
     let owner = Owner {
-        stop: Some(stop_tx),
         observer: Observer(shared.clone()),
     };
     Ok((
         owner,
         Supervisor {
-            stop_rx,
             policy,
             shared,
             fallback: Cell::new(None),
