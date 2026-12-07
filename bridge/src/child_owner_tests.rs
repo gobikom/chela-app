@@ -440,8 +440,9 @@ fn repeated_stops_send_exactly_one_signal_then_drop_disconnects() {
     let (owner, supervisor) = pair(quick()).unwrap();
     owner.stop();
     owner.stop();
+    owner.stop_with_cause(StopCause::EventStreamEnded);
     assert_eq!(owner.stop_and_wait(Duration::from_millis(10)), None);
-    assert_eq!(supervisor.stop_rx.try_recv(), Ok(()));
+    assert_eq!(supervisor.stop_rx.try_recv(), Ok(StopCause::Requested));
     assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
     drop(owner);
     assert_eq!(
@@ -457,7 +458,7 @@ fn stop_and_wait_signals_before_it_blocks() {
     thread::scope(|s| {
         let waiter = s.spawn(|| owner.stop_and_wait(LONG));
         let signal = supervisor.stop_rx.recv_timeout(LONG / 2);
-        assert_eq!(signal, Ok(()));
+        assert_eq!(signal, Ok(StopCause::Requested));
         assert!(supervisor.publish(State::Terminal(t)));
         assert_eq!(waiter.join().unwrap(), Some(t));
     });

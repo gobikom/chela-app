@@ -11,7 +11,7 @@ use crate::{
     session::{AUTO_DENY_PREFIX, ReplyError, Session},
     wire::{Events, Input, Wire},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     fmt,
     future::Future,
@@ -285,15 +285,16 @@ async fn drive(
     state: Shared,
 ) {
     // Gone only once the `Handle` dropped it, which already stopped chela.
-    let stop = || {
+    let stop = |cause| {
         if let Some(owner) = owner.upgrade() {
-            owner.stop();
+            owner.stop_with_cause(cause);
         }
     };
-    let (tx, mut lines) = mpsc::channel::<Value>(64);
+    use crate::child_owner::StopCause;
+    let (tx, mut lines) = mpsc::channel(64);
     // Abort-on-drop: if the driver is dropped the reader dies with it.
     let mut reader = AbortOnDrop(tokio::spawn(async move {
-        while let Some(event) = chela.next_event().await {
+        while let Some(event) = chela.next_event_with_origin().await {
             if tx.send(event).await.is_err() {
                 break;
             }
@@ -321,7 +322,7 @@ async fn drive(
     loop {
         tokio::select! {
             event = lines.recv(), if !reader_done && !stopped => {
-                let mut event = match event {
+                let (mut event, reader_ended) = match event {
                     Some(event) => event,
                     None => {
                         // The reader ended (after `process_end` it always does); if it
@@ -336,7 +337,7 @@ async fn drive(
                         if !stopped {
                             tracing::error!("chela event reader ended without process_end");
                         }
-                        json!({"type":"process_end","reason":"chela reader stopped"})
+                        (json!({"type":"process_end","reason":"chela reader stopped"}), true)
                     }
                 };
                 if event["type"] == "process_end" {
@@ -351,7 +352,11 @@ async fn drive(
                             // Still running after it announced the end: stop it, so an
                             // agent declared stopped is never left running.
                             tracing::warn!("chela announced process_end but was still running after 500 ms; stopping it");
-                            stop();
+                            stop(if reader_ended {
+                                StopCause::EventStreamEnded
+                            } else {
+                                StopCause::ProcessEndDeadline
+                            });
                             // A request, not a confirmed exit: say so in the one terminal event, keeping the reason.
                             let reason = event["reason"].as_str().unwrap_or_default();
                             event["reason"] = json!(format!("{reason} (stop requested after exit deadline)"));
@@ -422,11 +427,11 @@ async fn drive(
             }
             stopped = true;
             publish(&session);
-            stop();
+            stop(StopCause::DriverEnded);
             write_failed = false;
         }
     }
-    stop();
+    stop(StopCause::DriverEnded);
 }
 
 /// Test-only: the WARN events the calling thread emits while a closure runs, captured by

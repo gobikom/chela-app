@@ -28,9 +28,15 @@ use tokio::sync::Notify;
 
 /// Why the owner killed the child. Never conflated with how it exited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StopCause {
+pub enum StopCause {
     /// `Owner::stop` was called.
     Requested,
+    /// The event stream ended before the child exited.
+    EventStreamEnded,
+    /// The child announced its end but did not exit in time.
+    ProcessEndDeadline,
+    /// The driver finished or could no longer send commands.
+    DriverEnded,
     /// The `Owner` was dropped.
     OwnerDropped,
     /// The startup handoff could not be sent (receiver already gone). Send-time only.
@@ -313,7 +319,7 @@ impl Observer {
 
 /// The single stop-capable handle. Not `Clone`; dropping it disconnects the stop channel.
 pub(crate) struct Owner {
-    stop: Option<mpsc::Sender<()>>,
+    stop: Option<mpsc::Sender<StopCause>>,
     requested: AtomicBool,
     observer: Observer,
 }
@@ -325,11 +331,15 @@ impl Owner {
 
     /// Idempotent and non-blocking.
     pub fn stop(&self) {
+        self.stop_with_cause(StopCause::Requested);
+    }
+
+    pub(crate) fn stop_with_cause(&self, cause: StopCause) {
         if !self.requested.swap(true, Ordering::SeqCst)
             && let Some(tx) = &self.stop
         {
             // An error means the supervisor already ended; its terminal record stands.
-            let _ = tx.send(());
+            let _ = tx.send(cause);
         }
     }
 
@@ -355,7 +365,7 @@ impl Drop for Owner {
 /// The supervisor's side of one `Owner`: the stop channel and the state it publishes.
 pub(crate) struct Supervisor {
     /// One `()` per `Owner::stop` (at most one); `Disconnected` once the `Owner` is dropped.
-    pub stop_rx: mpsc::Receiver<()>,
+    pub stop_rx: mpsc::Receiver<StopCause>,
     policy: Policy,
     shared: Arc<Shared>,
 }

@@ -43,6 +43,15 @@ pub struct Running {
 #[derive(Clone)]
 pub struct ChildObservation(Observer);
 
+pub use crate::child_owner::StopCause as ChildStopCause;
+
+/// A reaped child's status and the cleanup cause, if the owner had to stop it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObservedChildExit {
+    pub status: std::process::ExitStatus,
+    pub stop: Option<ChildStopCause>,
+}
+
 impl ChildObservation {
     /// True after an observed reap or a confirmed failure to spawn. Only an
     /// immutable published record can release a slot; the phase lock is not read.
@@ -51,6 +60,14 @@ impl ChildObservation {
             self.0.try_terminal(),
             Some(Terminal::Exited { .. } | Terminal::SpawnFailed(_))
         )
+    }
+
+    /// The immutable reaped outcome. A stop request by itself never creates one.
+    pub fn exit(&self) -> Option<ObservedChildExit> {
+        match self.0.try_terminal()? {
+            Terminal::Exited { status, stop, .. } => Some(ObservedChildExit { status, stop }),
+            _ => None,
+        }
     }
 }
 

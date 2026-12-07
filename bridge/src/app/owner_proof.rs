@@ -2,7 +2,10 @@
 use super::*;
 use std::{
     io::{self, Read, Seek},
-    os::{fd::AsRawFd, unix::fs::PermissionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::PermissionsExt, process::ExitStatusExt},
+    },
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -226,17 +229,14 @@ async fn running_stop_request_does_not_take_listener_and_keeps_startup_observati
     let port = running.port();
     assert!(!observation.confirmed_gone());
     running.request_stop();
+    running.request_stop();
     assert!(matches!(
         lifecycle::observe(&observation.0, Duration::from_secs(4)).await,
         Teardown::Exited(_)
     ));
-    assert!(matches!(
-        observation.0.try_terminal(),
-        Some(Terminal::Exited {
-            stop: Some(crate::child_owner::StopCause::Requested),
-            ..
-        })
-    ));
+    let exited = observation.exit().expect("requested stop must be reaped");
+    assert_eq!(exited.stop, Some(ChildStopCause::Requested), "{exited:?}");
+    assert_eq!(exited.status.signal(), Some(9), "{exited:?}");
     assert!(observation.confirmed_gone());
     assert!(
         !Path::new("/proc")
@@ -245,6 +245,24 @@ async fn running_stop_request_does_not_take_listener_and_keeps_startup_observati
             .unwrap()
     );
     assert!(owns_listener());
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let response =
+        tokio::time::timeout(FIXTURE_LIMIT, async {
+            let mut probe = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+            probe.write_all(format!(
+            "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ).as_bytes()).await?;
+            let mut response = String::new();
+            probe.read_to_string(&mut response).await?;
+            Ok::<_, io::Error>(response)
+        })
+        .await
+        .expect("listener response was bounded")
+        .expect("listener must serve");
+    assert!(
+        response.starts_with("HTTP/1.1 200 ") || response.starts_with("HTTP/1.1 503 "),
+        "{response:?}"
+    );
     let error = server::bind("127.0.0.1", port).unwrap_err();
     assert_eq!(
         error.downcast_ref::<io::Error>().map(io::Error::kind),
@@ -257,4 +275,36 @@ async fn running_stop_request_does_not_take_listener_and_keeps_startup_observati
         Teardown::Exited(_)
     ));
     assert!(!owns_listener(), "full stop retained this listener");
+}
+
+#[tokio::test]
+async fn driver_cleanup_after_stream_end_is_distinct_from_requested_stop() {
+    let dir = private_dir();
+    let mut cleanup = Reaps::default();
+    let (startup, pending) = prepare(fixture(dir.path(), "fixture-eof")).unwrap();
+    let observation = cleanup.track(&startup);
+    let ready = tokio::time::timeout(FIXTURE_LIMIT, pending.ready())
+        .await
+        .unwrap()
+        .unwrap();
+    let running = startup.activate(ready).unwrap();
+    assert!(matches!(
+        lifecycle::observe(&observation.0, FIXTURE_LIMIT).await,
+        Teardown::Exited(_)
+    ));
+    let exited = observation
+        .exit()
+        .expect("event-stream cleanup must be reaped");
+    assert_eq!(
+        exited.stop,
+        Some(ChildStopCause::EventStreamEnded),
+        "{exited:?}"
+    );
+    assert_eq!(exited.status.signal(), Some(9), "{exited:?}");
+    assert!(matches!(
+        tokio::time::timeout(FIXTURE_LIMIT, running.stop())
+            .await
+            .unwrap(),
+        Teardown::Exited(_)
+    ));
 }

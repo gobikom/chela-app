@@ -147,7 +147,7 @@ fn recover<C: Owned>(child: &mut C, sup: &Supervisor) -> Terminal {
     let cause = sup
         .requested_stop()
         .or_else(|| match sup.stop_rx.try_recv() {
-            Ok(()) => Some(StopCause::Requested),
+            Ok(cause) => Some(cause),
             Err(mpsc::TryRecvError::Disconnected) => Some(StopCause::OwnerDropped),
             Err(mpsc::TryRecvError::Empty) => None,
         })
@@ -203,7 +203,7 @@ fn observe<C: Owned>(child: &mut C, sup: &Supervisor) -> Result<ExitStatus, Stop
             }
         }
         match sup.stop_rx.recv_timeout(policy.poll) {
-            Ok(()) => return Err(StopCause::Requested),
+            Ok(cause) => return Err(cause),
             Err(RecvTimeoutError::Disconnected) => return Err(StopCause::OwnerDropped),
             Err(RecvTimeoutError::Timeout) => {}
         }
