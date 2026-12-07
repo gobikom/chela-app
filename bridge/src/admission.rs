@@ -10,6 +10,12 @@ static LAST_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskId(u64);
 
+impl TaskId {
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
+
 /// Why admission did not publish a slot.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AdmissionError<E> {
@@ -40,6 +46,13 @@ impl<P, O> Default for Admission<P, O> {
 }
 
 impl<P, O> Admission<P, O> {
+    /// Read-only slot views, including detached generations awaiting confirmation.
+    pub fn records(&self) -> impl Iterator<Item = (TaskId, Option<&P>, &O)> {
+        self.slots
+            .iter()
+            .map(|slot| (slot.id, slot.phase.as_ref(), &slot.observation))
+    }
+
     /// Schedules preparation and registers the phase before releasing the lifecycle
     /// lock. No readiness, endpoint, or child wait belongs in `prepare`. If preparation
     /// fails, it must leave no live child or outstanding work that could still spawn one.

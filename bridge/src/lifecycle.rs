@@ -143,6 +143,10 @@ pub struct Handle {
 }
 
 impl Handle {
+    pub(crate) fn child_observer(&self) -> Observer {
+        self.owner.observer()
+    }
+
     #[cfg(all(test, unix))]
     pub(crate) fn with_test_owner(owner: Owner, task: JoinHandle<()>) -> Self {
         Self {
@@ -156,9 +160,14 @@ impl Handle {
         }
     }
 
+    /// Publishes the child stop without touching its controller or runtime.
+    pub(crate) fn request_child_stop(&self) {
+        self.owner.stop();
+    }
+
     /// Publish the child and controller stop intentions before runtime teardown.
     pub(crate) fn request_stop(&self) {
-        self.owner.stop();
+        self.request_child_stop();
         self.closing.store(true, Ordering::Relaxed);
     }
 

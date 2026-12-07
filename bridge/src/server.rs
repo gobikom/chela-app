@@ -2,6 +2,7 @@
 use crate::{
     Result,
     auth::Guard,
+    child_owner::Observer,
     error,
     lifecycle::Handle,
     protocol::{MAX_TEXT, UiCommand, UiEvent, parse_command},
@@ -30,13 +31,43 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::services::ServeDir;
 
 struct App {
-    guard: Guard,
+    guard: Arc<Guard>,
+    controller: Arc<Controller>,
+}
+
+pub(crate) struct Controller {
+    child: Observer,
     busy: AtomicBool,
     commands: mpsc::Sender<UiCommand>,
     events: broadcast::Sender<UiEvent>,
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
     closing: Arc<AtomicBool>,
+}
+
+impl Controller {
+    pub(crate) fn new(handle: &Handle) -> Arc<Self> {
+        Arc::new(Self {
+            child: handle.child_observer(),
+            busy: AtomicBool::new(false),
+            commands: handle.commands.clone(),
+            events: handle.events.clone(),
+            stopped: handle.stopped.clone(),
+            approval: handle.approval.clone(),
+            closing: handle.closing.clone(),
+        })
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
+    fn managed_closed(&self) -> bool {
+        self.is_closing()
+            || self.commands.is_closed()
+            || self.child.try_terminal().is_some()
+            || self.stopped.borrow().is_some()
+    }
 }
 
 /// B18: only `127.0.0.1` may be bound. Other loopback addresses (`::1`, `127.0.0.2`)
@@ -63,13 +94,8 @@ pub fn bind(addr: &str, port: u16) -> Result<std::net::TcpListener> {
 
 pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router {
     let app = Arc::new(App {
-        guard,
-        busy: AtomicBool::new(false),
-        commands: handle.commands.clone(),
-        events: handle.events.clone(),
-        stopped: handle.stopped.clone(),
-        approval: handle.approval.clone(),
-        closing: handle.closing.clone(),
+        guard: Arc::new(guard),
+        controller: Controller::new(handle),
     });
     if let Some(dir) = &ui_dir
         && !dir.is_dir()
@@ -85,12 +111,16 @@ pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router 
         None => router,
     };
     // After the fallback, so it wraps every route including the static files.
-    router.layer(middleware::from_fn_with_state(app, host_only))
+    guard_host(router, app.guard.clone())
 }
 
 /// Every route answers only a loopback Host (DNS rebinding); `/ws` re-checks it in `Guard`.
-async fn host_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    if !app.guard.host_ok(req.headers()) {
+pub(crate) fn guard_host(router: Router, guard: Arc<Guard>) -> Router {
+    router.layer(middleware::from_fn_with_state(guard, host_only))
+}
+
+async fn host_only(State(guard): State<Arc<Guard>>, req: Request, next: Next) -> Response {
+    if !guard.host_ok(req.headers()) {
         tracing::warn!("rejected request: bad Host");
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
@@ -98,7 +128,7 @@ async fn host_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
 }
 
 async fn healthz(State(app): State<Arc<App>>) -> Response {
-    if app.closing.load(Ordering::Relaxed) || app.stopped.borrow().is_some() {
+    if app.controller.is_closing() || app.controller.stopped.borrow().is_some() {
         (StatusCode::SERVICE_UNAVAILABLE, "stopped").into_response()
     } else {
         (StatusCode::OK, "ok").into_response()
@@ -106,7 +136,7 @@ async fn healthz(State(app): State<Arc<App>>) -> Response {
 }
 
 /// Releases the single controller slot when the socket task ends.
-struct Slot(Arc<App>);
+struct Slot(Arc<Controller>);
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -131,22 +161,36 @@ async fn ws(
             return status.into_response();
         }
     };
-    if app.closing.load(Ordering::Relaxed) {
+    controller_upgrade(
+        app.controller.clone(),
+        protocol,
+        upgrade,
+        Controller::is_closing,
+    )
+}
+
+fn controller_upgrade(
+    controller: Arc<Controller>,
+    protocol: String,
+    upgrade: WebSocketUpgrade,
+    closed: fn(&Controller) -> bool,
+) -> Response {
+    if closed(&controller) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if app.busy.swap(true, Ordering::SeqCst) {
+    if controller.busy.swap(true, Ordering::SeqCst) {
         tracing::warn!("rejected /ws upgrade: a controller is already connected");
         return StatusCode::CONFLICT.into_response(); // B4: one controller
     }
-    let slot = Slot(app.clone());
+    let slot = Slot(controller);
     upgrade
         .protocols([protocol])
         .max_message_size(MAX_FRAME)
-        .on_upgrade(move |socket| control(socket, slot))
+        .on_upgrade(move |socket| control(socket, slot, closed))
 }
 
 /// The stop frame for a controller that missed the live `agent_stopped` event.
-fn stop_frame(app: &App) -> Option<String> {
+fn stop_frame(app: &Controller) -> Option<String> {
     let reason = app.stopped.borrow().clone()?;
     Some(to_json(&UiEvent::AgentStopped { reason }))
 }
@@ -159,22 +203,22 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
     })
 }
 
-async fn wait_for_close(closing: &AtomicBool) {
-    while !closing.load(Ordering::Relaxed) {
+async fn wait_for_close(controller: &Controller, closed: fn(&Controller) -> bool) {
+    while !closed(controller) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-async fn control(socket: WebSocket, slot: Slot) {
+async fn control(socket: WebSocket, slot: Slot, closed: fn(&Controller) -> bool) {
     // Close fences the whole controller, including initial or backpressured I/O.
     tokio::select! {
         biased;
-        () = wait_for_close(&slot.0.closing) => {},
-        () = serve_controller(socket, &slot) => {},
+        () = wait_for_close(&slot.0, closed) => {},
+        () = serve_controller(socket, &slot, closed) => {},
     }
 }
 
-async fn serve_controller(mut socket: WebSocket, slot: &Slot) {
+async fn serve_controller(mut socket: WebSocket, slot: &Slot, closed: fn(&Controller) -> bool) {
     let mut events = slot.0.events.subscribe();
     let mut approval = slot.0.approval.subscribe();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
@@ -195,8 +239,9 @@ async fn serve_controller(mut socket: WebSocket, slot: &Slot) {
         let replies: Vec<String> = tokio::select! {
             frame = socket.recv() => match frame {
                 Some(Ok(Message::Text(raw))) => match parse_command(raw.as_str()) {
-                    Ok(command) => match slot.0.commands.send(command).await {
-                        Ok(()) => vec![],
+                    Ok(command) => match slot.0.commands.reserve().await {
+                        Ok(permit) if !closed(&slot.0) => { permit.send(command); vec![] },
+                        Ok(_) => break,
                         Err(_) => vec![error_json("agent_stopped")], // the driver is gone
                     },
                     Err(code) => vec![error_json(code)],
@@ -244,3 +289,5 @@ fn to_json(event: &UiEvent) -> String {
 fn error_json(code: &str) -> String {
     serde_json::json!({"type":"error","code":code}).to_string()
 }
+
+pub(crate) mod task_routes;
