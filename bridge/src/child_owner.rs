@@ -18,11 +18,11 @@ use std::{
     io,
     process::ExitStatus,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
@@ -126,10 +126,29 @@ impl Default for Policy {
     }
 }
 
+#[derive(Debug)]
+struct TerminalRecord {
+    result: Terminal,
+    visible_at_latest: OnceLock<Instant>,
+}
+
+impl TerminalRecord {
+    fn visible_by(&self, deadline: Instant) -> bool {
+        self.visible_at_latest
+            .get()
+            .is_some_and(|visible_at_latest| *visible_at_latest <= deadline)
+    }
+}
+
 struct Shared {
     state: Mutex<State>,
+    terminal: OnceLock<TerminalRecord>,
     changed: Condvar,
     notify: Notify,
+    #[cfg(all(test, unix))]
+    waited: AtomicBool,
+    #[cfg(all(test, unix))]
+    first_wait: Mutex<Option<mpsc::Sender<()>>>,
 }
 
 impl Shared {
@@ -146,6 +165,10 @@ impl Shared {
     }
 
     fn publish(&self, next: State) -> bool {
+        self.publish_before_terminal_store(next, || {})
+    }
+
+    fn publish_before_terminal_store(&self, next: State, before_store: impl FnOnce()) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // The whole transition table; no catch-all, so a new variant must be placed here.
         let allowed = match (*state, next) {
@@ -161,6 +184,23 @@ impl Shared {
         };
         if allowed {
             *state = next;
+            if let State::Terminal(terminal) = next {
+                // The transition table excludes a second terminal publication.
+                let record = TerminalRecord {
+                    result: terminal,
+                    visible_at_latest: OnceLock::new(),
+                };
+                before_store();
+                self.terminal.set(record).expect("terminal published once");
+                // Sample after the store to bound when the outcome became
+                // visible to readers.
+                self.terminal
+                    .get()
+                    .expect("terminal just published")
+                    .visible_at_latest
+                    .set(Instant::now())
+                    .expect("visibility bound published once");
+            }
             drop(state);
             self.changed.notify_all();
             self.notify.notify_waiters();
@@ -178,9 +218,33 @@ impl Observer {
         self.0.get()
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn waited_with_budget(&self) -> bool {
+        self.0.waited.load(Ordering::Relaxed)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn notify_at_first_wait(&self) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        *self.0.first_wait.lock().unwrap() = Some(tx);
+        rx
+    }
+
+    #[cfg(all(test, unix))]
+    fn record_budgeted_wait(&self) {
+        self.0.waited.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.0.first_wait.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    }
+
     /// Blocks the calling OS thread; `None` means the caller timed out, not that it exited.
     pub fn wait_blocking(&self, timeout: Duration) -> Option<Terminal> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(all(test, unix))]
+        if !timeout.is_zero() && !matches!(*state, State::Terminal(_)) {
+            self.record_budgeted_wait();
+        }
         let (state, _) = self
             .0
             .changed
@@ -189,6 +253,42 @@ impl Observer {
         match *state {
             State::Terminal(t) => Some(t),
             State::Starting | State::Running { .. } => None,
+        }
+    }
+
+    /// Reads the immutable terminal without taking the phase lock or re-locking
+    /// after a timed condition wait.
+    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
+        self.wait_until_after_pending(deadline, || {})
+    }
+
+    fn wait_until_after_pending(
+        &self,
+        deadline: Instant,
+        mut on_pending: impl FnMut(),
+    ) -> Option<Terminal> {
+        const POLL: Duration = Duration::from_millis(5);
+        loop {
+            let record = self.0.terminal.get();
+            let observed_at = Instant::now();
+            if let Some(record) = record {
+                return (observed_at <= deadline || record.visible_by(deadline))
+                    .then_some(record.result);
+            }
+            if observed_at >= deadline {
+                // A publication may have appeared between the empty read
+                // and the clock sample. Check for prior visibility once.
+                return self
+                    .0
+                    .terminal
+                    .get()
+                    .filter(|record| record.visible_by(deadline))
+                    .map(|record| record.result);
+            }
+            #[cfg(all(test, unix))]
+            self.record_budgeted_wait();
+            on_pending();
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(POLL));
         }
     }
 
@@ -296,8 +396,13 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
     let policy = policy.validated()?;
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Starting),
+        terminal: OnceLock::new(),
         changed: Condvar::new(),
         notify: Notify::new(),
+        #[cfg(all(test, unix))]
+        waited: AtomicBool::new(false),
+        #[cfg(all(test, unix))]
+        first_wait: Mutex::new(None),
     });
     let (stop_tx, stop_rx) = mpsc::channel();
     let owner = Owner {
