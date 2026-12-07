@@ -1,7 +1,16 @@
 //! Typed management state and the single owner's channel lifetime.
 pub use crate::manager_receipt::{Disposition, ReceiptSender};
 use serde::{Deserialize, Deserializer, Serialize, de};
-use std::sync::{Arc, Mutex};
+use std::{
+    future::{Future, poll_fn},
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Wake, Waker},
+};
 use tokio::sync::{Notify, watch};
 
 // The ID is a wire selector. The app registry, not the client, determines
@@ -73,6 +82,63 @@ pub struct Snapshot {
 }
 
 #[derive(Default)]
+struct CallbackFailures(AtomicUsize);
+
+impl CallbackFailures {
+    fn contain(&self, callback: impl FnOnce()) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(callback)) {
+            let _ = self
+                .0
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+            // Dispose of ordinary panic messages, but never run a caller's
+            // arbitrary payload destructor on this stack (even in unwind).
+            if !payload.is::<&'static str>() && !payload.is::<String>() {
+                std::mem::forget(payload);
+            }
+        }
+    }
+}
+
+struct IsolatedWake {
+    target: Waker,
+    failures: Arc<CallbackFailures>,
+}
+
+impl Wake for IsolatedWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.failures.contain(|| self.target.wake_by_ref());
+    }
+}
+
+// Keep the wrapper stable across polls by the same task, and replace it if
+// the future moves to a different task. Tokio still owns the registration.
+async fn isolate_wake<F: Future>(failures: &Arc<CallbackFailures>, future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut registered: Option<(Arc<IsolatedWake>, Waker)> = None;
+    poll_fn(|cx| {
+        let target = cx.waker();
+        if registered
+            .as_ref()
+            .is_none_or(|(adapter, _)| !adapter.target.will_wake(target))
+        {
+            let adapter = Arc::new(IsolatedWake {
+                target: target.clone(),
+                failures: failures.clone(),
+            });
+            registered = Some((adapter.clone(), Waker::from(adapter)));
+        }
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(&registered.as_ref().unwrap().1))
+    })
+    .await
+}
+
+#[derive(Default)]
 struct Slot {
     closed: bool,
     queued: Option<Intent>,
@@ -83,6 +149,7 @@ struct Inbox {
     slot: Mutex<Slot>,
     available: Notify,
     closed: Notify,
+    failures: Arc<CallbackFailures>,
 }
 
 pub enum TrySendError {
@@ -110,7 +177,7 @@ impl Owner {
             }
             // A single receiver exists, and notify_one stores a permit even
             // when the send occurs before this future starts waiting.
-            self.inbox.available.notified().await;
+            isolate_wake(&self.inbox.failures, self.inbox.available.notified()).await;
         }
     }
 
@@ -133,9 +200,9 @@ impl Drop for Owner {
         };
         // Detaching is atomic with close; notifications and receipt teardown
         // can reenter the transport, and neither runs under the inbox lock.
-        // Publish closure before a receipt wake can unwind out of this drop.
         self.inbox.closed.notify_waiters();
-        drop(detached);
+        // Receipts may be polled outside this API and register a raw waker.
+        self.inbox.failures.contain(|| drop(detached));
         // The only snapshot publisher stays alive through the receipt wake.
     }
 }
@@ -147,7 +214,7 @@ pub struct Transport {
 }
 
 /// A subscription yields owned immutable state, never a watch read guard.
-pub struct Snapshots(watch::Receiver<Arc<Snapshot>>);
+pub struct Snapshots(watch::Receiver<Arc<Snapshot>>, Arc<CallbackFailures>);
 
 impl Snapshots {
     pub fn read_and_update(&mut self) -> Arc<Snapshot> {
@@ -159,7 +226,7 @@ impl Snapshots {
     }
 
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        self.0.changed().await
+        isolate_wake(&self.1, self.0.changed()).await
     }
 }
 
@@ -193,12 +260,17 @@ impl Transport {
         let closed = self.inbox.closed.notified();
         if !self.is_closed() {
             after_check();
-            closed.await;
+            isolate_wake(&self.inbox.failures, closed).await;
         }
     }
 
+    /// Saturating count of contained notification and receipt-disposal panics.
+    pub fn callback_failures(&self) -> usize {
+        self.inbox.failures.0.load(Ordering::Relaxed)
+    }
+
     pub fn snapshots(&self) -> Snapshots {
-        Snapshots(self.tasks.clone())
+        Snapshots(self.tasks.clone(), self.inbox.failures.clone())
     }
 
     pub fn try_send(&self, intent: Intent) -> Result<(), TrySendError> {
@@ -234,8 +306,8 @@ mod tests {
         publisher_open_and_admission_closed: AtomicBool,
     }
 
-    impl Wake for ReceiptWake {
-        fn wake(self: Arc<Self>) {
+    impl ReceiptWake {
+        fn check(&self) {
             // Fail rather than hanging if the old implementation invokes us under the lock.
             assert!(
                 self.transport.inbox.slot.try_lock().is_ok(),
@@ -252,6 +324,12 @@ mod tests {
             );
             self.publisher_open_and_admission_closed
                 .store(publisher_open && closed, Ordering::SeqCst);
+        }
+    }
+
+    impl Wake for ReceiptWake {
+        fn wake(self: Arc<Self>) {
+            self.check();
         }
     }
 
@@ -273,20 +351,46 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn pending_close_waiter_is_woken_even_if_receipt_wake_unwinds() {
-        struct ReceiptWakePanics;
+    async fn faulty_snapshot_and_receipt_wakes_are_independent_during_teardown() {
+        check_teardown(false);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn faulty_receipt_disposal_does_not_abort_owner_unwind() {
+        check_teardown(true);
+    }
+
+    fn check_teardown(unwind: bool) {
+        struct ReceiptWakePanics(ReceiptWake);
         impl Wake for ReceiptWakePanics {
             fn wake(self: Arc<Self>) {
+                self.0.check();
                 panic!("fixture receipt wake");
             }
         }
 
         let (owner, transport) = channel(Snapshot::default());
-        let wakes = Arc::new(Wakes::default());
-        let waker = Waker::from(wakes.clone());
-        let mut close_cx = Context::from_waker(&waker);
+        let transport = Arc::new(transport);
+        let close_wakes = Arc::new(Wakes::default());
+        let close_waker = Waker::from(close_wakes.clone());
+        let mut close_cx = Context::from_waker(&close_waker);
         let mut waiting = pin!(transport.closed());
         assert!(waiting.as_mut().poll(&mut close_cx).is_pending());
+
+        let (mut a, mut b) = (transport.snapshots(), transport.snapshots());
+        let mut bad_snapshot = pin!(a.changed());
+        let mut good_snapshot = pin!(b.changed());
+        let faulty = Waker::from(Arc::new(FaultyWake));
+        let snapshot_wakes = Arc::new(Wakes::default());
+        let snapshot_waker = Waker::from(snapshot_wakes.clone());
+        let mut snapshot_cx = Context::from_waker(&snapshot_waker);
+        assert!(
+            bad_snapshot
+                .as_mut()
+                .poll(&mut Context::from_waker(&faulty))
+                .is_pending()
+        );
+        assert!(good_snapshot.as_mut().poll(&mut snapshot_cx).is_pending());
 
         let (reply, mut receipt) =
             manager_receipt::channel(Instant::now() + std::time::Duration::from_secs(1));
@@ -294,21 +398,147 @@ mod tests {
             transport
                 .try_send(Intent {
                     command: Command::Create { request: 1.into() },
-                    reply,
+                    reply
                 })
                 .is_ok()
         );
-        let receipt_waker = Waker::from(Arc::new(ReceiptWakePanics));
+        let probe = Arc::new(ReceiptWakePanics(ReceiptWake {
+            transport: transport.clone(),
+            publisher_open_and_admission_closed: AtomicBool::new(false),
+        }));
+        let receipt_waker = Waker::from(probe.clone());
         let mut receipt_cx = Context::from_waker(&receipt_waker);
         let mut receive = pin!(receipt.receive());
         assert!(receive.as_mut().poll(&mut receipt_cx).is_pending());
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(owner)));
-        assert_eq!(
-            panic.unwrap_err().downcast_ref::<&str>(),
-            Some(&"fixture receipt wake")
+
+        let result = catch_unwind(AssertUnwindSafe(move || {
+            let _owner = owner;
+            if unwind {
+                panic!("fixture outer unwind");
+            }
+        }));
+        if unwind {
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<&str>(),
+                Some(&"fixture outer unwind")
+            );
+        } else {
+            assert!(result.is_ok());
+        }
+        assert!(
+            probe
+                .0
+                .publisher_open_and_admission_closed
+                .load(Ordering::SeqCst)
         );
-        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(close_wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(snapshot_wakes.0.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.callback_failures(), 2);
         assert!(waiting.as_mut().poll(&mut close_cx).is_ready());
+        assert!(matches!(
+            good_snapshot.as_mut().poll(&mut snapshot_cx),
+            std::task::Poll::Ready(Err(_))
+        ));
+        assert_eq!(
+            receive.as_mut().poll(&mut receipt_cx),
+            std::task::Poll::Ready(Disposition::Unknown)
+        );
+    }
+
+    struct FaultyWake;
+
+    impl Wake for FaultyWake {
+        fn wake(self: Arc<Self>) {
+            panic!("fixture wake");
+        }
+    }
+
+    #[test]
+    fn faulty_close_wake_does_not_skip_its_peer() {
+        let (owner, transport) = channel(Snapshot::default());
+        let faulty = Waker::from(Arc::new(FaultyWake));
+        let wakes = Arc::new(Wakes::default());
+        let healthy = Waker::from(wakes.clone());
+        let mut first = pin!(transport.closed());
+        let mut peer = pin!(transport.closed());
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(&faulty))
+                .is_pending()
+        );
+        assert!(
+            peer.as_mut()
+                .poll(&mut Context::from_waker(&healthy))
+                .is_pending()
+        );
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(owner)));
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert!(dropped.is_ok());
+        assert_eq!(transport.callback_failures(), 1);
+        assert!(
+            peer.as_mut()
+                .poll(&mut Context::from_waker(&healthy))
+                .is_ready()
+        );
+    }
+
+    #[test]
+    fn faulty_snapshot_wake_does_not_skip_its_peer() {
+        let (owner, transport) = channel(Snapshot::default());
+        let faulty = Waker::from(Arc::new(FaultyWake));
+        let wakes = Arc::new(Wakes::default());
+        let healthy = Waker::from(wakes.clone());
+        let (mut a, mut b) = (transport.snapshots(), transport.snapshots());
+        let mut first = pin!(a.changed());
+        let mut peer = pin!(b.changed());
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(&faulty))
+                .is_pending()
+        );
+        assert!(
+            peer.as_mut()
+                .poll(&mut Context::from_waker(&healthy))
+                .is_pending()
+        );
+        let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.publish(Snapshot {
+                failed: Some(1.into()),
+                ..Snapshot::default()
+            });
+        }));
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+        assert!(published.is_ok());
+        assert_eq!(transport.callback_failures(), 1);
+        assert_eq!(
+            transport.snapshots().read_and_update().failed,
+            Some(1.into())
+        );
+    }
+
+    #[test]
+    fn faulty_receive_wake_does_not_unwind_send_or_consume_the_slot() {
+        let (mut owner, transport) = channel(Snapshot::default());
+        let faulty = Waker::from(Arc::new(FaultyWake));
+        {
+            let mut pending = pin!(owner.recv());
+            assert!(
+                pending
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&faulty))
+                    .is_pending()
+            );
+            let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                transport.try_send(intent(1))
+            }));
+            assert!(matches!(sent, Ok(Ok(()))));
+        }
+        assert_eq!(
+            owner.try_recv().unwrap().command,
+            Command::Create { request: 1.into() }
+        );
     }
 
     #[test]
