@@ -8,6 +8,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 jobs:
   test:
     strategy:
@@ -64,9 +66,12 @@ jobs:
         if: runner.os == 'Linux'
         env:
           SMOKE_UI_DIST: ${{ github.workspace }}/ui/dist
+          GH_TOKEN: ${{ github.token }}
+          SMOKE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          SMOKE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          cargo build --locked
-          bash ../../.github/smoke/desktop-smoke.sh
+          env -u GH_TOKEN cargo build --locked
+          python3 ../../.github/smoke/desktop-pr-smoke.py bash ../../.github/smoke/desktop-smoke.sh
       - name: Upload smoke stderr on failure
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4

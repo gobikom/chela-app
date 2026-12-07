@@ -59,6 +59,11 @@ T=${RUNNER_TEMP:-$(mktemp -d)}
 BIN=target/debug/chela-app
 SENV=() # extra `env` arguments for start() (e.g. -u VAR, NAME=value); empty = the exported environment
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+check_current_attempt() {
+  if [[ -n "${CHELA_SMOKE_OBSOLETE_FILE:-}" && -f "$CHELA_SMOKE_OBSOLETE_FILE" ]]; then
+    exit 78
+  fi
+}
 # Only a successful search with no match (grep exit 1) proves stderr is panic-free.
 check_panic() {
   local rc=0
@@ -86,6 +91,7 @@ export CHELA_APP_CHELA=$HERE/fake-chela.sh
 export CHELA_APP_UI_DIR=$SMOKE_UI_DIST
 
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
+check_current_attempt
 Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
 reg $!
 export DISPLAY=:99
@@ -99,6 +105,7 @@ gone() { for _ in $(seq "$2"); do alive "$1" || return 0; sleep 0.1; done; retur
 
 # start <tag>: run the app (env from the caller), wait for the port, set APP PORT.
 start() {
+  check_current_attempt
   rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
   env "${SENV[@]}" "$BIN" 2>"$T/stderr-$1.log" &
   APP=$!; reg "$APP"
@@ -164,13 +171,17 @@ graceful() {
 }
 
 # The full-pipe regression has its own app, pipe and temporary files under the same Xvfb.
-python3 "$HERE/full-stderr.py" "$BIN" "$T" || fail "full-stderr: native Close/Quit regression"
+python3 "$HERE/full-stderr.py" "$BIN" "$T" || {
+  [ "$?" = 78 ] && check_current_attempt
+  fail "full-stderr: native Close/Quit regression"
+}
 
 graceful close close
 graceful quit quit
 
 # early <tag> <act> <stage: pending|hidden|release>: see the header.
 early() {
+  check_current_attempt
   local tag=$1 act=$2 stage=$3 G=$T/gate-$1 H=$T/hold-$1 rc
   rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE" "$G" "$H" "$H.held"
   case "$stage" in
@@ -242,6 +253,7 @@ early hidden-release quit release
 line() { grep -nxF "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
 # late <tag> <arm: ready|reveal>: see the header.
 late() {
+  check_current_attempt
   local tag=$1 arm=$2 S=$T/status-$1 H=$T/hold-$1 var want pre bad
   var=CHELA_APP_SMOKE_HOLD_READY want="ready late" pre=""
   [ "$arm" = ready ] || var=CHELA_APP_SMOKE_HOLD_REVEAL want="reveal ended" pre=$'ready published\nchat build'
@@ -326,6 +338,7 @@ echo "smoke backstop ok (the fake exited by itself after the app's pipe closed)"
 #  absence=nostart after readiness + settle, still running: no chela pid file and no port file
 #  absence=setup-close  nostart, plus no token marker; then the user closes Setup and the app exits 0 (no kill)
 errcase() {
+  check_current_attempt
   local tag=$1 ready=$2 want=$3 dwant=$4 settle=$5 absence=$6; shift 6
   local D="$T/delivered-$tag.txt"
   # The act watcher is armed from launch: a stale act from an earlier scenario must not fire.
@@ -401,6 +414,7 @@ errcase nodiag rendered "diagnostics redaction could not be installed" "diagnost
 
 # Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only
 # then may "no rendered file" count. The reason must show up in the body fallback instead.
+check_current_attempt
 D=$T/delivered-nostatus.txt
 rm -f "$D" "$D.ran" "$D.fallback" "$CHELA_APP_SMOKE_ACT_FILE"
 env -u CHELA_APP_CHELA CHELA_APP_SMOKE_DROP_STATUS=1 CHELA_APP_SMOKE_DELIVERED_FILE="$D" "$BIN" 2>"$T/stderr-nostatus.log" &
