@@ -60,9 +60,15 @@ pub(crate) async fn read_line<R: AsyncBufRead + Unpin>(
 
 impl Events {
     pub async fn next_event(&mut self) -> Option<Value> {
+        self.next_event_with_origin().await.map(|(event, _)| event)
+    }
+
+    /// The second value indicates a terminal event synthesized by the reader.
+    pub(crate) async fn next_event_with_origin(&mut self) -> Option<(Value, bool)> {
         if self.ended {
             return None;
         }
+        let mut reader_ended = false;
         let event = if let Some(event) = self.buffered.pop_front() {
             event
         } else {
@@ -71,16 +77,23 @@ impl Events {
                     tracing::warn!("dropped a non-JSON chela line");
                     json!({"type":"invalid_json"})
                 }),
-                Ok(Some(Err(()))) => json!({"type":"process_end","reason":"chela line too long"}),
-                Ok(None) => json!({"type":"process_end","reason":"chela stdout closed"}),
+                Ok(Some(Err(()))) => {
+                    reader_ended = true;
+                    json!({"type":"process_end","reason":"chela line too long"})
+                }
+                Ok(None) => {
+                    reader_ended = true;
+                    json!({"type":"process_end","reason":"chela stdout closed"})
+                }
                 Err(e) => {
+                    reader_ended = true;
                     tracing::warn!("reading chela stdout failed: {e}");
                     json!({"type":"process_end","reason":"chela stdout read failed"})
                 }
             }
         };
         self.ended = event["type"] == "process_end";
-        Some(event)
+        Some((event, reader_ended))
     }
 }
 

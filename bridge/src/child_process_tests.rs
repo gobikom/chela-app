@@ -2,6 +2,7 @@
 //! Linux `/proc` evidence that the direct child was reaped; it says nothing about Windows
 //! or about process trees.
 use super::*;
+use crate::child_owner::StopRequest;
 use std::{
     io::{Read, Write},
     os::unix::process::ExitStatusExt,
@@ -154,7 +155,28 @@ fn dropping_the_owner_stops_once_but_cloned_observers_never_do() {
 }
 
 #[test]
+fn os_supervisor_reaps_after_a_publication_with_no_wake() {
+    let (owner, h) = running(Fixture::Sleep);
+    assert!(owner.publish_stop(StopRequest::EventStreamEnded));
+    owner.stop();
+    killed(
+        owner.observer().wait_blocking(LONG),
+        StopCause::EventStreamEnded,
+    );
+    assert_reaped(h.pid);
+}
+
+#[test]
 fn dropped_startup_receiver_leaves_cleanup_with_the_supervisor() {
+    failed_handoff(None, StopCause::HandoffDropped);
+}
+
+#[test]
+fn a_requested_stop_wins_when_the_startup_handoff_is_lost() {
+    failed_handoff(Some(StopRequest::Requested), StopCause::Requested);
+}
+
+fn failed_handoff(request: Option<StopRequest>, expected: StopCause) {
     // The spawn waits until the receiver is gone, so the handoff send must fail.
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let pid = Arc::new(AtomicU32::new(0));
@@ -167,12 +189,12 @@ fn dropped_startup_receiver_leaves_cleanup_with_the_supervisor() {
     })
     .unwrap();
     let Pending { owner, handoff } = pending;
+    if let Some(cause) = request {
+        owner.stop_with_cause(cause);
+    }
     drop(handoff);
     go_tx.send(()).unwrap();
-    killed(
-        owner.observer().wait_blocking(LONG),
-        StopCause::HandoffDropped,
-    );
+    killed(owner.observer().wait_blocking(LONG), expected);
     assert_reaped(pid.load(Ordering::SeqCst));
 }
 

@@ -97,7 +97,7 @@ async fn host_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
 }
 
 async fn healthz(State(app): State<Arc<App>>) -> Response {
-    if app.stopped.borrow().is_some() {
+    if *app.closing.borrow() || app.stopped.borrow().is_some() {
         (StatusCode::SERVICE_UNAVAILABLE, "stopped").into_response()
     } else {
         (StatusCode::OK, "ok").into_response()

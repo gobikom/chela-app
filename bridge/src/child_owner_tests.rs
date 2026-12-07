@@ -6,6 +6,25 @@ use std::{os::unix::process::ExitStatusExt, sync::mpsc::TryRecvError, thread, ti
 const LONG: Duration = Duration::from_secs(10);
 
 #[test]
+fn published_terminal_is_visible_while_phase_lock_is_held() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(0);
+    assert!(supervisor.publish(State::Terminal(terminal)));
+    let phase = observer.0.state.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reading = observer.clone();
+    let caller = thread::spawn(move || {
+        let _ = tx.send(reading.try_terminal());
+    });
+    let contended = rx.recv_timeout(Duration::from_secs(2));
+    drop(phase);
+    assert_eq!(contended, Ok(Some(terminal)));
+    caller.join().unwrap();
+    assert_eq!(observer.try_terminal(), Some(terminal));
+}
+
+#[test]
 fn absolute_observation_expires_while_phase_lock_is_held() {
     let (owner, _supervisor) = pair(Policy::default()).unwrap();
     let observer = owner.observer();
@@ -421,14 +440,44 @@ fn repeated_stops_send_exactly_one_signal_then_drop_disconnects() {
     let (owner, supervisor) = pair(quick()).unwrap();
     owner.stop();
     owner.stop();
+    owner.stop_with_cause(StopRequest::EventStreamEnded);
     assert_eq!(owner.stop_and_wait(Duration::from_millis(10)), None);
     assert_eq!(supervisor.stop_rx.try_recv(), Ok(()));
+    assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
     assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
     drop(owner);
     assert_eq!(
         supervisor.stop_rx.try_recv(),
         Err(TryRecvError::Disconnected)
     );
+}
+
+#[test]
+fn duplicate_stop_can_return_before_the_first_wake_but_the_cause_is_visible() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    // Represent the driver paused after publishing but before sending the wake.
+    assert!(owner.publish_stop(StopRequest::EventStreamEnded));
+    owner.stop();
+    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(
+        supervisor.selected_stop(),
+        Some(StopCause::EventStreamEnded)
+    );
+    assert_eq!(
+        supervisor.select_stop(StopCause::HandoffDropped),
+        StopCause::EventStreamEnded
+    );
+}
+
+#[test]
+fn caller_cannot_replace_a_supervisor_fallback_or_send_a_second_wake() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let fallback = StopCause::ObservationFailed(io::ErrorKind::Interrupted);
+    assert_eq!(supervisor.select_stop(fallback), fallback);
+    owner.stop();
+    assert!(owner.stop_requested());
+    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(supervisor.select_stop(StopCause::OwnerDropped), fallback);
 }
 
 #[test]
@@ -439,6 +488,7 @@ fn stop_and_wait_signals_before_it_blocks() {
         let waiter = s.spawn(|| owner.stop_and_wait(LONG));
         let signal = supervisor.stop_rx.recv_timeout(LONG / 2);
         assert_eq!(signal, Ok(()));
+        assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
         assert!(supervisor.publish(State::Terminal(t)));
         assert_eq!(waiter.join().unwrap(), Some(t));
     });

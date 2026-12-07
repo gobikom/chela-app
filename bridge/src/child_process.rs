@@ -144,14 +144,16 @@ fn finish(sup: Supervisor, end: Terminal) {
 /// recorded or queued, else `SupervisorFailed`, then run the same cleanup. A second panic
 /// inside that cleanup is caught so the record still says it was interrupted.
 fn recover<C: Owned>(child: &mut C, sup: &Supervisor) -> Terminal {
-    let cause = sup
+    let candidate = sup
         .requested_stop()
+        .or_else(|| sup.selected_stop())
         .or_else(|| match sup.stop_rx.try_recv() {
-            Ok(()) => Some(StopCause::Requested),
+            Ok(()) => sup.selected_stop(),
             Err(mpsc::TryRecvError::Disconnected) => Some(StopCause::OwnerDropped),
             Err(mpsc::TryRecvError::Empty) => None,
         })
         .unwrap_or(StopCause::SupervisorFailed);
+    let cause = sup.select_stop(candidate);
     tracing::error!(
         ?cause,
         "child owner: supervisor panicked; killing the owned child"
@@ -202,8 +204,15 @@ fn observe<C: Owned>(child: &mut C, sup: &Supervisor) -> Result<ExitStatus, Stop
                 }
             }
         }
+        if let Some(cause) = sup.selected_stop() {
+            return Err(cause);
+        }
         match sup.stop_rx.recv_timeout(policy.poll) {
-            Ok(()) => return Err(StopCause::Requested),
+            Ok(()) => {
+                if let Some(cause) = sup.selected_stop() {
+                    return Err(cause);
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => return Err(StopCause::OwnerDropped),
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -218,6 +227,7 @@ fn cleanup<C: Owned>(
     cause: StopCause,
     recovered: bool,
 ) -> Terminal {
+    let cause = sup.select_stop(cause);
     let cause = match checked(sup, State::Running { stop: Some(cause) }) {
         true => cause,
         false => sup.requested_stop().unwrap_or(cause),
