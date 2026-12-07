@@ -1,7 +1,10 @@
 pub mod frame;
 mod start;
 
-use crate::{child_owner::Owner, wire::frame::Signer};
+use crate::{
+    child_owner::{CommandClaim, Owner},
+    wire::frame::Signer,
+};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use tokio::{
@@ -119,6 +122,18 @@ impl Input {
             write_timeout,
             poisoned: false,
         }
+    }
+
+    /// The claim is the dispatch decision, so a bounded write already claimed
+    /// before retirement can still make its first pipe poll afterwards.
+    pub(crate) async fn send_claimed(
+        &mut self,
+        _claim: CommandClaim,
+        kind: &str,
+        id: Option<&str>,
+        body: Value,
+    ) -> std::io::Result<()> {
+        self.send(kind, id, body).await
     }
 
     pub(crate) async fn send(
