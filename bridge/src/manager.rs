@@ -1,0 +1,274 @@
+//! Unmounted desktop management carrier. It never feeds child controller input.
+
+#[cfg(test)]
+mod tests;
+pub use crate::manager_owner::{Command, Disposition, Owner, Phase, Snapshot, Task, WireId};
+use crate::{
+    auth::Guard,
+    manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
+};
+use axum::{
+    Router,
+    extract::{
+        State,
+        ws::{Message, WebSocketUpgrade},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use serde::Serialize;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::time::{self, MissedTickBehavior};
+
+const MAX_MESSAGE: usize = 256;
+const RECEIPT_WAIT: Duration = Duration::from_secs(2);
+const WRITE_WAIT: Duration = Duration::from_secs(2);
+const OBSERVE_EVERY: Duration = Duration::from_millis(20);
+const OWNER_CLOSED: &str = "owner_closed";
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Create,
+    Close,
+}
+
+struct Pending {
+    operation: Operation,
+    id: WireId,
+    deadline: Instant,
+}
+
+impl Pending {
+    fn new(command: &Command, deadline: Instant) -> Self {
+        let (operation, id) = match command {
+            Command::Create { request } => (Operation::Create, request),
+            Command::Close { task } => (Operation::Close, task),
+        };
+        Self {
+            operation,
+            id: id.clone(),
+            deadline,
+        }
+    }
+
+    fn event(&self, disposition: Disposition) -> Event<'_> {
+        Event::Result {
+            operation: self.operation,
+            id: &self.id,
+            disposition: match disposition {
+                Disposition::Accepted => "accepted",
+                Disposition::Duplicate => "duplicate",
+                Disposition::Denied => "denied",
+                Disposition::Unknown => "unknown",
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Event<'a> {
+    Snapshot {
+        tasks: &'a [Task],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failed: Option<&'a WireId>,
+    },
+    Rejected {
+        reason: &'static str,
+    },
+    Result {
+        operation: Operation,
+        id: &'a WireId,
+        disposition: &'static str,
+    },
+}
+
+struct Manager {
+    guard: Arc<Guard>,
+    transport: Transport,
+}
+
+/// Builds the authenticated `/manage` router. Callers must opt in to mounting it.
+pub fn router(guard: Arc<Guard>, initial: Snapshot) -> (Router, Owner) {
+    let (owner, transport) = manager_owner::channel(initial);
+    let route = Router::new()
+        .route("/manage", get(upgrade))
+        .with_state(Arc::new(Manager { guard, transport }));
+    (route, owner)
+}
+
+async fn upgrade(
+    State(manager): State<Arc<Manager>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let protocol = match manager.guard.check(&headers) {
+        Ok(protocol) => protocol,
+        Err(status) => return status.into_response(),
+    };
+    // The mailbox lease is also the upgrade permit. There is no separate slot.
+    let lease = match manager.transport.connect() {
+        Ok(lease) => lease,
+        Err(LeaseError::Busy) => return StatusCode::CONFLICT.into_response(),
+        Err(LeaseError::Closed) => {
+            tracing::debug!(reason = OWNER_CLOSED, "management upgrade unavailable");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    upgrade
+        .protocols([protocol])
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| manage(socket, lease))
+}
+
+async fn write_before_deadline<E>(
+    write: impl Future<Output = Result<(), E>>,
+    receipt: bool,
+) -> bool {
+    let failure = match time::timeout(WRITE_WAIT, write).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(_)) => "socket write failed",
+        Err(_) => "socket write deadline elapsed",
+    };
+    warn_failure(failure, receipt);
+    false
+}
+
+fn warn_failure(failure: &'static str, receipt: bool) {
+    let context = if receipt {
+        "receipt outstanding"
+    } else {
+        "no receipt outstanding"
+    };
+    tracing::warn!("management {failure}: {context}");
+}
+
+async fn send_frame<S: Sink<Message> + Unpin>(
+    socket: &mut S,
+    event: Event<'_>,
+    receipt: bool,
+) -> bool {
+    let Ok(event) = serde_json::to_string(&event) else {
+        warn_failure("event encoding failed", receipt);
+        return false;
+    };
+    write_before_deadline(socket.send(Message::text(event)), receipt).await
+}
+
+async fn wait_deadline(pending: Option<Instant>) {
+    match pending {
+        Some(deadline) => time::sleep_until(time::Instant::from_std(deadline)).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn manage<S, E>(mut socket: S, mut lease: Lease)
+where
+    S: Stream<Item = Result<Message, E>> + Sink<Message> + Unpin,
+{
+    let mut tick = time::interval_at(time::Instant::now() + OBSERVE_EVERY, OBSERVE_EVERY);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut seen: Option<Arc<Snapshot>> = None;
+    let mut pending: Option<Pending> = None;
+    let mut observe = true;
+    loop {
+        if observe {
+            let (view, receipt) = lease.observe();
+            if let Receipt::Ready(result) = receipt {
+                // Only this lease can consume or cancel its terminal result.
+                let Some(done) = pending.take() else { return };
+                if lease.take_result() != Some(result) {
+                    return;
+                }
+                let sent = send_frame(&mut socket, done.event(result), true).await;
+                if view.closed && (!sent || result == Disposition::Unknown) {
+                    warn_failure(OWNER_CLOSED, true);
+                }
+                if !sent || view.closed {
+                    return;
+                }
+                // Refresh after an await before considering the snapshot.
+                continue;
+            }
+            if view.closed {
+                return;
+            }
+            if seen
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot))
+            {
+                // Recheck closure immediately before starting the snapshot write.
+                // A write already started may finish under its own bounded timeout.
+                if lease.observe().0.closed {
+                    continue;
+                }
+                let event = Event::Snapshot {
+                    tasks: &view.snapshot.tasks,
+                    failed: view.snapshot.failed.as_ref(),
+                };
+                if !send_frame(&mut socket, event, pending.is_some()).await {
+                    return;
+                }
+                seen = Some(view.snapshot);
+                continue;
+            }
+        }
+        observe = true;
+        let deadline = pending.as_ref().map(|p| p.deadline);
+        let message = tokio::select! {
+            biased;
+            _ = wait_deadline(deadline) => continue,
+            _ = tick.tick() => continue,
+            message = socket.next() => message,
+        };
+        let reason = match message {
+            Some(Ok(Message::Text(text))) if text.len() <= MAX_MESSAGE => {
+                match serde_json::from_str::<Command>(text.as_str()) {
+                    Ok(_) if pending.is_some() => "busy",
+                    Ok(command) => {
+                        let admitted = Pending::new(&command, Instant::now() + RECEIPT_WAIT);
+                        match lease.submit(command, admitted.deadline) {
+                            Ok(()) => {
+                                pending = Some(admitted);
+                                continue;
+                            }
+                            Err(SubmitError::Closed) => continue,
+                            Err(
+                                SubmitError::Busy | SubmitError::Expired | SubmitError::Exhausted,
+                            ) => "busy",
+                        }
+                    }
+                    Err(_) => "invalid",
+                }
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                observe = false;
+                continue;
+            }
+            Some(Ok(Message::Binary(_) | Message::Text(_))) => "invalid",
+            Some(Ok(Message::Close(_))) => {
+                // Cancel queued work at disconnect, but hold the lease through the
+                // bounded close handshake so a second session cannot overlap it.
+                lease.cancel();
+                write_before_deadline(socket.flush(), false).await;
+                return;
+            }
+            Some(Err(_)) => {
+                warn_failure("socket receive failed", pending.is_some());
+                return;
+            }
+            None => return,
+        };
+        if !send_frame(&mut socket, Event::Rejected { reason }, pending.is_some()).await {
+            return;
+        }
+        observe = false;
+    }
+}
