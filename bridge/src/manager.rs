@@ -17,7 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use futures_util::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 use serde::Serialize;
 use std::{
     sync::Arc,
@@ -26,6 +26,10 @@ use std::{
 use tokio::time::{self, MissedTickBehavior};
 
 const MAX_MESSAGE: usize = 256;
+const MAX_WRITE_BUFFER: usize = 4096;
+// Each task has two fixed-width IDs and a fixed phase. The native admission
+// limit is smaller; this is the carrier's independent encoding budget.
+const MAX_SNAPSHOT_TASKS: usize = 32;
 const RECEIPT_WAIT: Duration = Duration::from_secs(2);
 const WRITE_WAIT: Duration = Duration::from_secs(2);
 const OBSERVE_EVERY: Duration = Duration::from_millis(20);
@@ -125,6 +129,8 @@ async fn upgrade(
         .protocols([protocol])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
+        .write_buffer_size(0)
+        .max_write_buffer_size(MAX_WRITE_BUFFER)
         .on_upgrade(move |socket| manage(socket, lease))
 }
 
@@ -177,56 +183,73 @@ where
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut seen: Option<Arc<Snapshot>> = None;
     let mut pending: Option<Pending> = None;
-    let mut observe = true;
+    let mut rejection = None;
     loop {
-        if observe {
-            let (view, receipt) = lease.observe();
-            if let Receipt::Ready(result) = receipt {
-                // Only this lease can consume or cancel its terminal result.
-                let Some(done) = pending.take() else { return };
-                if lease.take_result() != Some(result) {
-                    return;
-                }
-                let sent = send_frame(&mut socket, done.event(result), true).await;
-                if view.closed && (!sent || result == Disposition::Unknown) {
-                    warn_failure(OWNER_CLOSED, true);
-                }
-                if !sent || view.closed {
-                    return;
-                }
-                // Refresh after an await before considering the snapshot.
-                continue;
-            }
-            if view.closed {
+        // The coherent observation commits the next application frame. A
+        // receipt earned after this point waits for the bounded in-flight write.
+        let (view, receipt) = lease.observe();
+        if let Receipt::Ready(result) = receipt {
+            // Only this lease can consume or cancel its terminal result.
+            let Some(done) = pending.take() else {
+                warn_failure("unexpected terminal receipt", false);
+                return;
+            };
+            if lease.take_result() != Some(result) {
+                warn_failure("terminal receipt changed", true);
                 return;
             }
-            if seen
-                .as_ref()
-                .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot))
-            {
-                // Recheck closure immediately before starting the snapshot write.
-                // A write already started may finish under its own bounded timeout.
-                if lease.observe().0.closed {
-                    continue;
-                }
-                let event = Event::Snapshot {
-                    tasks: &view.snapshot.tasks,
-                    failed: view.snapshot.failed.as_ref(),
-                };
-                if !send_frame(&mut socket, event, pending.is_some()).await {
-                    return;
-                }
-                seen = Some(view.snapshot);
-                continue;
+            let sent = send_frame(&mut socket, done.event(result), true).await;
+            if view.closed && (!sent || result == Disposition::Unknown) {
+                warn_failure(OWNER_CLOSED, true);
             }
+            if !sent || view.closed {
+                return;
+            }
+            // Refresh after an await before considering the snapshot.
+            continue;
         }
-        observe = true;
+        if view.closed {
+            return;
+        }
+        if let Some(reason) = rejection.take() {
+            if !send_frame(&mut socket, Event::Rejected { reason }, pending.is_some()).await {
+                return;
+            }
+            continue;
+        }
+        let wrote_snapshot = seen
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot));
+        if wrote_snapshot {
+            if view.snapshot.tasks.len() > MAX_SNAPSHOT_TASKS {
+                warn_failure("snapshot exceeds the encoding budget", pending.is_some());
+                return;
+            }
+            let event = Event::Snapshot {
+                tasks: &view.snapshot.tasks,
+                failed: view.snapshot.failed.as_ref(),
+            };
+            if !send_frame(&mut socket, event, pending.is_some()).await {
+                return;
+            }
+            seen = Some(view.snapshot);
+        }
         let deadline = pending.as_ref().map(|p| p.deadline);
-        let message = tokio::select! {
-            biased;
-            _ = wait_deadline(deadline) => continue,
-            _ = tick.tick() => continue,
-            message = socket.next() => message,
+        // A slow snapshot write can leave both the observation tick and peer
+        // input ready. Poll the peer once before another snapshot can win.
+        let ready_input = if wrote_snapshot {
+            socket.next().now_or_never()
+        } else {
+            None
+        };
+        let message = match ready_input {
+            Some(message) => message,
+            None => tokio::select! {
+                biased;
+                _ = wait_deadline(deadline) => continue,
+                _ = tick.tick() => continue,
+                message = socket.next() => message,
+            },
         };
         let reason = match message {
             Some(Ok(Message::Text(text))) if text.len() <= MAX_MESSAGE => {
@@ -248,10 +271,14 @@ where
                     Err(_) => "invalid",
                 }
             }
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
-                observe = false;
+            Some(Ok(Message::Ping(_))) => {
+                // Tungstenite queues the automatic Pong while reading Ping.
+                if !write_before_deadline(socket.flush(), pending.is_some()).await {
+                    return;
+                }
                 continue;
             }
+            Some(Ok(Message::Pong(_))) => continue,
             Some(Ok(Message::Binary(_) | Message::Text(_))) => "invalid",
             Some(Ok(Message::Close(_))) => {
                 // Cancel queued work at disconnect, but hold the lease through the
@@ -266,9 +293,6 @@ where
             }
             None => return,
         };
-        if !send_frame(&mut socket, Event::Rejected { reason }, pending.is_some()).await {
-            return;
-        }
-        observe = false;
+        rejection = Some(reason);
     }
 }

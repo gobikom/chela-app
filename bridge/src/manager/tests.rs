@@ -7,16 +7,30 @@ use std::{
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
+type ReadHook = Box<dyn FnMut(&Message) + Send>;
+
 struct Socket {
     input: mpsc::UnboundedReceiver<Message>,
     output: mpsc::UnboundedSender<Message>,
     stalled: bool,
+    on_read: Option<ReadHook>,
+    on_send: Option<Box<dyn FnOnce() + Send>>,
+    stall_on_ping: bool,
 }
 
 impl Stream for Socket {
     type Item = Result<Message, ()>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.input.poll_recv(cx).map(|message| message.map(Ok))
+        let message = std::task::ready!(self.input.poll_recv(cx));
+        if let Some(message) = &message {
+            if self.stall_on_ping && matches!(message, Message::Ping(_)) {
+                self.stalled = true;
+            }
+            if let Some(on_read) = &mut self.on_read {
+                on_read(message);
+            }
+        }
+        Poll::Ready(message.map(Ok))
     }
 }
 
@@ -29,7 +43,10 @@ impl Sink<Message> for Socket {
             Poll::Ready(Ok(()))
         }
     }
-    fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), ()> {
+    fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), ()> {
+        if let Some(on_send) = self.on_send.take() {
+            on_send();
+        }
         self.output.send(item).map_err(|_| ())
     }
     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
@@ -52,16 +69,22 @@ struct Client {
 
 impl Client {
     fn start(transport: &Transport, stalled: bool) -> Self {
+        Self::start_with(transport, |socket| socket.stalled = stalled)
+    }
+
+    fn start_with(transport: &Transport, configure: impl FnOnce(&mut Socket)) -> Self {
         let (input, server_input) = mpsc::unbounded_channel();
         let (server_output, output) = mpsc::unbounded_channel();
-        let task = tokio::spawn(manage(
-            Socket {
-                input: server_input,
-                output: server_output,
-                stalled,
-            },
-            transport.connect().unwrap(),
-        ));
+        let mut socket = Socket {
+            input: server_input,
+            output: server_output,
+            stalled: false,
+            on_read: None,
+            on_send: None,
+            stall_on_ping: false,
+        };
+        configure(&mut socket);
+        let task = tokio::spawn(manage(socket, transport.connect().unwrap()));
         Self {
             input,
             output,
@@ -137,6 +160,72 @@ async fn close_before_first_observation_suppresses_initial_snapshot() {
     let client = Client::start(&transport, false);
     owner.close();
     client.closed().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn peer_close_is_read_before_a_second_snapshot() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let owner = Arc::new(owner);
+    let mut client = Client::start_with(&transport, |socket| {
+        socket.on_send = Some(Box::new({
+            let owner = owner.clone();
+            move || {
+                assert!(owner.publish(Snapshot {
+                    failed: Some(7.into()),
+                    ..Snapshot::default()
+                }));
+            }
+        }));
+    });
+    client.input.send(Message::Close(None)).unwrap();
+    assert_eq!(client.next().await, json!({"type":"snapshot","tasks":[]}));
+    client.closed().await;
+    assert!(transport.connect().is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_earned_during_input_read_is_sent_before_rejection() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start_with(&transport, |socket| {
+        socket.on_read = Some(Box::new(move |message| {
+            if matches!(message, Message::Binary(_)) {
+                assert!(
+                    owner
+                        .try_dispatch()
+                        .unwrap()
+                        .complete(Disposition::Accepted)
+                );
+            }
+        }));
+    });
+    assert_eq!(client.next().await["type"], "snapshot");
+    client.submit("create").await;
+    client
+        .input
+        .send(Message::Binary(Default::default()))
+        .unwrap();
+    assert_eq!(client.next().await["disposition"], "accepted");
+    assert_eq!(
+        client.next().await,
+        json!({"type":"rejected","reason":"invalid"})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_ping_flush_releases_the_lease_at_the_write_deadline() {
+    let (_owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start_with(&transport, |socket| socket.stall_on_ping = true);
+    assert_eq!(client.next().await["type"], "snapshot");
+    client
+        .input
+        .send(Message::Ping(Default::default()))
+        .unwrap();
+    tokio::task::yield_now().await;
+    time::advance(WRITE_WAIT - Duration::from_millis(1)).await;
+    assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
+    time::advance(Duration::from_millis(1)).await;
+    client.closed().await;
+    assert!(transport.connect().is_ok());
 }
 
 #[tokio::test(start_paused = true)]
