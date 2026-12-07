@@ -87,6 +87,23 @@ async fn prompt(ws: &mut Socket, text: &str, reply: &str) {
     receive(ws, json!({"type":"turn_ended", "stop_reason":"done"})).await;
 }
 
+async fn health_status(port: u16) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    timeout(LIMIT, async {
+        let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        let request =
+            format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        http.write_all(request.as_bytes()).await?;
+        let mut response = String::new();
+        http.read_to_string(&mut response).await?;
+        Ok::<_, io::Error>(response.lines().next().unwrap().to_owned())
+    })
+    .await
+    .expect("health response before deadline")
+    .expect("health response received")
+}
+
 async fn closed(ws: &mut Socket) {
     timeout(LIMIT, async {
         loop {
@@ -218,6 +235,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         .unwrap();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let a = listener.attach(7, true, startup, ready).unwrap();
+    assert_eq!(health_status(port).await, "HTTP/1.1 200 OK");
     let mut ws_a = connect(port, &token, "task/0000000000000007")
         .await
         .unwrap();
@@ -276,6 +294,11 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
 
     assert_reaped(fixture_pid(a_dir.path()), a.stop().await);
     closed(&mut ws_a).await;
+    assert_eq!(
+        health_status(port).await,
+        "HTTP/1.1 200 OK",
+        "task B is still active"
+    );
     assert!(
         connect(port, &token, "task/0000000000000007")
             .await
@@ -314,6 +337,10 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     .unwrap();
     assert_eq!(stop.command(), &TaskCommand::Close { task: 2.into() });
     assert_reaped(fixture_pid(b_dir.path()), b.stop().await);
+    assert_eq!(
+        health_status(port).await,
+        "HTTP/1.1 503 Service Unavailable"
+    );
     // Complete and close synchronously on this current-thread runtime. The
     // carrier cannot see the earned receipt until the owner also closed.
     assert!(stop.complete(Disposition::Accepted));

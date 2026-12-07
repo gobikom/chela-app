@@ -55,6 +55,15 @@ impl Routes {
         entries.controllers.get(&entries.initial?).cloned()
     }
 
+    fn has_live_controller(&self) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .controllers
+            .values()
+            .any(|controller| !controller.is_closing() && controller.stopped.borrow().is_none())
+    }
+
     pub(crate) fn withdraw(&self, task: u64, owner: &Arc<Controller>) {
         let mut entries = self.0.write().unwrap_or_else(|error| error.into_inner());
         if entries
@@ -111,11 +120,7 @@ async fn initial(
 }
 
 async fn health(State(server): State<Arc<TaskServer>>) -> Response {
-    if server
-        .routes
-        .lookup_initial()
-        .is_some_and(|controller| !controller.is_closing() && controller.stopped.borrow().is_none())
-    {
+    if server.routes.has_live_controller() {
         (StatusCode::OK, "ok").into_response()
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "stopped").into_response()
