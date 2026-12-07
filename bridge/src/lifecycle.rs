@@ -156,9 +156,14 @@ impl Handle {
         }
     }
 
+    /// Publishes the child stop without touching its controller or runtime.
+    pub(crate) fn request_child_stop(&self) {
+        self.owner.stop();
+    }
+
     /// Publish the child and controller stop intentions before runtime teardown.
     pub(crate) fn request_stop(&self) {
-        self.owner.stop();
+        self.request_child_stop();
         self.closing.store(true, Ordering::Relaxed);
     }
 

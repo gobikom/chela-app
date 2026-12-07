@@ -30,13 +30,34 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tower_http::services::ServeDir;
 
 struct App {
-    guard: Guard,
+    guard: Arc<Guard>,
+    controller: Arc<Controller>,
+}
+
+pub(crate) struct Controller {
     busy: AtomicBool,
     commands: mpsc::Sender<UiCommand>,
     events: broadcast::Sender<UiEvent>,
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
     closing: Arc<AtomicBool>,
+}
+
+impl Controller {
+    pub(crate) fn new(handle: &Handle) -> Arc<Self> {
+        Arc::new(Self {
+            busy: AtomicBool::new(false),
+            commands: handle.commands.clone(),
+            events: handle.events.clone(),
+            stopped: handle.stopped.clone(),
+            approval: handle.approval.clone(),
+            closing: handle.closing.clone(),
+        })
+    }
+
+    fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
 }
 
 /// B18: only `127.0.0.1` may be bound. Other loopback addresses (`::1`, `127.0.0.2`)
@@ -63,13 +84,8 @@ pub fn bind(addr: &str, port: u16) -> Result<std::net::TcpListener> {
 
 pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router {
     let app = Arc::new(App {
-        guard,
-        busy: AtomicBool::new(false),
-        commands: handle.commands.clone(),
-        events: handle.events.clone(),
-        stopped: handle.stopped.clone(),
-        approval: handle.approval.clone(),
-        closing: handle.closing.clone(),
+        guard: Arc::new(guard),
+        controller: Controller::new(handle),
     });
     if let Some(dir) = &ui_dir
         && !dir.is_dir()
@@ -85,12 +101,16 @@ pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router 
         None => router,
     };
     // After the fallback, so it wraps every route including the static files.
-    router.layer(middleware::from_fn_with_state(app, host_only))
+    guard_host(router, app.guard.clone())
 }
 
 /// Every route answers only a loopback Host (DNS rebinding); `/ws` re-checks it in `Guard`.
-async fn host_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    if !app.guard.host_ok(req.headers()) {
+pub(crate) fn guard_host(router: Router, guard: Arc<Guard>) -> Router {
+    router.layer(middleware::from_fn_with_state(guard, host_only))
+}
+
+async fn host_only(State(guard): State<Arc<Guard>>, req: Request, next: Next) -> Response {
+    if !guard.host_ok(req.headers()) {
         tracing::warn!("rejected request: bad Host");
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     }
@@ -98,7 +118,7 @@ async fn host_only(State(app): State<Arc<App>>, req: Request, next: Next) -> Res
 }
 
 async fn healthz(State(app): State<Arc<App>>) -> Response {
-    if app.closing.load(Ordering::Relaxed) || app.stopped.borrow().is_some() {
+    if app.controller.is_closing() || app.controller.stopped.borrow().is_some() {
         (StatusCode::SERVICE_UNAVAILABLE, "stopped").into_response()
     } else {
         (StatusCode::OK, "ok").into_response()
@@ -106,7 +126,7 @@ async fn healthz(State(app): State<Arc<App>>) -> Response {
 }
 
 /// Releases the single controller slot when the socket task ends.
-struct Slot(Arc<App>);
+struct Slot(Arc<Controller>);
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -131,14 +151,22 @@ async fn ws(
             return status.into_response();
         }
     };
-    if app.closing.load(Ordering::Relaxed) {
+    controller_upgrade(app.controller.clone(), protocol, upgrade)
+}
+
+fn controller_upgrade(
+    controller: Arc<Controller>,
+    protocol: String,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if controller.is_closing() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if app.busy.swap(true, Ordering::SeqCst) {
+    if controller.busy.swap(true, Ordering::SeqCst) {
         tracing::warn!("rejected /ws upgrade: a controller is already connected");
         return StatusCode::CONFLICT.into_response(); // B4: one controller
     }
-    let slot = Slot(app.clone());
+    let slot = Slot(controller);
     upgrade
         .protocols([protocol])
         .max_message_size(MAX_FRAME)
@@ -146,7 +174,7 @@ async fn ws(
 }
 
 /// The stop frame for a controller that missed the live `agent_stopped` event.
-fn stop_frame(app: &App) -> Option<String> {
+fn stop_frame(app: &Controller) -> Option<String> {
     let reason = app.stopped.borrow().clone()?;
     Some(to_json(&UiEvent::AgentStopped { reason }))
 }
@@ -244,3 +272,5 @@ fn to_json(event: &UiEvent) -> String {
 fn error_json(code: &str) -> String {
     serde_json::json!({"type":"error","code":code}).to_string()
 }
+
+pub(crate) mod task_routes;
