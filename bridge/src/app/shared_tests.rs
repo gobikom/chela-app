@@ -2,7 +2,7 @@
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{io, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs::Permissions, io, os::unix::fs::PermissionsExt, path::Path};
 use tokio::time::timeout;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -13,29 +13,13 @@ type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 const LIMIT: Duration = Duration::from_secs(10);
 
 async fn child(dir: &Path, label: &str, guard: auth::Guard) -> (Driver, axum::Router, u32) {
-    // Write then rename: the executable never has a writable handle when made visible.
-    let source = dir.join("fixture.tmp");
-    let executable = dir.join("fixture");
-    // The launch cwd is sent in the protocol, not set on the process. Use the
-    // fixture executable's own directory for its private files.
-    std::fs::write(&source, format!(r#"#!/bin/sh
-cd "${{0%/*}}" || exit 1
-read -r init
-read -r probe
-printf '%s\n' "$$" > pid
-printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.49.1"}}'
-printf '%s\n' '{{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}}'
-while IFS= read -r command; do
-    printf '%s\n' "$command" >> received
-    printf '%s\n' '{{"type":"turn_start"}}' '{{"type":"message","text":"reply-{label}"}}' '{{"type":"turn_end","stop_reason":"done"}}'
-done
-"#)).unwrap();
-    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::rename(&source, &executable).unwrap();
+    // Parallel spawns can inherit a writable descriptor for a generated inode.
+    let executable =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/shared-listener-fixture.sh");
     let config = Config {
         chela: executable,
         cwd: dir.to_owned(),
-        model: "fixture".into(),
+        model: label.into(),
         port: 0,
         ui_dir: None,
     };
@@ -135,7 +119,9 @@ fn assert_reaped(pid: u32, outcome: Teardown) {
 }
 
 async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
-    let (a_dir, b_dir) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let mut private = tempfile::Builder::new();
+    private.permissions(Permissions::from_mode(0o700));
+    let (a_dir, b_dir) = (private.tempdir()?, private.tempdir()?);
     let listener = server::bind("127.0.0.1", 0)?;
     let port = listener.local_addr()?.port();
     let listener = tokio::net::TcpListener::from_std(listener)?;
