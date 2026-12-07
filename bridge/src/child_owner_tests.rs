@@ -127,7 +127,8 @@ fn absolute_observation_does_not_infer_visibility_time_from_terminal_alone() {
         assert!(Instant::now() > deadline);
     });
     assert_eq!(outcome, None);
-    assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
+    assert_eq!(observer.wait_until(Instant::now()), None);
+    assert_eq!(observer.state(), State::Terminal(terminal));
 }
 
 fn quick() -> Policy {

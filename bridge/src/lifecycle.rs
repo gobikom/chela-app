@@ -98,12 +98,14 @@ pub(crate) fn observe_until(exit: &Observer, deadline: Instant) -> Teardown {
 }
 
 /// A task's outcome if it has already ended, read without a runtime and without waiting:
-/// one poll with a no-op waker. `None` means it is still running (or only cancelled).
+/// one poll with a no-op waker outside the caller's cooperative task budget.
+/// `None` means the handle is still pending; a completed cancellation is a join error.
 pub(crate) fn finished<T>(
     task: &mut JoinHandle<T>,
 ) -> Option<std::result::Result<T, tokio::task::JoinError>> {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match std::pin::Pin::new(task).poll(&mut cx) {
+    let mut unbudgeted = tokio::task::unconstrained(task);
+    match std::pin::Pin::new(&mut unbudgeted).poll(&mut cx) {
         std::task::Poll::Ready(outcome) => Some(outcome),
         std::task::Poll::Pending => None,
     }
@@ -479,7 +481,7 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     #[test]
-    fn expired_absolute_wait_observes_only_a_published_terminal() {
+    fn expired_absolute_wait_requires_publication_by_its_cutoff() {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
         let stop = Some(StopCause::Requested);
         assert!(supervisor.publish(State::Running { stop }));
@@ -493,7 +495,32 @@ mod tests {
             stop,
             recovered: false,
         })));
-        assert_eq!(observe_until(&observer, expired), Teardown::Exited(status));
+        assert_eq!(observe_until(&observer, expired), Teardown::TimedOut);
+        assert_eq!(
+            observe_until(&observer, Instant::now()),
+            Teardown::Exited(status)
+        );
+    }
+
+    #[tokio::test]
+    async fn finished_reads_a_completed_failure_after_cooperative_budget_is_exhausted() {
+        let mut completed =
+            tokio::spawn(async { Err::<(), _>(std::io::Error::other("fixture server failure")) });
+        let mut pending = tokio::spawn(std::future::pending::<()>());
+        while !completed.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        while tokio::task::coop::has_budget_remaining() {
+            tokio::task::coop::consume_budget().await;
+        }
+
+        let error = finished(&mut completed)
+            .expect("a completed task has an outcome even without cooperative budget")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.to_string(), "fixture server failure");
+        assert!(finished(&mut pending).is_none());
+        pending.abort();
     }
 
     #[test]

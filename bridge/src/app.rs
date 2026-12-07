@@ -175,8 +175,8 @@ impl Running {
     }
 
     /// Requests stop, then observes the owner within the remaining absolute budget.
-    /// An expired observer reads only an already-published terminal result. This budget
-    /// does not cap earlier synchronous teardown or operating-system scheduling delays.
+    /// An expired observer only accepts terminal evidence proven visible by the deadline.
+    /// This budget does not cap earlier synchronous teardown or OS scheduling delays.
     pub fn stop_until(self, deadline: Instant) -> Teardown {
         self.stop_driver()
             .stop_blocking(|handle| handle.stop_until(deadline))
@@ -590,11 +590,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn running_stop_carries_the_deadline_across_server_failure_reporting() {
+        check_running_stop_deadline(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_stop_rejects_a_late_outcome_published_during_reporting() {
+        check_running_stop_deadline(true);
+    }
+
+    #[cfg(unix)]
+    fn check_running_stop_deadline(publish_during_warning: bool) {
         use crate::child_owner::{Policy, Terminal, pair};
         use std::{
             os::unix::process::ExitStatusExt,
             process::ExitStatus,
             sync::{
+                Mutex,
                 atomic::{AtomicBool, Ordering},
                 mpsc,
             },
@@ -602,7 +614,11 @@ mod tests {
         };
         use tracing_subscriber::{Layer, Registry, layer::SubscriberExt};
 
-        struct WarningDelay(Instant, Arc<AtomicBool>);
+        struct WarningDelay {
+            deadline: Instant,
+            ran: Arc<AtomicBool>,
+            publish: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+        }
 
         impl Layer<Registry> for WarningDelay {
             fn on_event(
@@ -610,8 +626,15 @@ mod tests {
                 _: &tracing::Event<'_>,
                 _: tracing_subscriber::layer::Context<'_, Registry>,
             ) {
-                thread::sleep(self.0.saturating_duration_since(Instant::now()));
-                self.1.store(true, Ordering::Relaxed);
+                thread::sleep(
+                    self.deadline.saturating_duration_since(Instant::now())
+                        + Duration::from_millis(1),
+                );
+                if let Some((release, published)) = self.publish.lock().unwrap().take() {
+                    release.send(()).unwrap();
+                    published.recv_timeout(Duration::from_secs(2)).unwrap();
+                }
+                self.ran.store(true, Ordering::Relaxed);
             }
         }
 
@@ -637,6 +660,7 @@ mod tests {
             driver: Driver(Some(driver)),
         };
         let (release, gate) = mpsc::channel();
+        let (did_publish, published) = mpsc::channel();
         let publisher = thread::spawn(move || {
             let _ = gate.recv_timeout(Duration::from_secs(2));
             assert!(supervisor.publish(State::Terminal(Terminal::Exited {
@@ -644,11 +668,16 @@ mod tests {
                 stop: None,
                 recovered: false,
             })));
+            let _ = did_publish.send(());
         });
 
         let deadline = Instant::now() + Duration::from_millis(200);
         let delayed = Arc::new(AtomicBool::new(false));
-        let subscriber = Registry::default().with(WarningDelay(deadline, delayed.clone()));
+        let subscriber = Registry::default().with(WarningDelay {
+            deadline,
+            ran: delayed.clone(),
+            publish: Mutex::new(publish_during_warning.then(|| (release.clone(), published))),
+        });
         let result = tracing::subscriber::with_default(subscriber, || running.stop_until(deadline));
         let _ = release.send(());
         publisher.join().unwrap();

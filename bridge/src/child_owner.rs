@@ -268,9 +268,6 @@ impl Observer {
         mut on_pending: impl FnMut(),
     ) -> Option<Terminal> {
         const POLL: Duration = Duration::from_millis(5);
-        if deadline <= Instant::now() {
-            return self.0.terminal.get().map(|record| record.result);
-        }
         loop {
             let record = self.0.terminal.get();
             let observed_at = Instant::now();
