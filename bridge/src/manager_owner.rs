@@ -1,0 +1,608 @@
+//! Unmounted management mailbox. The native owner never registers or invokes
+//! consumer callbacks: cross-boundary operations are synchronous state changes.
+
+pub use crate::manager_receipt::Disposition;
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+/// A wire selector, not proof that the native registry admits the task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct WireId(String);
+
+impl From<u64> for WireId {
+    fn from(value: u64) -> Self {
+        Self(format!("{value:016x}"))
+    }
+}
+
+impl WireId {
+    pub fn value(&self) -> u64 {
+        u64::from_str_radix(&self.0, 16).expect("validated wire id")
+    }
+}
+
+impl<'de> Deserialize<'de> for WireId {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(input)?;
+        if text.len() == 16
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Ok(Self(text));
+        }
+        Err(de::Error::custom("invalid task selector"))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Create { request: WireId },
+    Close { task: WireId },
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Starting,
+    Ready,
+    Closing,
+    Unconfirmed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Task {
+    pub task: WireId,
+    pub request: Option<WireId>,
+    pub phase: Phase,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub tasks: Vec<Task>,
+    pub failed: Option<WireId>,
+}
+
+pub struct View {
+    pub closed: bool,
+    pub snapshot: Arc<Snapshot>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LeaseError {
+    Closed,
+    Busy,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SubmitError {
+    Closed,
+    Busy,
+    Expired,
+    Exhausted,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Receipt {
+    Idle,
+    Pending { deadline: Instant },
+    Ready(Disposition),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Ticket(u64);
+
+struct Pending {
+    ticket: Ticket,
+    deadline: Instant,
+    result: Option<Disposition>,
+}
+
+struct State {
+    closed: bool,
+    leased: bool,
+    last_ticket: u64,
+    queued: Option<(Ticket, Command)>,
+    dispatched: Option<Ticket>,
+    pending: Option<Pending>,
+    snapshot: Arc<Snapshot>,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+/// The sole, non-cloneable native owner. Dropping it closes intake immediately.
+pub struct Owner(Shared);
+
+/// Holds no lease; it can read closure even after the owner has gone.
+pub struct Transport(Shared);
+
+/// The only connected reader. Dropping it abandons its receipt without replay.
+pub struct Lease(Shared);
+
+/// One native dispatch reservation. Completion and reservation release are separate.
+pub struct Dispatch {
+    state: Shared,
+    ticket: Ticket,
+    command: Command,
+}
+
+pub fn channel(initial: Snapshot) -> (Owner, Transport) {
+    let state = Arc::new(Mutex::new(State {
+        closed: false,
+        leased: false,
+        last_ticket: 0,
+        queued: None,
+        dispatched: None,
+        pending: None,
+        snapshot: Arc::new(initial),
+    }));
+    (Owner(state.clone()), Transport(state))
+}
+
+impl State {
+    fn view(&self) -> View {
+        View {
+            closed: self.closed,
+            snapshot: self.snapshot.clone(),
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        if let Some(pending) = &mut self.pending
+            && pending.result.is_none()
+            && now >= pending.deadline
+        {
+            pending.result = Some(Disposition::Unknown);
+            self.queued = None;
+        }
+    }
+
+    fn fence(&mut self) {
+        self.queued = None;
+        if let Some(pending) = &mut self.pending {
+            pending.result.get_or_insert(Disposition::Unknown);
+        }
+    }
+}
+
+impl Transport {
+    pub fn view(&self) -> View {
+        self.0.lock().unwrap().view()
+    }
+
+    pub fn connect(&self) -> Result<Lease, LeaseError> {
+        let mut state = self.0.lock().unwrap();
+        if state.closed {
+            return Err(LeaseError::Closed);
+        }
+        if state.leased {
+            return Err(LeaseError::Busy);
+        }
+        state.leased = true;
+        Ok(Lease(self.0.clone()))
+    }
+}
+
+impl Owner {
+    /// Call at the native dispatch boundary, not from a cancelable observation.
+    pub fn try_dispatch(&self) -> Option<Dispatch> {
+        let mut state = self.0.lock().unwrap();
+        if state.closed || state.dispatched.is_some() {
+            return None;
+        }
+        state.expire(Instant::now());
+        let (ticket, command) = state.queued.take()?;
+        state.dispatched = Some(ticket);
+        Some(Dispatch {
+            state: self.0.clone(),
+            ticket,
+            command,
+        })
+    }
+
+    pub fn publish(&self, snapshot: Snapshot) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if state.closed {
+            return false;
+        }
+        state.snapshot = Arc::new(snapshot);
+        true
+    }
+
+    pub fn close(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.closed = true;
+        state.fence();
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Lease {
+    pub fn submit(&mut self, command: Command, deadline: Instant) -> Result<(), SubmitError> {
+        let mut state = self.0.lock().unwrap();
+        if state.closed {
+            return Err(SubmitError::Closed);
+        }
+        if state.pending.is_some() {
+            return Err(SubmitError::Busy);
+        }
+        if Instant::now() >= deadline {
+            return Err(SubmitError::Expired);
+        }
+        let id = state
+            .last_ticket
+            .checked_add(1)
+            .ok_or(SubmitError::Exhausted)?;
+        state.last_ticket = id;
+        let ticket = Ticket(id);
+        state.queued = Some((ticket, command));
+        state.pending = Some(Pending {
+            ticket,
+            deadline,
+            result: None,
+        });
+        Ok(())
+    }
+
+    /// Coherent snapshot, close and receipt read. Observing never consumes a result.
+    pub fn observe(&self) -> (View, Receipt) {
+        self.observe_at(None)
+    }
+
+    fn observe_at(&self, sample: Option<Instant>) -> (View, Receipt) {
+        let mut state = self.0.lock().unwrap();
+        state.expire(sample.unwrap_or_else(Instant::now));
+        let receipt = match &state.pending {
+            Some(pending) => match pending.result {
+                Some(value) => Receipt::Ready(value),
+                None => Receipt::Pending {
+                    deadline: pending.deadline,
+                },
+            },
+            None => Receipt::Idle,
+        };
+        (state.view(), receipt)
+    }
+
+    /// Consume only a terminal receipt, once, after selection has committed.
+    pub fn take_result(&mut self) -> Option<Disposition> {
+        let mut state = self.0.lock().unwrap();
+        state.expire(Instant::now());
+        let result = state.pending.as_ref()?.result?;
+        state.pending = None;
+        Some(result)
+    }
+
+    /// Abandon this lease's outstanding receipt, including an unconsumed result.
+    pub fn cancel(&mut self) {
+        let mut state = self.0.lock().unwrap();
+        state.queued = None;
+        state.pending = None;
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap();
+        state.queued = None;
+        state.pending = None;
+        state.leased = false;
+    }
+}
+
+impl Dispatch {
+    pub fn command(&self) -> &Command {
+        &self.command
+    }
+
+    pub fn complete(&self, result: Disposition) -> bool {
+        self.complete_at(result, None)
+    }
+
+    fn complete_at(&self, result: Disposition, sample: Option<Instant>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(pending) = &mut state.pending else {
+            return false;
+        };
+        if pending.ticket != self.ticket || pending.result.is_some() {
+            return false;
+        }
+        // The time sample belongs to the serialized state change, not the caller.
+        if sample.unwrap_or_else(Instant::now) >= pending.deadline {
+            pending.result = Some(Disposition::Unknown);
+            return false;
+        }
+        pending.result = Some(result);
+        true
+    }
+}
+
+impl Drop for Dispatch {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap();
+        if state.dispatched == Some(self.ticket) {
+            state.dispatched = None;
+            if let Some(pending) = &mut state.pending
+                && pending.ticket == self.ticket
+            {
+                pending.result.get_or_insert(Disposition::Unknown);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn create(id: u64) -> Command {
+        Command::Create { request: id.into() }
+    }
+
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
+
+    #[test]
+    fn wire_selectors_and_commands_keep_the_existing_vocabulary() {
+        for id in [0, u64::MAX] {
+            let wire = serde_json::to_string(&WireId::from(id)).unwrap();
+            let decode = |kind, field| {
+                serde_json::from_str::<Command>(&format!(r#"{{"type":"{kind}","{field}":{wire}}}"#))
+            };
+            assert_eq!(decode("create", "request").unwrap(), create(id));
+            assert_eq!(
+                decode("close", "task").unwrap(),
+                Command::Close { task: id.into() }
+            );
+            assert_eq!(serde_json::from_str::<WireId>(&wire).unwrap().value(), id);
+            assert!(decode("close", "request").is_err());
+            assert!(decode("create", "task").is_err());
+        }
+        for malformed in [
+            r#""FFFFFFFFFFFFFFFF""#,
+            r#""0000""#,
+            r#""00000000000000000""#,
+        ] {
+            assert!(serde_json::from_str::<WireId>(malformed).is_err());
+        }
+        assert!(
+            serde_json::from_str::<Command>(
+                r#"{"type":"create","request":"0000000000000000","extra":0}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn one_lease_one_receipt_and_one_reservation_bound_the_queue() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
+        let by = deadline();
+        assert_eq!(lease.submit(create(1), by), Ok(()));
+        assert_eq!(lease.submit(create(9), by), Err(SubmitError::Busy));
+        assert_eq!(lease.observe().1, Receipt::Pending { deadline: by });
+        assert_eq!(lease.take_result(), None);
+        let first = owner.try_dispatch().unwrap();
+        assert_eq!(first.command(), &create(1));
+        assert_eq!(lease.submit(create(9), by), Err(SubmitError::Busy));
+        assert!(first.complete(Disposition::Accepted));
+        assert!(!first.complete(Disposition::Denied));
+        assert_eq!(lease.submit(create(9), by), Err(SubmitError::Busy));
+        assert_eq!(lease.take_result(), Some(Disposition::Accepted));
+        assert_eq!(lease.take_result(), None);
+        lease.submit(create(2), by).unwrap();
+        assert!(
+            owner.try_dispatch().is_none(),
+            "completion must not release dispatch"
+        );
+        assert_eq!(lease.submit(create(9), by), Err(SubmitError::Busy));
+        drop(first);
+        assert_eq!(lease.observe().1, Receipt::Pending { deadline: by });
+        let next = owner.try_dispatch().unwrap();
+        assert_eq!(next.command(), &create(2));
+        drop(next);
+        assert_eq!(lease.take_result(), Some(Disposition::Unknown));
+        assert_eq!(lease.observe().1, Receipt::Idle);
+    }
+
+    #[test]
+    fn abandoned_lease_cannot_report_to_same_id_replacement() {
+        let (owner, transport) = channel(Snapshot::default());
+        let by = deadline();
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(7), by).unwrap();
+        let old = owner.try_dispatch().unwrap();
+        drop(lease);
+        let mut replacement = transport.connect().unwrap();
+        assert_eq!(replacement.observe().1, Receipt::Idle);
+        replacement.submit(create(7), by).unwrap();
+        assert!(
+            !old.complete(Disposition::Accepted),
+            "old dispatch must not claim same-ID successor"
+        );
+        assert!(owner.try_dispatch().is_none());
+        drop(old);
+        assert_eq!(replacement.observe().1, Receipt::Pending { deadline: by });
+        let current = owner.try_dispatch().unwrap();
+        assert_eq!(current.command(), &create(7));
+        assert!(current.complete(Disposition::Duplicate));
+        drop(replacement); // earned but not sent: never replay on reconnect
+        assert_eq!(transport.connect().unwrap().observe().1, Receipt::Idle);
+    }
+
+    #[test]
+    fn elapsed_queued_work_and_cancelled_work_never_dispatch() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        let by = deadline();
+        assert_eq!(
+            lease.submit(create(0), Instant::now()),
+            Err(SubmitError::Expired)
+        );
+        lease.submit(create(1), by).unwrap();
+        lease.cancel();
+        assert!(owner.try_dispatch().is_none());
+        assert_eq!(lease.observe().1, Receipt::Idle);
+        lease.submit(create(2), by).unwrap();
+        assert_eq!(
+            lease.observe_at(Some(by)).1,
+            Receipt::Ready(Disposition::Unknown)
+        );
+        assert!(owner.try_dispatch().is_none());
+        assert_eq!(lease.take_result(), Some(Disposition::Unknown));
+        lease.submit(create(3), by).unwrap();
+        // Force elapsed state without depending on wall-clock scheduling.
+        owner.0.lock().unwrap().pending.as_mut().unwrap().deadline = Instant::now();
+        assert!(owner.try_dispatch().is_none());
+        assert_eq!(lease.take_result(), Some(Disposition::Unknown));
+        lease.submit(create(4), by).unwrap();
+        drop(lease);
+        assert!(owner.try_dispatch().is_none());
+    }
+
+    #[test]
+    fn completion_cutoff_is_strict_and_earned_results_survive_owned_close() {
+        for (delta, steps, accepted) in [(false, 1, true), (true, 0, false), (true, 1, false)] {
+            let (owner, transport) = channel(Snapshot::default());
+            let mut reader = transport.connect().unwrap();
+            let by = deadline();
+            let dt = Duration::from_nanos(steps);
+            let reported = if delta { by + dt } else { by - dt };
+            reader.submit(create(4), by).unwrap();
+            let dispatch = owner.try_dispatch().unwrap();
+            assert_eq!(
+                dispatch.complete_at(Disposition::Accepted, Some(reported)),
+                accepted
+            );
+            let expected = if accepted {
+                Disposition::Accepted
+            } else {
+                Disposition::Unknown
+            };
+            assert_eq!(
+                reader.observe_at(Some(by + Duration::from_secs(1))).1,
+                Receipt::Ready(expected)
+            );
+            assert!(std::thread::spawn(move || drop(owner)).join().is_ok());
+            assert!(reader.observe().0.closed);
+            assert!(!dispatch.complete(Disposition::Denied));
+            assert_eq!(reader.take_result(), Some(expected));
+            assert_eq!(reader.take_result(), None);
+            assert!(matches!(transport.connect(), Err(LeaseError::Closed)));
+        }
+    }
+
+    #[test]
+    fn close_fences_unearned_queued_and_dispatched_work_without_runtime() {
+        for dispatched in [false, true] {
+            let (owner, transport) = channel(Snapshot::default());
+            let mut reader = transport.connect().unwrap();
+            reader.submit(create(1), deadline()).unwrap();
+            let work = if dispatched {
+                owner.try_dispatch()
+            } else {
+                None
+            };
+            assert_eq!(work.is_some(), dispatched);
+            owner.close();
+            owner.close();
+            assert!(transport.view().closed);
+            let (view, receipt) = reader.observe();
+            assert!(view.closed);
+            assert_eq!(receipt, Receipt::Ready(Disposition::Unknown));
+            assert!(owner.try_dispatch().is_none());
+            assert!(!owner.publish(Snapshot::default()));
+            assert_eq!(
+                reader.submit(create(2), deadline()),
+                Err(SubmitError::Closed)
+            );
+            if let Some(work) = work {
+                assert!(!work.complete(Disposition::Accepted));
+            }
+            assert_eq!(reader.take_result(), Some(Disposition::Unknown));
+        }
+    }
+
+    #[test]
+    fn snapshot_replacement_keeps_owned_reads_and_one_latest_value() {
+        let (owner, transport) = channel(Snapshot::default());
+        let old = transport.view().snapshot;
+        let reference = Arc::downgrade(&old);
+        assert!(owner.publish(Snapshot {
+            failed: Some(9.into()),
+            ..Snapshot::default()
+        }));
+        let current = transport.view().snapshot;
+        assert!(Arc::ptr_eq(&current, &transport.view().snapshot));
+        assert_eq!(old.failed, None);
+        assert_eq!(current.failed, Some(9.into()));
+        drop(old);
+        assert!(reference.upgrade().is_none());
+        drop(owner);
+        assert!(transport.view().closed);
+        assert!(Arc::ptr_eq(&current, &transport.view().snapshot));
+    }
+
+    #[test]
+    fn runtime_shutdown_drops_reader_without_closing_native_intake() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(1), deadline()).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        let reader = runtime.spawn(async move {
+            let _lease = lease;
+            ready.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        runtime.block_on(wait).unwrap();
+        drop(runtime);
+        assert!(reader.is_finished());
+        assert!(owner.try_dispatch().is_none());
+        assert!(!transport.view().closed);
+        let successor = transport.connect().unwrap();
+        assert_eq!(successor.observe().1, Receipt::Idle);
+        drop(owner);
+        assert!(successor.observe().0.closed);
+    }
+
+    #[test]
+    fn tickets_fail_closed_at_saturation_without_wrapping() {
+        let (owner, transport) = channel(Snapshot::default());
+        owner.0.lock().unwrap().last_ticket = u64::MAX - 1;
+        let mut reader = transport.connect().unwrap();
+        reader.submit(create(1), deadline()).unwrap();
+        let last = owner.try_dispatch().unwrap();
+        assert_eq!(last.ticket.0, u64::MAX);
+        reader.cancel();
+        assert_eq!(
+            reader.submit(create(1), deadline()),
+            Err(SubmitError::Exhausted)
+        );
+        assert_eq!(reader.observe().1, Receipt::Idle);
+        drop(reader);
+        drop(last);
+        let mut successor = transport.connect().unwrap();
+        assert_eq!(
+            successor.submit(create(1), deadline()),
+            Err(SubmitError::Exhausted)
+        );
+        assert!(owner.try_dispatch().is_none());
+    }
+}
