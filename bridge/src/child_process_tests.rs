@@ -155,6 +155,15 @@ fn dropping_the_owner_stops_once_but_cloned_observers_never_do() {
 
 #[test]
 fn dropped_startup_receiver_leaves_cleanup_with_the_supervisor() {
+    failed_handoff(None, StopCause::HandoffDropped);
+}
+
+#[test]
+fn a_requested_stop_wins_when_the_startup_handoff_is_lost() {
+    failed_handoff(Some(StopCause::Requested), StopCause::Requested);
+}
+
+fn failed_handoff(request: Option<StopCause>, expected: StopCause) {
     // The spawn waits until the receiver is gone, so the handoff send must fail.
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let pid = Arc::new(AtomicU32::new(0));
@@ -167,12 +176,12 @@ fn dropped_startup_receiver_leaves_cleanup_with_the_supervisor() {
     })
     .unwrap();
     let Pending { owner, handoff } = pending;
+    if let Some(cause) = request {
+        owner.stop_with_cause(cause);
+    }
     drop(handoff);
     go_tx.send(()).unwrap();
-    killed(
-        owner.observer().wait_blocking(LONG),
-        StopCause::HandoffDropped,
-    );
+    killed(owner.observer().wait_blocking(LONG), expected);
     assert_reaped(pid.load(Ordering::SeqCst));
 }
 

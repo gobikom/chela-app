@@ -259,10 +259,7 @@ async fn running_stop_request_does_not_take_listener_and_keeps_startup_observati
         .await
         .expect("listener response was bounded")
         .expect("listener must serve");
-    assert!(
-        response.starts_with("HTTP/1.1 200 ") || response.starts_with("HTTP/1.1 503 "),
-        "{response:?}"
-    );
+    assert!(response.starts_with("HTTP/1.1 503 "), "{response:?}");
     let error = server::bind("127.0.0.1", port).unwrap_err();
     assert_eq!(
         error.downcast_ref::<io::Error>().map(io::Error::kind),
@@ -279,15 +276,44 @@ async fn running_stop_request_does_not_take_listener_and_keeps_startup_observati
 
 #[tokio::test]
 async fn driver_cleanup_after_stream_end_is_distinct_from_requested_stop() {
+    driver_cleanup(
+        "fixture-eof",
+        ChildStopCause::EventStreamEnded,
+        "chela stdout closed",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn driver_cleanup_after_announced_end_is_distinct_from_stream_loss() {
+    driver_cleanup(
+        "fixture-announce",
+        ChildStopCause::ProcessEndDeadline,
+        "fixture announced end",
+    )
+    .await;
+}
+
+async fn driver_cleanup(mode: &str, expected: ChildStopCause, reason: &str) {
     let dir = private_dir();
     let mut cleanup = Reaps::default();
-    let (startup, pending) = prepare(fixture(dir.path(), "fixture-eof")).unwrap();
+    let (startup, pending) = prepare(fixture(dir.path(), mode)).unwrap();
     let observation = cleanup.track(&startup);
     let ready = tokio::time::timeout(FIXTURE_LIMIT, pending.ready())
         .await
         .unwrap()
         .unwrap();
     let running = startup.activate(ready).unwrap();
+    let mut stopped = running.driver.0.as_ref().unwrap().stopped.subscribe();
+    let reported = tokio::time::timeout(FIXTURE_LIMIT, stopped.wait_for(Option::is_some))
+        .await
+        .expect("driver publishes a stopped reason")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        reported,
+        Some(format!("{reason} (stop requested after exit deadline)"))
+    );
     assert!(matches!(
         lifecycle::observe(&observation.0, FIXTURE_LIMIT).await,
         Teardown::Exited(_)
@@ -295,11 +321,7 @@ async fn driver_cleanup_after_stream_end_is_distinct_from_requested_stop() {
     let exited = observation
         .exit()
         .expect("event-stream cleanup must be reaped");
-    assert_eq!(
-        exited.stop,
-        Some(ChildStopCause::EventStreamEnded),
-        "{exited:?}"
-    );
+    assert_eq!(exited.stop, Some(expected), "{exited:?}");
     assert_eq!(exited.status.signal(), Some(9), "{exited:?}");
     assert!(matches!(
         tokio::time::timeout(FIXTURE_LIMIT, running.stop())

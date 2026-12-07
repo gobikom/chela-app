@@ -442,12 +442,37 @@ fn repeated_stops_send_exactly_one_signal_then_drop_disconnects() {
     owner.stop();
     owner.stop_with_cause(StopCause::EventStreamEnded);
     assert_eq!(owner.stop_and_wait(Duration::from_millis(10)), None);
-    assert_eq!(supervisor.stop_rx.try_recv(), Ok(StopCause::Requested));
+    assert_eq!(supervisor.stop_rx.try_recv(), Ok(()));
+    assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
     assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
     drop(owner);
     assert_eq!(
         supervisor.stop_rx.try_recv(),
         Err(TryRecvError::Disconnected)
+    );
+}
+
+#[test]
+fn duplicate_stop_can_return_before_the_first_wake_but_the_cause_is_visible() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    // Represent the driver paused after publishing but before sending the wake.
+    assert!(
+        owner
+            .observer
+            .0
+            .stop_cause
+            .set(StopCause::EventStreamEnded)
+            .is_ok()
+    );
+    owner.stop();
+    assert_eq!(supervisor.stop_rx.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(
+        supervisor.selected_stop(),
+        Some(StopCause::EventStreamEnded)
+    );
+    assert_eq!(
+        supervisor.select_stop(StopCause::HandoffDropped),
+        StopCause::EventStreamEnded
     );
 }
 
@@ -458,7 +483,8 @@ fn stop_and_wait_signals_before_it_blocks() {
     thread::scope(|s| {
         let waiter = s.spawn(|| owner.stop_and_wait(LONG));
         let signal = supervisor.stop_rx.recv_timeout(LONG / 2);
-        assert_eq!(signal, Ok(StopCause::Requested));
+        assert_eq!(signal, Ok(()));
+        assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
         assert!(supervisor.publish(State::Terminal(t)));
         assert_eq!(waiter.join().unwrap(), Some(t));
     });

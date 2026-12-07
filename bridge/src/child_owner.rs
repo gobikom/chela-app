@@ -14,14 +14,12 @@
 //! publication returns false and leaves the previous record intact. A `Supervisor` dropped without a terminal publishes `Unconfirmed`, so no waiter hangs.
 //!
 //! The vocabulary below describes part B's owner thread; part A only stores and publishes it.
+#[cfg(all(test, unix))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     io,
     process::ExitStatus,
-    sync::{
-        Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Condvar, Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 use tokio::sync::Notify;
@@ -149,6 +147,7 @@ impl TerminalRecord {
 struct Shared {
     state: Mutex<State>,
     terminal: OnceLock<TerminalRecord>,
+    stop_cause: OnceLock<StopCause>,
     changed: Condvar,
     notify: Notify,
     #[cfg(all(test, unix))]
@@ -319,8 +318,7 @@ impl Observer {
 
 /// The single stop-capable handle. Not `Clone`; dropping it disconnects the stop channel.
 pub(crate) struct Owner {
-    stop: Option<mpsc::Sender<StopCause>>,
-    requested: AtomicBool,
+    stop: Option<mpsc::Sender<()>>,
     observer: Observer,
 }
 
@@ -335,17 +333,19 @@ impl Owner {
     }
 
     pub(crate) fn stop_with_cause(&self, cause: StopCause) {
-        if !self.requested.swap(true, Ordering::SeqCst)
+        // Publish the cause before trying to wake the OS owner. A racing stop
+        // can return while this thread is preempted, but the cause is readable.
+        if self.observer.0.stop_cause.set(cause).is_ok()
             && let Some(tx) = &self.stop
         {
             // An error means the supervisor already ended; its terminal record stands.
-            let _ = tx.send(cause);
+            let _ = tx.send(());
         }
     }
 
-    /// `true` once [`Owner::stop`] was called; never reset.
+    /// `true` once cleanup has been selected by either side; never reset.
     pub fn stop_requested(&self) -> bool {
-        self.requested.load(Ordering::SeqCst)
+        self.observer.0.stop_cause.get().is_some()
     }
 
     /// Requests stop, then blocks up to `timeout`; `None` is a caller timeout, not an exit.
@@ -365,12 +365,21 @@ impl Drop for Owner {
 /// The supervisor's side of one `Owner`: the stop channel and the state it publishes.
 pub(crate) struct Supervisor {
     /// One `()` per `Owner::stop` (at most one); `Disconnected` once the `Owner` is dropped.
-    pub stop_rx: mpsc::Receiver<StopCause>,
+    pub stop_rx: mpsc::Receiver<()>,
     policy: Policy,
     shared: Arc<Shared>,
 }
 
 impl Supervisor {
+    pub fn selected_stop(&self) -> Option<StopCause> {
+        self.shared.stop_cause.get().copied()
+    }
+
+    /// Claim a fallback cause only if a competing stop has not selected one.
+    pub fn select_stop(&self, fallback: StopCause) -> StopCause {
+        *self.shared.stop_cause.get_or_init(|| fallback)
+    }
+
     /// The budget `pair` validated; read-only, so it cannot leave the bounds afterwards.
     pub fn policy(&self) -> Policy {
         self.policy
@@ -394,7 +403,7 @@ impl Supervisor {
 impl Drop for Supervisor {
     /// Backstop: never reports the child as gone, and leaves no waiter hanging.
     fn drop(&mut self) {
-        let stop = self.requested_stop();
+        let stop = self.requested_stop().or_else(|| self.selected_stop());
         let last = Failure::SupervisorEnded;
         let ended = Terminal::Unconfirmed {
             stop,
@@ -412,6 +421,7 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Starting),
         terminal: OnceLock::new(),
+        stop_cause: OnceLock::new(),
         changed: Condvar::new(),
         notify: Notify::new(),
         #[cfg(all(test, unix))]
@@ -422,7 +432,6 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
     let (stop_tx, stop_rx) = mpsc::channel();
     let owner = Owner {
         stop: Some(stop_tx),
-        requested: AtomicBool::new(false),
         observer: Observer(shared.clone()),
     };
     Ok((

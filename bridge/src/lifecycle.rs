@@ -349,14 +349,13 @@ async fn drive(
                         }
                         Ok(other) => tracing::error!(?other, "chela exit not confirmed"),
                         Err(_) => {
-                            // Still running after it announced the end: stop it, so an
-                            // agent declared stopped is never left running.
-                            tracing::warn!("chela announced process_end but was still running after 500 ms; stopping it");
-                            stop(if reader_ended {
+                            let cause = if reader_ended {
                                 StopCause::EventStreamEnded
                             } else {
                                 StopCause::ProcessEndDeadline
-                            });
+                            };
+                            tracing::warn!(?cause, "chela was still running after the exit deadline; stopping it");
+                            stop(cause);
                             // A request, not a confirmed exit: say so in the one terminal event, keeping the reason.
                             let reason = event["reason"].as_str().unwrap_or_default();
                             event["reason"] = json!(format!("{reason} (stop requested after exit deadline)"));
