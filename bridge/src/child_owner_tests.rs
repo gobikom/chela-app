@@ -43,6 +43,22 @@ fn absolute_observation_reads_the_terminal_published_during_its_budget() {
     assert_eq!(owner.observer().wait_until(Instant::now()), Some(expected));
 }
 
+#[test]
+fn absolute_observation_rejects_a_terminal_recorded_after_pending_expiry() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(7);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let outcome = observer.wait_until_after_pending(deadline, || {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(remaining + Duration::from_millis(1));
+        assert!(Instant::now() > deadline);
+        assert!(supervisor.publish(State::Terminal(terminal)));
+    });
+    assert_eq!(outcome, None, "an active wait observed a late publication");
+    assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
+}
+
 fn quick() -> Policy {
     Policy {
         poll: Duration::from_millis(5),

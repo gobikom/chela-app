@@ -126,9 +126,15 @@ impl Default for Policy {
     }
 }
 
+#[derive(Debug)]
+struct TerminalRecord {
+    result: Terminal,
+    recorded_at: Instant,
+}
+
 struct Shared {
     state: Mutex<State>,
-    terminal: OnceLock<Terminal>,
+    terminal: OnceLock<TerminalRecord>,
     changed: Condvar,
     notify: Notify,
     #[cfg(all(test, unix))]
@@ -169,7 +175,10 @@ impl Shared {
             if let State::Terminal(terminal) = next {
                 // The transition table excludes a second terminal publication.
                 self.terminal
-                    .set(terminal)
+                    .set(TerminalRecord {
+                        result: terminal,
+                        recorded_at: Instant::now(),
+                    })
                     .expect("terminal published once");
             }
             drop(state);
@@ -239,11 +248,16 @@ impl Observer {
         mut on_pending: impl FnMut(),
     ) -> Option<Terminal> {
         const POLL: Duration = Duration::from_millis(5);
+        if deadline <= Instant::now() {
+            return self.0.terminal.get().map(|record| record.result);
+        }
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let terminal = self.0.terminal.get().copied();
-            if terminal.is_some() || remaining.is_zero() {
-                return terminal;
+            if let Some(record) = self.0.terminal.get() {
+                return (record.recorded_at <= deadline).then_some(record.result);
+            }
+            if remaining.is_zero() {
+                return None;
             }
             #[cfg(all(test, unix))]
             self.record_budgeted_wait();
