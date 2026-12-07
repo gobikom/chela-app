@@ -5,6 +5,44 @@ use std::{os::unix::process::ExitStatusExt, sync::mpsc::TryRecvError, thread, ti
 
 const LONG: Duration = Duration::from_secs(10);
 
+#[test]
+fn absolute_observation_expires_while_phase_lock_is_held() {
+    let (owner, _supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let held = observer.0.state.lock().unwrap();
+    let waiting = observer.clone();
+    let (done, result) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let _ = done.send(waiting.wait_until(deadline));
+    });
+    let before_unlock = result.recv_timeout(Duration::from_secs(2));
+    drop(held);
+    waiter.join().unwrap();
+    assert_eq!(before_unlock, Ok(None));
+}
+
+#[test]
+fn absolute_observation_reads_the_terminal_published_during_its_budget() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    assert!(supervisor.publish(State::Running { stop: None }));
+    let observer = owner.observer();
+    let expected = exited(7);
+    let (waiting, start) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let mut first_empty = Some(waiting);
+        observer.wait_until_after_pending(Instant::now() + LONG, || {
+            if let Some(waiting) = first_empty.take() {
+                waiting.send(()).unwrap();
+            }
+        })
+    });
+    start.recv_timeout(LONG).unwrap();
+    assert!(supervisor.publish(State::Terminal(expected)));
+    assert_eq!(waiter.join().unwrap(), Some(expected));
+    assert_eq!(owner.observer().wait_until(Instant::now()), Some(expected));
+}
+
 fn quick() -> Policy {
     Policy {
         poll: Duration::from_millis(5),

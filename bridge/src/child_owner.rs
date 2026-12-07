@@ -18,11 +18,11 @@ use std::{
     io,
     process::ExitStatus,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
 
@@ -128,8 +128,13 @@ impl Default for Policy {
 
 struct Shared {
     state: Mutex<State>,
+    terminal: OnceLock<Terminal>,
     changed: Condvar,
     notify: Notify,
+    #[cfg(all(test, unix))]
+    waited: AtomicBool,
+    #[cfg(all(test, unix))]
+    first_wait: Mutex<Option<mpsc::Sender<()>>>,
 }
 
 impl Shared {
@@ -161,6 +166,12 @@ impl Shared {
         };
         if allowed {
             *state = next;
+            if let State::Terminal(terminal) = next {
+                // The transition table excludes a second terminal publication.
+                self.terminal
+                    .set(terminal)
+                    .expect("terminal published once");
+            }
             drop(state);
             self.changed.notify_all();
             self.notify.notify_waiters();
@@ -178,9 +189,33 @@ impl Observer {
         self.0.get()
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn waited_with_budget(&self) -> bool {
+        self.0.waited.load(Ordering::Relaxed)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn notify_at_first_wait(&self) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::channel();
+        *self.0.first_wait.lock().unwrap() = Some(tx);
+        rx
+    }
+
+    #[cfg(all(test, unix))]
+    fn record_budgeted_wait(&self) {
+        self.0.waited.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.0.first_wait.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+    }
+
     /// Blocks the calling OS thread; `None` means the caller timed out, not that it exited.
     pub fn wait_blocking(&self, timeout: Duration) -> Option<Terminal> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(all(test, unix))]
+        if !timeout.is_zero() && !matches!(*state, State::Terminal(_)) {
+            self.record_budgeted_wait();
+        }
         let (state, _) = self
             .0
             .changed
@@ -189,6 +224,31 @@ impl Observer {
         match *state {
             State::Terminal(t) => Some(t),
             State::Starting | State::Running { .. } => None,
+        }
+    }
+
+    /// Reads the immutable terminal without taking the phase lock or re-locking
+    /// after a timed condition wait.
+    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
+        self.wait_until_after_pending(deadline, || {})
+    }
+
+    fn wait_until_after_pending(
+        &self,
+        deadline: Instant,
+        mut on_pending: impl FnMut(),
+    ) -> Option<Terminal> {
+        const POLL: Duration = Duration::from_millis(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let terminal = self.0.terminal.get().copied();
+            if terminal.is_some() || remaining.is_zero() {
+                return terminal;
+            }
+            #[cfg(all(test, unix))]
+            self.record_budgeted_wait();
+            on_pending();
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(POLL));
         }
     }
 
@@ -296,8 +356,13 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
     let policy = policy.validated()?;
     let shared = Arc::new(Shared {
         state: Mutex::new(State::Starting),
+        terminal: OnceLock::new(),
         changed: Condvar::new(),
         notify: Notify::new(),
+        #[cfg(all(test, unix))]
+        waited: AtomicBool::new(false),
+        #[cfg(all(test, unix))]
+        first_wait: Mutex::new(None),
     });
     let (stop_tx, stop_rx) = mpsc::channel();
     let owner = Owner {
