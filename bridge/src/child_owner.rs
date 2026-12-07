@@ -193,12 +193,24 @@ struct Shared {
 }
 
 impl Shared {
-    fn select_stop(&self, cause: u8) -> std::result::Result<u8, u8> {
-        self.stop_cause
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                (current & STOP_CAUSE_MASK == NO_STOP).then_some(current | cause)
-            })
-            .map_err(|current| current & STOP_CAUSE_MASK)
+    fn select_stop(&self, cause: u8) -> std::result::Result<(), u8> {
+        let mut current = self.stop_cause.load(Ordering::Relaxed);
+        loop {
+            let selected = current & STOP_CAUSE_MASK;
+            if selected != NO_STOP {
+                return Err(selected);
+            }
+            // Only the terminal bit or the first competing cause can change the value.
+            match self.stop_cause.compare_exchange(
+                current,
+                current | cause,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(observed) => current = observed,
+            }
+        }
     }
 
     // Poison is tolerated everywhere: `State` is `Copy` and assigned whole, so never torn.
@@ -264,6 +276,9 @@ impl Shared {
 #[derive(Clone)]
 pub(crate) struct Observer(Arc<Shared>);
 
+/// A single write whose dispatch decision preceded retirement.
+pub(crate) struct CommandClaim(());
+
 impl Observer {
     pub fn state(&self) -> State {
         self.0.get()
@@ -314,11 +329,12 @@ impl Observer {
 
     /// Orders the start of a command against stop selection and terminal publication.
     /// A caller checks again before dispatch if a queue separates admission from dispatch.
-    pub(crate) fn claim_command(&self) -> bool {
+    pub(crate) fn claim_command(&self) -> Option<CommandClaim> {
         self.0
             .stop_cause
             .compare_exchange(NO_STOP, NO_STOP, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
+            .ok()
+            .map(|_| CommandClaim(()))
     }
 
     /// Reads the immutable terminal without taking the phase lock or re-locking

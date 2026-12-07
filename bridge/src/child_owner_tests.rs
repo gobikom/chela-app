@@ -446,9 +446,9 @@ fn retirement_wins_after_capacity_reservation_without_a_phase_lock() {
     let (reported, report) = std::sync::mpsc::channel();
     let (open, after_stop) = std::thread::scope(|scope| {
         scope.spawn(move || {
-            let open = command_observer.claim_command();
+            let open = command_observer.claim_command().is_some();
             owner.stop();
-            let after_stop = command_observer.claim_command();
+            let after_stop = command_observer.claim_command().is_some();
             if after_stop {
                 reserved.send(());
             }
@@ -471,14 +471,14 @@ fn retirement_wins_after_capacity_reservation_without_a_phase_lock() {
 fn natural_terminal_retires_commands_without_inventing_a_stop_cause() {
     let (owner, supervisor) = pair(quick()).unwrap();
     let observer = owner.observer();
-    assert!(observer.claim_command());
+    assert!(observer.claim_command().is_some());
     assert!(supervisor.publish(State::Terminal(exited(0))));
-    assert!(!observer.claim_command());
+    assert!(observer.claim_command().is_none());
     assert!(!owner.stop_requested());
     assert_eq!(supervisor.selected_stop(), None);
     owner.stop();
     assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
-    assert!(!observer.claim_command());
+    assert!(observer.claim_command().is_none());
 }
 
 #[test]

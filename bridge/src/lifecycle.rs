@@ -374,10 +374,11 @@ async fn drive(
                 }
                 publish(&session);
                 for body in session.take_auto_denials() {
+                    let Some(claim) = exit.claim_command() else { break };
                     n += 1;
                     let frame = format!("{AUTO_DENY_PREFIX}{n}");
                     session.correlate(&frame, body["request_id"].as_str().unwrap_or_default(), "reject");
-                    if let Err(e) = input.send("approval_answer", Some(&frame), body).await {
+                    if let Err(e) = input.send_claimed(claim, "approval_answer", Some(&frame), body).await {
                         tracing::warn!("auto-deny not delivered: {e}");
                         session.forget(&frame);
                         write_failed = true;
@@ -387,19 +388,19 @@ async fn drive(
             }
             command = commands.recv() => {
                 let Some(command) = command else { break };
-                if stopped || !exit.claim_command() {
+                let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
                     fail("agent_stopped");
                     continue;
-                }
+                };
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text } => input.send("prompt", None, json!({"text": text})).await,
-                    UiCommand::Interrupt {} => input.send("interrupt", None, json!({})).await,
+                    UiCommand::Prompt { text } => input.send_claimed(claim, "prompt", None, json!({"text": text})).await,
+                    UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
                     UiCommand::ApprovalReply { id, decision } => match session.reply(&id, &decision) {
                         Ok(body) => {
                             let frame = format!("bridge-answer-{n}");
                             session.correlate(&frame, &id, &decision);
-                            let sent = input.send("approval_answer", Some(&frame), body.clone()).await;
+                            let sent = input.send_claimed(claim, "approval_answer", Some(&frame), body.clone()).await;
                             if sent.is_err() {
                                 // chela is still waiting on this approval: keep it answerable.
                                 session.restore(&frame, &id, &body);
@@ -488,39 +489,60 @@ pub(crate) mod warnings {
 mod tests {
     use super::*;
     use crate::child_owner::{Failure, Policy, State, StopCause, pair};
-    use std::os::unix::process::ExitStatusExt;
+    use std::{collections::VecDeque, os::unix::process::ExitStatusExt, process::Stdio};
+    use tokio::{
+        io::BufReader,
+        process::{Child, Command},
+        time::timeout,
+    };
 
-    #[tokio::test]
-    async fn retired_owner_refuses_queued_command_before_touching_live_pipe() {
-        use crate::wire::frame::Signer;
-        use std::process::Stdio;
-        use tokio::{io::BufReader, process::Command, time::timeout};
-
-        for explicit in [true, false] {
-            let (owner, supervisor) = pair(Policy::default()).unwrap();
-            let owner = Arc::new(owner);
-            let exit = owner.observer();
-            let mut pipe = Command::new("/bin/sh")
+    fn pipe_fixture(buffered: VecDeque<serde_json::Value>) -> (Child, Events, Input) {
+        let mut pipe = Command::new("/bin/sh")
                 .args(["-c", r#"while IFS= read -r line; do
                     printf '%s\n' 'pipe read' >&2
+                if [ "$1" = echo ]; then
                     printf '%s\n' '{"type":"turn_start"}' '{"type":"message","text":"pipe read"}' '{"type":"turn_end","stop_reason":"end_turn"}'
-                done"#])
+                fi
+            done"#, "fixture", if buffered.is_empty() { "echo" } else { "silent" }])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();
-            let input = Input::new(
-                pipe.stdin.take().unwrap(),
-                Signer::new([0; 32]),
-                Duration::from_secs(2),
-            );
-            let chela = Events {
-                lines: BufReader::new(pipe.stdout.take().unwrap()),
-                buffered: Default::default(),
-                ended: false,
-            };
+        let input = Input::new(
+            pipe.stdin.take().unwrap(),
+            crate::wire::frame::Signer::new([0; 32]),
+            Duration::from_secs(2),
+        );
+        let chela = Events {
+            lines: BufReader::new(pipe.stdout.take().unwrap()),
+            buffered,
+            ended: false,
+        };
+        (pipe, chela, input)
+    }
+
+    async fn finish_pipe(pipe: Child) -> Vec<u8> {
+        let output = timeout(Duration::from_secs(3), pipe.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "fixture pipe exited with {}",
+            output.status
+        );
+        output.stderr
+    }
+
+    #[tokio::test]
+    async fn retired_owner_refuses_queued_command_before_touching_live_pipe() {
+        for explicit in [true, false] {
+            let (owner, supervisor) = pair(Policy::default()).unwrap();
+            let owner = Arc::new(owner);
+            let exit = owner.observer();
+            let (pipe, chela, input) = pipe_fixture(VecDeque::new());
             let (send, commands) = mpsc::channel(1);
             let (out, mut events) = broadcast::channel(8);
             let state = Shared {
@@ -576,16 +598,75 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let pipe = timeout(Duration::from_secs(3), pipe.wait_with_output())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(pipe.status.success());
             assert_eq!(
-                pipe.stderr, b"pipe read\n",
+                finish_pipe(pipe).await,
+                b"pipe read\n",
                 "only the control reached the pipe"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn buffered_auto_denial_claims_the_live_owner_before_writing() {
+        for retired in [false, true] {
+            let (owner, _supervisor) = pair(Policy::default()).unwrap();
+            let owner = Arc::new(owner);
+            let exit = owner.observer();
+            let (pipe, chela, input) = pipe_fixture(VecDeque::from([
+                json!({"type":"approval_request","id":"fixture","action_hash":"fixture-hash"}),
+                json!({"type":"thinking","text":"after-approval"}),
+            ]));
+            if retired {
+                owner.stop();
+            }
+            let (send, commands) = mpsc::channel(1);
+            let (out, mut events) = broadcast::channel(8);
+            let state = Shared {
+                stopped: watch::channel(None).0,
+                approval: watch::channel(false).0,
+            };
+            let mut driver = AbortOnDrop(tokio::spawn(drive(
+                Arc::downgrade(&owner),
+                exit,
+                chela,
+                input,
+                commands,
+                out,
+                state,
+            )));
+            timeout(Duration::from_secs(3), async {
+                assert!(matches!(events.recv().await.unwrap(), UiEvent::ApprovalAutoDenied { .. }));
+                loop {
+                    if matches!(events.recv().await.unwrap(), UiEvent::Thinking { text } if text == "after-approval") {
+                        break;
+                    }
+                }
+            }).await.unwrap();
+            drop(send);
+            timeout(Duration::from_secs(3), &mut driver.0)
+                .await
+                .unwrap()
+                .unwrap();
+            let trace = finish_pipe(pipe).await;
+            assert_eq!(
+                trace.as_slice(),
+                if retired { &b""[..] } else { b"pipe read\n" }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn one_previously_claimed_write_can_reach_the_pipe_after_retirement() {
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let observer = owner.observer();
+        let claim = observer.claim_command().unwrap();
+        let (pipe, _events, mut input) = pipe_fixture(VecDeque::new());
+        let pending = input.send_claimed(claim, "prompt", None, json!({"text":"fixture"}));
+        owner.stop();
+        assert!(observer.claim_command().is_none());
+        pending.await.unwrap();
+        drop(input);
+        assert_eq!(finish_pipe(pipe).await, b"pipe read\n");
     }
 
     #[test]
