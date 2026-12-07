@@ -387,7 +387,7 @@ async fn drive(
             }
             command = commands.recv() => {
                 let Some(command) = command else { break };
-                if stopped {
+                if stopped || !exit.claim_command() {
                     fail("agent_stopped");
                     continue;
                 }
@@ -489,6 +489,104 @@ mod tests {
     use super::*;
     use crate::child_owner::{Failure, Policy, State, StopCause, pair};
     use std::os::unix::process::ExitStatusExt;
+
+    #[tokio::test]
+    async fn retired_owner_refuses_queued_command_before_touching_live_pipe() {
+        use crate::wire::frame::Signer;
+        use std::process::Stdio;
+        use tokio::{io::BufReader, process::Command, time::timeout};
+
+        for explicit in [true, false] {
+            let (owner, supervisor) = pair(Policy::default()).unwrap();
+            let owner = Arc::new(owner);
+            let exit = owner.observer();
+            let mut pipe = Command::new("/bin/sh")
+                .args(["-c", r#"while IFS= read -r line; do
+                    printf '%s\n' 'pipe read' >&2
+                    printf '%s\n' '{"type":"turn_start"}' '{"type":"message","text":"pipe read"}' '{"type":"turn_end","stop_reason":"end_turn"}'
+                done"#])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let input = Input::new(
+                pipe.stdin.take().unwrap(),
+                Signer::new([0; 32]),
+                Duration::from_secs(2),
+            );
+            let chela = Events {
+                lines: BufReader::new(pipe.stdout.take().unwrap()),
+                buffered: Default::default(),
+                ended: false,
+            };
+            let (send, commands) = mpsc::channel(1);
+            let (out, mut events) = broadcast::channel(8);
+            let state = Shared {
+                stopped: watch::channel(None).0,
+                approval: watch::channel(false).0,
+            };
+            let mut driver = AbortOnDrop(tokio::spawn(drive(
+                Arc::downgrade(&owner),
+                exit.clone(),
+                chela,
+                input,
+                commands,
+                out,
+                state,
+            )));
+            let prompt = || UiCommand::Prompt {
+                text: "fixture".into(),
+            };
+            send.send(prompt()).await.unwrap();
+            let receive = |mut events: broadcast::Receiver<UiEvent>| async move {
+                let event = timeout(Duration::from_secs(3), events.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (events, event)
+            };
+            let (next, started) = receive(events).await;
+            assert!(matches!(started, UiEvent::TurnStarted));
+            let (next, text) = receive(next).await;
+            assert!(matches!(text, UiEvent::Text { text } if text == "pipe read"));
+            let (pending, ended) = receive(next).await;
+            assert!(matches!(ended, UiEvent::TurnEnded { .. }), "{ended:?}");
+            events = pending;
+
+            let permit = send.reserve().await.unwrap();
+            if explicit {
+                owner.stop();
+            } else {
+                assert!(supervisor.publish(State::Terminal(Terminal::Exited {
+                    status: ExitStatus::from_raw(0),
+                    stop: None,
+                    recovered: false,
+                })));
+            }
+            permit.send(prompt());
+            let (_, event) = receive(events).await;
+            assert!(
+                matches!(&event, UiEvent::Error { code } if code == "agent_stopped"),
+                "unexpected event after retirement (explicit={explicit}): {event:?}"
+            );
+            drop(send);
+            timeout(Duration::from_secs(3), &mut driver.0)
+                .await
+                .unwrap()
+                .unwrap();
+            let pipe = timeout(Duration::from_secs(3), pipe.wait_with_output())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(pipe.status.success());
+            assert_eq!(
+                pipe.stderr, b"pipe read\n",
+                "only the control reached the pipe"
+            );
+        }
+    }
 
     #[test]
     fn expired_absolute_wait_requires_publication_by_its_cutoff() {

@@ -56,6 +56,8 @@ const END_DEADLINE: u8 = 3;
 const DRIVER_ENDED: u8 = 4;
 const SUPERVISOR_STOP: u8 = 5;
 const OWNER_DROPPED: u8 = 6;
+const COMMANDS_RETIRED: u8 = 1 << 7;
+const STOP_CAUSE_MASK: u8 = !COMMANDS_RETIRED;
 
 /// Request causes that can be published across threads in one atomic operation.
 #[derive(Clone, Copy, Debug)]
@@ -68,7 +70,7 @@ pub(crate) enum StopRequest {
 }
 
 fn requested_cause(slot: u8) -> Option<StopCause> {
-    match slot {
+    match slot & STOP_CAUSE_MASK {
         REQUESTED_STOP => Some(StopCause::Requested),
         STREAM_ENDED => Some(StopCause::EventStreamEnded),
         END_DEADLINE => Some(StopCause::ProcessEndDeadline),
@@ -191,6 +193,14 @@ struct Shared {
 }
 
 impl Shared {
+    fn select_stop(&self, cause: u8) -> std::result::Result<u8, u8> {
+        self.stop_cause
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                (current & STOP_CAUSE_MASK == NO_STOP).then_some(current | cause)
+            })
+            .map_err(|current| current & STOP_CAUSE_MASK)
+    }
+
     // Poison is tolerated everywhere: `State` is `Copy` and assigned whole, so never torn.
     fn get(&self) -> State {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -230,6 +240,8 @@ impl Shared {
                     visible_at_latest: OnceLock::new(),
                 };
                 before_store();
+                self.stop_cause
+                    .fetch_or(COMMANDS_RETIRED, Ordering::Relaxed);
                 self.terminal.set(record).expect("terminal published once");
                 // Sample after the store to bound when the outcome became
                 // visible to readers.
@@ -300,6 +312,15 @@ impl Observer {
         self.0.terminal.get().map(|record| record.result)
     }
 
+    /// Orders the start of a command against stop selection and terminal publication.
+    /// A caller checks again before dispatch if a queue separates admission from dispatch.
+    pub(crate) fn claim_command(&self) -> bool {
+        self.0
+            .stop_cause
+            .compare_exchange(NO_STOP, NO_STOP, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+
     /// Reads the immutable terminal without taking the phase lock or re-locking
     /// after a timed condition wait.
     pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
@@ -366,12 +387,7 @@ impl Owner {
     }
 
     fn publish_stop(&self, code: u8) {
-        let _ = self.observer.0.stop_cause.compare_exchange(
-            NO_STOP,
-            code,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        );
+        let _ = self.observer.0.select_stop(code);
     }
 
     pub(crate) fn stop_with_cause(&self, cause: StopRequest) {
@@ -380,7 +396,7 @@ impl Owner {
 
     /// `true` once cleanup has been selected by either side; never reset.
     pub fn stop_requested(&self) -> bool {
-        self.observer.0.stop_cause.load(Ordering::Relaxed) != NO_STOP
+        self.observer.0.stop_cause.load(Ordering::Relaxed) & STOP_CAUSE_MASK != NO_STOP
     }
 
     /// Requests stop, then blocks up to `timeout`; `None` is a caller timeout, not an exit.
@@ -412,12 +428,7 @@ impl Supervisor {
 
     /// Claim a fallback cause only if a competing stop has not selected one.
     pub fn select_stop(&self, fallback: StopCause) -> StopCause {
-        match self.shared.stop_cause.compare_exchange(
-            NO_STOP,
-            SUPERVISOR_STOP,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match self.shared.select_stop(SUPERVISOR_STOP) {
             Ok(_) => {
                 self.fallback.set(Some(fallback));
                 fallback
