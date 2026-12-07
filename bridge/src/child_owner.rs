@@ -256,6 +256,11 @@ impl Observer {
         }
     }
 
+    /// Snapshot of the immutable record, independent of phase contention.
+    pub(crate) fn try_terminal(&self) -> Option<Terminal> {
+        self.0.terminal.get().map(|record| record.result)
+    }
+
     /// Reads the immutable terminal without taking the phase lock or re-locking
     /// after a timed condition wait.
     pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {

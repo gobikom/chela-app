@@ -6,6 +6,25 @@ use std::{os::unix::process::ExitStatusExt, sync::mpsc::TryRecvError, thread, ti
 const LONG: Duration = Duration::from_secs(10);
 
 #[test]
+fn published_terminal_is_visible_while_phase_lock_is_held() {
+    let (owner, supervisor) = pair(Policy::default()).unwrap();
+    let observer = owner.observer();
+    let terminal = exited(0);
+    assert!(supervisor.publish(State::Terminal(terminal)));
+    let phase = observer.0.state.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reading = observer.clone();
+    let caller = thread::spawn(move || {
+        let _ = tx.send(reading.try_terminal());
+    });
+    let contended = rx.recv_timeout(Duration::from_secs(2));
+    drop(phase);
+    assert_eq!(contended, Ok(Some(terminal)));
+    caller.join().unwrap();
+    assert_eq!(observer.try_terminal(), Some(terminal));
+}
+
+#[test]
 fn absolute_observation_expires_while_phase_lock_is_held() {
     let (owner, _supervisor) = pair(Policy::default()).unwrap();
     let observer = owner.observer();
