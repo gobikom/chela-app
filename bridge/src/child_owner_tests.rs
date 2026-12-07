@@ -436,6 +436,52 @@ fn a_dropped_async_wait_affects_nothing_and_a_later_one_completes() {
 }
 
 #[test]
+fn retirement_wins_after_capacity_reservation_without_a_phase_lock() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let observer = owner.observer();
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    let reserved = sender.try_reserve().unwrap();
+    let command_observer = observer.clone();
+    let phase = observer.0.state.lock().unwrap();
+    let (reported, report) = std::sync::mpsc::channel();
+    let (open, after_stop) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let open = command_observer.claim_command().is_some();
+            owner.stop();
+            let after_stop = command_observer.claim_command().is_some();
+            if after_stop {
+                reserved.send(());
+            }
+            reported.send((open, after_stop)).unwrap();
+        });
+        let outcome = report.recv_timeout(Duration::from_secs(2));
+        drop(phase);
+        outcome.expect("claim and stop remain independent of the phase lock")
+    });
+    assert!(open);
+    assert!(!after_stop);
+    assert!(matches!(
+        receiver.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
+}
+
+#[test]
+fn natural_terminal_retires_commands_without_inventing_a_stop_cause() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let observer = owner.observer();
+    assert!(observer.claim_command().is_some());
+    assert!(supervisor.publish(State::Terminal(exited(0))));
+    assert!(observer.claim_command().is_none());
+    assert!(!owner.stop_requested());
+    assert_eq!(supervisor.selected_stop(), None);
+    owner.stop();
+    assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
+    assert!(observer.claim_command().is_none());
+}
+
+#[test]
 fn repeated_stops_and_drop_keep_the_first_cause() {
     for (first, expected) in [
         (StopRequest::Requested, StopCause::Requested),
