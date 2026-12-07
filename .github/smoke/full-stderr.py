@@ -270,9 +270,10 @@ if __name__ == "__main__":
                  "server:writable", "owner:red", "owner:full", "owner:writable",
                  "setup:red", "setup:full", "setup:writable",
                  "notice:red", "notice:healthy", "notice:owned", "notice:missing"):
-        obsolete = os.environ.get("CHELA_SMOKE_OBSOLETE_FILE")
-        if obsolete and Path(obsolete).is_file():
-            sys.exit(78)
+        if os.environ.get("CHELA_SMOKE_CHECKPOINT"):
+            helper = Path(__file__).with_name("desktop-pr-smoke.py")
+            if subprocess.call([sys.executable, str(helper), "--checkpoint"]) == 78:
+                sys.exit(78)
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
             smoke(sys.argv[1], Path(tmpdir), case)
         print(f"smoke full-stderr-{case} ok", flush=True)

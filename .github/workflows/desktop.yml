@@ -8,8 +8,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
-  pull-requests: read
 jobs:
   test:
     strategy:
@@ -23,6 +21,8 @@ jobs:
         working-directory: desktop/src-tauri
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Linux webview packages
         if: runner.os == 'Linux'
         working-directory: .

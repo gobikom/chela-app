@@ -60,8 +60,10 @@ BIN=target/debug/chela-app
 SENV=() # extra `env` arguments for start() (e.g. -u VAR, NAME=value); empty = the exported environment
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 check_current_attempt() {
-  if [[ -n "${CHELA_SMOKE_OBSOLETE_FILE:-}" && -f "$CHELA_SMOKE_OBSOLETE_FILE" ]]; then
-    exit 78
+  local rc=0
+  if [[ -n "${CHELA_SMOKE_CHECKPOINT:-}" ]]; then
+    python3 "$HERE/desktop-pr-smoke.py" --checkpoint || rc=$?
+    [[ "$rc" != 78 ]] || exit 78
   fi
 }
 # Only a successful search with no match (grep exit 1) proves stderr is panic-free.
@@ -172,7 +174,7 @@ graceful() {
 
 # The full-pipe regression has its own app, pipe and temporary files under the same Xvfb.
 python3 "$HERE/full-stderr.py" "$BIN" "$T" || {
-  [ "$?" = 78 ] && check_current_attempt
+  [[ "$?" != 78 || -z "${CHELA_SMOKE_CHECKPOINT:-}" ]] || exit 78
   fail "full-stderr: native Close/Quit regression"
 }
 

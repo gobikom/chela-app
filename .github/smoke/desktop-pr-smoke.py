@@ -1,92 +1,118 @@
 #!/usr/bin/env python3
-"""Let an obsolete PR attempt stop its own smoke at a completed scenario boundary."""
+"""Let an obsolete PR attempt stop its own smoke between scenarios."""
 
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 
 
+CHECKPOINT = "CHELA_SMOKE_CHECKPOINT"
 OBSOLETE = 78
-INTERVAL_SECONDS = 25
 
 
-def api(endpoint):
+def moved_head(repo, pr, old_head):
     result = subprocess.run(
-        ["gh", "api", endpoint], check=True, capture_output=True, timeout=5, text=True
+        ["gh", "api", f"repos/{repo}/pulls/{pr}"],
+        check=True, capture_output=True, timeout=4, text=True,
     )
-    return json.loads(result.stdout)
-
-
-def successor(repo, pr, old_head, old_number):
-    prefix = f"repos/{repo}"
-    pull = api(f"{prefix}/pulls/{pr}")
+    pull = json.loads(result.stdout)
     head = pull["head"]["sha"]
-    if pull["state"] != "open" or head == old_head:
-        return None
-    if not re.fullmatch(r"[0-9a-f]{40}", head):
-        return None
+    return pull["state"] == "open" and head != old_head and bool(re.fullmatch(r"[0-9a-f]{40}", head))
 
-    listing = api(f"{prefix}/actions/workflows/desktop.yml/runs?event=pull_request&head_sha={head}")
-    for run in listing["workflow_runs"]:
-        if (
-            run["event"] == "pull_request"
-            and run["head_sha"] == head
-            and run["run_number"] > old_number
-            and [entry["number"] for entry in run["pull_requests"]] == [pr]
-            and (run["status"] == "in_progress" or run["conclusion"] == "success")
-        ):
-            # Require the successor head to remain current after listing its runs.
-            current = api(f"{prefix}/pulls/{pr}")
-            if current["state"] == "open" and current["head"]["sha"] == head:
-                return run["id"]
-            return None
-    return None
+
+def checkpoint():
+    path = os.environ.get(CHECKPOINT)
+    if not path:
+        return 0
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            client.connect(path)
+            return OBSOLETE if client.recv(1) == b"1" else 0
+    except OSError:
+        print("Desktop checkpoint unavailable; continuing smoke", file=sys.stderr)
+        return 0
+
+
+def close_listener(listener):
+    try:
+        listener.close()
+    except OSError:
+        print("Desktop checkpoint close failed", file=sys.stderr)
+
+
+def run_smoke(command, env, listener, repo, pr, head):
+    with subprocess.Popen(command, env=env) as smoke:
+        while (result := smoke.poll()) is None:
+            try:
+                client, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                print("Desktop checkpoint listener unavailable; continuing smoke", file=sys.stderr)
+                close_listener(listener)
+                return smoke.wait()
+            with client:
+                try:
+                    obsolete = moved_head(repo, pr, head)
+                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                    print("Desktop head unverified; continuing smoke", file=sys.stderr)
+                    obsolete = False
+                try:
+                    client.settimeout(0.2)
+                    client.sendall(b"1" if obsolete else b"0")
+                except OSError:
+                    print("Desktop checkpoint reply undelivered; continuing smoke", file=sys.stderr)
+        if result == OBSOLETE:
+            print("Obsolete Desktop smoke stopped before its next scenario")
+        return result
 
 
 def main(command):
     env = os.environ.copy()
     env.pop("GH_TOKEN", None)
-    env.pop("CHELA_SMOKE_OBSOLETE_FILE", None)
+    env.pop(CHECKPOINT, None)
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     pr = os.environ.get("SMOKE_PR_NUMBER", "")
     head = os.environ.get("SMOKE_PR_HEAD", "")
-    run_number = os.environ.get("GITHUB_RUN_NUMBER", "")
     if not (
         os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
         and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+        and os.environ.get("GH_TOKEN")
         and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
         and re.fullmatch(r"[1-9][0-9]*", pr)
         and re.fullmatch(r"[0-9a-f]{40}", head)
-        and re.fullmatch(r"[1-9][0-9]*", run_number)
     ):
         return subprocess.call(command, env=env)
 
-    with tempfile.TemporaryDirectory(prefix="desktop-pr-smoke-") as scratch:
-        marker = Path(scratch) / "superseded"
-        env["CHELA_SMOKE_OBSOLETE_FILE"] = str(marker)
-        with subprocess.Popen(command, env=env) as smoke:
-            while True:
-                try:
-                    return smoke.wait(timeout=INTERVAL_SECONDS)
-                except subprocess.TimeoutExpired:
-                    pass
-                try:
-                    newer_run = successor(repo, int(pr), head, int(run_number))
-                except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-                    print("Desktop supersession unverified; continuing smoke", file=sys.stderr)
-                    continue
-                if newer_run is None:
-                    continue
-                marker.touch()
-                result = smoke.wait()
-                if result == OBSOLETE:
-                    print(f"Obsolete Desktop smoke stopped before its next scenario (successor {newer_run})")
-                return result
+    scratch = listener = None
+    try:
+        try:
+            scratch = tempfile.TemporaryDirectory(prefix="desktop-pr-smoke-")
+            path = str(Path(scratch.name) / "checkpoint")
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(path)
+            listener.listen(1)
+            listener.settimeout(0.25)
+        except OSError:
+            print("Desktop checkpoint setup unavailable; continuing smoke", file=sys.stderr)
+            return subprocess.call(command, env=env)
+        env[CHECKPOINT] = path
+        return run_smoke(command, env, listener, repo, pr, head)
+    finally:
+        if listener is not None:
+            close_listener(listener)
+        if scratch is not None:
+            try:
+                scratch.cleanup()
+            except OSError:
+                print("Desktop checkpoint cleanup failed", file=sys.stderr)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(checkpoint() if sys.argv[1:] == ["--checkpoint"] else main(sys.argv[1:]))
