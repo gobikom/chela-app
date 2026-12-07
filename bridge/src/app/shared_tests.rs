@@ -12,29 +12,36 @@ use tokio_tungstenite::{
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 const LIMIT: Duration = Duration::from_secs(10);
 
-async fn child(dir: &Path, label: &str, guard: auth::Guard) -> (Driver, axum::Router, u32) {
+fn fixture_config(dir: &Path, label: &str) -> Config {
     // Parallel spawns can inherit a writable descriptor for a generated inode.
     let executable =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/shared-listener-fixture.sh");
-    let config = Config {
+    Config {
         chela: executable,
         cwd: dir.to_owned(),
         model: label.into(),
         port: 0,
         ui_dir: None,
-    };
+    }
+}
+
+fn fixture_pid(dir: &Path) -> u32 {
+    std::fs::read_to_string(dir.join("pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+async fn child(dir: &Path, label: &str, guard: auth::Guard) -> (Driver, axum::Router, u32) {
+    let config = fixture_config(dir, label);
     let (startup, pending) = prepare_driver(&config).unwrap();
     let ready = pending.ready().await.unwrap();
     startup.check_ready(&ready).unwrap();
     let handle = startup.into_handle(ready);
     let router = server::router(&handle, guard, None);
     let driver = Driver(Some(handle));
-    let pid = std::fs::read_to_string(dir.join("pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    (driver, router, pid)
+    (driver, router, fixture_pid(dir))
 }
 
 async fn connect(port: u16, token: &str, task: &str) -> Result<Socket> {
@@ -78,6 +85,23 @@ async fn prompt(ws: &mut Socket, text: &str, reply: &str) {
     .unwrap();
     receive(ws, json!({"type":"text", "text":reply})).await;
     receive(ws, json!({"type":"turn_ended", "stop_reason":"done"})).await;
+}
+
+async fn health_status(port: u16) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    timeout(LIMIT, async {
+        let mut http = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        let request =
+            format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        http.write_all(request.as_bytes()).await?;
+        let mut response = String::new();
+        http.read_to_string(&mut response).await?;
+        Ok::<_, io::Error>(response.lines().next().unwrap().to_owned())
+    })
+    .await
+    .expect("health response before deadline")
+    .expect("health response received")
 }
 
 async fn closed(ws: &mut Socket) {
@@ -196,4 +220,134 @@ async fn losing_listener_during_driver_stop_fails_the_shared_fixture() {
         Some(io::ErrorKind::ConnectionRefused),
         "{err}"
     );
+}
+
+#[tokio::test]
+async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_drivers() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    let (listener, management) = TaskServer::bind(ui.path().to_owned()).unwrap();
+    let port = listener.port();
+    let token = listener.url().split_once("#t=").unwrap().1.to_owned();
+    let (startup, pending) = listener
+        .prepare(&fixture_config(a_dir.path(), "A"))
+        .unwrap();
+    let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+    let a = listener.attach(7, true, startup, ready).unwrap();
+    assert_eq!(health_status(port).await, "HTTP/1.1 200 OK");
+    let mut ws_a = connect(port, &token, "task/0000000000000007")
+        .await
+        .unwrap();
+
+    let mut request = format!("ws://127.0.0.1:{port}/manage")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
+    );
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        format!("chela.v1.{token}").parse().unwrap(),
+    );
+    let (mut manager, _) = timeout(LIMIT, connect_async(request))
+        .await
+        .unwrap()
+        .unwrap();
+    receive(&mut manager, json!({"type":"snapshot","tasks":[]})).await;
+    manager
+        .send(Message::text(
+            r#"{"type":"create","request":"0000000000000987"}"#,
+        ))
+        .await
+        .unwrap();
+    let intent = timeout(LIMIT, async {
+        loop {
+            if let Some(intent) = management.try_dispatch() {
+                return intent;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let TaskCommand::Create { request } = intent.command() else {
+        panic!("create intent expected")
+    };
+    assert_eq!(request.value(), 0x987);
+    let (startup, pending) = listener
+        .prepare(&fixture_config(b_dir.path(), "B"))
+        .unwrap();
+    let request = request.clone();
+    assert!(intent.complete(Disposition::Accepted));
+    drop(intent);
+    receive(&mut manager, json!({"type":"result","operation":"create","id":"0000000000000987","disposition":"accepted"})).await;
+    let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+    let b = listener.attach(2, false, startup, ready).unwrap();
+    let mut ws_b = connect(port, &token, "task/0000000000000002")
+        .await
+        .unwrap();
+    assert_ne!(fixture_pid(a_dir.path()), fixture_pid(b_dir.path()));
+    prompt(&mut ws_a, "only-a", "reply-A").await;
+    prompt(&mut ws_b, "first-b", "reply-B").await;
+
+    assert_reaped(fixture_pid(a_dir.path()), a.stop().await);
+    closed(&mut ws_a).await;
+    assert_eq!(
+        health_status(port).await,
+        "HTTP/1.1 200 OK",
+        "task B is still active"
+    );
+    assert!(
+        connect(port, &token, "task/0000000000000007")
+            .await
+            .is_err()
+    );
+    prompt(&mut ws_b, "after-a", "reply-B").await;
+    assert_eq!(received(a_dir.path()), ["only-a"]);
+    assert_eq!(received(b_dir.path()), ["first-b", "after-a"]);
+    assert!(management.publish(TaskSnapshot {
+        tasks: vec![TaskStatus {
+            task: 2.into(),
+            request: Some(request),
+            phase: TaskPhase::Closing,
+        }],
+        failed: Some(1.into()),
+    }));
+    receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001"})).await;
+    timeout(
+        LIMIT,
+        manager.send(Message::text(
+            r#"{"type":"close","task":"0000000000000002"}"#,
+        )),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let stop = timeout(LIMIT, async {
+        loop {
+            if let Some(stop) = management.try_dispatch() {
+                return stop;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(stop.command(), &TaskCommand::Close { task: 2.into() });
+    assert_reaped(fixture_pid(b_dir.path()), b.stop().await);
+    assert_eq!(
+        health_status(port).await,
+        "HTTP/1.1 503 Service Unavailable"
+    );
+    // Complete and close synchronously on this current-thread runtime. The
+    // carrier cannot see the earned receipt until the owner also closed.
+    assert!(stop.complete(Disposition::Accepted));
+    management.close();
+    receive(&mut manager, json!({"type":"result","operation":"close","id":"0000000000000002","disposition":"accepted"})).await;
+    closed(&mut manager).await;
+    closed(&mut ws_b).await;
+    listener.shutdown().await;
+    drop(server::bind("127.0.0.1", port).unwrap());
 }

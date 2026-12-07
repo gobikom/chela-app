@@ -190,6 +190,13 @@ impl Transport {
 }
 
 impl Owner {
+    /// A scheduling hint. The native callback must still use `try_dispatch` at execution.
+    pub fn has_queued(&self) -> bool {
+        let mut state = self.0.lock().unwrap();
+        state.expire(Instant::now());
+        !state.closed && state.dispatched.is_none() && state.queued.is_some()
+    }
+
     /// Call at the native dispatch boundary, not from a cancelable observation.
     pub fn try_dispatch(&self) -> Option<Dispatch> {
         let mut state = self.0.lock().unwrap();

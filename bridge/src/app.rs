@@ -4,10 +4,14 @@
 use crate::{
     Result, auth,
     child_owner::{Observer, Owner, State, Terminal},
-    lifecycle, server,
+    lifecycle, manager, server,
     wire::{self, Wire},
 };
 pub use lifecycle::Teardown;
+pub use manager::{
+    Command as TaskCommand, Disposition, Owner as Management, Phase as TaskPhase,
+    Snapshot as TaskSnapshot, Task as TaskStatus, WireId,
+};
 use std::{
     fmt,
     path::PathBuf,
@@ -15,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::task::JoinHandle;
+use tower_http::services::ServeDir;
 
 pub struct Config {
     pub chela: PathBuf,
@@ -23,6 +28,147 @@ pub struct Config {
     /// 0 picks an ephemeral port (the desktop always does).
     pub port: u16,
     pub ui_dir: Option<PathBuf>,
+}
+
+/// Owns the desktop listener. Task drivers and admission are owned by the desktop
+/// application separately. This path is independent of the standalone CLI listener.
+pub struct TaskServer {
+    serving: Serving,
+    routes: Arc<server::task_routes::Routes>,
+    url: String,
+    port: u16,
+}
+
+pub struct TaskPending(PendingDriver);
+pub struct TaskReady(ReadyDriver);
+
+impl TaskPending {
+    pub async fn ready(self) -> Result<TaskReady> {
+        self.0.ready().await.map(TaskReady)
+    }
+}
+
+impl TaskServer {
+    /// Binds and authenticates before any task can spawn. Call with a Tokio runtime entered.
+    pub fn bind(ui_dir: PathBuf) -> Result<(Self, Management)> {
+        let listener = server::bind("127.0.0.1", 0)?;
+        let port = listener.local_addr()?.port();
+        let token = auth::new_token()?;
+        let url = format!("http://127.0.0.1:{port}/?tasks=1#t={token}");
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let routes = Arc::new(server::task_routes::Routes::default());
+        let guard = Arc::new(auth::Guard::new(token, port));
+        let (management_router, owner) = manager::router(guard.clone(), TaskSnapshot::default());
+        let router = server::task_routes::router(guard.clone(), routes.clone())
+            .merge(management_router)
+            .fallback_service(ServeDir::new(ui_dir));
+        // Use the existing Host policy on the static fallback as well as the managed routes.
+        let router = server::guard_host(router, guard);
+        let serving = Serving::spawn(listener, router);
+        Ok((
+            Self {
+                serving,
+                routes,
+                url,
+                port,
+            },
+            owner,
+        ))
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The live listener is a precondition. The caller schedules under its admission lock.
+    pub fn prepare(&self, config: &Config) -> Result<(Startup, TaskPending)> {
+        prepare_driver(config).map(|(startup, pending)| (startup, TaskPending(pending)))
+    }
+
+    /// The caller has validated the admitted task generation. A duplicate route returns
+    /// the original startup so its child remains explicitly owned and stoppable.
+    pub fn attach(
+        &self,
+        task: u64,
+        initial: bool,
+        startup: Startup,
+        ready: TaskReady,
+    ) -> std::result::Result<TaskDriver, Refused> {
+        if let Err(error) = startup.check_ready(&ready.0) {
+            return Err(Refused::new(startup, error));
+        }
+        let published = self.routes.publish(task, initial, startup, |startup| {
+            let handle = startup.into_handle(ready.0);
+            let controller = server::Controller::new(&handle);
+            (controller, Driver(Some(handle)))
+        });
+        match published {
+            Ok((controller, driver)) => Ok(TaskDriver {
+                task,
+                routes: self.routes.clone(),
+                controller,
+                driver: Some(driver),
+            }),
+            Err(startup) => Err(Refused::new(startup, crate::error("task already attached"))),
+        }
+    }
+
+    pub async fn shutdown(mut self) {
+        self.serving.stop().await;
+    }
+
+    pub fn shutdown_blocking(mut self) {
+        self.serving.stop_blocking();
+    }
+}
+
+#[must_use = "dropping a task driver withdraws its route and stops its child"]
+pub struct TaskDriver {
+    task: u64,
+    routes: Arc<server::task_routes::Routes>,
+    controller: Arc<server::Controller>,
+    driver: Option<Driver>,
+}
+
+impl TaskDriver {
+    pub fn request_child_stop(&self) {
+        if let Some(handle) = self.driver.as_ref().and_then(|driver| driver.0.as_ref()) {
+            handle.request_child_stop();
+        }
+    }
+
+    pub fn request_stop(&self) {
+        if let Some(driver) = &self.driver {
+            driver.request_stop();
+        }
+        self.routes.withdraw(self.task, &self.controller);
+    }
+
+    pub async fn stop(mut self) -> Teardown {
+        self.request_stop();
+        match self.driver.take() {
+            Some(driver) => driver.stop().await,
+            None => Teardown::NotSpawned,
+        }
+    }
+
+    pub fn stop_until(mut self, deadline: Instant) -> Teardown {
+        self.request_stop();
+        match self.driver.take() {
+            Some(driver) => driver.stop_blocking(|handle| handle.stop_until(deadline)),
+            None => Teardown::NotSpawned,
+        }
+    }
+}
+
+impl Drop for TaskDriver {
+    fn drop(&mut self) {
+        self.request_stop();
+    }
 }
 
 /// A running bridge. Call [`Running::stop`] (or [`Running::shutdown`]) to stop it: that
@@ -105,6 +251,29 @@ impl Drop for Driver {
 impl Serving {
     fn new(task: JoinHandle<std::io::Result<()>>) -> Self {
         Self(Some(task))
+    }
+
+    fn spawn(listener: tokio::net::TcpListener, app: axum::Router) -> Self {
+        let task = tokio::spawn(async move {
+            #[cfg(all(target_os = "linux", debug_assertions))]
+            if std::env::var_os("CHELA_APP_SMOKE_SERVER_ERROR").is_some() {
+                return Err(std::io::Error::other(
+                    "synthetic server failure http://smoke.invalid/SCRUBME",
+                ));
+            }
+            axum::serve(listener, app).await
+        });
+        #[cfg(all(target_os = "linux", debug_assertions))]
+        if let Some(marker) = std::env::var_os("CHELA_APP_SMOKE_SERVER_ERROR") {
+            let finished = task.abort_handle();
+            tokio::spawn(async move {
+                while !finished.is_finished() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let _ = std::fs::write(marker, b"finished");
+            });
+        }
+        Self::new(task)
     }
 
     async fn wait(&mut self) -> Result<()> {
@@ -353,29 +522,10 @@ impl Startup {
         let port = ready.port;
         let handle = self.into_handle(ready.driver);
         let app = server::router(&handle, auth::Guard::new(token.clone(), port), ready.ui_dir);
-        let serve = tokio::spawn(async move {
-            #[cfg(all(target_os = "linux", debug_assertions))]
-            if std::env::var_os("CHELA_APP_SMOKE_SERVER_ERROR").is_some() {
-                return Err(std::io::Error::other(
-                    "synthetic server failure http://smoke.invalid/SCRUBME",
-                ));
-            }
-            axum::serve(listener, app).await
-        });
-        #[cfg(all(target_os = "linux", debug_assertions))]
-        if let Some(marker) = std::env::var_os("CHELA_APP_SMOKE_SERVER_ERROR") {
-            let task = serve.abort_handle();
-            tokio::spawn(async move {
-                while !task.is_finished() {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                let _ = std::fs::write(marker, b"finished");
-            });
-        }
         Ok(Running {
             url: format!("http://127.0.0.1:{port}/#t={token}"),
             port,
-            serving: Serving::new(serve),
+            serving: Serving::spawn(listener, app),
             driver: Driver(Some(handle)),
         })
     }
