@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml", ".github/smoke/**"]
   workflow_dispatch:
+concurrency:
+  group: ${{ format('desktop-{0}-{1}', github.event_name, github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action == 'synchronize' }}
 permissions:
   contents: read
 jobs:
