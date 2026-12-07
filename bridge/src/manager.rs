@@ -185,6 +185,7 @@ where
     let mut pending: Option<Pending> = None;
     let mut rejection = None;
     let mut pong_queued = false;
+    let mut peer_turn = false;
     loop {
         // The coherent observation commits the next application frame. A
         // receipt earned after this point waits for the bounded in-flight write.
@@ -227,10 +228,19 @@ where
             }
             continue;
         }
-        let wrote_snapshot = seen
-            .as_ref()
-            .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot));
-        if wrote_snapshot {
+        // After yielding from a snapshot write, give the peer one cooperative
+        // read ahead of another snapshot. Refreshing above also services any
+        // receipt earned while the write or the yield was pending.
+        let ready_input = if std::mem::take(&mut peer_turn) {
+            socket.next().now_or_never()
+        } else {
+            None
+        };
+        if ready_input.is_none()
+            && seen
+                .as_ref()
+                .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot))
+        {
             if view.snapshot.tasks.len() > MAX_SNAPSHOT_TASKS {
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());
                 return;
@@ -243,16 +253,13 @@ where
                 return;
             }
             seen = Some(view.snapshot);
+            peer_turn = true;
+            // Let Tokio replenish the budget before giving the socket its
+            // read turn. Keep the transport's cooperative work limit enabled.
+            tokio::task::yield_now().await;
+            continue;
         }
         let deadline = pending.as_ref().map(|p| p.deadline);
-        // A slow snapshot write can leave both the observation tick and peer
-        // input ready. Give the peer one poll even if the write used the last
-        // cooperative permit. The probe itself never awaits more input.
-        let ready_input = if wrote_snapshot {
-            tokio::task::coop::unconstrained(socket.next()).now_or_never()
-        } else {
-            None
-        };
         let message = match ready_input {
             Some(message) => message,
             None => tokio::select! {

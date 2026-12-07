@@ -21,6 +21,8 @@ struct Socket {
     block_pong_only: bool,
     pong_queued: bool,
     first_flush: Option<oneshot::Receiver<()>>,
+    close_flush: Option<(oneshot::Receiver<()>, oneshot::Sender<()>)>,
+    flush_started: Option<oneshot::Sender<()>>,
     exhaust_budget_after_gate: bool,
 }
 
@@ -32,6 +34,12 @@ impl Stream for Socket {
             if matches!(message, Message::Ping(_)) {
                 self.stalled |= self.stall_on_ping;
                 self.pong_queued = true;
+            }
+            if matches!(message, Message::Close(_))
+                && let Some((release, started)) = self.close_flush.take()
+            {
+                self.first_flush = Some(release);
+                self.flush_started = Some(started);
             }
             if let Some(on_read) = &mut self.on_read {
                 on_read(message);
@@ -56,6 +64,9 @@ impl Sink<Message> for Socket {
         self.output.send(item).map_err(|_| ())
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        if let Some(started) = self.flush_started.take() {
+            let _ = started.send(());
+        }
         if let Some(gate) = &mut self.first_flush {
             std::task::ready!(Pin::new(gate).poll(cx)).map_err(|_| ())?;
             self.first_flush = None;
@@ -99,6 +110,8 @@ impl Client {
             block_pong_only: false,
             pong_queued: false,
             first_flush: None,
+            close_flush: None,
+            flush_started: None,
             exhaust_budget_after_gate: false,
         };
         configure(&mut socket);
@@ -197,6 +210,31 @@ async fn peer_close_is_read_before_a_second_snapshot() {
         ..Snapshot::default()
     }));
     client.input.send(Message::Close(None)).unwrap();
+    release.send(()).unwrap();
+    client.closed().await;
+    assert!(transport.connect().is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn peer_close_fences_dispatch_while_acknowledgement_flush_holds_lease() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let (release, flush_gate) = oneshot::channel();
+    let (started, flush_started) = oneshot::channel();
+    let mut client = Client::start_with(&transport, move |socket| {
+        socket.close_flush = Some((flush_gate, started));
+    });
+    assert_eq!(client.next().await["type"], "snapshot");
+    client.submit("create").await;
+    let dispatch = owner.try_dispatch().unwrap();
+
+    client.input.send(Message::Close(None)).unwrap();
+    time::timeout(Duration::from_secs(1), flush_started)
+        .await
+        .expect("carrier must try flushing peer Close")
+        .expect("carrier dropped the close flush without polling");
+    assert!(!dispatch.complete(Disposition::Accepted));
+    assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
+
     release.send(()).unwrap();
     client.closed().await;
     assert!(transport.connect().is_ok());
