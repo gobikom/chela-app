@@ -15,7 +15,8 @@ jobs:
       matrix:
         os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Webview setup plus the full native smoke can exceed thirty minutes.
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: desktop/src-tauri
