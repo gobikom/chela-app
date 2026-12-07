@@ -11,12 +11,15 @@ use crate::{
     session::{AUTO_DENY_PREFIX, ReplyError, Session},
     wire::{Events, Input, Wire},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     fmt,
     future::Future,
     process::ExitStatus,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -132,7 +135,7 @@ pub struct Handle {
     pub approval: watch::Sender<bool>,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
-    pub(crate) closing: watch::Sender<bool>,
+    pub(crate) closing: Arc<AtomicBool>,
     task: JoinHandle<()>,
     /// The only stop-capable handle on chela, held outside every task (the driver has a
     /// `Weak`), so a cancelled or stalled task cannot take it away. Dropping it stops chela.
@@ -147,17 +150,20 @@ impl Handle {
             events: broadcast::channel(1).0,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
-            closing: watch::channel(false).0,
+            closing: Arc::new(AtomicBool::new(false)),
             task,
             owner: Arc::new(owner),
         }
     }
 
-    /// Sync, non-blocking and runtime-independent: chela's owner thread kills it, and
-    /// controller sockets and the driver are told to stop.
-    pub fn abort(&self) {
+    /// Publish the child and controller stop intentions before runtime teardown.
+    pub(crate) fn request_stop(&self) {
         self.owner.stop();
-        self.closing.send_replace(true);
+        self.closing.store(true, Ordering::Relaxed);
+    }
+
+    pub fn abort(&self) {
+        self.request_stop();
         self.task.abort();
     }
 
@@ -202,7 +208,7 @@ pub fn spawn(wire: Wire) -> Handle {
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
     let (approval, _) = watch::channel(false);
-    let (closing, _) = watch::channel(false);
+    let closing = Arc::new(AtomicBool::new(false));
     let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
         Arc::downgrade(&owner),
@@ -285,15 +291,16 @@ async fn drive(
     state: Shared,
 ) {
     // Gone only once the `Handle` dropped it, which already stopped chela.
-    let stop = || {
+    let stop = |cause| {
         if let Some(owner) = owner.upgrade() {
-            owner.stop();
+            owner.stop_with_cause(cause);
         }
     };
-    let (tx, mut lines) = mpsc::channel::<Value>(64);
+    use crate::child_owner::StopRequest;
+    let (tx, mut lines) = mpsc::channel(64);
     // Abort-on-drop: if the driver is dropped the reader dies with it.
     let mut reader = AbortOnDrop(tokio::spawn(async move {
-        while let Some(event) = chela.next_event().await {
+        while let Some(event) = chela.next_event_with_origin().await {
             if tx.send(event).await.is_err() {
                 break;
             }
@@ -321,7 +328,7 @@ async fn drive(
     loop {
         tokio::select! {
             event = lines.recv(), if !reader_done && !stopped => {
-                let mut event = match event {
+                let (mut event, reader_ended) = match event {
                     Some(event) => event,
                     None => {
                         // The reader ended (after `process_end` it always does); if it
@@ -336,7 +343,7 @@ async fn drive(
                         if !stopped {
                             tracing::error!("chela event reader ended without process_end");
                         }
-                        json!({"type":"process_end","reason":"chela reader stopped"})
+                        (json!({"type":"process_end","reason":"chela reader stopped"}), true)
                     }
                 };
                 if event["type"] == "process_end" {
@@ -348,10 +355,13 @@ async fn drive(
                         }
                         Ok(other) => tracing::error!(?other, "chela exit not confirmed"),
                         Err(_) => {
-                            // Still running after it announced the end: stop it, so an
-                            // agent declared stopped is never left running.
-                            tracing::warn!("chela announced process_end but was still running after 500 ms; stopping it");
-                            stop();
+                            let cause = if reader_ended {
+                                StopRequest::EventStreamEnded
+                            } else {
+                                StopRequest::ProcessEndDeadline
+                            };
+                            tracing::warn!(?cause, "chela was still running after the exit deadline; stopping it");
+                            stop(cause);
                             // A request, not a confirmed exit: say so in the one terminal event, keeping the reason.
                             let reason = event["reason"].as_str().unwrap_or_default();
                             event["reason"] = json!(format!("{reason} (stop requested after exit deadline)"));
@@ -422,11 +432,11 @@ async fn drive(
             }
             stopped = true;
             publish(&session);
-            stop();
+            stop(StopRequest::DriverEnded);
             write_failed = false;
         }
     }
-    stop();
+    stop(StopRequest::DriverEnded);
 }
 
 /// Test-only: the WARN events the calling thread emits while a closure runs, captured by
@@ -703,7 +713,7 @@ mod tests {
                 events: broadcast::channel(1).0,
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
-                closing: watch::channel(false).0,
+                closing: Arc::new(AtomicBool::new(false)),
                 task,
                 owner: Arc::new(owner),
             };

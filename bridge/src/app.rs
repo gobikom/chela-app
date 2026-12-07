@@ -3,7 +3,7 @@
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
 use crate::{
     Result, auth,
-    child_owner::{Owner, State},
+    child_owner::{Observer, Owner, State, Terminal},
     lifecycle, server,
     wire::{self, Wire},
 };
@@ -37,6 +37,38 @@ pub struct Running {
     port: u16,
     serving: Serving,
     driver: Driver,
+}
+
+/// A read-only observation of this one child, valid across readiness and driver teardown.
+#[derive(Clone)]
+pub struct ChildObservation(Observer);
+
+pub use crate::child_owner::StopCause as ChildStopCause;
+
+/// A reaped child's status and the cleanup cause, if the owner had to stop it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObservedChildExit {
+    pub status: std::process::ExitStatus,
+    pub stop: Option<ChildStopCause>,
+}
+
+impl ChildObservation {
+    /// True after an observed reap or a confirmed failure to spawn. Only an
+    /// immutable published record can release a slot; the phase lock is not read.
+    pub fn confirmed_gone(&self) -> bool {
+        matches!(
+            self.0.try_terminal(),
+            Some(Terminal::Exited { .. } | Terminal::SpawnFailed(_))
+        )
+    }
+
+    /// The immutable reaped outcome. A stop request by itself never creates one.
+    pub fn exit(&self) -> Option<ObservedChildExit> {
+        match self.0.try_terminal()? {
+            Terminal::Exited { status, stop, .. } => Some(ObservedChildExit { status, stop }),
+            _ => None,
+        }
+    }
 }
 
 /// Owns the serving task and thus the listening socket, not any driver.
@@ -139,6 +171,14 @@ impl Running {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Requests child stop without waiting or taking this bridge's listener.
+    /// A caller draining several owners can request every stop before the first wait.
+    pub fn request_stop(&self) {
+        if let Some(handle) = &self.driver.0 {
+            handle.request_stop();
+        }
     }
 
     /// Resolves when the server task ends: an error if it failed, `Ok` if it was stopped.
@@ -264,6 +304,10 @@ impl fmt::Debug for Startup {
 }
 
 impl Startup {
+    pub fn child_observation(&self) -> ChildObservation {
+        ChildObservation(self.owner.observer())
+    }
+
     /// Sync, idempotent and runtime-independent. After it, `activate` refuses.
     pub fn request_stop(&self) {
         self.owner.stop();
@@ -451,6 +495,9 @@ impl fmt::Debug for Ready {
 #[cfg(all(test, unix))]
 mod shared_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+mod owner_proof;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +665,7 @@ mod tests {
             deadline: Instant,
             ran: Arc<AtomicBool>,
             publish: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+            driver: (tokio::runtime::Runtime, tokio::task::AbortHandle),
         }
 
         impl Layer<Registry> for WarningDelay {
@@ -626,6 +674,8 @@ mod tests {
                 _: &tracing::Event<'_>,
                 _: tracing_subscriber::layer::Context<'_, Registry>,
             ) {
+                self.driver.0.block_on(tokio::task::yield_now());
+                assert!(self.driver.1.is_finished());
                 thread::sleep(
                     self.deadline.saturating_duration_since(Instant::now())
                         + Duration::from_millis(1),
@@ -651,8 +701,9 @@ mod tests {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
         assert!(supervisor.publish(State::Running { stop: None }));
         let observed = owner.observer();
-        let driver =
-            lifecycle::Handle::with_test_owner(owner, runtime.spawn(std::future::pending()));
+        let task = runtime.spawn(std::future::pending());
+        let driver_abort = task.abort_handle();
+        let driver = lifecycle::Handle::with_test_owner(owner, task);
         let running = Running {
             url: String::new(),
             port: 0,
@@ -677,6 +728,7 @@ mod tests {
             deadline,
             ran: delayed.clone(),
             publish: Mutex::new(publish_during_warning.then(|| (release.clone(), published))),
+            driver: (runtime, driver_abort),
         });
         let result = tracing::subscriber::with_default(subscriber, || running.stop_until(deadline));
         let _ = release.send(());
