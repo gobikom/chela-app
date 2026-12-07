@@ -1,5 +1,5 @@
 //! #41: a caller that discards a meaningful native transition outcome of `life.rs` is diagnosed
-//! by `unused_must_use`. Each case compiles a tiny crate around the real `src/life.rs` with
+//! by `unused_must_use`. Each case compiles the real Life and Bridge admission modules with
 //! `rustc`; std only, so the probe needs no native toolkit. The control handles every outcome
 //! and must compile, so a failing case is the lint, not a broken harness.
 use std::io;
@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const LIFE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/life.rs");
+const ADMISSION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bridge/src/admission.rs");
 
 /// Only the private directory allocated by this fixture is registered for cleanup.
 struct Scratch(Option<TempDir>);
@@ -58,7 +59,9 @@ fn compile(name: &str, body: &str) -> io::Result<(bool, String)> {
     let dir = scratch.path();
     let src = dir.join("main.rs");
     let text = format!(
-        "#![deny(unused_must_use)]\n#![allow(dead_code)]\n#[path = {LIFE:?}]\nmod life;\nuse life::{{Activated, Life, Stop}};\n\
+        "#![deny(unused_must_use)]\n#![allow(dead_code)]\n\
+         extern crate self as chela_bridge;\n#[path = {ADMISSION:?}]\nmod admission;\n\
+         #[path = {LIFE:?}]\nmod life;\nuse life::{{Activated, Life, Stop}};\n\
          fn main() {{\n    let l = Life::<u8, u8>::default();\n    let _ = l.prepare(|| Ok::<_, ()>((7, ())));\n{body}\n}}\n"
     );
     let compiled = (|| {
@@ -216,7 +219,8 @@ fn every_outcome_handled_compiles() -> io::Result<()> {
          \x20       Activated::Published | Activated::Late => {}\n    }\n\
          \x20   if !l.revealed() {}\n\
          \x20   if let Some(stop) = l.setup_closed() { let _ = stop; }\n\
-         \x20   let _ = l.end();",
+         \x20   let _ = l.end();\n\
+         \x20   for _owned in l.quit() {}",
     )?;
     assert!(ok, "the explicit-handling control must compile\n{err}");
     Ok(())
@@ -225,6 +229,11 @@ fn every_outcome_handled_compiles() -> io::Result<()> {
 #[test]
 fn an_ignored_end_is_rejected() -> io::Result<()> {
     rejects("end", "    l.end();", "unused `Stop` that must be used")
+}
+
+#[test]
+fn an_ignored_quit_is_rejected() -> io::Result<()> {
+    rejects("quit", "    l.quit();", "quit` that must be used")
 }
 
 #[test]

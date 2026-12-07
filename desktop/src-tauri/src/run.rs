@@ -11,7 +11,10 @@ use crate::{
     settings::{SettingsError, SettingsStore},
     stop_log,
 };
-use chela_bridge::app::{self, Config, Ready, Running, Startup, Teardown};
+use chela_bridge::{
+    admission::AdmissionError,
+    app::{self, Config, Ready, Running, Startup, Teardown},
+};
 use std::{
     ffi::OsString,
     fs::OpenOptions,
@@ -197,8 +200,11 @@ fn start_bridge(handle: AppHandle) {
     }
     let pending = match life(&handle).prepare(|| app::prepare(cfg)) {
         Ok(Some(pending)) => pending,
-        Ok(None) => return, // an end came first: nothing was spawned
-        Err(e) => return show_error(&handle, &e.to_string()),
+        Ok(None) | Err(AdmissionError::Quitting) => return,
+        Err(AdmissionError::Prepare(e)) => return show_error(&handle, &e.to_string()),
+        Err(AdmissionError::AtCapacity | AdmissionError::GenerationExhausted) => {
+            return show_error(&handle, "could not reserve the initial task");
+        }
     };
     // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`. The
     // supervisor below is unobserved; an app exit ends `Life`, which stops what it still holds.
@@ -1063,7 +1069,9 @@ fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
 
 /// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.
 pub fn stop(handle: &AppHandle) {
-    finish(handle, life(handle).end());
+    for stop in life(handle).quit() {
+        finish(handle, stop);
+    }
 }
 
 /// Setup closing (main thread): after the reveal the handoff; earlier, terminal (Chat destroyed).
