@@ -65,8 +65,8 @@ impl Controller {
     fn managed_closed(&self) -> bool {
         self.is_closing()
             || self.commands.is_closed()
-            || self.child.try_terminal().is_some()
             || self.stopped.borrow().is_some()
+            || self.child.claim_command().is_none()
     }
 }
 
