@@ -390,10 +390,22 @@ async fn stalled_receipt_write_releases_the_lease_at_the_write_deadline() {
             .unwrap()
             .complete(Disposition::Accepted)
     );
+    // Nothing wakes the manage loop on `complete`; it re-observes on its tick. Let one tick
+    // elapse so the stalled receipt write is in flight, then measure its deadline from there.
+    time::advance(OBSERVE_EVERY).await;
     tokio::task::yield_now().await;
+    assert!(
+        client.output.try_recv().is_err(),
+        "the receipt write must be stalled"
+    );
     time::advance(WRITE_WAIT - Duration::from_millis(1)).await;
     assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
     time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        client.task.is_finished(),
+        "the session ends at the write deadline"
+    );
     client.closed().await;
     assert!(transport.connect().is_ok());
 }
