@@ -26,6 +26,7 @@ function Panel({ task, token, open, selected, initial }: {
   const [client, setClient] = useState<Client | null>(null);
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
+  const exitUnconfirmed = task.phase === "unconfirmed" || task.phase === "failed_unconfirmed";
   useEffect(() => {
     if (!url || !ready) return;
     const socket = connect({ store, token, url, socket: open });
@@ -47,6 +48,7 @@ function Panel({ task, token, open, selected, initial }: {
     >
       <TaskOwner store={store}>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
+        {exitUnconfirmed && <p>{t("tabs.unconfirmed_hint")}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <section className="min-h-0">
             <Chat
@@ -54,6 +56,7 @@ function Panel({ task, token, open, selected, initial }: {
               composerId={initial ? "composer-input" : `composer-${task.task}`}
               interactive={ready && client !== null}
               taskScoped
+              showStopHint={ready || task.phase === "stopped"}
             />
           </section>
           <Workspace />

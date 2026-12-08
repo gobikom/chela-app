@@ -17,6 +17,7 @@
   "tabs.phase.stopped": "Task stopped",
   "tabs.phase.closing": "Stopping task…",
   "tabs.phase.unconfirmed": "Task exit could not be confirmed",
+  "tabs.unconfirmed_hint": "Switch to another task or quit Chela App.",
   "tabs.phase.failed": "Task could not start",
   "tabs.startup_failures": "{{count}} tasks could not start",
   "tabs.phase.failed_unconfirmed": "Task could not start. Its exit could not be confirmed",

@@ -57,11 +57,12 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true }: {
   client: Pick<Client, "send" | "retry">;
   composerId?: string;
   interactive?: boolean;
   taskScoped?: boolean;
+  showStopHint?: boolean;
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
@@ -138,7 +139,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           </ThreadPrimitive.Empty>
           <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
           {silent && <Thinking since={turnStartedAt} />}
-          {stopped !== null && <AgentStopped reason={stopped} taskScoped={taskScoped} />}
+          {stopped !== null && <AgentStopped reason={stopped} taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
         {waiting && (
           <p role="status" className="px-4 pb-1 text-sm text-muted">

@@ -383,6 +383,32 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
 });
 
+it("guides recovery without suggesting a disabled Close for an unconfirmed exit", () => {
+  const sockets = new Map<string, FixtureSocket>();
+  render(<ManagedApp token="fixture" open={(url) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  }} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
+  const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => {
+    child.onopen?.();
+    child.frame({ type: "agent_stopped", reason: "exit status unavailable" });
+  });
+  act(() => management.frame({
+    type: "snapshot",
+    tasks: [{ ...initial, phase: "unconfirmed" }, other],
+  }));
+  expect(screen.getByText("Switch to another task or quit Chela App.")).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("exit status unavailable");
+  expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
+  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Close Task 2" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+});
+
 it.each([undefined, second])("retains an earlier observed failure with history %s", (failed) => {
   const socket = new FixtureSocket();
   render(<ManagedApp token="fixture" open={() => socket as unknown as WebSocket} />);
