@@ -181,7 +181,9 @@ fn upgrade_for(
 mod tests {
     use super::super::parse_controller_command;
     use super::*;
-    use crate::child_owner::{Owner, Policy, State as ChildState, Supervisor, Terminal, pair};
+    use crate::child_owner::{
+        Owner, Policy, State as ChildState, StopCause, Supervisor, Terminal, pair,
+    };
     use futures_util::{SinkExt, StreamExt};
     use std::{
         pin::Pin,
@@ -467,6 +469,65 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(frame(&mut again).await["type"], "agent_stopped");
+        server.abort();
+    }
+
+    /// Reads frames until the `agent_stopped` error reply to a refused command. Any other
+    /// frame must be the stop replay itself; the whole read is bounded by `LIMIT`.
+    async fn refusal(socket: &mut Client) {
+        for _ in 0..3 {
+            let reply = frame(socket).await;
+            if reply == serde_json::json!({"type":"error","code":"agent_stopped"}) {
+                return;
+            }
+            assert_eq!(reply["type"], "agent_stopped", "{reply}");
+        }
+        panic!("no agent_stopped error reply to the refused command");
+    }
+
+    /// The other two arms of `retired_for_commands`, with no terminal observed: a stop that
+    /// was selected (`claim_command` is `None`) and a published `stopped` reason.
+    #[tokio::test]
+    async fn legacy_alias_refuses_commands_after_stop_selected() {
+        // (a) A stop is selected but the child has not reached a terminal.
+        let (mut task, port, server) = legacy_fixture().await;
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        // `Requested` takes the supervisor stop, which closes `claim_command`.
+        task.supervisor.select_stop(StopCause::Requested);
+        assert!(task.controller.child.try_terminal().is_none());
+        assert!(task.controller.child.claim_command().is_none());
+        socket
+            .send(ClientMessage::text(r#"{"type":"prompt","text":"late"}"#))
+            .await
+            .unwrap();
+        refusal(&mut socket).await;
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        server.abort();
+
+        // (b) The stop reason is published, with no terminal and no selected stop.
+        let (mut task, port, server) = legacy_fixture().await;
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        task.controller
+            .stopped
+            .send_replace(Some("fixture stopped".into()));
+        assert!(task.controller.child.try_terminal().is_none());
+        assert!(task.controller.child.claim_command().is_some());
+        socket
+            .send(ClientMessage::text(r#"{"type":"prompt","text":"late"}"#))
+            .await
+            .unwrap();
+        refusal(&mut socket).await;
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
         server.abort();
     }
 
