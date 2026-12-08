@@ -386,6 +386,32 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
 });
 
+it("does not redial a naturally stopped task while management delivery is pending", () => {
+  vi.useFakeTimers();
+  try {
+    const sockets = new Map<string, FixtureSocket>();
+    const open = vi.fn((url: string) => {
+      const socket = new FixtureSocket();
+      sockets.set(url, socket);
+      return socket as unknown as WebSocket;
+    });
+    render(<ManagedApp token="fixture" open={open} />);
+    const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+    act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
+    const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+    act(() => {
+      child.onopen?.();
+      child.frame({ type: "agent_stopped", reason: "child exited" });
+      child.onclose?.();
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("alert")).toHaveTextContent("child exited");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("guides recovery without suggesting a disabled Close for an unconfirmed exit", async () => {
   const sockets = new Map<string, FixtureSocket>();
   render(<ManagedApp token="fixture" open={(url) => {

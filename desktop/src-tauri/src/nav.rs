@@ -39,13 +39,24 @@ pub fn needs_token(target: &Url, bridge: &Url) -> bool {
 /// between this route and the launch route so the navigation always differs from the current
 /// document by more than its fragment (a fragment-only navigation starts no new document).
 const ROUTE_QUERY: &str = "doc=2";
+const MANAGED_QUERY: &str = "tasks=1";
+const MANAGED_ALTERNATE: &str = "tasks=1&doc=2";
+
+fn chat_queries(bridge: &Url) -> (Option<&'static str>, &'static str) {
+    if bridge.query() == Some(MANAGED_QUERY) {
+        (Some(MANAGED_QUERY), MANAGED_ALTERNATE)
+    } else {
+        (None, ROUTE_QUERY)
+    }
+}
 
 /// The Chat document itself: a bridge page at `/` on the launch route or the alternate route. Other
 /// bridge paths (the health endpoint, for one) are allowed to load but are never restored.
 fn is_chat(target: &Url, bridge: &Url) -> bool {
+    let (launch, alternate) = chat_queries(bridge);
     is_bridge(target, bridge)
         && target.path() == "/"
-        && matches!(target.query(), None | Some(ROUTE_QUERY))
+        && (target.query() == launch || target.query() == Some(alternate))
 }
 
 /// What the last committed document of the Chat window was (`PageLoadEvent::Started` pairs with the
@@ -82,9 +93,13 @@ pub fn finished(state: &mut Doc, target: &Url, bridge: &Url) -> Option<Url> {
     match std::mem::take(state) {
         Doc::TokenFree if is_chat(target, bridge) => {
             // the route is read from the document that finished, never from the one that started
-            let alternate = target.query() == Some(ROUTE_QUERY);
+            let (launch, alternate) = chat_queries(bridge);
             let mut url = bridge.clone();
-            url.set_query(if alternate { None } else { Some(ROUTE_QUERY) });
+            url.set_query(if target.query() == Some(alternate) {
+                launch
+            } else {
+                Some(alternate)
+            });
             Some(url)
         }
         _ => None,
@@ -109,6 +124,24 @@ mod tests {
             &p("http://127.0.0.1:4321/x?a=1#t=y"),
             &bridge()
         ));
+    }
+
+    #[test]
+    fn managed_reload_alternates_only_the_trusted_task_document_routes() {
+        let bridge = p("http://127.0.0.1:4321/?tasks=1#t=fixture");
+        let initial = p("http://127.0.0.1:4321/?tasks=1");
+        let alternate = p("http://127.0.0.1:4321/?tasks=1&doc=2");
+        let mut state = Doc::default();
+        committed(&mut state, &initial, &bridge);
+        assert_eq!(
+            finished(&mut state, &initial, &bridge).unwrap().query(),
+            Some(MANAGED_ALTERNATE)
+        );
+        committed(&mut state, &alternate, &bridge);
+        assert_eq!(finished(&mut state, &alternate, &bridge).unwrap(), bridge);
+        let foreign = p("http://127.0.0.1:4321/?doc=2");
+        committed(&mut state, &foreign, &bridge);
+        assert!(finished(&mut state, &foreign, &bridge).is_none());
     }
     #[test]
     fn other_port_denied() {

@@ -77,7 +77,7 @@ while IFS= read -r _command; do :; done
     let (_, Stop::Running(closing_driver)) = life.close_task(first_id.value()).unwrap() else {
         panic!("Close did not detach the first running child");
     };
-    let (stops, closing) = life.quit_with_detached();
+    let (stops, closing) = life.quit();
     let [detached] = closing.as_slice() else {
         panic!("Quit did not retain only the detached child");
     };
@@ -112,6 +112,6 @@ while IFS= read -r _command; do :; done
         pids.iter()
             .all(|pid| !Path::new(&format!("/proc/{pid}")).exists())
     );
-    let (stops, closing) = life.quit_with_detached();
+    let (stops, closing) = life.quit();
     assert!(stops.is_empty() && closing.is_empty());
 }

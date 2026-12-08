@@ -28,7 +28,7 @@ function Panel({ task, token, open, selected, initial }: {
   const ready = task.phase === "ready";
   useEffect(() => {
     if (!url || !ready) return;
-    const socket = connect({ store, token, url, socket: open });
+    const socket = connect({ store, token, url, socket: open, stopReconnectOnAgentStop: true });
     setClient(socket);
     return () => {
       socket.close();

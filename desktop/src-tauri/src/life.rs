@@ -1,11 +1,11 @@
 //! Native task ownership. Admission, readiness publication and taking stop capabilities
 //! use the same lock. No stop wait or window call runs inside it.
-#[cfg(test)]
-use chela_bridge::admission::StartupFailures;
-use chela_bridge::admission::{Admission, AdmissionError, TaskId};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-#[cfg(test)]
-use std::{cell::Cell, time::Instant};
+use chela_bridge::admission::{Admission, AdmissionError, StartupFailures, TaskId};
+use std::{
+    cell::Cell,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Instant,
+};
 
 enum Phase<S, R> {
     Starting(S),
@@ -22,41 +22,30 @@ struct State<S, R, O> {
     tasks: Admission<Phase<S, R>, TaskObservation<O>>,
     initial: Initial,
     shown: bool,
-    #[cfg(test)]
     startup_failures: StartupFailures<TaskId>,
-    #[cfg(test)]
     quitting: bool,
 }
 
 struct TaskObservation<O> {
     owner: O,
-    #[cfg(test)]
     request: Option<u64>,
-    #[cfg(test)]
     uncertain: Cell<bool>,
-    #[cfg(test)]
     startup_failed: Cell<bool>,
-    #[cfg(test)]
     terminal_published: Cell<bool>,
 }
 
 impl<O> TaskObservation<O> {
-    fn new(owner: O, #[cfg(test)] request: Option<u64>) -> Self {
+    fn new(owner: O, request: Option<u64>) -> Self {
         Self {
             owner,
-            #[cfg(test)]
             request,
-            #[cfg(test)]
             uncertain: Cell::new(false),
-            #[cfg(test)]
             startup_failed: Cell::new(false),
-            #[cfg(test)]
             terminal_published: Cell::new(false),
         }
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TaskAdmission<T> {
     Started(TaskId, T),
@@ -64,7 +53,6 @@ pub(crate) enum TaskAdmission<T> {
     NotVisible,
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VisiblePhase {
     Starting,
@@ -87,7 +75,6 @@ pub enum Stop<S, R> {
 
 /// The caller has taken the stops from the registry. Signal them all before
 /// spending any of the one caller-side deadline on waiting or reporting.
-#[cfg(test)]
 pub fn drain_stops<S, R, T>(
     stops: Vec<Stop<S, R>>,
     deadline: Instant,
@@ -139,7 +126,6 @@ impl<S, R> Phase<S, R> {
 }
 
 impl<S, R, O> State<S, R, O> {
-    #[cfg(test)]
     fn record_startup_failure(&mut self, id: TaskId) {
         if let Some((_, _, record)) = self.tasks.records().find(|(key, _, _)| *key == id) {
             record.startup_failed.set(true);
@@ -147,7 +133,6 @@ impl<S, R, O> State<S, R, O> {
         }
     }
 
-    #[cfg(test)]
     fn resolve(&self, wire_id: u64) -> Option<TaskId> {
         self.tasks
             .records()
@@ -196,9 +181,7 @@ impl<S, R, O> Life<S, R, O> {
                 tasks: Admission::default(),
                 initial: Initial::Idle,
                 shown: false,
-                #[cfg(test)]
                 startup_failures: StartupFailures::None,
-                #[cfg(test)]
                 quitting: false,
             }),
             observe,
@@ -224,11 +207,7 @@ impl<S, R, O> Life<S, R, O> {
             |record| (self.confirmed_gone)(&record.owner),
             || {
                 let (s, pending) = prepare()?;
-                let observation = TaskObservation::new(
-                    (self.observe)(&s),
-                    #[cfg(test)]
-                    None,
-                );
+                let observation = TaskObservation::new((self.observe)(&s), None);
                 Ok((Phase::Starting(s), observation, pending))
             },
         ) {
@@ -257,8 +236,6 @@ impl<S, R, O> Life<S, R, O> {
         outcome
     }
 
-    // Additional tasks are only exercised by ownership tests until the live route is connected.
-    #[cfg(test)]
     pub(crate) fn initial_id(&self) -> Option<TaskId> {
         match self.lock().initial {
             Initial::Installed(id) => Some(id),
@@ -266,7 +243,6 @@ impl<S, R, O> Life<S, R, O> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn prepare_task<P, E>(
         &self,
         request: u64,
@@ -294,7 +270,6 @@ impl<S, R, O> Life<S, R, O> {
         Ok(TaskAdmission::Started(id, pending))
     }
 
-    #[cfg(test)]
     pub(crate) fn activate_task(
         &self,
         id: TaskId,
@@ -308,7 +283,6 @@ impl<S, R, O> Life<S, R, O> {
         outcome
     }
 
-    #[cfg(test)]
     pub(crate) fn fail_task(&self, id: TaskId) -> Option<Stop<S, R>> {
         let mut state = self.lock();
         let stop = state.tasks.transition(id, |phase| match phase {
@@ -319,14 +293,12 @@ impl<S, R, O> Life<S, R, O> {
         Some(stop)
     }
 
-    #[cfg(test)]
     pub(crate) fn close_task(&self, wire_id: u64) -> Option<(TaskId, Stop<S, R>)> {
         let mut state = self.lock();
         let id = state.resolve(wire_id)?;
         Some((id, state.tasks.close(id)?.into_stop()))
     }
 
-    #[cfg(test)]
     pub(crate) fn note_uncertain(&self, id: TaskId) {
         if let Some((_, _, record)) = self
             .lock()
@@ -338,23 +310,35 @@ impl<S, R, O> Life<S, R, O> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn observe_task(&self, id: TaskId) -> Option<O>
     where
         O: Clone,
     {
         let state = self.lock();
+        state.tasks.records().find_map(|(key, _, record)| {
+            (key == id && !state.quitting).then(|| record.owner.clone())
+        })
+    }
+
+    /// Copy a read-only handle from the matching running generation.
+    pub(crate) fn observe_running<T>(
+        &self,
+        id: TaskId,
+        observe: impl FnOnce(&R) -> T,
+    ) -> Option<T> {
+        let state = self.lock();
         if state.quitting {
             return None;
         }
-        state
-            .tasks
-            .records()
-            .find_map(|(key, _, record)| (key == id).then(|| record.owner.clone()))
+        let (_, phase, _) = state.tasks.records().find(|(key, _, _)| *key == id)?;
+        match phase? {
+            Phase::Running { r, .. } => Some(observe(r)),
+            Phase::Starting(_) => None,
+        }
     }
 
-    /// A read-only observer cannot update a retired generation or publish after Quit.
-    #[cfg(test)]
+    /// The observer owns no stop capability. A retired generation has no state
+    /// to update, and an outstanding record must match this exact task ID.
     pub(crate) fn note_terminal(&self, id: TaskId, unconfirmed: bool) -> bool {
         let state = self.lock();
         if state.quitting {
@@ -373,7 +357,6 @@ impl<S, R, O> Life<S, R, O> {
 
     /// Commit the bounded publication before allowing any newer ownership transition.
     /// The consumer may replace mailbox data only. It must not wait or re-enter Life.
-    #[cfg(test)]
     pub(crate) fn with_snapshot<T, Rv>(
         &self,
         project: impl Fn(TaskId, Option<u64>, VisiblePhase) -> T,
@@ -439,21 +422,17 @@ impl<S, R, O> Life<S, R, O> {
         self.lock().end_initial()
     }
 
-    /// Closes admission and takes every outstanding stop capability for application Quit.
+    /// Legacy single-task Quit does not carry detached observations.
     #[must_use = "the caller must process all admitted stop capabilities"]
-    pub fn quit(&self) -> Vec<Stop<S, R>> {
+    pub fn quit_legacy(&self) -> Vec<Stop<S, R>> {
         let mut state = self.lock();
-        #[cfg(test)]
-        {
-            state.quitting = true;
-        }
+        state.quitting = true;
         Self::take_quit_stops(&mut state)
     }
 
-    /// Snapshot detached observers before taking live stops, under the same lock.
-    #[cfg(test)]
+    /// Takes live stops and retains observations for work whose Close was already handed out.
     #[must_use = "the caller must process all live and already-requested stops"]
-    pub(crate) fn quit_with_detached(&self) -> (Vec<Stop<S, R>>, Vec<O>)
+    pub fn quit(&self) -> (Vec<Stop<S, R>>, Vec<O>)
     where
         O: Clone,
     {
@@ -546,7 +525,7 @@ mod tests {
             None,
             "initial task close does not undo the window handoff"
         );
-        assert_eq!(life.quit(), [Stop::Running(2)]);
+        assert_eq!(life.quit().0, [Stop::Running(2)]);
         assert_eq!(
             life.prepare_task(8, never::<(&str, ())>),
             Ok(TaskAdmission::NotVisible)
@@ -793,47 +772,79 @@ mod tests {
     }
 
     #[test]
-    fn terminal_projection_retires_only_reaped_detached_generations() {
+    fn terminal_observation_retains_a_stopped_task_and_retires_a_detached_task() {
         use std::rc::Rc;
-        let life = Life::<Rc<Cell<bool>>, u8, _>::new(Rc::clone, |gone| gone.get());
+
+        let life = Life::<Rc<Cell<bool>>, u8, _>::new(Rc::clone, |exit| exit.get());
         life.prepare(|| Ok::<_, ()>((Rc::default(), ()))).unwrap();
-        let id = life.initial_id().unwrap();
+        let first = life.initial_id().unwrap();
         assert!(matches!(life.activate(|_| Ok(1)), Activated::Published));
         assert!(life.revealed());
-        let gone = life.observe_task(id).unwrap();
-        let view = || life.with_snapshot(|id, _, phase| (id, phase), |rows, _| rows);
-        gone.set(true);
-        let TaskAdmission::Started(peer, ()) = life
-            .prepare_task(2, || Ok::<_, ()>((Rc::default(), ())))
+        let TaskAdmission::Started(second, ()) = life
+            .prepare_task(7, || Ok::<_, ()>((Rc::default(), ())))
             .unwrap()
         else {
-            panic!("peer startup was not admitted");
+            panic!("second task was not admitted");
         };
+        assert!(matches!(
+            life.activate_task(second, |_| Ok(2)),
+            Activated::Published
+        ));
+        let view = || life.with_snapshot(|id, _, phase| (id, phase), |tasks, _| tasks);
+        let first_exit = life.observe_task(first).unwrap();
+        first_exit.set(true);
         assert_eq!(
             view(),
-            [(id, VisiblePhase::Ready), (peer, VisiblePhase::Starting)]
+            [(first, VisiblePhase::Ready), (second, VisiblePhase::Ready)],
+            "unrelated publication must not retire a running task before its output wait"
         );
-        assert!(life.note_terminal(id, false));
+        assert_eq!(life.observe_running(first, |running| *running), Some(1));
+        assert!(life.note_terminal(first, false));
         assert_eq!(
             view(),
-            [(id, VisiblePhase::Stopped), (peer, VisiblePhase::Starting)]
+            [
+                (first, VisiblePhase::Stopped),
+                (second, VisiblePhase::Ready)
+            ]
         );
-        assert_eq!(life.close_task(id.value()), Some((id, Stop::Running(1))));
-        let peer_gone = life.observe_task(peer).unwrap();
-        assert!(life.close_task(peer.value()).is_some());
-        assert!(life.note_terminal(peer, true));
-        assert_eq!(view(), [(peer, VisiblePhase::Unconfirmed)]);
-        peer_gone.set(true);
+        assert_eq!(
+            life.close_task(first.value()),
+            Some((first, Stop::Running(1)))
+        );
+
+        let second_exit = life.observe_task(second).unwrap();
+        assert_eq!(
+            life.close_task(second.value()),
+            Some((second, Stop::Running(2)))
+        );
+        life.note_uncertain(second);
+        assert_eq!(view(), [(second, VisiblePhase::Unconfirmed)]);
+        second_exit.set(true);
+        assert!(life.note_terminal(second, false));
         assert!(view().is_empty());
-        let (live, detached) = life.quit_with_detached();
-        assert!(live.is_empty() && detached.is_empty());
-        assert!(life.observe_task(id).is_none());
-        assert!(!life.note_terminal(id, true));
+
+        let TaskAdmission::Started(replacement, ()) = life
+            .prepare_task(8, || Ok::<_, ()>((Rc::default(), ())))
+            .unwrap()
+        else {
+            panic!("replacement was not admitted");
+        };
+        assert!(!life.note_terminal(second, true));
+        assert_eq!(view(), [(replacement, VisiblePhase::Starting)]);
+        assert!(matches!(
+            life.activate_task(replacement, |_| Ok(3)),
+            Activated::Published
+        ));
+        assert!(life.note_terminal(replacement, true));
+        assert_eq!(view(), [(replacement, VisiblePhase::Unconfirmed)]);
+        drop(life.quit());
+        assert!(!life.note_terminal(replacement, true));
     }
 
     #[test]
     fn initial_close_keeps_another_task_owned_until_global_quit() {
-        let l = started();
+        let l = Life::<&str, u8, &str>::new(|startup| *startup, |_| false);
+        l.prepare(|| Ok::<_, ()>(("startup", ()))).unwrap();
         let (other, ()) = l
             .lock()
             .tasks
@@ -842,7 +853,7 @@ mod tests {
                 || {
                     Ok::<_, ()>((
                         Phase::Starting("other"),
-                        TaskObservation::new((), Some(7)),
+                        TaskObservation::new("other", Some(7)),
                         (),
                     ))
                 },
@@ -853,18 +864,18 @@ mod tests {
             l.lock().tasks.phase_mut(other),
             Some(Phase::Starting("other"))
         ));
-        assert_eq!(l.quit(), vec![Stop::Startup("other")]);
-        assert!(l.quit().is_empty());
+        assert_eq!(l.quit(), (vec![Stop::Startup("other")], vec!["startup"]));
+        assert_eq!(l.quit(), (vec![], vec![]));
         assert_eq!(l.prepare(never::<(&str, ())>), Ok(None));
     }
 
     #[test]
     fn native_quit_before_prepare_or_readiness_denies_the_pending_transition() {
         let empty = L::default();
-        assert!(empty.quit().is_empty());
+        assert_eq!(empty.quit(), (vec![], vec![]));
         assert_eq!(empty.prepare(never::<(&str, ())>), Ok(None));
         let l = started();
-        assert_eq!(l.quit(), vec![Stop::Startup("startup")]);
+        assert_eq!(l.quit(), (vec![Stop::Startup("startup")], vec![]));
         assert_eq!(
             l.activate(|_| unreachable!("late readiness must not activate")),
             Activated::Late
@@ -898,7 +909,7 @@ mod tests {
         let (done, outcome) = mpsc::channel();
         let quit = thread::spawn(move || {
             attempt.send(()).unwrap();
-            done.send(quitting.quit()).unwrap();
+            done.send(quitting.quit().0).unwrap();
         });
         attempted.recv_timeout(LIMIT).unwrap();
         let early = outcome.try_recv();
@@ -910,7 +921,7 @@ mod tests {
         assert!(held_by_prepare);
         assert_eq!(early, Err(mpsc::TryRecvError::Empty));
         assert_eq!(stopped, [Stop::Startup("startup")]);
-        assert!(life.quit().is_empty());
+        assert_eq!(life.quit(), (vec![], vec![]));
         assert_eq!(life.prepare(never::<(&str, ())>), Ok(None));
     }
 
