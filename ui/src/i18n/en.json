@@ -8,6 +8,8 @@
   "tabs.task_status": "Task {{number}}: {{status}}",
   "tabs.closed_one": "A task closed",
   "tabs.closed_other": "{{count}} tasks closed",
+  "tabs.unlisted_one": "A task is no longer listed",
+  "tabs.unlisted_other": "{{count}} tasks are no longer listed",
   "tabs.named": "Task {{number}}",
   "tabs.close": "Close Task {{number}}",
   "tabs.phase.starting": "Starting task…",
