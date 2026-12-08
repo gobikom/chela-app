@@ -115,7 +115,9 @@ echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "quit-held: could not request na
 waitfor "$HOLDSTATUS" "multi quit waiting for detached child" 3 || fail "quit-held: no detached observation"
 detached_eof="$HOLDEOF.${held_pids[0]}"
 [ ! -e "$detached_eof" ] || fail "quit-held: detached stdin closed before the native wait"
-gone "$APP" 100 || fail "quit-held: app exceeded the bounded Quit window"
+timeout 10s python3 "$HERE/quit-notice-x11.py" "$DISPLAY" "$APP" ||
+  fail "quit-held: no keyboard-dismissible native warning"
+gone "$APP" 30 || fail "quit-held: Return did not dismiss the warning and complete Quit"
 held_rc=0; waitp "$APP" || held_rc=$?
 [ "$held_rc" = 2 ] || fail "quit-held: wanted exit 2 for an unresolved child, got $held_rc"
 [ ! -e "/proc/${held_pids[1]}" ] && alive "${held_pids[0]}" ||
