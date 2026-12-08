@@ -14,6 +14,7 @@
   "tabs.close": "ปิดงาน {{number}}",
   "tabs.phase.starting": "กำลังเริ่มงาน…",
   "tabs.phase.ready": "งานพร้อมแล้ว",
+  "tabs.phase.stopped": "งานหยุดแล้ว",
   "tabs.phase.closing": "กำลังหยุดงาน…",
   "tabs.phase.unconfirmed": "ยืนยันไม่ได้ว่างานหยุดแล้ว",
   "tabs.phase.failed": "เริ่มงานไม่สำเร็จ",

@@ -334,6 +334,49 @@ it("retains a failed startup with unresolved exit and attributes its eventual re
   expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
 });
 
+it("keeps a stopped task's history and draft without connecting a stopped route on refresh", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = vi.fn((url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  });
+  const view = render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  const stopped = { ...initial, phase: "stopped" };
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => {
+    child.onopen?.();
+    child.frame({ type: "turn_started" });
+    child.frame({ type: "text", text: "last reply" });
+    child.frame({ type: "turn_ended", stop_reason: "done" });
+  });
+  expect(await screen.findByText("last reply")).toBeVisible();
+  await userEvent.type(screen.getByRole("textbox"), "unsent draft");
+  act(() => management.frame({ type: "snapshot", tasks: [stopped] }));
+  expect(child.closed).toBe(true);
+  expect(screen.getByText("last reply")).toBeVisible();
+  expect(screen.getByRole("textbox")).toHaveValue("unsent draft");
+  expect(screen.getByRole("textbox")).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeEnabled();
+  expect(open).toHaveBeenCalledTimes(2);
+  view.unmount();
+
+  render(<ManagedApp token="fixture" open={open} />);
+  const refreshed = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => refreshed.frame({ type: "snapshot", tasks: [stopped] }));
+  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 1: Task stopped");
+  expect(open).toHaveBeenCalledTimes(3);
+  await userEvent.click(screen.getByRole("button", { name: "Close Task 1" }));
+  expect(refreshed.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: first }]);
+  act(() => refreshed.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => refreshed.frame({ type: "snapshot", tasks: [] }));
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
+});
+
 it("attributes failure in a snapshot that already admits a replacement", () => {
   const sockets = new Map<string, FixtureSocket>();
   render(<ManagedApp token="fixture" open={(url) => {

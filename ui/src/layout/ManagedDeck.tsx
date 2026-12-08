@@ -125,7 +125,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
     const removed = previous.tasks.filter(({ task }) =>
       !wasFailed(task) && !startupFailures.includes(task) &&
       !tasks.some((present) => present.task === task));
-    const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed").length;
+    const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed" || phase === "stopped").length;
     setRemoval((event) => ({
       sequence: event.sequence + 1,
       closed,
@@ -212,7 +212,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             key={task.task}
             data-task-action="close"
             type="button"
-            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting")}
+            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
             onClick={() => { focusCurrent(); close(task.task); }}
           >
             {t("tabs.close", { number: index + 1 })}

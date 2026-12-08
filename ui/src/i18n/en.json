@@ -14,6 +14,7 @@
   "tabs.close": "Close Task {{number}}",
   "tabs.phase.starting": "Starting task…",
   "tabs.phase.ready": "Task ready",
+  "tabs.phase.stopped": "Task stopped",
   "tabs.phase.closing": "Stopping task…",
   "tabs.phase.unconfirmed": "Task exit could not be confirmed",
   "tabs.phase.failed": "Task could not start",

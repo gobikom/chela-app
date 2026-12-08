@@ -52,6 +52,7 @@ pub enum Command {
 pub enum Phase {
     Starting,
     Ready,
+    Stopped,
     Closing,
     Unconfirmed,
     Failed,
