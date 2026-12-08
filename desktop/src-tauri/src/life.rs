@@ -279,7 +279,7 @@ impl<S, R, O> Life<S, R, O> {
                 Ok((Phase::Starting(startup), observation, pending))
             },
         )?;
-        state.startup_failure = None;
+        // Keep failure attribution in later snapshots even when admission reuses its slot.
         Ok(TaskAdmission::Started(id, pending))
     }
 
@@ -560,6 +560,67 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn observed_reap_releases_capacity_and_latest_snapshot_keeps_the_failure() {
+        use std::rc::Rc;
+
+        let life = Life::<Rc<Cell<bool>>, u8, _>::new(Rc::clone, |exit| exit.get());
+        life.prepare(|| Ok::<_, ()>((Rc::default(), ()))).unwrap();
+        let first = life.initial_id().unwrap();
+        assert!(matches!(life.activate(|_| Ok(1)), Activated::Published));
+        assert!(life.revealed());
+        let second_exit = Rc::new(Cell::new(false));
+        let TaskAdmission::Started(second, ()) = life
+            .prepare_task(7, || Ok::<_, ()>((Rc::clone(&second_exit), ())))
+            .unwrap()
+        else {
+            panic!("second task was not admitted");
+        };
+        assert_eq!(
+            life.fail_task(second),
+            Some(Stop::Startup(Rc::clone(&second_exit)))
+        );
+        life.note_uncertain(second);
+        let view =
+            || life.with_snapshot(|id, _, phase| (id, phase), |tasks, failed| (tasks, failed));
+        assert_eq!(
+            view(),
+            (
+                vec![
+                    (first, VisiblePhase::Ready),
+                    (second, VisiblePhase::FailedUnconfirmed)
+                ],
+                Some(second)
+            )
+        );
+        let third_start = || Ok::<_, ()>((Rc::default(), ()));
+        assert_eq!(
+            life.prepare_task(8, never::<(Rc<Cell<bool>>, ())>),
+            Err(AdmissionError::AtCapacity)
+        );
+        second_exit.set(true);
+        assert_eq!(view(), (vec![(first, VisiblePhase::Ready)], Some(second)));
+        let TaskAdmission::Started(third, ()) = life.prepare_task(8, third_start).unwrap() else {
+            panic!("confirmed exit did not free the slot");
+        };
+        assert_ne!(third, second);
+        assert_eq!(life.fail_task(second), None);
+        assert_eq!(
+            life.activate_task(second, |_| panic!("retired task activated")),
+            Activated::Late
+        );
+        assert_eq!(
+            view(),
+            (
+                vec![
+                    (first, VisiblePhase::Ready),
+                    (third, VisiblePhase::Starting)
+                ],
+                Some(second)
+            )
+        );
     }
 
     #[test]

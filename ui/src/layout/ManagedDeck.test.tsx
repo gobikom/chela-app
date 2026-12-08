@@ -309,3 +309,15 @@ it("retains a failed startup with unresolved exit and attributes its eventual re
   expect(within(updates).getByText("Task could not start")).toBeVisible();
   expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
 });
+
+it("attributes failure in a snapshot that already admits a replacement", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "starting" }] }));
+  const replacement = { task: "0000000000000003", request: "001122aabbccddef", phase: "starting" };
+  act(() => management.frame({ type: "snapshot", tasks: [initial, replacement], failed: second }));
+  expect(within(updates).getByText("Task could not start")).toBeVisible();
+  expect(within(updates).getByText("Task 2: Starting task…")).toBeVisible();
+  expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
+});
