@@ -45,7 +45,11 @@ async fn child(dir: &Path, label: &str, guard: auth::Guard) -> (Driver, axum::Ro
 }
 
 async fn connect(port: u16, token: &str, task: &str) -> Result<Socket> {
-    let mut request = format!("ws://127.0.0.1:{port}/{task}/ws").into_client_request()?;
+    connect_path(port, token, &format!("/{task}/ws")).await
+}
+
+async fn connect_path(port: u16, token: &str, path: &str) -> Result<Socket> {
+    let mut request = format!("ws://127.0.0.1:{port}{path}").into_client_request()?;
     request
         .headers_mut()
         .insert("origin", format!("http://127.0.0.1:{port}").parse()?);
@@ -156,6 +160,12 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     let child = startup.child_observation();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let driver = server.attach(1, false, startup, ready).unwrap();
+    let denied = connect_path(server.port(), token, "/ws")
+        .await
+        .expect_err("managed task unexpectedly exposed a legacy alias");
+    assert!(
+        matches!(denied.downcast_ref::<Error>(), Some(Error::Http(response)) if response.status().as_u16() == 404)
+    );
     let output = driver.managed_output();
     let mut socket = connect(server.port(), token, "task/0000000000000001")
         .await

@@ -68,3 +68,62 @@ expected=$(printf '%s\n' 'multi close capacity denied' 'multi close released' \
 check_panic multi
 scan multi
 echo "smoke multi ok (isolated prompts, reap before replacement, detached reap during Quit)"
+
+# Real tab Close without a debug hold, then a natural child exit after its last reply.
+natural_root=$(mktemp -d "$T/natural.XXXXXXXX") || fail "natural: cannot create private fixture directory"
+NATURAL=$natural_root/result; NATURALPIDS=$natural_root/pids; NATURALTRACE=$natural_root/trace
+CHELA_APP_SMOKE_MULTI_FILE=$NATURAL CHELA_APP_SMOKE_NATURAL_EXIT=1 \
+  FAKE_NATURAL_EXIT_AFTER_REPLY=1 FAKE_PID_HISTORY=$NATURALPIDS FAKE_ROUTING_TRACE=$NATURALTRACE \
+  FAKE_SEEN=$natural_root/seen FAKE_PROMPT="natural tail prompt" FAKE_REPLY="natural tail reply" \
+  FAKE_PROMPT2="ordinary close prompt" FAKE_REPLY2="ordinary close reply" \
+  FAKE_PROMPT3="live peer prompt" FAKE_REPLY3="live peer reply" FAKE_EOF_BACKSTOP=20 start natural
+probe natural
+waitfor "$NATURAL" "" 45 || fail "natural: no WebView result"
+[ "$(cat "$NATURAL")" = "multi ok" ] || fail "natural: reply or ordinary Close was not visible"
+mapfile -t natural_pids < "$NATURALPIDS" || fail "natural: no child history"
+[ "${#natural_pids[@]}" = 3 ] || fail "natural: expected exactly three child lifetimes"
+for p in "${natural_pids[@]}"; do [[ "$p" =~ ^[1-9][0-9]*$ ]] || fail "natural: invalid fixture PID"; done
+expected=$(printf 'prompt2 %s\nprompt3 %s\nprompt %s' "${natural_pids[0]}" "${natural_pids[1]}" "${natural_pids[2]}")
+[ "$(cat "$NATURALTRACE")" = "$expected" ] || fail "natural: prompts did not reach their own children"
+for p in "${natural_pids[@]}"; do
+  [ ! -e "/proc/$p" ] || fail "natural: expected actual reap before native Quit"
+done
+echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "natural: could not request native Quit"
+gone "$APP" 100 || fail "natural: app still running after Quit"
+waitp "$APP" || fail "natural: native Quit returned nonzero"
+check_panic natural
+scan natural
+echo "smoke natural ok (ordinary Close, surviving peer, final reply and reap)"
+
+# Never release the accepted Close. Quit must report an unobserved child and
+# finish while that fake is alive. Its independent EOF backstop then ends it.
+held_root=$(mktemp -d "$T/quit-held.XXXXXXXX") || fail "quit-held: cannot create private fixture directory"
+HELD=$held_root/result; HOLDPIDS=$held_root/pids; HOLDSTATUS=$held_root/status
+HOLDEOF=$held_root/eof
+CHELA_APP_SMOKE_MULTI_FILE=$HELD FAKE_PID_HISTORY=$HOLDPIDS \
+  FAKE_EOF_TRACE=$HOLDEOF \
+  CHELA_APP_SMOKE_HOLD_TASK_CLOSE="$held_root/never-release" CHELA_APP_SMOKE_STATUS_FILE=$HOLDSTATUS \
+  FAKE_SEEN=$held_root/seen FAKE_PROMPT="multi A" FAKE_REPLY="reply alpha" \
+  FAKE_PROMPT2="multi B" FAKE_REPLY2="reply beta" FAKE_EOF_BACKSTOP=12 start quit-held
+probe quit-held
+waitfor "$HELD.close-held" held 45 || fail "quit-held: no detached live child"
+mapfile -t held_pids < "$HOLDPIDS" || fail "quit-held: no child history"
+[ "${#held_pids[@]}" = 2 ] || fail "quit-held: expected two children"
+for p in "${held_pids[@]}"; do [[ "$p" =~ ^[1-9][0-9]*$ ]] || fail "quit-held: invalid fixture PID"; done
+alive "${held_pids[0]}" && alive "${held_pids[1]}" || fail "quit-held: expected two live children"
+echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "quit-held: could not request native Quit"
+waitfor "$HOLDSTATUS" "multi quit waiting for detached child" 3 || fail "quit-held: no detached observation"
+detached_eof="$HOLDEOF.${held_pids[0]}"
+[ ! -e "$detached_eof" ] || fail "quit-held: detached stdin closed before the native wait"
+gone "$APP" 100 || fail "quit-held: app exceeded the bounded Quit window"
+held_rc=0; waitp "$APP" || held_rc=$?
+[ "$held_rc" = 2 ] || fail "quit-held: wanted exit 2 for an unresolved child, got $held_rc"
+[ ! -e "/proc/${held_pids[1]}" ] && alive "${held_pids[0]}" ||
+  fail "quit-held: expected reaped peer and unobserved live detached child"
+if grep -Fxq "multi quit detached exit observed" "$HOLDSTATUS"; then fail "quit-held: false detached exit record"; fi
+waitfor "$detached_eof" "${held_pids[0]}" 3 || fail "quit-held: detached child did not observe stdin EOF"
+[ "$(cat "$detached_eof")" = "${held_pids[0]}" ] || fail "quit-held: unexpected detached EOF trace"
+gone "${held_pids[0]}" 150 || fail "quit-held: independent EOF cleanup did not stop the fixture"
+check_panic quit-held
+scan quit-held
+echo "smoke quit-held ok (status 2 with a live detached child, EOF cleanup)"

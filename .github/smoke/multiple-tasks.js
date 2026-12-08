@@ -34,6 +34,7 @@ void (async () => {
     return created.id;
   };
   const closeButtons = () => [...document.querySelectorAll('[data-task-action="close"]')];
+  const closeFor = (id) => closeButtons()[tabs().findIndex((tab) => tab.id === id)];
   const managementStatus = () => document.querySelector('p[role="status"]')?.textContent;
   const closeHeld = async (target, survivor, readyStatus) => {
     const buttonFor = (id) => closeButtons()[tabs().findIndex((tab) => tab.id === id)];
@@ -46,9 +47,33 @@ void (async () => {
   };
 
   try {
-    await until(() => tabs().length === 1 && input());
+    await until(() => document.querySelector("main")?.contains(input()) && tabs().length === 1);
     const readyStatus = managementStatus();
     const a = tabs()[0].id;
+    if (window.__chelaSmokeNaturalExit === true) {
+      await send("ordinary close prompt", "ordinary close reply");
+      await until(() => history()?.includes("Queued by Bridge."));
+      const b = await createWhileKeeping(a);
+      (await until(() => closeFor(a) && !closeFor(a).disabled && closeFor(a))).click();
+      await until(() => tabs().length === 1 && tabs()[0].id === b);
+      await until(() => document.querySelector('[role="status"][aria-label="Task updates"]')
+        ?.textContent.includes("A task closed"));
+      await send("live peer prompt", "live peer reply");
+      const c = await createWhileKeeping(b);
+      await send("natural tail prompt", "natural tail reply");
+      const updates = document.querySelector('[role="status"][aria-label="Task updates"]');
+      // C has no earlier turn whose completion could satisfy the tail proof.
+      await until(() => updates?.textContent.includes("Task stopped") && !input() &&
+        panel()?.querySelector('[aria-live="polite"]')?.textContent === "Reply finished." &&
+        panel()?.querySelector('[role="alert"]')?.textContent.includes("Agent stopped"));
+      if (!history()?.includes("natural tail reply")) throw new Error("tail lost");
+      (await until(() => closeFor(c) && !closeFor(c).disabled && closeFor(c))).click();
+      await until(() => tabs().length === 1 && tabs()[0].id === b);
+      (await until(() => closeFor(b) && !closeFor(b).disabled && closeFor(b))).click();
+      await until(() => tabs().length === 0);
+      window.__chelaMulti = "multi ok";
+      return;
+    }
     await send("multi A", "reply alpha");
     const firstHistory = history();
     setInput(await until(input), "first task draft");

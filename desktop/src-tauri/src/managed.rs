@@ -57,7 +57,6 @@ impl Managed {
     pub(crate) fn attach(
         &self,
         id: TaskId,
-        initial: bool,
         startup: Startup,
         ready: TaskReady,
     ) -> Result<TaskDriver, (Startup, String)> {
@@ -67,7 +66,9 @@ impl Managed {
         };
         session
             .listener
-            .attach(id.value(), initial, startup, ready)
+            // Native task sockets are generation-scoped. The standalone Bridge
+            // retains its own compatibility /ws listener and stopped replay.
+            .attach(id.value(), false, startup, ready)
             .map_err(|refused| (refused.startup, refused.error.to_string()))
     }
 

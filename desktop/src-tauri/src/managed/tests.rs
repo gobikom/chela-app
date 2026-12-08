@@ -91,10 +91,12 @@ while read -r _; do :; done
     let first = life.initial_id().unwrap();
     let ready = pending.ready().await.unwrap();
     assert!(matches!(
-        life.activate(|start| managed.attach(first, true, start, ready)),
+        life.activate(|start| managed.attach(first, start, ready)),
         Activated::Published
     ));
     assert!(life.revealed());
+    assert!(matches!(connect(&launch, "/ws").await,
+        Err(Error::Http(response)) if response.status() == 404));
     let mut manager = connect(&launch, "/manage").await.unwrap();
     receive(&mut manager, |v| v["type"] == "snapshot").await;
     let create = Message::text(r#"{"type":"create","request":"0000000000000007"}"#);
@@ -116,7 +118,7 @@ while read -r _; do :; done
     };
     let ready = pending.ready().await.unwrap();
     assert!(matches!(
-        life.activate_task(peer, |start| managed.attach(peer, false, start, ready)),
+        life.activate_task(peer, |start| managed.attach(peer, start, ready)),
         Activated::Published
     ));
     assert!(dispatch.complete(Disposition::Accepted));
