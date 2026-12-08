@@ -56,6 +56,8 @@ async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> bool) -> Value
 #[tokio::test(flavor = "current_thread")]
 async fn watches_the_exact_natural_exit_and_keeps_the_peer_routed() {
     let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    fs::create_dir(&assets).unwrap();
     let exe = dir.path().join("fixture");
     fs::write(&exe, r#"#!/bin/sh
 for cwd do :; done
@@ -77,7 +79,7 @@ while read -r _; do :; done
         cwd: dir.path().into(),
         model: "fixture".into(),
         port: 0,
-        ui_dir: Some(dir.path().into()),
+        ui_dir: Some(assets.clone()),
     };
     assert!(managed.prepare().is_err());
     managed.start(config()).unwrap();
@@ -91,10 +93,12 @@ while read -r _; do :; done
     let first = life.initial_id().unwrap();
     let ready = pending.ready().await.unwrap();
     assert!(matches!(
-        life.activate(|start| managed.attach(first, true, start, ready)),
+        life.activate(|start| managed.attach(first, start, ready)),
         Activated::Published
     ));
     assert!(life.revealed());
+    assert!(matches!(connect(&launch, "/ws").await,
+        Err(Error::Http(response)) if response.status() == 404));
     let mut manager = connect(&launch, "/manage").await.unwrap();
     receive(&mut manager, |v| v["type"] == "snapshot").await;
     let create = Message::text(r#"{"type":"create","request":"0000000000000007"}"#);
@@ -116,9 +120,11 @@ while read -r _; do :; done
     };
     let ready = pending.ready().await.unwrap();
     assert!(matches!(
-        life.activate_task(peer, |start| managed.attach(peer, false, start, ready)),
+        life.activate_task(peer, |start| managed.attach(peer, start, ready)),
         Activated::Published
     ));
+    assert!(matches!(connect(&launch, "/ws").await,
+        Err(Error::Http(response)) if response.status() == 404));
     assert!(dispatch.complete(Disposition::Accepted));
     receive(&mut manager, |v| {
         v["type"] == "result" && v["disposition"] == "accepted"
