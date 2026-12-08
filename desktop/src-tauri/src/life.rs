@@ -422,17 +422,17 @@ impl<S, R, O> Life<S, R, O> {
         self.lock().end_initial()
     }
 
-    /// Legacy single-task Quit does not carry detached observations.
+    /// Closes admission and takes every outstanding stop capability for application Quit.
     #[must_use = "the caller must process all admitted stop capabilities"]
-    pub fn quit_legacy(&self) -> Vec<Stop<S, R>> {
+    pub fn quit(&self) -> Vec<Stop<S, R>> {
         let mut state = self.lock();
         state.quitting = true;
         Self::take_quit_stops(&mut state)
     }
 
-    /// Takes live stops and retains observations for work whose Close was already handed out.
+    /// Snapshot detached observers before taking live stops, under the same lock.
     #[must_use = "the caller must process all live and already-requested stops"]
-    pub fn quit(&self) -> (Vec<Stop<S, R>>, Vec<O>)
+    pub(crate) fn quit_with_detached(&self) -> (Vec<Stop<S, R>>, Vec<O>)
     where
         O: Clone,
     {
@@ -525,7 +525,7 @@ mod tests {
             None,
             "initial task close does not undo the window handoff"
         );
-        assert_eq!(life.quit().0, [Stop::Running(2)]);
+        assert_eq!(life.quit(), [Stop::Running(2)]);
         assert_eq!(
             life.prepare_task(8, never::<(&str, ())>),
             Ok(TaskAdmission::NotVisible)
@@ -837,7 +837,7 @@ mod tests {
         ));
         assert!(life.note_terminal(replacement, true));
         assert_eq!(view(), [(replacement, VisiblePhase::Unconfirmed)]);
-        drop(life.quit());
+        drop(life.quit_with_detached());
         assert!(!life.note_terminal(replacement, true));
     }
 
@@ -864,18 +864,24 @@ mod tests {
             l.lock().tasks.phase_mut(other),
             Some(Phase::Starting("other"))
         ));
-        assert_eq!(l.quit(), (vec![Stop::Startup("other")], vec!["startup"]));
-        assert_eq!(l.quit(), (vec![], vec![]));
+        assert_eq!(
+            l.quit_with_detached(),
+            (vec![Stop::Startup("other")], vec!["startup"])
+        );
+        assert_eq!(l.quit_with_detached(), (vec![], vec![]));
         assert_eq!(l.prepare(never::<(&str, ())>), Ok(None));
     }
 
     #[test]
     fn native_quit_before_prepare_or_readiness_denies_the_pending_transition() {
         let empty = L::default();
-        assert_eq!(empty.quit(), (vec![], vec![]));
+        assert_eq!(empty.quit_with_detached(), (vec![], vec![]));
         assert_eq!(empty.prepare(never::<(&str, ())>), Ok(None));
         let l = started();
-        assert_eq!(l.quit(), (vec![Stop::Startup("startup")], vec![]));
+        assert_eq!(
+            l.quit_with_detached(),
+            (vec![Stop::Startup("startup")], vec![])
+        );
         assert_eq!(
             l.activate(|_| unreachable!("late readiness must not activate")),
             Activated::Late
@@ -909,7 +915,7 @@ mod tests {
         let (done, outcome) = mpsc::channel();
         let quit = thread::spawn(move || {
             attempt.send(()).unwrap();
-            done.send(quitting.quit().0).unwrap();
+            done.send(quitting.quit()).unwrap();
         });
         attempted.recv_timeout(LIMIT).unwrap();
         let early = outcome.try_recv();
@@ -921,7 +927,7 @@ mod tests {
         assert!(held_by_prepare);
         assert_eq!(early, Err(mpsc::TryRecvError::Empty));
         assert_eq!(stopped, [Stop::Startup("startup")]);
-        assert_eq!(life.quit(), (vec![], vec![]));
+        assert_eq!(life.quit_with_detached(), (vec![], vec![]));
         assert_eq!(life.prepare(never::<(&str, ())>), Ok(None));
     }
 

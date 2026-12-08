@@ -1098,7 +1098,7 @@ pub fn stop(handle: &AppHandle) {
 
 impl Bridge {
     fn stop_until(&self, deadline: Instant) {
-        let stops = self.life.quit_legacy();
+        let stops = self.life.quit();
         if skip_stop() {
             std::mem::forget(stops); // existing debug-only omitted stop control
             return;

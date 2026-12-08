@@ -3,7 +3,11 @@ use crate::life::{Activated, Stop, TaskAdmission};
 use chela_bridge::app::{Disposition, TaskCommand};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    time::{Duration, Instant},
+};
 use tokio::time::timeout;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -49,7 +53,7 @@ async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> bool) -> Value
     .unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn watches_the_exact_natural_exit_and_keeps_the_peer_routed() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("fixture");
@@ -129,11 +133,25 @@ while read -r _; do :; done
         v["tasks"][0]["phase"] == "ready" && v["tasks"][1]["phase"] == "ready"
     })
     .await;
-    let peer_child = life.observe_task(peer).unwrap();
-    fs::write(dir.path().join("release"), b"").unwrap();
-    timeout(LIMIT, managed.observe_terminal(&life, first))
+    let mut first_socket = connect(&launch, &format!("/task/{first_id}/ws"))
         .await
         .unwrap();
+    receive(&mut first_socket, |v| v["type"] == "approval_status").await;
+    let first_child = life.observe_task(first).unwrap();
+    let peer_child = life.observe_task(peer).unwrap();
+    fs::write(dir.path().join("release"), b"").unwrap();
+    // Reap on the OS owner thread while this runtime cannot drain the socket.
+    assert!(matches!(
+        first_child.observe_until(Instant::now() + LIMIT),
+        Teardown::Exited(status) if status.success()
+    ));
+    let mut observed = std::pin::pin!(managed.observe_terminal(&life, first));
+    assert!(
+        futures_util::poll!(&mut observed).is_pending(),
+        "the managed observer published before the attached socket could drain"
+    );
+    receive(&mut first_socket, |v| v["type"] == "agent_stopped").await;
+    timeout(LIMIT, observed).await.unwrap();
     let view = receive(&mut manager, |v| v["tasks"][0]["phase"] == "stopped").await;
     assert_eq!(
         view["tasks"],
@@ -163,7 +181,7 @@ while read -r _; do :; done
     assert!(managed.launch().is_none());
     assert!(managed.prepare().is_err());
     assert!(!peer_child.confirmed_gone());
-    let (live, detached) = life.quit();
+    let (live, detached) = life.quit_with_detached();
     assert!(detached.is_empty());
     for stop in live {
         let Stop::Running(driver) = stop else {
