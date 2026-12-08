@@ -57,7 +57,11 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
+export function Chat({ client, composerId = "composer-input", interactive = true }: {
+  client: Pick<Client, "send" | "retry">;
+  composerId?: string;
+  interactive?: boolean;
+}) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
   const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
@@ -97,16 +101,16 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
   }, [lastEnd, t]);
 
   const note =
-    stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
+    !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
 
   // The approval wait is its own status line, independent of `note`: an error or a failed Stop never hides it,
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
   // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
   // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
-  const connected = stopped === null && connection === "open" && !error;
+  const connected = interactive && stopped === null && connection === "open" && !error;
   // A bridge that sends `approval_status` is the only source (it survives a reconnect, needs no running turn here
   // and starts none); an older bridge falls back to the live approval events of a running turn.
-  const waiting = stopped === null && connection === "open" && (approvalStatus ?? (running && pendingApprovals.length > 0));
+  const waiting = interactive && stopped === null && connection === "open" && (approvalStatus ?? (running && pendingApprovals.length > 0));
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -137,7 +141,7 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
             {note}
           </p>
         )}
-        {connection === "failed" && stopped === null && (
+        {interactive && connection === "failed" && stopped === null && (
           <div className="px-4 pb-2">
             <Button variant="ghost" onClick={() => client.retry()}>
               {t("status.retry")}
@@ -148,23 +152,24 @@ export function Chat({ client }: { client: Pick<Client, "send" | "retry"> }) {
           {announce}
         </div>
         <ComposerPrimitive.Root className="flex gap-2 border-t border-line p-3">
-          <label htmlFor="composer-input" className="sr-only">
+          <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
           <ComposerPrimitive.Input
-            id="composer-input"
+            id={composerId}
+            disabled={!interactive}
             rows={1}
             placeholder={t("chat.placeholder")}
             className="flex-1 resize-none rounded-md border border-control bg-panel p-2 text-sm placeholder:text-muted"
           />
           {running ? (
             <ThreadPrimitive.If running>
-              <ComposerPrimitive.Cancel asChild>
+              <ComposerPrimitive.Cancel asChild disabled={!interactive}>
                 <Button variant="ghost">{t("chat.interrupt")}</Button>
               </ComposerPrimitive.Cancel>
             </ThreadPrimitive.If>
           ) : (
-            <ComposerPrimitive.Send asChild>
+            <ComposerPrimitive.Send asChild disabled={!interactive}>
               <Button>{t("chat.send")}</Button>
             </ComposerPrimitive.Send>
           )}

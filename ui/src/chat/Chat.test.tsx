@@ -59,6 +59,21 @@ describe("Chat", () => {
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["list files"]);
   });
 
+  it("keeps the default Send disabled when unavailable and retains a draft on disconnect", async () => {
+    render(<Chat client={client} />, { wrapper });
+    const input = screen.getByRole("textbox");
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(input).toHaveAttribute("id", "composer-input");
+    expect(send).toBeDisabled();
+    await userEvent.type(input, "keep this draft");
+    expect(send).toBeEnabled();
+    act(() => useStore.getState().setConnection("closed"));
+    expect(input).toHaveValue("keep this draft");
+    expect(send).toBeDisabled();
+    await userEvent.click(send);
+    expect(client.send).not.toHaveBeenCalled();
+  });
+
   it("does not record a prompt that could not be sent", async () => {
     client.send.mockReturnValueOnce(false);
     render(<Chat client={client} />, { wrapper });
