@@ -1,0 +1,193 @@
+use super::*;
+use crate::life::{Activated, Stop, TaskAdmission};
+use chela_bridge::app::{Disposition, TaskCommand};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    time::{Duration, Instant},
+};
+use tokio::time::timeout;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error, Message, client::IntoClientRequest},
+};
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+const LIMIT: Duration = Duration::from_secs(5);
+
+async fn connect(launch: &url::Url, path: &str) -> Result<Socket, Error> {
+    let origin = launch.origin().ascii_serialization();
+    let token = launch.fragment().unwrap().strip_prefix("t=").unwrap();
+    let mut request = format!("ws://127.0.0.1:{}{path}", launch.port().unwrap())
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    request.headers_mut().insert(
+        "sec-websocket-protocol",
+        format!("chela.v1.{token}").parse().unwrap(),
+    );
+    timeout(LIMIT, connect_async(request))
+        .await
+        .unwrap()
+        .map(|(socket, _)| socket)
+}
+
+async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> bool) -> Value {
+    timeout(LIMIT, async {
+        while let Some(frame) = socket.next().await {
+            let frame = frame.unwrap();
+            if frame.is_text() {
+                let value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                if matches(&value) {
+                    return value;
+                }
+            }
+        }
+        panic!("management socket closed before expected event");
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn watches_the_exact_natural_exit_and_keeps_the_peer_routed() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("fixture");
+    fs::write(&exe, r#"#!/bin/sh
+for cwd do :; done
+cd "$cwd" || exit 1
+read -r _init && read -r _probe || exit 1
+printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
+printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
+# Atomically distinguish the first instance. It exits only when the test releases it.
+if mkdir first 2>/dev/null; then
+    while [ ! -f release ]; do sleep 0.02; done
+    exit 0
+fi
+while read -r _; do :; done
+"#).unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let managed = Managed::default();
+    let config = || Config {
+        chela: exe.clone(),
+        cwd: dir.path().into(),
+        model: "fixture".into(),
+        port: 0,
+        ui_dir: Some(dir.path().into()),
+    };
+    assert!(managed.prepare().is_err());
+    managed.start(config()).unwrap();
+    assert!(managed.start(config()).is_err());
+    let (launch, port) = managed.launch().unwrap();
+    let launch = url::Url::parse(&launch).unwrap();
+    assert_eq!(launch.port(), Some(port));
+    assert_eq!(launch.query(), Some("tasks=1"));
+    let life = Life::new(Startup::child_observation, ChildObservation::confirmed_gone);
+    let pending = life.prepare(|| managed.prepare()).unwrap().unwrap();
+    let first = life.initial_id().unwrap();
+    let ready = pending.ready().await.unwrap();
+    assert!(matches!(
+        life.activate(|start| managed.attach(first, true, start, ready)),
+        Activated::Published
+    ));
+    assert!(life.revealed());
+    let mut manager = connect(&launch, "/manage").await.unwrap();
+    receive(&mut manager, |v| v["type"] == "snapshot").await;
+    let create = Message::text(r#"{"type":"create","request":"0000000000000007"}"#);
+    manager.send(create).await.unwrap();
+    let dispatch = timeout(LIMIT, async {
+        loop {
+            if managed.has_queued() == Some(true) {
+                break managed.take_command().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(dispatch.command(), TaskCommand::Create { request } if request.value() == 7));
+    let TaskAdmission::Started(peer, pending) = life.prepare_task(7, || managed.prepare()).unwrap()
+    else {
+        panic!("peer not admitted")
+    };
+    let ready = pending.ready().await.unwrap();
+    assert!(matches!(
+        life.activate_task(peer, |start| managed.attach(peer, false, start, ready)),
+        Activated::Published
+    ));
+    assert!(dispatch.complete(Disposition::Accepted));
+    receive(&mut manager, |v| {
+        v["type"] == "result" && v["disposition"] == "accepted"
+    })
+    .await;
+    assert_eq!(managed.has_queued(), Some(false));
+    assert!(managed.take_command().is_none());
+    managed.publish(&life);
+    let first_id = format!("{:016x}", first.value());
+    let peer_id = format!("{:016x}", peer.value());
+    receive(&mut manager, |v| {
+        v["tasks"][0]["phase"] == "ready" && v["tasks"][1]["phase"] == "ready"
+    })
+    .await;
+    let mut first_socket = connect(&launch, &format!("/task/{first_id}/ws"))
+        .await
+        .unwrap();
+    receive(&mut first_socket, |v| v["type"] == "approval_status").await;
+    let first_child = life.observe_task(first).unwrap();
+    let peer_child = life.observe_task(peer).unwrap();
+    fs::write(dir.path().join("release"), b"").unwrap();
+    // Reap on the OS owner thread while this runtime cannot drain the socket.
+    assert!(matches!(
+        first_child.observe_until(Instant::now() + LIMIT),
+        Teardown::Exited(status) if status.success()
+    ));
+    let mut observed = std::pin::pin!(managed.observe_terminal(&life, first));
+    assert!(
+        futures_util::poll!(&mut observed).is_pending(),
+        "the managed observer published before the attached socket could drain"
+    );
+    receive(&mut first_socket, |v| v["type"] == "agent_stopped").await;
+    timeout(LIMIT, observed).await.unwrap();
+    let view = receive(&mut manager, |v| v["tasks"][0]["phase"] == "stopped").await;
+    assert_eq!(
+        view["tasks"],
+        json!([
+            {"task": first_id, "request": null, "phase": "stopped"},
+            {"task": peer_id, "request": "0000000000000007", "phase": "ready"}
+        ])
+    );
+    assert!(
+        matches!(connect(&launch, &format!("/task/{first_id}/ws")).await,
+        Err(Error::Http(response)) if response.status() == 404)
+    );
+    let peer_socket = connect(&launch, &format!("/task/{peer_id}/ws"))
+        .await
+        .unwrap();
+    drop(peer_socket);
+    assert!(!peer_child.confirmed_gone());
+    // Cancel a still-live watcher via the session fence, not by stopping its child.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(managed.observe_terminal(&life, peer), async {
+            tokio::task::yield_now().await;
+            managed.close_listener();
+        });
+    })
+    .await
+    .unwrap();
+    assert!(managed.launch().is_none());
+    assert!(managed.prepare().is_err());
+    assert!(!peer_child.confirmed_gone());
+    let (live, detached) = life.quit_with_detached();
+    assert!(detached.is_empty());
+    for stop in live {
+        let Stop::Running(driver) = stop else {
+            panic!("expected a running owner")
+        };
+        assert!(matches!(driver.stop().await, Teardown::Exited(_)));
+    }
+    assert!(peer_child.confirmed_gone());
+}

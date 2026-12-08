@@ -384,12 +384,14 @@ name = "chela-app"
 version = "0.6.1"
 dependencies = [
  "chela-bridge",
+ "futures-util",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "url",

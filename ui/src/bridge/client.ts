@@ -33,6 +33,8 @@ type Options = {
   delay?: (attempt: number) => number;
   /** How long a socket must stay open before the retry budget is refilled. */
   stableMs?: number;
+  /** A managed task remains stopped until its owner removes it. */
+  stopReconnectOnAgentStop?: boolean;
 };
 
 /** Retries after the first dial before giving up (so MAX_ATTEMPTS + 1 dials): about 23 s with the default backoff. */
@@ -47,7 +49,10 @@ const safeCode = (code: unknown): number | undefined =>
 
 export const backoff = (attempt: number) => Math.min(500 * 2 ** attempt, 8000);
 
-export function connect({ store: owner, token, url, socket, delay = backoff, stableMs = STABLE_OPEN_MS }: Options): Client {
+export function connect({
+  store: owner, token, url, socket, delay = backoff, stableMs = STABLE_OPEN_MS,
+  stopReconnectOnAgentStop = false,
+}: Options): Client {
   const target = url ?? `ws://${window.location.host}/ws`;
   const open = socket ?? ((u, p) => new WebSocket(u, p));
   let ws: WebSocket | null = null;
@@ -128,6 +133,10 @@ export function connect({ store: owner, token, url, socket, delay = backoff, sta
       ws = null;
       clearTimeout(stable);
       if (closed) return;
+      if (stopReconnectOnAgentStop && store().stopped !== null) {
+        store().setConnection("closed");
+        return;
+      }
       // A refused or flapping socket never stays open, so `attempt` is not reset and it reaches the cap.
       if (attempt >= MAX_ATTEMPTS) {
         console.warn("chela-app: connection failed", { attempts: attempt, code: safeCode(event?.code) });

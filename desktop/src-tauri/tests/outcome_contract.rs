@@ -220,7 +220,8 @@ fn every_outcome_handled_compiles() -> io::Result<()> {
          \x20   if !l.revealed() {}\n\
          \x20   if let Some(stop) = l.setup_closed() { let _ = stop; }\n\
          \x20   let _ = l.end();\n\
-         \x20   for _owned in l.quit() {}",
+         \x20   for _owned in l.quit() {}\n\
+         \x20   drop(l.quit_with_detached());",
     )?;
     assert!(ok, "the explicit-handling control must compile\n{err}");
     Ok(())
@@ -234,6 +235,15 @@ fn an_ignored_end_is_rejected() -> io::Result<()> {
 #[test]
 fn an_ignored_quit_is_rejected() -> io::Result<()> {
     rejects("quit", "    l.quit();", "quit` that must be used")
+}
+
+#[test]
+fn an_ignored_managed_quit_is_rejected() -> io::Result<()> {
+    rejects(
+        "managed-quit",
+        "    l.quit_with_detached();",
+        "quit_with_detached` that must be used",
+    )
 }
 
 #[test]

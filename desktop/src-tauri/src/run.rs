@@ -522,18 +522,34 @@ fn failure_text(end: Option<&Teardown>, why: &str) -> String {
 
 /// Stops what an end handed out, bounded, on this thread, with no runtime progress.
 fn halt(_handle: &AppHandle, stop: Stop<Startup, Running>) -> Option<Teardown> {
-    let end = halt_child(stop)?;
-    #[cfg(target_os = "linux")]
-    UncertainStop::record(&_handle.state::<Bridge>().uncertain, &end);
+    let end = halt_until(stop, Instant::now() + EXIT_WAIT)?;
+    _handle.state::<Bridge>().record_shutdown_stop(&end);
     Some(end)
 }
 
+impl Bridge {
+    fn record_shutdown_stop(&self, end: &Teardown) {
+        #[cfg(target_os = "linux")]
+        UncertainStop::record(&self.uncertain, end);
+        #[cfg(not(target_os = "linux"))]
+        let _ = end;
+    }
+}
+
+fn request_task_stop(stop: &Stop<Startup, Running>) {
+    match stop {
+        Stop::Startup(startup) => startup.request_stop(),
+        Stop::Running(running) => running.request_stop(),
+        Stop::Nothing => {}
+    }
+}
+
 /// Observe a child stop without deciding the eventual process exit status.
-fn halt_child(stop: Stop<Startup, Running>) -> Option<Teardown> {
+fn halt_until(stop: Stop<Startup, Running>, deadline: Instant) -> Option<Teardown> {
     let end = match stop {
         Stop::Nothing => return None,
-        Stop::Startup(startup) => startup.stop_blocking(EXIT_WAIT),
-        Stop::Running(running) => running.stop_blocking(EXIT_WAIT),
+        Stop::Startup(startup) => startup.stop_until(deadline),
+        Stop::Running(running) => running.stop_until(deadline),
     };
     smoke_status(match end {
         Teardown::Exited(_) => "stop exited",
@@ -1075,8 +1091,43 @@ fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
 
 /// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.
 pub fn stop(handle: &AppHandle) {
-    for stop in life(handle).quit() {
-        finish(handle, stop);
+    handle
+        .state::<Bridge>()
+        .stop_until(Instant::now() + EXIT_WAIT);
+}
+
+impl Bridge {
+    fn stop_until(&self, deadline: Instant) {
+        let stops = self.life.quit();
+        if skip_stop() {
+            std::mem::forget(stops); // existing debug-only omitted stop control
+            return;
+        }
+        let outcomes = crate::quit::collect(
+            stops,
+            std::iter::empty::<std::convert::Infallible>(),
+            deadline,
+            request_task_stop,
+            || {},
+            |stop, deadline| {
+                let end = halt_until(stop, deadline)?;
+                self.record_shutdown_stop(&end);
+                Some(end)
+            },
+            |never, _| match never {},
+        );
+        self.report_quit(outcomes);
+    }
+
+    fn report_quit(&self, outcomes: crate::quit::QuitOutcomes) {
+        if outcomes.detached_unresolved {
+            stop_log::warning(
+                "chela-app: quit could not confirm an already-closing child\n".into(),
+            );
+        }
+        for end in outcomes.live.iter().flatten() {
+            report_stop(end);
+        }
     }
 }
 
@@ -1334,6 +1385,31 @@ mod tests {
         ] {
             assert_eq!(stop_diagnostic(&end), expected);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn single_task_quit_reaps_the_actual_startup_and_is_idempotent() {
+        let (_dir, settings) = fixture();
+        fs::write(&settings.executable, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        let bridge = Bridge::default();
+        let (startup, pending) = app::prepare(Config {
+            chela: settings.executable,
+            cwd: settings.working_directory,
+            model: settings.model,
+            port: 0,
+            ui_dir: None,
+        })
+        .unwrap();
+        let child = startup.child_observation();
+        bridge.life.prepare(|| Ok::<_, ()>((startup, ()))).unwrap();
+        assert!(!child.confirmed_gone());
+        bridge.stop_until(Instant::now() + EXIT_WAIT);
+        assert!(child.exit().is_some());
+        assert!(bridge.uncertain.get().is_none());
+        bridge.stop_until(Instant::now());
+        assert!(bridge.uncertain.get().is_none());
+        drop(pending);
     }
 
     #[cfg(target_os = "linux")]

@@ -10,6 +10,10 @@ name = "chela_app_lib"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+futures-util = "0.3"
+tokio-tungstenite = "0.29"
+
 [dependencies]
 chela-bridge = { path = "../../bridge" }
 tauri = { version = "2", features = [] }
