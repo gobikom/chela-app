@@ -357,12 +357,13 @@ where
         let _ = socket.send(managed_terminal_close()).now_or_never();
         return;
     }
+    let mut close_sent = false;
     let fenced = tokio::select! {
         biased;
         () = route.wait_for_end(&slot.0) => true,
-        () = serve_controller(&mut socket, &slot, &route, events) => false,
+        () = serve_controller(&mut socket, &slot, &route, events, &mut close_sent) => false,
     };
-    if fenced && route.managed() {
+    if fenced && route.managed() && !close_sent {
         // Signal retirement on a writable transport without extending the
         // drain deadline for a peer that cannot receive any more data.
         let _ = socket.send(managed_terminal_close()).now_or_never();
@@ -374,6 +375,7 @@ async fn serve_controller<S, E>(
     slot: &Slot,
     route: &ControlRoute,
     mut events: broadcast::Receiver<UiEvent>,
+    close_sent: &mut bool,
 ) where
     S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
     E: std::fmt::Display,
@@ -458,7 +460,16 @@ async fn serve_controller<S, E>(
             }
         }
         if final_event {
-            let _ = socket.send(managed_terminal_close()).await;
+            if socket.send(managed_terminal_close()).await.is_ok() {
+                *close_sent = true;
+                // Read the peer's close without admitting any more commands.
+                // Dropping a socket with unread TCP data can reset it and lose
+                // the tail. The outer drain fence bounds a peer that never closes.
+                while matches!(socket.next().await, Some(Ok(message)) if !matches!(message, Message::Close(_)))
+                {
+                    tokio::task::yield_now().await;
+                }
+            }
             return;
         }
     }

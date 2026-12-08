@@ -376,19 +376,24 @@ mod tests {
     // A non-reader blocks every write, making the cutoff observable.
     enum TestSocket<'a> {
         NonReader(Option<oneshot::Sender<()>>),
-        Writable(&'a AtomicUsize, &'a Mutex<Vec<Message>>),
+        Writable(&'a AtomicUsize, &'a Mutex<Vec<Message>>, bool),
     }
 
     impl Stream for TestSocket<'_> {
         type Item = std::result::Result<Message, std::io::Error>;
 
         fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            if let Self::Writable(reads, _) = *self
-                && reads.fetch_add(1, Ordering::Relaxed) == 0
-            {
-                return Poll::Ready(Some(Ok(Message::text(
-                    r#"{"type":"managed_prompt","id":3,"text":"cannot enqueue"}"#,
-                ))));
+            if let Self::Writable(reads, writes, acknowledge_close) = *self {
+                if reads.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Poll::Ready(Some(Ok(Message::text(
+                        r#"{"type":"managed_prompt","id":3,"text":"cannot enqueue"}"#,
+                    ))));
+                }
+                if acknowledge_close
+                    && let Some(Message::Close(close)) = writes.lock().unwrap().last()
+                {
+                    return Poll::Ready(Some(Ok(Message::Close(close.clone()))));
+                }
             }
             Poll::Pending
         }
@@ -408,7 +413,7 @@ mod tests {
         }
 
         fn start_send(self: Pin<&mut Self>, message: Message) -> std::io::Result<()> {
-            let Self::Writable(_, writes) = *self else {
+            let Self::Writable(_, writes, _) = *self else {
                 unreachable!("non-reader")
             };
             writes.lock().unwrap().push(message);
@@ -467,7 +472,7 @@ mod tests {
         }
         let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
         let mut active = std::pin::pin!(control(
-            TestSocket::Writable(&reads, &writes),
+            TestSocket::Writable(&reads, &writes, true),
             Slot::new(controller.clone(), true),
             ControlRoute::Managed(Arc::default()),
         ));
@@ -518,7 +523,7 @@ mod tests {
         let controller = &fixture.controller;
         let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
         let mut active = std::pin::pin!(control(
-            TestSocket::Writable(&reads, &writes),
+            TestSocket::Writable(&reads, &writes, false),
             Slot::new(controller.clone(), true),
             ControlRoute::Managed(Arc::default()),
         ));
@@ -531,6 +536,47 @@ mod tests {
             writes.lock().unwrap().last(),
             Some(Message::Close(Some(frame))) if frame.code == 4001
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_peer_without_close_reply_releases_slot_at_drain_cutoff() {
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut active = std::pin::pin!(control(
+            TestSocket::Writable(&reads, &writes, false),
+            Slot::new(controller.clone(), true),
+            ControlRoute::Managed(Arc::default()),
+        ));
+        assert!(futures_util::poll!(&mut active).is_pending());
+        fixture.publish_natural_exit();
+        controller
+            .events
+            .send(UiEvent::AgentStopped {
+                reason: "fixture ended".into(),
+            })
+            .unwrap();
+        assert!(futures_util::poll!(&mut active).is_pending());
+        assert!(matches!(
+            writes.lock().unwrap().last(),
+            Some(Message::Close(_))
+        ));
+        let deadline = controller.drain_deadline().unwrap();
+        tokio::time::sleep_until(deadline - FENCE_POLL).await;
+        assert!(futures_util::poll!(&mut active).is_pending());
+        tokio::time::timeout_at(deadline + FENCE_POLL, active)
+            .await
+            .unwrap();
+        assert!(!*controller.managed_active.borrow());
+        assert_eq!(
+            writes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|frame| matches!(frame, Message::Close(_)))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test(start_paused = true)]
