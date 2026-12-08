@@ -48,7 +48,8 @@ def smoke(binary, scratch, case):
                CHELA_APP_SMOKE_PORT_FILE=str(port), CHELA_APP_SMOKE_ACT_FILE=str(action),
                CHELA_APP_SMOKE_TOKEN_FILE=str(scratch / "token"),
                CHELA_APP_SMOKE_STATUS_FILE=str(status))
-    synthetic = case in ("uncertain", "toolkit-nonzero")
+    unattended = case == "uncertain-unattended"
+    synthetic = unattended or case in ("uncertain", "toolkit-nonzero")
     if synthetic:
         env["CHELA_APP_SMOKE_UNCERTAIN_STOP"] = "1"
     fault, _, mode = case.partition(":")
@@ -114,8 +115,9 @@ def smoke(binary, scratch, case):
                     tmp.replace(action)
 
                 def check_exit(deadline):
-                    result = until(deadline, exited, f"app still running 10 s after {case} with full stderr")
-                    expected = {"uncertain": 2, "toolkit-nonzero": 7, "notice:missing": 3}.get(case, 0)
+                    result = until(deadline, exited, f"app still running at the {case} deadline with full stderr")
+                    expected = {"uncertain": 2, "uncertain-unattended": 2,
+                                "toolkit-nonzero": 7, "notice:missing": 3}.get(case, 0)
                     if result.si_code != os.CLD_EXITED or result.si_status != expected:
                         raise RuntimeError(f"{case}: expected process exit {expected}, got {result}")
 
@@ -206,7 +208,8 @@ def smoke(binary, scratch, case):
 
                 if mode != "writable":
                     capacity = saturate(fill_fd)
-                deadline = time.monotonic() + 10
+                acted = time.monotonic()
+                deadline = acted + 10
                 act({"setup": "close-setup", "toolkit-nonzero": "quit-7"}.get(fault, "quit"))
                 if mode == "red":
                     until(deadline, lambda: "inline warning entered" in status.read_text().splitlines(),
@@ -222,7 +225,14 @@ def smoke(binary, scratch, case):
                 until(deadline, lambda: "stop exited" in status.read_text().splitlines()
                       and not child.exists(), "native action did not observe and reap chela in 10 s")
                 print(f"full-stderr-{case}: native action observed and reaped chela", flush=True)
+                if unattended:
+                    observer = Path(__file__).with_name("quit-notice-x11.py")
+                    subprocess.run([sys.executable, str(observer), env["DISPLAY"], str(app.pid), "--observe"],
+                                   check=True, timeout=max(0.1, deadline - time.monotonic()))
+                    deadline = acted + 45
                 check_exit(deadline)
+                if unattended and time.monotonic() - acted < 25:
+                    raise RuntimeError("unattended warning ended before its presentation window")
                 lines = status.read_text().splitlines()
                 if fault == "setup":
                     if port.exists() or lines.count("synthetic destroy error") != 1 or lines.count("stop exited") != 1:
@@ -266,10 +276,13 @@ def smoke(binary, scratch, case):
 
 
 if __name__ == "__main__":
-    for case in ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
+    cases = ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
                  "server:writable", "owner:red", "owner:full", "owner:writable",
                  "setup:red", "setup:full", "setup:writable",
-                 "notice:red", "notice:healthy", "notice:owned", "notice:missing"):
+                 "notice:red", "notice:healthy", "notice:owned", "notice:missing")
+    if sys.argv[3:] == ["1"]:
+        cases += ("uncertain-unattended",)
+    for case in cases:
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
             smoke(sys.argv[1], Path(tmpdir), case)
         print(f"smoke full-stderr-{case} ok", flush=True)

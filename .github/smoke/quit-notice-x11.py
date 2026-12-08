@@ -74,7 +74,9 @@ def dialog(display, expected_pid):
     return None
 
 
-display_name, expected_pid = sys.argv[1:]
+display_name, expected_pid, *mode = sys.argv[1:]
+if mode not in ([], ["--observe"]):
+    raise SystemExit("expected optional --observe")
 if not re.fullmatch(r":[0-9]+", display_name) or not expected_pid.isdecimal():
     raise SystemExit("expected the owned local Xvfb display and app PID")
 display = open_display(display_name.encode("ascii"))
@@ -97,6 +99,8 @@ try:
         if time.monotonic() >= deadline:
             raise SystemExit("shutdown warning was not viewable and focusable")
         time.sleep(0.05)
+    if mode:
+        raise SystemExit(0)
     enter = keycode(display, 0xFF0D)  # XK_Return
     if not enter or not key(display, enter, 1, 0) or not key(display, enter, 0, 0):
         raise SystemExit("could not send Return to the shutdown warning")

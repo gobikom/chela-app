@@ -13,6 +13,10 @@ mod life;
 mod managed;
 mod nav;
 mod quit;
+// The bounded Linux presenter is used when managed native shutdown is activated.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod quit_notice;
 mod run;
 // Startup only loads and validates; saving has no caller until a settings screen exists.
 #[cfg_attr(not(test), allow(dead_code))]
