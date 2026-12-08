@@ -74,6 +74,7 @@ const fieldOk = (value: unknown, field: Field) =>
  */
 export type Classified =
   | { kind: "known"; event: UiEvent }
+  | { kind: "managed-prompt-queued"; id: number }
   | { kind: "unknown-type" }
   | { kind: "ignored-activity"; reason: "malformed-category" | "unknown-category" }
   | { kind: "malformed"; cause: string };
@@ -89,6 +90,10 @@ export function classifyEvent(raw: string): Classified {
   const record = value as Record<string, unknown>;
   const type = record.type;
   if (typeof type !== "string") return { kind: "malformed", cause: "no-type" };
+  if (type === "managed_prompt_queued" && typeof record.id === "number"
+    && Number.isInteger(record.id) && record.id > 0 && record.id <= 0xffff_ffff) {
+    return { kind: "managed-prompt-queued", id: record.id };
+  }
   if (!(EVENT_TYPES as readonly string[]).includes(type)) return { kind: "unknown-type" };
   // Passive frames must never enter the chat's malformed-frame path. Project only fixed fields.
   if (type === "activity") {

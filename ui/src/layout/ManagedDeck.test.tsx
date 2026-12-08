@@ -10,7 +10,7 @@ import { ManagedApp } from "../ManagedApp";
 class FixtureSocket {
   readyState = 1;
   onopen: (() => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event?: { code: number }) => void) | null = null;
   onmessage: ((message: { data: string }) => void) | null = null;
   sent: string[] = [];
   closed = false;
@@ -99,7 +99,9 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
   await user.click(panel.getByRole("button", { name: "Send" }));
-  expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "prompt", text: "keep A" }]);
+  expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "keep A" }]);
+  act(() => a.frame({ type: "managed_prompt_queued", id: 1 }));
+  expect(panel.getByText("Queued by Bridge.")).toBeVisible();
   expect(a.closed).toBe(false);
   expect(open).toHaveBeenCalledTimes(3);
 });
@@ -134,8 +136,9 @@ it("keeps two live clients and drafts independent across selection and closes an
   await user.type(active().getByRole("textbox"), "prompt B");
   await user.click(active().getByRole("button", { name: "Send" }));
   expect(a.sent).toEqual([]);
-  expect(b.sent.map((value) => JSON.parse(value))).toEqual([{ type: "prompt", text: "prompt B" }]);
+  expect(b.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "prompt B" }]);
   act(() => {
+    b.frame({ type: "managed_prompt_queued", id: 1 });
     b.frame({ type: "turn_started" });
     b.frame({ type: "text", text: "partial B" });
     b.frame({ type: "approval_status", waiting: true });
@@ -302,6 +305,29 @@ it("distinguishes an unobserved removal from closure and announces successive co
   expect(firstNotice).not.toBeInTheDocument();
 });
 
+it.each(["receipt-first", "snapshot-first", "unknown"] as const)("attributes a coalesced Close (%s)", async (order) => {
+  const sockets: FixtureSocket[] = [];
+  render(<ManagedApp token="fixture" open={() => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  }} />);
+  const manager = sockets[0]!;
+  const snapshot = (tasks: object[]) => act(() => manager.frame({ type: "snapshot", tasks }));
+  const receipt = () => act(() => manager.frame({ type: "result", operation: "close", id: first,
+    disposition: order === "unknown" ? "unknown" : "accepted" }));
+  snapshot([initial, other]);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Close Task 1" }));
+  if (order === "receipt-first") receipt();
+  snapshot([other]);
+  const status = screen.getByRole("status", { name: "Task updates" });
+  if (order !== "receipt-first") {
+    expect(status).not.toHaveTextContent(/A task (?:closed|is no longer listed)/);
+    receipt();
+  }
+  expect(status).toHaveTextContent(order === "unknown" ? "A task is no longer listed" : "A task closed");
+});
+
 it.each([false, true])("preserves a failed startup during another task's Close (marker: %s)", (marker) => {
   const sockets: FixtureSocket[] = [];
   render(<ManagedApp token="fixture" open={() => {
@@ -357,9 +383,17 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   });
   expect(await screen.findByText("last reply")).toBeVisible();
   await userEvent.type(screen.getByRole("textbox"), "unsent draft");
-  act(() => child.frame({ type: "agent_stopped", reason: "chela exited" }));
   act(() => management.frame({ type: "snapshot", tasks: [stopped, other] }));
-  expect(child.closed).toBe(true);
+  expect(screen.getByRole("textbox")).toBeDisabled();
+  expect(child.closed).toBe(false);
+  act(() => {
+    child.frame({ type: "turn_started" });
+    child.frame({ type: "text", text: "reply after stopped snapshot" });
+    child.frame({ type: "turn_ended", stop_reason: "done" });
+    child.frame({ type: "agent_stopped", reason: "chela exited" });
+    child.onclose?.({ code: 4001 });
+  });
+  expect(screen.getByText("reply after stopped snapshot")).toBeVisible();
   expect(peer.closed).toBe(false);
   expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
   expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");
@@ -407,6 +441,33 @@ it("does not redial a naturally stopped task while management delivery is pendin
     });
     expect(open).toHaveBeenCalledTimes(3);
     expect(screen.getByRole("alert")).toHaveTextContent("child exited");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("treats a managed terminal close as stopped without an agent frame or snapshot", () => {
+  vi.useFakeTimers();
+  try {
+    const sockets = new Map<string, FixtureSocket>();
+    const open = vi.fn((url: string) => {
+      const socket = new FixtureSocket();
+      sockets.set(url, socket);
+      return socket as unknown as WebSocket;
+    });
+    render(<ManagedApp token="fixture" open={open} />);
+    act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [initial] }));
+    const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+    act(() => {
+      child.onopen?.();
+      child.onclose?.({ code: 4001 });
+      vi.advanceTimersByTime(30_000);
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("textbox")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByText("Task connection ended.")).toBeVisible();
   } finally {
     vi.useRealTimers();
   }

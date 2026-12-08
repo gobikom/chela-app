@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 /// Longest accepted prompt text (B5).
 pub const MAX_TEXT: usize = 64 * 1024;
 
+pub(crate) fn valid_prompt(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_TEXT
+}
+
 /// UI -> bridge commands. Closed set; `deny_unknown_fields` rejects extras (B5).
 /// The UI never supplies a wire frame, a hash or a frame id (Invariant b).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -18,9 +22,7 @@ pub enum UiCommand {
 pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
     let command: UiCommand = serde_json::from_str(raw).map_err(|_| "bad_command")?;
     match &command {
-        UiCommand::Prompt { text } if text.trim().is_empty() || text.len() > MAX_TEXT => {
-            Err("bad_command")
-        }
+        UiCommand::Prompt { text } if !valid_prompt(text) => Err("bad_command"),
         UiCommand::ApprovalReply { id, .. } if id.trim().is_empty() => Err("bad_command"),
         _ => Ok(command),
     }

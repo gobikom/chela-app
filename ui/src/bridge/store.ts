@@ -3,8 +3,11 @@ import type { ActivityCategory, UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
-export type Message = { id: string; role: "user" | "assistant"; text: string; incomplete?: boolean };
-export type Connection = "connecting" | "open" | "closed" | "failed";
+export type PromptStatus = "pending" | "queued" | "unknown";
+export type Message = {
+  id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
+};
+export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
 export type State = {
   activity: { id: number; category: ActivityCategory }[];
@@ -28,7 +31,8 @@ export type State = {
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;
-  addUser: (text: string) => void;
+  addUser: (text: string, promptStatus?: PromptStatus) => string;
+  settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
   /** A frame was unreadable: show it and end any running turn (its end may be the lost frame). The reason is for the client's log. */
@@ -97,7 +101,17 @@ export function createTaskStore(): TaskStore {
         approvalStatus: null,
         ...(connection === "open" ? { error: null } : endTurn(s, false)),
       })),
-    addUser: (text) => set((s) => ({ messages: [...s.messages, { id: nextId(), role: "user", text }], error: null })),
+    addUser: (text, promptStatus) => {
+      const id = nextId();
+      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }) };
+      set((s) => ({ messages: [...s.messages, message], error: null }));
+      return id;
+    },
+    settlePrompt: (id, promptStatus) => set((s) => ({
+      messages: s.messages.map((message) => message.id === id && message.promptStatus === "pending"
+        ? { ...message, promptStatus }
+        : message),
+    })),
     fail: (code) => set({ error: code }),
     drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
     apply: (event, now = Date.now()) =>

@@ -5,20 +5,20 @@ use crate::{
     child_owner::Observer,
     error,
     lifecycle::Handle,
-    protocol::{MAX_TEXT, UiCommand, UiEvent, parse_command},
+    protocol::{MAX_TEXT, UiCommand, UiEvent, parse_command, valid_prompt},
 };
 use axum::{
     Router,
     extract::{
         Request, State,
-        ws::{Message, WebSocketUpgrade},
+        ws::{CloseFrame, Message, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use futures_util::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -194,6 +194,15 @@ impl Drop for Slot {
 /// legitimate prompt before `parse_command` could answer `bad_command`.
 const MAX_FRAME: usize = MAX_TEXT * 6 + 1024;
 const FENCE_POLL: Duration = Duration::from_millis(20);
+// Private to the managed task socket, mirrored by ui/src/bridge/client.ts.
+const MANAGED_TERMINAL_CLOSE: u16 = 4001;
+
+fn managed_terminal_close() -> Message {
+    Message::Close(Some(CloseFrame {
+        code: MANAGED_TERMINAL_CLOSE,
+        reason: "".into(),
+    }))
+}
 
 enum ControlRoute {
     Legacy,
@@ -313,7 +322,31 @@ async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute) {
     }
 }
 
-async fn control<S, E>(socket: S, slot: Slot, route: ControlRoute)
+// Managed task sockets alone accept correlation. The driver still receives an ordinary prompt.
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ManagedCommand {
+    ManagedPrompt {
+        id: std::num::NonZeroU32,
+        text: String,
+    },
+}
+
+fn parse_controller_command(
+    raw: &str,
+    route: &ControlRoute,
+) -> std::result::Result<(UiCommand, Option<std::num::NonZeroU32>), &'static str> {
+    if route.managed()
+        && let Ok(ManagedCommand::ManagedPrompt { id, text }) = serde_json::from_str(raw)
+    {
+        return valid_prompt(&text)
+            .then_some((UiCommand::Prompt { text }, Some(id)))
+            .ok_or("bad_command");
+    }
+    parse_command(raw).map(|command| (command, None))
+}
+
+async fn control<S, E>(mut socket: S, slot: Slot, route: ControlRoute)
 where
     S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
     E: std::fmt::Display,
@@ -321,17 +354,23 @@ where
     let events = slot.0.events.subscribe();
     // A handshake which finished after retirement cannot join the drain.
     if route.managed() && route.rejects(&slot.0) {
+        let _ = socket.send(managed_terminal_close()).now_or_never();
         return;
     }
-    tokio::select! {
+    let fenced = tokio::select! {
         biased;
-        () = route.wait_for_end(&slot.0) => {},
-        () = serve_controller(socket, &slot, &route, events) => {},
+        () = route.wait_for_end(&slot.0) => true,
+        () = serve_controller(&mut socket, &slot, &route, events) => false,
+    };
+    if fenced && route.managed() {
+        // Signal retirement on a writable transport without extending the
+        // drain deadline for a peer that cannot receive any more data.
+        let _ = socket.send(managed_terminal_close()).now_or_never();
     }
 }
 
 async fn serve_controller<S, E>(
-    mut socket: S,
+    socket: &mut S,
     slot: &Slot,
     route: &ControlRoute,
     mut events: broadcast::Receiver<UiEvent>,
@@ -361,15 +400,21 @@ async fn serve_controller<S, E>(
             frame = socket.next() => match frame {
                 Some(Ok(Message::Text(_) | Message::Binary(_)))
                     if route.managed() && route.rejects(&slot.0) => vec![],
-                Some(Ok(Message::Text(raw))) => match parse_command(raw.as_str()) {
-                    Ok(command) => {
+                Some(Ok(Message::Text(raw))) => match parse_controller_command(raw.as_str(), route) {
+                    Ok((command, receipt)) => {
                         let permit = tokio::select! {
                             biased;
                             () = wait_for_admission_end(&slot.0, route), if route.managed() => continue,
                             permit = slot.0.commands.reserve() => permit,
                         };
                         match permit {
-                            Ok(permit) if !route.rejects(&slot.0) => { permit.send(command); vec![] },
+                            Ok(permit) if !route.rejects(&slot.0) => {
+                                permit.send(command);
+                                // Queue admission only. The driver makes its own dispatch claim.
+                                receipt.into_iter().map(|id|
+                                    serde_json::json!({"type":"managed_prompt_queued","id":id}).to_string()
+                                ).collect()
+                            },
                             _ if route.managed() => vec![],
                             Ok(_) => break,
                             Err(_) => vec![error_json("agent_stopped")], // the driver is gone
@@ -413,7 +458,7 @@ async fn serve_controller<S, E>(
             }
         }
         if final_event {
-            let _ = socket.send(Message::Close(None)).await;
+            let _ = socket.send(managed_terminal_close()).await;
             return;
         }
     }

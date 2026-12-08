@@ -268,6 +268,83 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn managed_prompt_receipt_tracks_queue_admission_across_natural_exit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Routes::default());
+        let mut task = fixture();
+        assert!(routes.install(1, task.controller.clone()));
+        let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut socket = connect(port, "0000000000000001", true).await.unwrap();
+        let next = |message: Option<std::result::Result<ClientMessage, Error>>| {
+            serde_json::from_str::<serde_json::Value>(message.unwrap().unwrap().to_text().unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            next(timeout(LIMIT, socket.next()).await.unwrap())["type"],
+            "approval_status"
+        );
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"managed_prompt","id":1,"text":"live"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            next(timeout(LIMIT, socket.next()).await.unwrap()),
+            serde_json::json!({"type":"managed_prompt_queued","id":1})
+        );
+        assert_eq!(
+            task.received.try_recv(),
+            Ok(UiCommand::Prompt {
+                text: "live".into()
+            })
+        );
+
+        task.publish_natural_exit();
+        assert!(task.controller.child.try_terminal().is_some());
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"managed_prompt","id":2,"text":"racing"}"#,
+            ))
+            .await
+            .unwrap();
+        // Pong follows input consumption on this same socket, without relying on a delay.
+        socket
+            .send(ClientMessage::Ping(Vec::new().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout(LIMIT, socket.next()).await.unwrap(),
+            Some(Ok(ClientMessage::Pong(_)))
+        ));
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        task.controller
+            .events
+            .send(UiEvent::AgentStopped {
+                reason: "fixture ended".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            next(timeout(LIMIT, socket.next()).await.unwrap())["type"],
+            "agent_stopped"
+        );
+        assert!(matches!(
+            timeout(LIMIT, socket.next()).await.unwrap(),
+            Some(Ok(ClientMessage::Close(_)))
+        ));
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        server.abort();
+    }
+
     // A non-reader blocks every write, making the cutoff observable.
     enum TestSocket<'a> {
         NonReader(Option<oneshot::Sender<()>>),
@@ -391,7 +468,10 @@ mod tests {
             controller.events.send(event).unwrap();
             Message::text(json)
         })
-        .chain([Message::Close(None)])
+        .chain([Message::Close(Some(axum::extract::ws::CloseFrame {
+            code: 4001,
+            reason: "".into(),
+        }))])
         .collect::<Vec<_>>();
         let early = controller.drain_deadline().unwrap() - FENCE_POLL;
         tokio::time::timeout_at(early, active)
@@ -402,6 +482,27 @@ mod tests {
         for _ in 0..capacity {
             assert_eq!(fixture.received.try_recv().unwrap(), queued);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_drain_deadline_sends_terminal_close_without_agent_event() {
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut active = std::pin::pin!(control(
+            TestSocket::Writable(&reads, &writes),
+            Slot::new(controller.clone(), true),
+            ControlRoute::Managed(Arc::default()),
+        ));
+        assert!(futures_util::poll!(&mut active).is_pending());
+        fixture.publish_natural_exit();
+        tokio::time::timeout_at(controller.drain_deadline().unwrap() + FENCE_POLL, active)
+            .await
+            .unwrap();
+        assert!(matches!(
+            writes.lock().unwrap().last(),
+            Some(Message::Close(Some(frame))) if frame.code == 4001
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -508,11 +609,17 @@ mod tests {
                 })
                 .is_ok()
         );
-        timeout(LIMIT, async {
-            while let Some(Ok(_)) = a_socket.next().await {}
+        let close_code = timeout(LIMIT, async {
+            while let Some(Ok(message)) = a_socket.next().await {
+                if let ClientMessage::Close(Some(frame)) = message {
+                    return Some(u16::from(frame.code));
+                }
+            }
+            None
         })
         .await
         .expect("managed socket survived owner terminal");
+        assert_eq!(close_code, Some(4001));
 
         routes.withdraw(1, &a.controller);
         a.closing.store(true, Ordering::Relaxed);
