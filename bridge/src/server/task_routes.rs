@@ -246,7 +246,11 @@ mod tests {
     }
 
     async fn connect(port: u16, id: &str, authenticate: bool) -> Result<Client> {
-        let endpoint = format!("ws://127.0.0.1:{port}/task/{id}/ws");
+        connect_path(port, &format!("task/{id}/ws"), authenticate).await
+    }
+
+    async fn connect_path(port: u16, path: &str, authenticate: bool) -> Result<Client> {
+        let endpoint = format!("ws://127.0.0.1:{port}/{path}");
         let mut request = endpoint.into_client_request()?;
         request
             .headers_mut()
@@ -370,6 +374,99 @@ mod tests {
             task.received.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         );
+        server.abort();
+    }
+
+    async fn legacy_fixture() -> (Fixture, u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Routes::default());
+        let task = fixture();
+        assert!(
+            routes
+                .publish(1, true, task.controller.clone(), |c| (c, ()))
+                .is_ok()
+        );
+        let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (task, port, server)
+    }
+
+    async fn frame(socket: &mut Client) -> serde_json::Value {
+        let message = timeout(LIMIT, socket.next()).await.unwrap();
+        serde_json::from_str(message.unwrap().unwrap().to_text().unwrap()).unwrap()
+    }
+
+    /// Ping to Pong on one socket proves earlier frames were consumed, without a delay.
+    async fn barrier(socket: &mut Client) {
+        socket
+            .send(ClientMessage::Ping(Vec::new().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout(LIMIT, socket.next()).await.unwrap(),
+            Some(Ok(ClientMessage::Pong(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn legacy_alias_live_control_still_queues() {
+        let (mut task, port, server) = legacy_fixture().await;
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        socket
+            .send(ClientMessage::text(r#"{"type":"prompt","text":"live"}"#))
+            .await
+            .unwrap();
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Ok(UiCommand::Prompt {
+                text: "live".into()
+            })
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn legacy_alias_refuses_commands_after_retirement_and_keeps_replay() {
+        let (mut task, port, server) = legacy_fixture().await;
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        task.publish_natural_exit();
+        assert!(task.controller.child.try_terminal().is_some());
+        socket
+            .send(ClientMessage::text(r#"{"type":"prompt","text":"late"}"#))
+            .await
+            .unwrap();
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::json!({"type":"error","code":"agent_stopped"})
+        );
+        // The socket stays open and readable.
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        // A reconnect after retirement still replays the stop frame first.
+        task.controller
+            .stopped
+            .send_replace(Some("fixture ended".into()));
+        socket.close(None).await.unwrap();
+        while timeout(LIMIT, socket.next()).await.unwrap().is_some() {}
+        // The slot frees when the server side finishes; poll the upgrade, bounded.
+        let mut again = timeout(LIMIT, async {
+            loop {
+                match connect_path(port, "ws", true).await {
+                    Ok(socket) => break socket,
+                    Err(_) => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(frame(&mut again).await["type"], "agent_stopped");
         server.abort();
     }
 

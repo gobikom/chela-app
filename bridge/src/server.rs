@@ -76,6 +76,15 @@ impl Controller {
             || self.child.claim_command().is_none()
     }
 
+    /// Legacy admission: the retired owner is observable, so a new command must not queue.
+    /// Unlike `managed_closed`, this leaves the socket's read side (stop replay) alone.
+    fn retired_for_commands(&self) -> bool {
+        self.commands.is_closed()
+            || self.stopped.borrow().is_some()
+            || self.child.claim_command().is_none()
+            || self.child.try_terminal().is_some()
+    }
+
     pub(crate) fn stop_managed_output(&self) {
         self.managed_stopping.store(true, Ordering::Relaxed);
     }
@@ -410,6 +419,10 @@ async fn serve_controller<S, E>(
                             permit = slot.0.commands.reserve() => permit,
                         };
                         match permit {
+                            Ok(_) if !route.managed()
+                                && !route.rejects(&slot.0)
+                                && slot.0.retired_for_commands() =>
+                                vec![error_json("agent_stopped")],
                             Ok(permit) if !route.rejects(&slot.0) => {
                                 permit.send(command);
                                 // Queue admission only. The driver makes its own dispatch claim.
