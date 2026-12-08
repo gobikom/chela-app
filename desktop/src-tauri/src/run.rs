@@ -6,14 +6,20 @@
 //! thread; a terminal event records the end first, then stops what it took (bounded OS wait).
 use crate::{
     diag::{self, Notice},
-    life::{Activated, Life, Stop},
+    life::{Activated, Life, Stop, TaskAdmission},
+    managed::Managed,
     nav,
     settings::{SettingsError, SettingsStore},
     stop_log,
 };
+#[cfg(test)]
+use chela_bridge::app::{self, Running};
 use chela_bridge::{
-    admission::AdmissionError,
-    app::{self, Config, Ready, Running, Startup, Teardown},
+    admission::{AdmissionError, TaskId},
+    app::{
+        ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver, TaskPending,
+        TaskReady, Teardown,
+    },
 };
 use std::{
     ffi::OsString,
@@ -29,11 +35,22 @@ use tauri::{
 };
 use url::Url;
 
-#[derive(Default)]
 pub struct Bridge {
-    life: Life<Startup, Running>,
+    life: Life<Startup, TaskDriver, ChildObservation>,
+    managed: Managed,
     #[cfg(target_os = "linux")]
     pub(crate) uncertain: std::sync::Arc<std::sync::OnceLock<UncertainStop>>,
+}
+
+impl Default for Bridge {
+    fn default() -> Self {
+        Self {
+            life: Life::new(Startup::child_observation, ChildObservation::confirmed_gone),
+            managed: Managed::default(),
+            #[cfg(target_os = "linux")]
+            uncertain: Default::default(),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -165,8 +182,12 @@ fn describe(e: SettingsError) -> String {
     .into()
 }
 
-fn life(handle: &AppHandle) -> &Life<Startup, Running> {
+fn life(handle: &AppHandle) -> &Life<Startup, TaskDriver, ChildObservation> {
     &handle.state::<Bridge>().inner().life
+}
+
+fn managed(handle: &AppHandle) -> &Managed {
+    &handle.state::<Bridge>().inner().managed
 }
 
 /// Main thread: `prepare` installs `Startup` under the lock; the task holds only `Pending`.
@@ -198,14 +219,28 @@ fn start_bridge(handle: AppHandle) {
     if let Err(msg) = check_ui(cfg.ui_dir.as_deref()) {
         return show_error(&handle, &msg);
     }
-    let pending = match life(&handle).prepare(|| app::prepare(cfg)) {
+    let pending = match life(&handle).prepare(|| {
+        let rt = tauri::async_runtime::handle();
+        let _runtime = rt.inner().enter();
+        managed(&handle).start(cfg)?;
+        managed(&handle).prepare()
+    }) {
         Ok(Some(pending)) => pending,
-        Ok(None) | Err(AdmissionError::Quitting) => return,
-        Err(AdmissionError::Prepare(e)) => return show_error(&handle, &e.to_string()),
+        Ok(None) => return, // an end came first: nothing was spawned
+        Err(AdmissionError::Prepare(e)) => {
+            managed(&handle).close_listener();
+            return show_error(&handle, &e.to_string());
+        }
+        Err(AdmissionError::Quitting) => return,
         Err(AdmissionError::AtCapacity | AdmissionError::GenerationExhausted) => {
             return show_error(&handle, "could not reserve the initial task");
         }
     };
+    if let Some(id) = life(&handle).initial_id() {
+        observe_task_terminal(&handle, id);
+    }
+    managed(&handle).publish(life(&handle));
+    schedule_management(handle.clone());
     // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`. The
     // supervisor below is unobserved; an app exit ends `Life`, which stops what it still holds.
     let worker =
@@ -249,7 +284,7 @@ async fn observe<T>(
 }
 
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
-fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
+fn on_ready(handle: &AppHandle, ready: Result<TaskReady, String>) {
     let life = life(handle);
     let ready = match ready {
         Ok(ready) => ready,
@@ -273,18 +308,15 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
             }
         },
     };
-    let mut launch = None;
+    let Some(id) = life.initial_id() else {
+        smoke_status("ready late");
+        return;
+    };
     let activated = {
-        // `activate` spawns the server: it needs the runtime context, not a `block_on`.
+        // Attaching starts the task controller and requires the runtime context.
         let rt = tauri::async_runtime::handle();
         let _ctx = rt.inner().enter();
-        life.activate(|startup| match startup.activate(ready) {
-            Ok(running) => {
-                launch = Some((running.url().to_owned(), running.port()));
-                Ok(running)
-            }
-            Err(refused) => Err((refused.startup, refused.error.to_string())),
-        })
+        life.activate(|startup| managed(handle).attach(id, true, startup, ready))
     };
     smoke_status(match &activated {
         Activated::Published => "ready published",
@@ -292,8 +324,11 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
         Activated::Late => "ready late",
     });
     match activated {
-        Activated::Published => match launch {
-            Some((url, port)) => build_chat(handle, &url, port),
+        Activated::Published => match managed(handle).launch() {
+            Some((url, port)) => {
+                managed(handle).publish(life);
+                build_chat(handle, &url, port);
+            }
             None => fail(handle, life.end(), "the bridge did not report its address"),
         },
         Activated::Refused(startup, why) => fail(handle, Stop::Startup(startup), &why),
@@ -301,6 +336,180 @@ fn on_ready(handle: &AppHandle, ready: Result<Ready, String>) {
         Activated::Late => {
             stop_log::warning("chela-app: chela became ready after the attempt ended\n".into())
         }
+    }
+}
+
+fn schedule_management(handle: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            match managed(&handle).has_queued() {
+                None => return,
+                Some(false) => continue,
+                Some(true) => {}
+            }
+            let (finished, wait) = tokio::sync::oneshot::channel();
+            let app = handle.clone();
+            if handle
+                .run_on_main_thread(move || {
+                    // A delayed callback never owns a stale reservation. Claim and
+                    // check the mailbox deadline on the thread doing the action.
+                    if let Some(dispatch) = managed(&app).take_command() {
+                        let result = apply_management(&app, dispatch.command());
+                        let _ = dispatch.complete(result);
+                    }
+                    let _ = finished.send(());
+                })
+                .is_err()
+                || wait.await.is_err()
+            {
+                stop_log::warning("chela-app: task dispatcher lost the application loop\n".into());
+                return;
+            }
+        }
+    });
+}
+
+fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
+    match command {
+        TaskCommand::Create { request } => {
+            match life(handle).prepare_task(request.value(), || managed(handle).prepare()) {
+                Ok(TaskAdmission::Started(id, pending)) => {
+                    observe_task_terminal(handle, id);
+                    managed(handle).publish(life(handle));
+                    await_task(handle.clone(), id, pending);
+                    Disposition::Accepted
+                }
+                Ok(TaskAdmission::Duplicate) => Disposition::Duplicate,
+                Ok(TaskAdmission::NotVisible)
+                | Err(
+                    AdmissionError::Quitting
+                    | AdmissionError::AtCapacity
+                    | AdmissionError::GenerationExhausted,
+                ) => Disposition::Denied,
+                Err(AdmissionError::Prepare(_)) => {
+                    stop_log::warning("chela-app: task preparation failed\n".into());
+                    Disposition::Denied
+                }
+            }
+        }
+        TaskCommand::Close { task } => {
+            let Some((id, stop)) = life(handle).close_task(task.value()) else {
+                return Disposition::Denied;
+            };
+            let app = handle.clone();
+            let complete = move || {
+                request_task_stop(&stop);
+                managed(&app).publish(life(&app));
+                finish_task(app, id, stop);
+            };
+            #[cfg(debug_assertions)]
+            if std::env::var_os("CHELA_APP_SMOKE_HOLD_TASK_CLOSE").is_some() {
+                // Publish the taken owner while delaying its stop request for the harness.
+                managed(handle).publish(life(handle));
+                let probe = life(handle).prepare_task::<(), _>(u64::MAX, || Err(()));
+                smoke_status(if matches!(probe, Err(AdmissionError::AtCapacity)) {
+                    "multi close capacity denied"
+                } else {
+                    "multi close capacity was not denied"
+                });
+                post_held("CHELA_APP_SMOKE_HOLD_TASK_CLOSE", move || {
+                    smoke_status("multi close released");
+                    complete();
+                });
+                return Disposition::Accepted;
+            }
+            complete();
+            Disposition::Accepted
+        }
+    }
+}
+
+fn observe_task_terminal(handle: &AppHandle, id: TaskId) {
+    let app = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        managed(&app).observe_terminal(life(&app), id).await;
+    });
+}
+
+fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {
+    let worker = tauri::async_runtime::spawn(async move {
+        pending.ready().await.map_err(|error| error.to_string())
+    });
+    tauri::async_runtime::spawn(async move {
+        let ready = observe(worker).await;
+        let app = handle.clone();
+        if handle
+            .run_on_main_thread(move || on_task_ready(&app, id, ready))
+            .is_err()
+        {
+            stop_log::warning("chela-app: task readiness reached a closed application\n".into());
+        }
+    });
+}
+
+fn on_task_ready(handle: &AppHandle, id: TaskId, ready: Result<TaskReady, String>) {
+    let Ok(ready) = ready else {
+        if let Some(stop) = life(handle).fail_task(id) {
+            request_task_stop(&stop);
+            managed(handle).publish(life(handle));
+            finish_task(handle.clone(), id, stop);
+        }
+        return;
+    };
+    let activated = {
+        let rt = tauri::async_runtime::handle();
+        let _runtime = rt.inner().enter();
+        life(handle).activate_task(id, |startup| {
+            managed(handle).attach(id, false, startup, ready)
+        })
+    };
+    match activated {
+        Activated::Published => managed(handle).publish(life(handle)),
+        Activated::Refused(startup, _) => {
+            startup.request_stop();
+            managed(handle).publish(life(handle));
+            finish_task(handle.clone(), id, Stop::Startup(startup));
+        }
+        Activated::Late => {}
+    }
+}
+
+fn finish_task(handle: AppHandle, id: TaskId, stop: Stop<Startup, TaskDriver>) {
+    let deadline = Instant::now() + EXIT_WAIT;
+    tauri::async_runtime::spawn_blocking(move || {
+        let bridge = handle.state::<Bridge>();
+        let Some(end) = bridge.finish_task_until(id, stop, deadline) else {
+            return;
+        };
+        bridge.managed.publish(&bridge.life);
+        report_stop(&end);
+    });
+}
+
+impl Bridge {
+    fn finish_task_until(
+        &self,
+        id: TaskId,
+        stop: Stop<Startup, TaskDriver>,
+        deadline: Instant,
+    ) -> Option<Teardown> {
+        let end = halt_until(stop, deadline)?;
+        // A task can be reaped after this deadline. Keep uncertainty on its generation;
+        // Quit checks the current owner observations, not this operation's result.
+        if unconfirmed(&end).is_some() {
+            self.life.note_uncertain(id);
+        }
+        Some(end)
+    }
+
+    fn record_shutdown_stop(&self, end: &Teardown) {
+        #[cfg(target_os = "linux")]
+        UncertainStop::record(&self.uncertain, end);
+        #[cfg(not(target_os = "linux"))]
+        let _ = end;
     }
 }
 
@@ -431,7 +640,10 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     smoke_status("reveal shown");
     smoke_files(port, secret.as_deref());
     #[cfg(debug_assertions)]
-    smoke_roundtrip(handle);
+    {
+        smoke_roundtrip(handle);
+        smoke_multiple_tasks(handle);
+    }
     if let Some(setup) = handle.get_webview_window("setup")
         && setup.close().is_err()
     {
@@ -448,11 +660,12 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
 fn unshown(
     handle: &AppHandle,
     chat: Option<&WebviewWindow>,
-    stop: Stop<Startup, Running>,
+    stop: Stop<Startup, TaskDriver>,
     status: &str,
 ) {
     let owned = !matches!(stop, Stop::Nothing);
     finish(handle, stop);
+    managed(handle).close_listener();
     smoke_status(status);
     chat.into_iter().for_each(destroy);
     if owned {
@@ -498,17 +711,18 @@ fn smoke_old_destroy_order() -> bool {
 }
 
 /// Stops what an end took and shows `why` (plus an unconfirmed stop) on the Setup page.
-fn fail(handle: &AppHandle, stop: Stop<Startup, Running>, why: &str) {
+fn fail(handle: &AppHandle, stop: Stop<Startup, TaskDriver>, why: &str) {
     fail_after_stop(handle, stop, why, || {});
 }
 
 fn fail_after_stop(
     handle: &AppHandle,
-    stop: Stop<Startup, Running>,
+    stop: Stop<Startup, TaskDriver>,
     why: &str,
     cleanup: impl FnOnce(),
 ) {
     let end = halt(handle, stop);
+    managed(handle).close_listener();
     cleanup();
     publish_notice(handle, why, end);
 }
@@ -521,31 +735,21 @@ fn failure_text(end: Option<&Teardown>, why: &str) -> String {
 }
 
 /// Stops what an end handed out, bounded, on this thread, with no runtime progress.
-fn halt(_handle: &AppHandle, stop: Stop<Startup, Running>) -> Option<Teardown> {
+fn halt(handle: &AppHandle, stop: Stop<Startup, TaskDriver>) -> Option<Teardown> {
     let end = halt_until(stop, Instant::now() + EXIT_WAIT)?;
-    _handle.state::<Bridge>().record_shutdown_stop(&end);
+    handle.state::<Bridge>().record_shutdown_stop(&end);
     Some(end)
 }
 
-impl Bridge {
-    fn record_shutdown_stop(&self, end: &Teardown) {
-        #[cfg(target_os = "linux")]
-        UncertainStop::record(&self.uncertain, end);
-        #[cfg(not(target_os = "linux"))]
-        let _ = end;
-    }
-}
-
-fn request_task_stop(stop: &Stop<Startup, Running>) {
+fn request_task_stop(stop: &Stop<Startup, TaskDriver>) {
     match stop {
         Stop::Startup(startup) => startup.request_stop(),
-        Stop::Running(running) => running.request_stop(),
+        Stop::Running(running) => running.request_child_stop(),
         Stop::Nothing => {}
     }
 }
 
-/// Observe a child stop without deciding the eventual process exit status.
-fn halt_until(stop: Stop<Startup, Running>, deadline: Instant) -> Option<Teardown> {
+fn halt_until(stop: Stop<Startup, TaskDriver>, deadline: Instant) -> Option<Teardown> {
     let end = match stop {
         Stop::Nothing => return None,
         Stop::Startup(startup) => startup.stop_until(deadline),
@@ -768,6 +972,55 @@ fn smoke_roundtrip(handle: &AppHandle) {
             eprintln!("chela-app: smoke could not write the reload marker");
         }
     });
+}
+
+#[cfg(debug_assertions)]
+fn smoke_multiple_tasks(handle: &AppHandle) {
+    let Some(path) = std::env::var_os("CHELA_APP_SMOKE_MULTI_FILE") else {
+        return;
+    };
+    let app = handle.clone();
+    std::thread::spawn(move || {
+        let outcome = if app
+            .get_webview_window("chat")
+            .is_some_and(|chat| smoke_multi_stages(&chat, &path))
+        {
+            "multi ok"
+        } else {
+            "multi failed"
+        };
+        if write_private(&path, outcome.as_bytes()).is_err() {
+            eprintln!("chela-app: smoke could not write the multiple-task marker");
+        }
+    });
+}
+
+#[cfg(debug_assertions)]
+fn smoke_multi_stages(chat: &WebviewWindow, path: &std::ffi::OsStr) -> bool {
+    if std::env::var_os("CHELA_APP_SMOKE_NATURAL_EXIT").is_some() {
+        return chat.eval("window.__chelaSmokeNaturalExit = true").is_ok()
+            && chat
+                .eval(include_str!("../../../.github/smoke/multiple-tasks.js"))
+                .is_ok()
+            && poll_true(chat, "window.__chelaMulti === 'multi ok'", 40);
+    }
+    if chat
+        .eval(include_str!("../../../.github/smoke/multiple-tasks.js"))
+        .is_err()
+        || !poll_true(chat, "window.__chelaMulti === 'close held'", 40)
+        || write_private(&sidecar(path, "close-held"), b"held").is_err()
+    {
+        return false;
+    }
+    // Only the harness can permit another Create, after /proc confirms the reap.
+    let permit = sidecar(path, "create");
+    let until = Instant::now() + Duration::from_secs(15);
+    while !Path::new(&permit).exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Path::new(&permit).exists()
+        && chat.eval("window.__chelaMultiAllowCreate = true").is_ok()
+        && poll_true(chat, "window.__chelaMulti === 'multi ok'", 35)
 }
 
 /// Evaluates `js` on `chat` until it yields JSON `true`, for at most `secs` seconds.
@@ -1098,23 +1351,37 @@ pub fn stop(handle: &AppHandle) {
 
 impl Bridge {
     fn stop_until(&self, deadline: Instant) {
-        let stops = self.life.quit();
+        let (stops, closing) = self.life.quit_with_detached();
         if skip_stop() {
-            std::mem::forget(stops); // existing debug-only omitted stop control
+            std::mem::forget(stops); // the existing debug-only omitted stop control
             return;
         }
+        #[cfg(debug_assertions)]
+        let smoke_multi = std::env::var_os("CHELA_APP_SMOKE_MULTI_FILE").is_some();
         let outcomes = crate::quit::collect(
             stops,
-            std::iter::empty::<std::convert::Infallible>(),
+            closing,
             deadline,
             request_task_stop,
-            || {},
+            || self.managed.close_listener(),
             |stop, deadline| {
                 let end = halt_until(stop, deadline)?;
                 self.record_shutdown_stop(&end);
                 Some(end)
             },
-            |never, _| match never {},
+            |child, deadline| {
+                #[cfg(debug_assertions)]
+                if smoke_multi && !child.confirmed_gone() {
+                    smoke_status("multi quit waiting for detached child");
+                }
+                let end = child.observe_until(deadline);
+                #[cfg(debug_assertions)]
+                if smoke_multi && matches!(end, Teardown::Exited(_)) {
+                    smoke_status("multi quit detached exit observed");
+                }
+                self.record_shutdown_stop(&end);
+                end
+            },
         );
         self.report_quit(outcomes);
     }
@@ -1140,13 +1407,16 @@ pub fn setup_closed(handle: &AppHandle) {
     #[cfg(all(target_os = "linux", debug_assertions))]
     if smoke_old_destroy_order() {
         destroy_chat();
-        return finish(handle, stop);
+        finish(handle, stop);
+        managed(handle).close_listener();
+        return;
     }
     finish(handle, stop);
+    managed(handle).close_listener();
     destroy_chat();
 }
 
-fn finish(handle: &AppHandle, stop: Stop<Startup, Running>) {
+fn finish(handle: &AppHandle, stop: Stop<Startup, TaskDriver>) {
     if skip_stop() {
         std::mem::forget(stop); // existing negative control, not used by the status fixture
         return;
@@ -1388,28 +1658,118 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn single_task_quit_reaps_the_actual_startup_and_is_idempotent() {
-        let (_dir, settings) = fixture();
-        fs::write(&settings.executable, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        let bridge = Bridge::default();
-        let (startup, pending) = app::prepare(Config {
-            chela: settings.executable,
-            cwd: settings.working_directory,
-            model: settings.model,
-            port: 0,
-            ui_dir: None,
-        })
+    fn start_shutdown_fixture(bridge: &Bridge) -> (tempfile::TempDir, TaskId) {
+        let (dir, settings) = fixture();
+        fs::write(
+            &settings.executable,
+            r#"#!/bin/sh
+read -r _init
+read -r _probe
+printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
+printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
+exec sleep 60
+"#,
+        )
         .unwrap();
-        let child = startup.child_observation();
-        bridge.life.prepare(|| Ok::<_, ()>((startup, ()))).unwrap();
+        let id = tauri::async_runtime::block_on(async {
+            bridge
+                .managed
+                .start(Config {
+                    chela: settings.executable,
+                    cwd: settings.working_directory,
+                    model: settings.model,
+                    port: 0,
+                    ui_dir: Some(dir.path().to_owned()),
+                })
+                .unwrap();
+            let pending = bridge
+                .life
+                .prepare(|| bridge.managed.prepare())
+                .unwrap()
+                .unwrap()
+                .ready()
+                .await
+                .unwrap();
+            let id = bridge.life.initial_id().unwrap();
+            assert!(matches!(
+                bridge
+                    .life
+                    .activate(|startup| bridge.managed.attach(id, true, startup, pending)),
+                Activated::Published
+            ));
+            assert!(bridge.life.revealed());
+            id
+        });
+        (dir, id)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn task_close_deadline_then_real_reap_allows_clean_quit() {
+        let bridge = Bridge::default();
+        let (_dir, peer) = start_shutdown_fixture(&bridge);
+        let peer_child = bridge.life.observe_task(peer).unwrap();
+        let id = tauri::async_runtime::block_on(async {
+            let TaskAdmission::Started(id, pending) = bridge
+                .life
+                .prepare_task(10, || bridge.managed.prepare())
+                .unwrap()
+            else {
+                panic!("second fixture was not admitted");
+            };
+            let ready = pending.ready().await.unwrap();
+            assert!(matches!(
+                bridge.life.activate_task(id, |startup| bridge
+                    .managed
+                    .attach(id, false, startup, ready)),
+                Activated::Published
+            ));
+            id
+        });
+        let child = bridge.life.observe_task(id).unwrap();
+        let (_, stop) = bridge.life.close_task(id.value()).unwrap();
+        let probe = || bridge.life.prepare_task::<(), _>(11, || Err(()));
+        assert!(matches!(probe(), Err(AdmissionError::AtCapacity)));
         assert!(!child.confirmed_gone());
+        // A deliberately spent caller budget cannot claim even a very fast later reap.
+        assert!(matches!(
+            bridge.finish_task_until(id, stop, Instant::now()),
+            Some(Teardown::TimedOut)
+        ));
+        let end = child.observe_until(Instant::now() + EXIT_WAIT);
+        assert!(matches!(end, Teardown::Exited(_)), "{end:?}");
+        assert!(child.confirmed_gone());
+        assert!(bridge.life.note_terminal(id, false));
+        bridge
+            .life
+            .with_snapshot(|id, _, _| id, |tasks, _| assert_eq!(tasks, [peer]))
+            .unwrap();
+        assert!(matches!(probe(), Err(AdmissionError::Prepare(()))));
+        assert!(!peer_child.confirmed_gone());
         bridge.stop_until(Instant::now() + EXIT_WAIT);
-        assert!(child.exit().is_some());
-        assert!(bridge.uncertain.get().is_none());
-        bridge.stop_until(Instant::now());
-        assert!(bridge.uncertain.get().is_none());
-        drop(pending);
+        assert!(peer_child.confirmed_gone());
+        assert_eq!(
+            stop_log::native_exit(0, bridge.uncertain.get().is_some(), false, Ok(())),
+            0
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quit_reports_real_detached_child_that_outlives_its_deadline() {
+        let bridge = Bridge::default();
+        let (_dir, id) = start_shutdown_fixture(&bridge);
+        let child = bridge.life.observe_task(id).unwrap();
+        let (_, held_stop) = bridge.life.close_task(id.value()).unwrap();
+        // Keep the Close owner alive without requesting stop until Quit has timed out.
+        bridge.stop_until(Instant::now() + Duration::from_millis(100));
+        let still_live = !child.confirmed_gone();
+        let end = halt_until(held_stop, Instant::now() + EXIT_WAIT);
+        assert!(matches!(end, Some(Teardown::Exited(_))), "{end:?}");
+        assert!(still_live);
+        assert_eq!(bridge.uncertain.get(), Some(&UncertainStop::Deadline));
+        assert_eq!(stop_log::native_exit(0, true, false, Ok(())), 2);
+        assert_eq!(stop_log::native_exit(7, true, false, Ok(())), 7);
     }
 
     #[cfg(target_os = "linux")]

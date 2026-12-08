@@ -361,8 +361,11 @@ impl<S, R, O> Life<S, R, O> {
         &self,
         project: impl Fn(TaskId, Option<u64>, VisiblePhase) -> T,
         publish: impl FnOnce(Vec<T>, StartupFailures<TaskId>) -> Rv,
-    ) -> Rv {
+    ) -> Option<Rv> {
         let state = self.lock();
+        if state.quitting {
+            return None;
+        }
         let tasks = state
             .tasks
             .records()
@@ -392,7 +395,7 @@ impl<S, R, O> Life<S, R, O> {
             .collect();
         let published = publish(tasks, state.startup_failures);
         drop(state);
-        published
+        Some(published)
     }
 
     /// Running and not yet shown: the hidden Chat may be shown.
@@ -422,15 +425,7 @@ impl<S, R, O> Life<S, R, O> {
         self.lock().end_initial()
     }
 
-    /// Closes admission and takes every outstanding stop capability for application Quit.
-    #[must_use = "the caller must process all admitted stop capabilities"]
-    pub fn quit(&self) -> Vec<Stop<S, R>> {
-        let mut state = self.lock();
-        state.quitting = true;
-        Self::take_quit_stops(&mut state)
-    }
-
-    /// Snapshot detached observers before taking live stops, under the same lock.
+    /// Takes live stops and retains observations for work whose Close was already handed out.
     #[must_use = "the caller must process all live and already-requested stops"]
     pub(crate) fn quit_with_detached(&self) -> (Vec<Stop<S, R>>, Vec<O>)
     where
@@ -440,24 +435,21 @@ impl<S, R, O> Life<S, R, O> {
         if std::mem::replace(&mut state.quitting, true) {
             return (Vec::new(), Vec::new());
         }
+        state.initial = Initial::Ended;
+        state.shown = false;
         let closing = state
             .tasks
             .records()
             .filter(|(_, phase, record)| phase.is_none() && !(self.confirmed_gone)(&record.owner))
             .map(|(_, _, record)| record.owner.clone())
             .collect();
-        (Self::take_quit_stops(&mut state), closing)
-    }
-
-    fn take_quit_stops(state: &mut State<S, R, O>) -> Vec<Stop<S, R>> {
-        state.initial = Initial::Ended;
-        state.shown = false;
-        state
+        let stops = state
             .tasks
             .quit()
             .into_iter()
             .map(Phase::into_stop)
-            .collect()
+            .collect();
+        (stops, closing)
     }
 
     /// Setup closed: after `revealed` the handoff (`None`); before it terminal, like `end`.
@@ -509,7 +501,8 @@ mod tests {
         assert_eq!(life.close_task(initial.value()), None);
         life.note_uncertain(initial);
         assert_eq!(
-            life.with_snapshot(|id, request, phase| (id, request, phase), |tasks, _| tasks),
+            life.with_snapshot(|id, request, phase| (id, request, phase), |tasks, _| tasks)
+                .unwrap(),
             [
                 (initial, None, VisiblePhase::Unconfirmed),
                 (second, Some(7), VisiblePhase::Starting),
@@ -525,7 +518,7 @@ mod tests {
             None,
             "initial task close does not undo the window handoff"
         );
-        assert_eq!(life.quit(), [Stop::Running(2)]);
+        assert_eq!(life.quit_with_detached().0, [Stop::Running(2)]);
         assert_eq!(
             life.prepare_task(8, never::<(&str, ())>),
             Ok(TaskAdmission::NotVisible)
@@ -555,7 +548,8 @@ mod tests {
                     Err(std::sync::TryLockError::WouldBlock)
                 ));
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             life.close_task(initial.value()),
             Some((initial, Stop::Startup("startup")))
@@ -566,7 +560,8 @@ mod tests {
                 assert_eq!(tasks, [(initial, VisiblePhase::Closing)]);
                 assert_eq!(failed, StartupFailures::None);
             },
-        );
+        )
+        .unwrap();
     }
 
     #[test]
@@ -603,7 +598,8 @@ mod tests {
                     );
                     assert_eq!(failed, StartupFailures::One(second));
                 },
-            );
+            )
+            .unwrap();
             life.note_uncertain(second);
             assert_eq!(
                 life.close_task(initial.value()),
@@ -622,7 +618,8 @@ mod tests {
                     );
                     assert_eq!(failed, StartupFailures::One(second));
                 },
-            );
+            )
+            .unwrap();
         }
     }
 
@@ -647,8 +644,10 @@ mod tests {
             Some(Stop::Startup(Rc::clone(&second_exit)))
         );
         life.note_uncertain(second);
-        let view =
-            || life.with_snapshot(|id, _, phase| (id, phase), |tasks, failed| (tasks, failed));
+        let view = || {
+            life.with_snapshot(|id, _, phase| (id, phase), |tasks, failed| (tasks, failed))
+                .unwrap()
+        };
         assert_eq!(
             view(),
             (
@@ -738,8 +737,10 @@ mod tests {
             life.fail_task(a), Some(Stop::Startup(owner)) if Rc::ptr_eq(&owner, &a_exit)
         ));
         a_exit.set(true);
-        let view =
-            || life.with_snapshot(|id, _, phase| (id, phase), |tasks, failed| (tasks, failed));
+        let view = || {
+            life.with_snapshot(|id, _, phase| (id, phase), |tasks, failed| (tasks, failed))
+                .unwrap()
+        };
         assert_eq!(
             view(),
             (
@@ -790,7 +791,10 @@ mod tests {
             life.activate_task(second, |_| Ok(2)),
             Activated::Published
         ));
-        let view = || life.with_snapshot(|id, _, phase| (id, phase), |tasks, _| tasks);
+        let view = || {
+            life.with_snapshot(|id, _, phase| (id, phase), |tasks, _| tasks)
+                .unwrap()
+        };
         let first_exit = life.observe_task(first).unwrap();
         first_exit.set(true);
         assert_eq!(
@@ -839,6 +843,10 @@ mod tests {
         assert_eq!(view(), [(replacement, VisiblePhase::Unconfirmed)]);
         drop(life.quit_with_detached());
         assert!(!life.note_terminal(replacement, true));
+        assert_eq!(
+            life.with_snapshot(|id, _, _| id, |_, _| panic!("published after Quit")),
+            None::<()>
+        );
     }
 
     #[test]
@@ -915,7 +923,7 @@ mod tests {
         let (done, outcome) = mpsc::channel();
         let quit = thread::spawn(move || {
             attempt.send(()).unwrap();
-            done.send(quitting.quit()).unwrap();
+            done.send(quitting.quit_with_detached().0).unwrap();
         });
         attempted.recv_timeout(LIMIT).unwrap();
         let early = outcome.try_recv();

@@ -437,4 +437,7 @@ scan reload
 [ "$got" = "reload ok" ] || fail "reload: ended '$got', want 'reload ok' (fake saw: '${seen% }')"
 [ "${seen% }" = "prompt ok prompt2 ok prompt3 ok" ] || fail "reload: the fake saw '${seen% }', want 'prompt ok prompt2 ok prompt3 ok'"
 echo "smoke reload ok ($got)"
+if [ "${CHELA_APP_LOCAL_MULTI_SMOKE:-}" = 1 ]; then
+  source "$HERE/desktop-multiple-tasks.sh"
+fi
 echo "smoke all ok"

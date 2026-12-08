@@ -6,10 +6,7 @@
 #[cfg(test)]
 mod cycle;
 mod diag;
-// Managed ownership has no production caller until the desktop entry switches over.
-#[cfg_attr(not(test), allow(dead_code))]
 mod life;
-#[cfg(all(test, target_os = "linux"))]
 mod managed;
 mod nav;
 mod quit;
