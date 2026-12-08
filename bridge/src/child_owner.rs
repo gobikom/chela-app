@@ -169,6 +169,7 @@ impl Default for Policy {
 #[derive(Debug)]
 struct TerminalRecord {
     result: Terminal,
+    retirement_started: Instant,
     visible_at_latest: OnceLock<Instant>,
 }
 
@@ -247,11 +248,12 @@ impl Shared {
             *state = next;
             if let State::Terminal(terminal) = next {
                 // The transition table excludes a second terminal publication.
+                before_store();
                 let record = TerminalRecord {
                     result: terminal,
+                    retirement_started: Instant::now(),
                     visible_at_latest: OnceLock::new(),
                 };
-                before_store();
                 self.stop_cause
                     .fetch_or(COMMANDS_RETIRED, Ordering::Relaxed);
                 self.terminal.set(record).expect("terminal published once");
@@ -325,6 +327,23 @@ impl Observer {
     /// Snapshot of the immutable record, independent of phase contention.
     pub(crate) fn try_terminal(&self) -> Option<Terminal> {
         self.0.terminal.get().map(|record| record.result)
+    }
+
+    pub(crate) fn natural_exit_at(&self) -> Option<Instant> {
+        let record = self.0.terminal.get()?;
+        matches!(
+            record.result,
+            Terminal::Exited {
+                stop: None,
+                recovered: false,
+                ..
+            }
+        )
+        .then_some(record.retirement_started)
+    }
+
+    pub(crate) fn stop_selected(&self) -> bool {
+        self.0.stop_cause.load(Ordering::Relaxed) & STOP_CAUSE_MASK != NO_STOP
     }
 
     /// Orders the start of a command against stop selection and terminal publication.

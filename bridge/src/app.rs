@@ -118,11 +118,19 @@ impl TaskServer {
     }
 
     pub async fn shutdown(mut self) {
+        self.routes.close();
         self.serving.stop().await;
     }
 
     pub fn shutdown_blocking(mut self) {
+        self.routes.close();
         self.serving.stop_blocking();
+    }
+}
+
+impl Drop for TaskServer {
+    fn drop(&mut self) {
+        self.routes.close();
     }
 }
 
@@ -136,9 +144,15 @@ pub struct TaskDriver {
 
 impl TaskDriver {
     pub fn request_child_stop(&self) {
+        self.controller.stop_managed_output();
         if let Some(handle) = self.driver.as_ref().and_then(|driver| driver.0.as_ref()) {
             handle.request_child_stop();
         }
+    }
+
+    /// A read-only signal for the attached managed socket's output opportunity.
+    pub fn managed_output(&self) -> ManagedOutput {
+        ManagedOutput(self.controller.clone())
     }
 
     pub fn request_stop(&self) {
@@ -162,6 +176,21 @@ impl TaskDriver {
             Some(driver) => driver.stop_blocking(|handle| handle.stop_until(deadline)),
             None => Teardown::NotSpawned,
         }
+    }
+}
+
+/// Observes managed output without owning the child or listener.
+#[derive(Clone)]
+pub struct ManagedOutput(Arc<server::Controller>);
+
+impl ManagedOutput {
+    /// Call after observing a confirmed natural exit and before withdrawing its
+    /// route or publishing a stopped snapshot. Keep the driver and listener
+    /// alive during the wait. Resolves when the attached managed socket ends or
+    /// the fixed deadline from OS retirement expires. This is not a client
+    /// delivery acknowledgement. Other outcomes return immediately.
+    pub async fn wait_after_natural_exit(&self) {
+        self.0.wait_for_managed_output().await;
     }
 }
 
