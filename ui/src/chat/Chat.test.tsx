@@ -93,6 +93,7 @@ describe("Chat", () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "agent_stopped", reason: "could not write to chela" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Agent stopped — could not write to chela");
+    expect(screen.getByRole("alert")).toHaveTextContent("Restart chela-app to continue.");
     expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
   });
 

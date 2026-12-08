@@ -17,6 +17,8 @@
   "tabs.phase.stopped": "งานหยุดแล้ว",
   "tabs.phase.closing": "กำลังหยุดงาน…",
   "tabs.phase.unconfirmed": "ยืนยันไม่ได้ว่างานหยุดแล้ว",
+  "tabs.unconfirmed_hint": "สลับไปงานอื่นหรือออกจาก Chela App",
+  "tabs.unconfirmed_quit_hint": "ออกจาก Chela App",
   "tabs.phase.failed": "เริ่มงานไม่สำเร็จ",
   "tabs.startup_failures": "เริ่มงานไม่สำเร็จ {{count}} งาน",
   "tabs.phase.failed_unconfirmed": "เริ่มงานไม่สำเร็จ และยังยืนยันไม่ได้ว่างานหยุดแล้ว",
