@@ -1,6 +1,7 @@
 //! Unmounted management mailbox. The native owner never registers or invokes
 //! consumer callbacks: cross-boundary operations are synchronous state changes.
 
+use crate::admission::StartupFailures;
 pub use crate::manager_receipt::Disposition;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
@@ -51,6 +52,7 @@ pub enum Command {
 pub enum Phase {
     Starting,
     Ready,
+    Stopped,
     Closing,
     Unconfirmed,
     Failed,
@@ -67,7 +69,7 @@ pub struct Task {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub tasks: Vec<Task>,
-    pub failed: Option<WireId>,
+    pub failed: StartupFailures<WireId>,
 }
 
 pub struct View {
@@ -551,13 +553,13 @@ mod tests {
         let old = transport.view().snapshot;
         let reference = Arc::downgrade(&old);
         assert!(owner.publish(Snapshot {
-            failed: Some(9.into()),
+            failed: StartupFailures::One(9.into()),
             ..Snapshot::default()
         }));
         let current = transport.view().snapshot;
         assert!(Arc::ptr_eq(&current, &transport.view().snapshot));
-        assert_eq!(old.failed, None);
-        assert_eq!(current.failed, Some(9.into()));
+        assert_eq!(old.failed, StartupFailures::None);
+        assert_eq!(current.failed, StartupFailures::One(9.into()));
         drop(old);
         assert!(reference.upgrade().is_none());
         drop(owner);

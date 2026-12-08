@@ -43,16 +43,17 @@ function Panel({ task, token, open, selected, initial }: {
       aria-labelledby={`tab-${task.task}`}
       role="tabpanel"
       hidden={!selected}
-      className="min-h-0 flex-1"
+      className={selected ? "flex min-h-0 flex-1 flex-col" : undefined}
     >
       <TaskOwner store={store}>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
-        <div className="grid h-full min-h-0 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <section className="min-h-0">
             <Chat
               client={ready ? (client ?? offline) : offline}
               composerId={initial ? "composer-input" : `composer-${task.task}`}
               interactive={ready && client !== null}
+              taskScoped
             />
           </section>
           <Workspace />
@@ -68,20 +69,20 @@ type Props = {
   open?: Open;
   connected: boolean;
   inFlight: boolean;
-  startupFailure: TaskId | null;
+  startupFailures: TaskId[];
   create: () => void;
   close: (task: TaskId) => void;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailure, create, close }: Props) {
+export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, create, close }: Props) {
   const { t } = useTranslation();
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
   const empty = useRef<HTMLDivElement>(null);
   const newTask = useRef<HTMLButtonElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
-  const previousSnapshot = useRef<{ tasks: ManagedTask[]; failed: TaskId | null }>({ tasks: [], failed: null });
-  const [failedNotice, setFailedNotice] = useState<TaskId | null>(null);
+  const previousSnapshot = useRef<{ tasks: ManagedTask[]; failures: TaskId[] }>({ tasks: [], failures: [] });
+  const [failedNotices, setFailedNotices] = useState<TaskId[]>([]);
   const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
@@ -97,29 +98,44 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   });
   useEffect(() => {
     const previous = previousSnapshot.current;
-    previousSnapshot.current = { tasks, failed: startupFailure };
+    // Legacy snapshots may omit a previously reported marker. Remember it so
+    // an unchanged history cannot resurrect a warning after a new startup.
+    previousSnapshot.current = { tasks, failures: startupFailures.length ? startupFailures : previous.failures };
     const rowsChanged = previous.tasks.length !== tasks.length ||
       tasks.some((task) => !previous.tasks.some((old) => old.task === task.task && old.phase === task.phase));
-    const newFailure = startupFailure !== null && startupFailure !== previous.failed;
-    if (!rowsChanged && !newFailure) return;
-
-    const removed = previous.tasks.filter((task) =>
-      task.task !== startupFailure && !tasks.some((present) => present.task === task.task));
-    const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed").length;
-    const failedRows = removed.filter(({ phase }) => startupFailed(phase));
-    const reportedFailure = (newFailure ? startupFailure : null) ?? failedRows[0]?.task;
+    const wasFailed = (id: TaskId) => previous.failures.includes(id) ||
+      previous.tasks.some((task) => task.task === id && startupFailed(task.phase));
+    const reportedFailures = [...new Set([
+      ...tasks.filter((task) => startupFailed(task.phase)).map((task) => task.task),
+      ...startupFailures,
+    ])].filter((id) => !wasFailed(id));
     const newStartup = tasks.some((task) =>
       (task.phase === "starting" || task.phase === "ready") &&
       !previous.tasks.some((old) => old.task === task.task));
-    // Changes to a surviving task cannot supersede another task's startup failure.
-    if (reportedFailure) setFailedNotice(reportedFailure);
-    else if (newStartup) setFailedNotice(null);
+    // A new startup supersedes warnings already shown. First observations in
+    // that same snapshot still count, even if their rows were never seen.
+    if (reportedFailures.length) {
+      setFailedNotices((current) => {
+        const retained = newStartup ? [] : current.filter((id) => !reportedFailures.includes(id));
+        return [...retained, ...reportedFailures].slice(-2);
+      });
+    } else if (newStartup) {
+      setFailedNotices([]);
+    }
+    if (!rowsChanged) return;
+    const removed = previous.tasks.filter(({ task }) =>
+      !wasFailed(task) && !startupFailures.includes(task) &&
+      !tasks.some((present) => present.task === task));
+    const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed" || phase === "stopped").length;
     setRemoval((event) => ({
       sequence: event.sequence + 1,
       closed,
-      unlisted: removed.length - closed - failedRows.length,
+      unlisted: removed.length - closed,
     }));
-  }, [tasks, startupFailure]);
+  }, [tasks, startupFailures]);
+
+  const unlistedFailures = failedNotices.filter((id) =>
+    !tasks.some((task) => task.task === id && startupFailed(task.phase)));
 
   return (
     <div className="flex flex-1 min-h-0 flex-col"
@@ -133,8 +149,12 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
-        {failedNotice && !tasks.some((task) => task.task === failedNotice && startupFailed(task.phase)) && (
-          <p key={`failure-${failedNotice}`} className="text-warn">{t("tabs.phase.failed")}</p>
+        {unlistedFailures.length > 0 && (
+          <p key={unlistedFailures.join(",")} className="text-warn">
+            {unlistedFailures.length === 1
+              ? t("tabs.phase.failed")
+              : t("tabs.startup_failures", { count: unlistedFailures.length })}
+          </p>
         )}
         {(removal.closed > 0 || removal.unlisted > 0) && (
           <div key={removal.sequence}>
@@ -193,7 +213,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             key={task.task}
             data-task-action="close"
             type="button"
-            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting")}
+            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
             onClick={() => { focusCurrent(); close(task.task); }}
           >
             {t("tabs.close", { number: index + 1 })}

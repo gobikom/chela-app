@@ -313,7 +313,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
             request: Some(request),
             phase: TaskPhase::Closing,
         }],
-        failed: Some(1.into()),
+        failed: crate::admission::StartupFailures::One(1.into()),
     }));
     receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001"})).await;
     timeout(

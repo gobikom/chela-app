@@ -215,6 +215,17 @@ impl ChildObservation {
             _ => None,
         }
     }
+
+    /// Observe a stop already handed to another caller without taking its ownership.
+    pub fn observe_until(&self, deadline: Instant) -> Teardown {
+        lifecycle::observe_until(&self.0, deadline)
+    }
+
+    /// Waits for the owner's terminal record without a deadline. Canceling this
+    /// observation does not stop the child or affect another observer.
+    pub async fn terminal(&self) -> Teardown {
+        lifecycle::teardown_of(self.0.terminal().await)
+    }
 }
 
 /// Owns the serving task and thus the listening socket, not any driver.
@@ -651,6 +662,59 @@ mod owner_proof;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_observation_survives_a_canceled_wait_and_a_late_reap() {
+        use crate::child_owner::{Policy, State, Terminal, pair};
+        use std::os::unix::process::ExitStatusExt;
+
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let child = ChildObservation(owner.observer());
+        assert!(matches!(
+            child.observe_until(Instant::now()),
+            Teardown::TimedOut
+        ));
+        {
+            let canceled = child.terminal();
+            tokio::pin!(canceled);
+            assert!(futures_util::poll!(&mut canceled).is_pending());
+        }
+        assert_eq!(supervisor.selected_stop(), None);
+        let (pending, started) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn({
+            let child = child.clone();
+            async move {
+                let terminal = child.terminal();
+                tokio::pin!(terminal);
+                let mut pending = Some(pending);
+                std::future::poll_fn(|cx| {
+                    let result = terminal.as_mut().poll(cx);
+                    if result.is_pending()
+                        && let Some(pending) = pending.take()
+                    {
+                        let _ = pending.send(());
+                    }
+                    result
+                })
+                .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), started)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(supervisor.publish(State::Terminal(Terminal::Exited {
+            status: std::process::ExitStatus::from_raw(0),
+            stop: None,
+            recovered: false,
+        })));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap(),
+            Teardown::Exited(status) if status.success()
+        ));
+        assert!(child.confirmed_gone());
+    }
 
     /// R1 I1: `wait()` consumes the finished serve task; `shutdown()` must not poll it again
     /// (tokio panics: "JoinHandle polled after completion"). A `timeout(wait())` would drop
