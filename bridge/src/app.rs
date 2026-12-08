@@ -323,7 +323,8 @@ impl Serving {
         let joined = serve.await;
         self.0 = None;
         match joined {
-            Ok(served) => Ok(served?),
+            Ok(Ok(())) => Err("the bridge server stopped unexpectedly".into()),
+            Ok(Err(e)) => Err(e.into()),
             Err(e) if e.is_cancelled() => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -392,7 +393,8 @@ impl Running {
         }
     }
 
-    /// Resolves when the server task ends: an error if it failed, `Ok` if it was stopped.
+    /// Resolves when the server task ends: an error if it failed, panicked or ended on its
+    /// own (the bridge never configures a graceful shutdown), `Ok` only if it was cancelled.
     /// The finished task is consumed, so a later `wait` returns `Ok` and `shutdown` never
     /// awaits it again.
     pub async fn wait(&mut self) -> Result<()> {
@@ -758,7 +760,8 @@ mod tests {
             serving: Serving::new(tokio::spawn(async { Ok(()) })),
             driver: Driver(None),
         };
-        running.wait().await.unwrap();
+        let err = running.wait().await.unwrap_err().to_string();
+        assert!(err.contains("stopped unexpectedly"), "{err}");
         running.shutdown().await;
     }
 
@@ -1086,15 +1089,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_twice_ok() {
+    async fn second_wait_is_ok_after_the_first_consumed_the_task() {
         let mut running = Running {
             url: String::new(),
             port: 0,
             serving: Serving::new(tokio::spawn(async { Ok(()) })),
             driver: Driver(None),
         };
+        assert!(running.wait().await.is_err());
         running.wait().await.unwrap();
-        running.wait().await.unwrap();
+    }
+
+    /// An unexpected clean end and a panic are errors; only a cancellation is `Ok`.
+    #[tokio::test]
+    async fn wait_reports_unexpected_clean_end_and_panic() {
+        let mut clean = Serving::new(tokio::spawn(async { Ok(()) }));
+        let err = clean.wait().await.unwrap_err().to_string();
+        assert_eq!(err, "the bridge server stopped unexpectedly");
+        let mut panicked = Serving::new(tokio::spawn(async { panic!("synthetic serve panic") }));
+        let err = panicked.wait().await.unwrap_err().to_string();
+        assert!(err.contains("panic"), "{err}");
+        let task = tokio::spawn(std::future::pending::<std::io::Result<()>>());
+        task.abort();
+        let mut cancelled = Serving::new(task);
+        cancelled.wait().await.unwrap();
     }
 
     /// The async stop reports an already-ended server task exactly once, like the blocking
