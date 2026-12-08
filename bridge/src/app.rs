@@ -330,10 +330,12 @@ impl Serving {
         }
     }
 
-    /// One warning for a serve task that already ended with an I/O error or a panic.
-    /// Texts are matched by the desktop diagnostics and the smoke script: keep them.
+    /// One warning for a serve task that already ended on its own: an I/O error, a panic,
+    /// or an unexpected clean return. Texts are matched by the desktop diagnostics and the
+    /// smoke script: keep them.
     fn report(joined: std::result::Result<std::io::Result<()>, tokio::task::JoinError>) {
         match joined {
+            Ok(Ok(())) => tracing::warn!("the bridge server stopped unexpectedly"),
             Ok(Err(e)) => tracing::warn!("the bridge server failed: {e}"),
             Err(e) if e.is_panic() => tracing::warn!("the bridge server task panicked: {e}"),
             _ => {}
@@ -1115,13 +1117,34 @@ mod tests {
         cancelled.wait().await.unwrap();
     }
 
-    /// The async stop reports an already-ended server task exactly once, like the blocking
-    /// one, and stays silent for a running or already-stopped one.
+    /// Runs `stop` against a task on a current-thread runtime and returns the outcome and the
+    /// warnings it logged.
+    fn stop_async(
+        rt: &tokio::runtime::Runtime,
+        serve: JoinHandle<std::io::Result<()>>,
+    ) -> (Teardown, Vec<String>) {
+        lifecycle::warnings::during(|| {
+            rt.block_on(
+                Running {
+                    url: String::new(),
+                    port: 0,
+                    serving: Serving::new(serve),
+                    driver: Driver(None),
+                }
+                .stop(),
+            )
+        })
+    }
+
+    /// The async stop, called once on a live `Running`, warns once for a server task that
+    /// already ended on its own (clean return, I/O error, panic) and stays silent for a
+    /// running one, which it only cancels.
     #[test]
-    fn async_stop_warns_for_an_ended_server_task_only() {
+    fn async_stop_warns_once_per_ended_server_task() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
+        let clean = rt.spawn(async { Ok(()) });
         let failed =
             rt.spawn(async { Err::<(), _>(std::io::Error::other("synthetic accept failure")) });
         let panicked: JoinHandle<std::io::Result<()>> =
@@ -1129,36 +1152,23 @@ mod tests {
         let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
         rt.block_on(async {
             for _ in 0..1000 {
-                if failed.is_finished() && panicked.is_finished() {
+                if clean.is_finished() && failed.is_finished() && panicked.is_finished() {
                     break;
                 }
                 tokio::task::yield_now().await;
             }
         });
-        assert!(failed.is_finished() && panicked.is_finished());
-        let stop = |serve| {
-            let mut serving = Serving::new(serve);
-            lifecycle::warnings::during(|| {
-                rt.block_on(async {
-                    let mut running = Running {
-                        url: String::new(),
-                        port: 0,
-                        serving: std::mem::replace(&mut serving, Serving(None)),
-                        driver: Driver(None),
-                    };
-                    running.serving.stop().await;
-                    running.serving.stop().await;
-                    running.stop().await
-                })
-            })
-        };
-        let (teardown, warned) = stop(failed);
+        assert!(clean.is_finished() && failed.is_finished() && panicked.is_finished());
+        let (teardown, warned) = stop_async(&rt, clean);
+        assert_eq!(teardown, Teardown::NotSpawned);
+        assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
+        let (teardown, warned) = stop_async(&rt, failed);
         assert_eq!(teardown, Teardown::NotSpawned);
         assert_eq!(
             warned,
             ["the bridge server failed: synthetic accept failure"]
         );
-        let (teardown, warned) = stop(panicked);
+        let (teardown, warned) = stop_async(&rt, panicked);
         assert_eq!(teardown, Teardown::NotSpawned);
         assert_eq!(warned.len(), 1, "{warned:?}");
         assert!(
@@ -1166,8 +1176,66 @@ mod tests {
                 && warned[0].contains("synthetic serve panic"),
             "{warned:?}"
         );
-        let (teardown, warned) = stop(idle);
+        let (teardown, warned) = stop_async(&rt, idle);
         assert_eq!(teardown, Teardown::NotSpawned);
         assert!(warned.is_empty(), "{warned:?}");
+    }
+
+    /// A second stop on an already-ended task has nothing left to report.
+    #[test]
+    fn serving_stop_is_idempotent() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let failed =
+            rt.spawn(async { Err::<(), _>(std::io::Error::other("synthetic accept failure")) });
+        rt.block_on(async {
+            for _ in 0..1000 {
+                if failed.is_finished() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        assert!(failed.is_finished());
+        let mut serving = Serving::new(failed);
+        let ((), warned) = lifecycle::warnings::during(|| {
+            rt.block_on(async {
+                serving.stop().await;
+                serving.stop().await;
+            })
+        });
+        assert_eq!(
+            warned,
+            ["the bridge server failed: synthetic accept failure"]
+        );
+    }
+
+    /// The blocking stop also warns for a server task that returned cleanly on its own.
+    #[test]
+    fn blocking_stop_warns_for_a_clean_end() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let clean = rt.spawn(async { Ok::<(), std::io::Error>(()) });
+        rt.block_on(async {
+            for _ in 0..1000 {
+                if clean.is_finished() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        assert!(clean.is_finished());
+        let running = Running {
+            url: String::new(),
+            port: 0,
+            serving: Serving::new(clean),
+            driver: Driver(None),
+        };
+        let (teardown, warned) =
+            lifecycle::warnings::during(|| running.stop_blocking(Duration::from_millis(10)));
+        assert_eq!(teardown, Teardown::NotSpawned);
+        assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
     }
 }

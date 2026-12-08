@@ -3,6 +3,10 @@ use futures_util::task::noop_waker_ref;
 use serde_json::{Value, json};
 use std::{
     pin::{Pin, pin},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 use tokio::{
@@ -40,9 +44,10 @@ struct Socket {
     input: mpsc::UnboundedReceiver<Message>,
     output: mpsc::UnboundedSender<Message>,
     stalled: bool,
-    /// Stall every write after this many frames were sent.
-    stall_from_frame: Option<usize>,
-    sent: usize,
+    /// While set, every write stalls; the test flips it at a chosen moment.
+    stall_writes: Option<Arc<AtomicBool>>,
+    /// Fired the first time a write stalls, so a test waits for the stall, not for time.
+    stall_reached: Option<oneshot::Sender<()>>,
     on_read: Option<ReadHook>,
     stall_on_ping: bool,
     block_pong_only: bool,
@@ -79,10 +84,17 @@ impl Stream for Socket {
 impl Sink<Message> for Socket {
     type Error = ();
     fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
-        if self.stall_from_frame.is_some_and(|from| self.sent >= from) {
+        if self
+            .stall_writes
+            .as_ref()
+            .is_some_and(|stall| stall.load(Ordering::Relaxed))
+        {
             self.stalled = true;
         }
         if self.stalled {
+            if let Some(reached) = self.stall_reached.take() {
+                let _ = reached.send(());
+            }
             Poll::Pending
         } else {
             Poll::Ready(Ok(()))
@@ -91,7 +103,6 @@ impl Sink<Message> for Socket {
     fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), ()> {
         // An application write also drives the automatically queued Pong.
         self.pong_queued = false;
-        self.sent += 1;
         self.output.send(item).map_err(|_| ())
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
@@ -136,8 +147,8 @@ impl Client {
             input: server_input,
             output: server_output,
             stalled: false,
-            stall_from_frame: None,
-            sent: 0,
+            stall_writes: None,
+            stall_reached: None,
             on_read: None,
             stall_on_ping: false,
             block_pong_only: false,
@@ -379,21 +390,29 @@ async fn blocked_ping_flush_releases_the_lease_at_the_write_deadline() {
 #[tokio::test(start_paused = true)]
 async fn stalled_receipt_write_releases_the_lease_at_the_write_deadline() {
     let (owner, transport) = manager_owner::channel(Snapshot::default());
-    // Frame 0 is the snapshot and frame 1 the busy rejection `submit` reads; the receipt
-    // is the first write that stalls.
-    let mut client = Client::start_with(&transport, |socket| socket.stall_from_frame = Some(2));
+    let stall = Arc::new(AtomicBool::new(false));
+    let (reached, stall_reached) = oneshot::channel();
+    let mut client = Client::start_with(&transport, |socket| {
+        socket.stall_writes = Some(stall.clone());
+        socket.stall_reached = Some(reached);
+    });
     assert_eq!(client.next().await["type"], "snapshot");
+    // `submit` reads the busy rejection; only the receipt write stalls.
     client.submit("create").await;
+    stall.store(true, Ordering::Relaxed);
     assert!(
         owner
             .try_dispatch()
             .unwrap()
             .complete(Disposition::Accepted)
     );
-    // Nothing wakes the manage loop on `complete`; it re-observes on its tick. Let one tick
-    // elapse so the stalled receipt write is in flight, then measure its deadline from there.
-    time::advance(OBSERVE_EVERY).await;
-    tokio::task::yield_now().await;
+    // Nothing wakes the manage loop on `complete`; it re-observes on its tick, so the write
+    // deadline runs from the first tick, not from `complete`. The paused clock advances
+    // while this waits, up to the tick.
+    time::timeout(Duration::from_secs(1), stall_reached)
+        .await
+        .expect("carrier must attempt the receipt write")
+        .unwrap();
     assert!(
         client.output.try_recv().is_err(),
         "the receipt write must be stalled"
