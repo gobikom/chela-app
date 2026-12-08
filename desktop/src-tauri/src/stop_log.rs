@@ -217,7 +217,9 @@ fn report_using(
             if line == crate::run::CHILD_EXIT_OBSERVED {
                 crate::run::smoke_notice_status("setup observed owner exit queued");
             }
-            await_ack(ack, acknowledgement_budget(deadline, Instant::now()))
+            let budget = acknowledgement_budget(deadline, Instant::now());
+            crate::run::smoke_reveal_report(line, deadline, budget);
+            await_ack(ack, budget)
         }
         Err(delivery) => {
             add_loss(&LOST, 1);

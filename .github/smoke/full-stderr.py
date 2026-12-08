@@ -67,6 +67,10 @@ def smoke(binary, scratch, case, mounted):
         env["CHELA_APP_SMOKE_KILL_ERROR"] = "1"
     if fault == "setup":
         env.update(CHELA_APP_SMOKE_HOLD_REVEAL=str(hold), CHELA_APP_SMOKE_DESTROY_ERROR="1")
+    if fault == "reveal":
+        env.update(CHELA_APP_SMOKE_FAILED_REVEAL="1", CHELA_APP_SMOKE_HOLD_REVEAL=str(hold),
+                   CHELA_APP_SMOKE_HOLD_SETUP_READY=str(gate), CHELA_APP_SMOKE_NOTICE_TRACE="1",
+                   CHELA_APP_SMOKE_DELIVERED_FILE=str(delivered))
     if fault == "notice":
         env["CHELA_APP_SMOKE_DELIVERED_FILE"] = str(delivered)
         env["CHELA_APP_SMOKE_NOTICE_TRACE"] = "1"
@@ -117,9 +121,48 @@ def smoke(binary, scratch, case, mounted):
                 def check_exit(deadline):
                     result = until(deadline, exited, f"app still running at the {case} deadline with full stderr")
                     expected = {"uncertain": 2, "uncertain-unattended": 2,
-                                "toolkit-nonzero": 7, "notice:missing": 3}.get(case, 0)
+                                "toolkit-nonzero": 7, "notice:missing": 3, "reveal:spent": 2}.get(case, 0)
                     if result.si_code != os.CLD_EXITED or result.si_status != expected:
                         raise RuntimeError(f"{case}: expected process exit {expected}, got {result}")
+
+                if fault == "reveal":
+                    deadline = time.monotonic() + 45
+                    until(deadline, lambda: all(path.with_suffix(".held").exists() for path in (hold, gate))
+                          and pidfile.exists() and pidfile.stat().st_size, "hidden reveal and Setup holds were not reached")
+                    child = Path("/proc") / str(int(pidfile.read_text()))
+                    if not owned_and_live(child, app.pid):
+                        raise RuntimeError("failed reveal fixture did not own a live child")
+                    saturate(fill_fd)
+                    hold.touch()
+                    deadline = time.monotonic() + 10
+                    def marks():
+                        return status.read_text().splitlines()
+
+                    def cutoffs(stage):
+                        prefix = f"failed reveal {stage}: "
+                        return [line.removeprefix(prefix) for line in marks() if line.startswith(prefix)]
+
+                    until(deadline, lambda: cutoffs("Quit wait") and "failed reveal Setup pending" in marks(),
+                          "failed reveal did not reach the native Quit callback and pending Setup notice")
+                    expected = cutoffs("expected")
+                    if (len(expected) != 1 or cutoffs("owner wait") != expected or cutoffs("Quit wait") != expected
+                            or "stop unobserved" not in marks() or "failed reveal Chat destroyed" not in marks()):
+                        raise RuntimeError(f"failed reveal did not reuse the spent cutoff: {marks()}")
+                    if delivered.exists() or "setup submission attempted" in marks():
+                        raise RuntimeError("failed reveal notice bypassed the Setup readiness hold")
+                    gate.touch()
+                    until(deadline, lambda: delivered.exists() and not child.exists()
+                          and "failed reveal Setup ack elapsed" in marks(),
+                          "failed reveal notice was not rendered, reported and reaped")
+                    if (cutoffs("queued with zero ack") != expected
+                            or delivered.read_text() != "chela did not stop within 5 s; it may still be running; could not show the chat window"
+                            or port.exists()):
+                        raise RuntimeError(f"failed reveal lost its spent diagnostic cutoff or notice: {marks()}")
+                    act("close-setup")
+                    helper = Path(__file__).with_name("quit-notice-x11.py")
+                    subprocess.run([sys.executable, str(helper), env["DISPLAY"], str(app.pid)], check=True, timeout=10)
+                    check_exit(time.monotonic() + 3)
+                    return
 
                 if fault == "notice":
                     owned = mode in ("owned", "missing")
@@ -288,7 +331,7 @@ if __name__ == "__main__":
                  "setup:red", "setup:full", "setup:writable",
                  "notice:red", "notice:healthy", "notice:owned", "notice:missing")
     if mode == ["managed-multi"]:
-        cases += ("uncertain-unattended",)
+        cases += ("uncertain-unattended", "reveal:spent")
     for case in cases:
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
             smoke(sys.argv[1], Path(tmpdir), case, mounted)
