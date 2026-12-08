@@ -297,3 +297,15 @@ it.each([false, true])("preserves a failed startup during another task's Close (
   expect(notice).toBeVisible();
   expect(within(updates).getByText("A task closed")).toBeVisible();
 });
+
+it("retains a failed startup with unresolved exit and attributes its eventual removal correctly", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "failed_unconfirmed" }] }));
+  expect(within(updates).getByText("Task 1: Task could not start. Its exit could not be confirmed")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(within(updates).getByText("Task could not start")).toBeVisible();
+  expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
+});
