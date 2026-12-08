@@ -6,12 +6,13 @@ import type { TaskId } from "./management";
 class Socket {
   readyState = 1;
   sent: string[] = [];
+  closes = 0;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
   send(value: string) { this.sent.push(value); }
-  close() { this.onclose?.(); }
+  close() { this.closes++; this.onclose?.(); }
 }
 
 afterEach(() => vi.useRealTimers());
@@ -71,12 +72,14 @@ it("retires silent sockets and never replays a command with an unknown outcome",
   vi.advanceTimersByTime(6100);
   const second = sockets[1]!;
   expect(second).toBeDefined();
+  expect(first.closes).toBe(1);
   first.frame({ type: "snapshot", tasks: [] });
   expect(manager.create()).toBe(false);
   second.frame({ type: "snapshot", tasks: [] });
   expect(manager.create()).toBe(true);
   const command = JSON.parse(second.sent[0]!);
   vi.advanceTimersByTime(6100);
+  expect(second.closes).toBe(1);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "unknown", inFlight: false }));
   second.frame({ type: "result", operation: "create", id: command.request, disposition: "accepted" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "unknown" }));
@@ -117,6 +120,7 @@ it.each([false, true])("resyncs an unreadable ready frame, pending=%s", (pending
   first.frame(snapshot(task));
   if (pending) expect(manager.closeTask(task)).toBe(true);
   first.frame({ type: "snapshot", tasks: "unreadable" });
+  expect(first.closes).toBe(1);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
     status: "closed", fault: "protocol", inFlight: false, outcome: pending ? "unknown" : null,
     tasks: snapshot(task).tasks,
@@ -141,6 +145,7 @@ it("reports unsent when the ready socket is already closing", () => {
   first.readyState = WebSocket.CLOSING;
   expect(manager.closeTask(task)).toBe(false);
   expect(first.sent).toEqual([]);
+  expect(first.closes).toBe(1);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
     status: "closed", inFlight: false, outcome: "not_sent",
   }));
@@ -154,6 +159,7 @@ it("ignores wrong IDs and retired receipts while the current Close remains pendi
   const first = sockets[0]!;
   first.frame(snapshot(task));
   expect(manager.closeTask(task)).toBe(true);
+  expect(first.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task }]);
   first.frame({ type: "result", operation: "close", id: other, disposition: "accepted" });
   first.frame(snapshot(task));
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: true, outcome: null }));
@@ -169,5 +175,61 @@ it("ignores wrong IDs and retired receipts while the current Close remains pendi
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
     inFlight: false, outcome: "unknown", tasks: snapshot(task).tasks,
   }));
+  manager.close();
+});
+
+it("cannot open a replacement after close from the connecting update callback", () => {
+  vi.useFakeTimers();
+  const sockets: Socket[] = [];
+  const holder: { manager?: ReturnType<typeof connectManager> } = {};
+  holder.manager = connectManager({
+    token: "fixture", delay: () => 1,
+    update: (state) => { if (state.status === "connecting") holder.manager?.close(); },
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  sockets[0]!.frame(snapshot(task));
+  sockets[0]!.onclose?.();
+  vi.advanceTimersByTime(20_000);
+  expect(sockets).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("retires a throwing send as unknown and does not replay", () => {
+  const { manager, sockets, update } = managerFixture();
+  const first = sockets[0]!;
+  first.frame(snapshot(task));
+  vi.spyOn(first, "send").mockImplementationOnce(() => { throw new Error("fixture"); });
+  expect(manager.closeTask(task)).toBe(false);
+  expect(first.closes).toBe(1);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", outcome: "unknown" }));
+  vi.advanceTimersByTime(1);
+  const second = sockets[1]!;
+  second.frame(snapshot(task));
+  expect(second.sent).toEqual([]);
+  manager.close();
+});
+
+it("only authoritative snapshots retire a task after Close", () => {
+  const { manager, sockets, update } = managerFixture();
+  const first = sockets[0]!;
+  const [a] = snapshot(task).tasks;
+  const b = { ...snapshot(other).tasks[0]!, request: "0000000000000003" };
+  const tasks = [a!, b];
+  first.frame({ type: "snapshot", tasks });
+  expect(manager.closeTask(other)).toBe(true);
+  expect(first.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: other }]);
+  first.frame({ type: "result", operation: "close", id: other, disposition: "accepted" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ tasks }));
+  for (const phase of ["closing", "unconfirmed"]) {
+    const retained = [a!, { ...b!, phase }];
+    first.frame({ type: "snapshot", tasks: retained });
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ tasks: retained }));
+  }
+  first.frame({ type: "snapshot", tasks: [a!] });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ tasks: [a!] }));
   manager.close();
 });

@@ -59,6 +59,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       return;
     }
     publish({ status: "closed", inFlight: false, outcome, ...failure });
+    if (ended) return;
     redial = setTimeout(dial, delay(attempts++));
   }
 
@@ -81,11 +82,16 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       return;
     }
     publish({ status: "connecting" });
+    if (ended) return;
     let socket: WebSocket;
     try {
       socket = open(target, [`chela.v1.${token}`]);
     } catch {
       publish({ status: "failed" });
+      return;
+    }
+    if (ended) {
+      socket.close();
       return;
     }
     ws = socket;
