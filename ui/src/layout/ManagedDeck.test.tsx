@@ -127,6 +127,8 @@ it("keeps two live clients and drafts independent across selection and closes an
   for (const phase of ["closing", "unconfirmed"] as const) {
     view.rerender(<ManagedDeck {...props} tasks={[firstTask!, { ...secondTask!, phase }]} />);
     const panel = within(document.getElementById(`panel-${second}`)!);
+    act(() => b.frame({ type: "text", text: "retired task late reply" }));
+    expect(panel.queryByText("retired task late reply")).toBeNull();
     expect(await panel.findByText("partial B")).toBeInTheDocument();
     expect(await panel.findByText("Reply may be incomplete.")).toBeInTheDocument();
     expect(panel.queryByText(/Connected/)).toBeNull();
@@ -237,4 +239,28 @@ it("announces a reported startup failure without calling it a confirmed close", 
   act(() => management.frame({ type: "snapshot", tasks: [], failed: first }));
   expect(screen.getByText(/Task could not start/)).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...other, phase: "failed" }] }));
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task could not start");
+  expect(screen.queryByText("A task closed")).toBeNull();
+});
+
+it("distinguishes an unobserved removal from closure and announces successive confirmations", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  const firstClosing = { ...initial, phase: "closing" };
+  const secondClosing = { ...other, phase: "unconfirmed" };
+  const frame = (tasks: object[]) => act(() => management.frame({ type: "snapshot", tasks }));
+  frame([{ ...initial, phase: "starting" }]);
+  frame([]);
+  expect.soft(updates).toHaveTextContent("A task is no longer listed");
+  expect.soft(updates).not.toHaveTextContent("A task closed");
+  frame([firstClosing, secondClosing]);
+  frame([secondClosing]);
+  const firstNotice = within(updates).getByText("A task closed");
+  frame([]);
+  const nextNotice = within(updates).getByText("A task closed");
+  expect(nextNotice).not.toBe(firstNotice);
+  expect(firstNotice).not.toBeInTheDocument();
 });

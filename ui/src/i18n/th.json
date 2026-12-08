@@ -8,6 +8,8 @@
   "tabs.task_status": "งาน {{number}}: {{status}}",
   "tabs.closed_one": "ปิดงานแล้วหนึ่งงาน",
   "tabs.closed_other": "ปิดงานแล้ว {{count}} งาน",
+  "tabs.unlisted_one": "งานหนึ่งรายการไม่อยู่ในรายการแล้ว",
+  "tabs.unlisted_other": "งาน {{count}} รายการไม่อยู่ในรายการแล้ว",
   "tabs.named": "งาน {{number}}",
   "tabs.close": "ปิดงาน {{number}}",
   "tabs.phase.starting": "กำลังเริ่มงาน…",

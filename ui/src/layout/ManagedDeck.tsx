@@ -77,7 +77,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const newTask = useRef<HTMLButtonElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
   const previousTasks = useRef(tasks);
-  const [closedCount, setClosedCount] = useState(0);
+  const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0, failed: 0 });
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
@@ -93,9 +93,16 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   useEffect(() => {
     if (previousTasks.current === tasks) return;
     const removed = previousTasks.current.filter((task) =>
-      task.task !== startupFailure && !tasks.some((present) => present.task === task.task)).length;
+      task.task !== startupFailure && !tasks.some((present) => present.task === task.task));
+    const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed").length;
+    const failed = removed.filter(({ phase }) => phase === "failed").length;
     previousTasks.current = tasks;
-    setClosedCount(removed);
+    setRemoval((event) => ({
+      sequence: event.sequence + 1,
+      closed,
+      failed,
+      unlisted: removed.length - closed - failed,
+    }));
   }, [tasks, startupFailure]);
 
   return (
@@ -110,7 +117,13 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
-        {closedCount > 0 && <p className="sr-only">{t("tabs.closed", { count: closedCount })}</p>}
+        {(removal.closed > 0 || removal.unlisted > 0 || removal.failed > 0) && (
+          <div key={removal.sequence} className="sr-only">
+            {removal.closed > 0 && <p>{t("tabs.closed", { count: removal.closed })}</p>}
+            {removal.unlisted > 0 && <p>{t("tabs.unlisted", { count: removal.unlisted })}</p>}
+            {removal.failed > 0 && <p>{t("tabs.phase.failed")}</p>}
+          </div>
+        )}
       </div>
       <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
         tabIndex={-1} className="px-3 text-sm text-muted">
