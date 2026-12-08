@@ -1478,7 +1478,8 @@ mod tests {
     #[test]
     fn the_roundtrip_script_targets_the_real_composer() {
         let chat = include_str!("../../../ui/src/chat/Chat.tsx");
-        assert!(chat.contains("id=\"composer-input\"") && chat.contains("role=\"log\""));
+        assert!(chat.contains("composerId = \"composer-input\""));
+        assert!(chat.contains("id={composerId}") && chat.contains("role=\"log\""));
         let (ready, send, reply) = (ROUNDTRIP[0].1, ROUNDTRIP[1].1, ROUNDTRIP[2].1);
         assert!(ready.contains("composer-input") && send.contains("b.click()"));
         assert!(reply.contains("==='native round-trip pong 7f3a'"));
