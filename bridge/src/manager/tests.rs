@@ -46,8 +46,9 @@ struct Socket {
     stalled: bool,
     /// While set, every write stalls; the test flips it at a chosen moment.
     stall_writes: Option<Arc<AtomicBool>>,
-    /// Fired the first time a write stalls, so a test waits for the stall, not for time.
-    stall_reached: Option<oneshot::Sender<()>>,
+    /// Receives the frame that stalls (and is not forwarded to `output`), so a test waits
+    /// for the stall, not for time, and can assert which frame it was.
+    stall_reached: Option<oneshot::Sender<Message>>,
     /// Frames written so far; `gate_at_frame` is matched against it.
     sent: usize,
     on_read: Option<ReadHook>,
@@ -88,24 +89,27 @@ impl Stream for Socket {
 
 impl Sink<Message> for Socket {
     type Error = ();
-    fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
-        if self
-            .stall_writes
-            .as_ref()
-            .is_some_and(|stall| stall.load(Ordering::Relaxed))
-        {
-            self.stalled = true;
-        }
+    fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
         if self.stalled {
-            if let Some(reached) = self.stall_reached.take() {
-                let _ = reached.send(());
-            }
             Poll::Pending
         } else {
             Poll::Ready(Ok(()))
         }
     }
     fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), ()> {
+        if !self.stalled
+            && self
+                .stall_writes
+                .as_ref()
+                .is_some_and(|stall| stall.load(Ordering::Relaxed))
+        {
+            // This frame is the one held at the write deadline: capture it, never forward.
+            self.stalled = true;
+            if let Some(reached) = self.stall_reached.take() {
+                let _ = reached.send(item);
+            }
+            return Ok(());
+        }
         // An application write also drives the automatically queued Pong.
         self.pong_queued = false;
         if self
@@ -426,10 +430,18 @@ async fn stalled_receipt_write_releases_the_lease_at_the_write_deadline() {
     // Nothing wakes the manage loop on `complete`; it re-observes on its tick, so the write
     // deadline runs from the first tick, not from `complete`. The paused clock advances
     // while this waits, up to the tick.
-    time::timeout(Duration::from_secs(1), stall_reached)
+    let frame = time::timeout(Duration::from_secs(1), stall_reached)
         .await
         .expect("carrier must attempt the receipt write")
         .unwrap();
+    let Message::Text(text) = frame else {
+        panic!("the stalled frame must be a text frame")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(text.as_str()).unwrap(),
+        json!({"type":"result","operation":"create","id":ID,"disposition":"accepted"}),
+        "the frame held at the write deadline must be the receipt"
+    );
     assert!(
         client.output.try_recv().is_err(),
         "the receipt write must be stalled"

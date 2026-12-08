@@ -350,20 +350,28 @@ impl Serving {
     }
 
     fn stop_blocking(&mut self) {
-        if let Some(mut serve) = self.0.take() {
+        self.release();
+    }
+
+    /// Stops the serve task without waiting: a task that already ended on its own is
+    /// reported once, a task cancelled here is not. Never blocks, needs no runtime. A task
+    /// still winding down after the abort is silent: seeing it would need a wait.
+    fn release(&mut self) {
+        let Some(mut serve) = self.0.take() else {
+            return;
+        };
+        if !serve.is_finished() {
             serve.abort();
-            if let Some(joined) = lifecycle::finished(&mut serve) {
-                Self::report(joined);
-            }
+        }
+        if let Some(joined) = lifecycle::finished(&mut serve) {
+            Self::report(joined);
         }
     }
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        if let Some(serve) = self.0.take() {
-            serve.abort();
-        }
+        self.release();
     }
 }
 
@@ -1236,6 +1244,169 @@ mod tests {
         let (teardown, warned) =
             lifecycle::warnings::during(|| running.stop_blocking(Duration::from_millis(10)));
         assert_eq!(teardown, Teardown::NotSpawned);
+        assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
+    }
+
+    /// A current-thread runtime plus a serve task that has already ended with `body`.
+    fn ended_task(
+        body: impl std::future::Future<Output = std::io::Result<()>> + Send + 'static,
+    ) -> (tokio::runtime::Runtime, JoinHandle<std::io::Result<()>>) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let task = rt.spawn(body);
+        rt.block_on(async {
+            for _ in 0..1000 {
+                if task.is_finished() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        assert!(task.is_finished());
+        (rt, task)
+    }
+
+    #[test]
+    fn drop_reports_an_ended_server_task_once() {
+        let (_rt, clean) = ended_task(async { Ok(()) });
+        let (_, warned) = lifecycle::warnings::during(|| drop(Serving::new(clean)));
+        assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
+
+        let (_rt, failed) = ended_task(async { Err(std::io::Error::other("x")) });
+        let (_, warned) = lifecycle::warnings::during(|| drop(Serving::new(failed)));
+        assert_eq!(warned, ["the bridge server failed: x"]);
+
+        let (_rt, panicked) = ended_task(async { panic!("synthetic serve panic") });
+        let (_, warned) = lifecycle::warnings::during(|| drop(Serving::new(panicked)));
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].starts_with("the bridge server task panicked: "),
+            "{warned:?}"
+        );
+    }
+
+    #[test]
+    fn drop_through_running_reports_an_ended_server_task_once() {
+        let (_rt, clean) = ended_task(async { Ok(()) });
+        let running = Running {
+            url: String::new(),
+            port: 0,
+            serving: Serving::new(clean),
+            driver: Driver(None),
+        };
+        let (_, warned) = lifecycle::warnings::during(|| drop(running));
+        assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
+    }
+
+    /// Drives a current-thread runtime until a task aborted on it has been torn down.
+    fn settle(rt: &tokio::runtime::Runtime, task: &tokio::task::AbortHandle) {
+        rt.block_on(async {
+            for _ in 0..1000 {
+                if task.is_finished() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+    }
+
+    #[test]
+    fn drop_of_a_running_server_task_is_silent_and_aborts_it() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        let handle = idle.abort_handle();
+        let (_, warned) = lifecycle::warnings::during(|| drop(Serving::new(idle)));
+        assert!(warned.is_empty(), "{warned:?}");
+        settle(&rt, &handle);
+        assert!(
+            handle.is_finished(),
+            "drop must cancel a running server task"
+        );
+    }
+
+    #[test]
+    fn drop_after_the_runtime_is_gone_is_silent() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        drop(rt); // the task is now finished-with-Cancelled
+        let (_, warned) = lifecycle::warnings::during(|| drop(Serving::new(idle)));
+        assert!(
+            warned.is_empty(),
+            "a cancellation is never reported: {warned:?}"
+        );
+    }
+
+    #[test]
+    fn drop_after_wait_or_async_stop_does_not_report_again() {
+        let (rt, clean) = ended_task(async { Ok(()) });
+        let (_, warned) = lifecycle::warnings::during(|| {
+            let mut serving = Serving::new(clean);
+            assert!(rt.block_on(serving.wait()).is_err());
+            drop(serving);
+        });
+        assert!(warned.is_empty(), "wait returns it as an error: {warned:?}");
+
+        let (rt, failed) = ended_task(async { Err(std::io::Error::other("x")) });
+        let (_, warned) = lifecycle::warnings::during(|| {
+            let mut serving = Serving::new(failed);
+            rt.block_on(serving.stop());
+            drop(serving);
+        });
+        assert_eq!(warned, ["the bridge server failed: x"]);
+    }
+
+    #[test]
+    fn blocking_stop_reports_a_natural_end_seen_before_abort() {
+        let (_rt, failed) = ended_task(async { Err(std::io::Error::other("x")) });
+        let (_, warned) = lifecycle::warnings::during(|| {
+            let mut serving = Serving::new(failed);
+            serving.stop_blocking();
+        });
+        assert_eq!(warned, ["the bridge server failed: x"]);
+    }
+
+    #[test]
+    fn blocking_stop_is_idempotent() {
+        let (_rt, clean) = ended_task(async { Ok(()) });
+        let (_, warned) = lifecycle::warnings::during(|| {
+            let mut serving = Serving::new(clean);
+            serving.stop_blocking();
+            serving.stop_blocking();
+            drop(serving);
+        });
+        assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        let handle = idle.abort_handle();
+        let (_, warned) = lifecycle::warnings::during(|| {
+            let mut serving = Serving::new(idle);
+            serving.stop_blocking();
+            serving.stop_blocking();
+            drop(serving);
+        });
+        assert!(warned.is_empty(), "{warned:?}");
+        settle(&rt, &handle);
+        assert!(
+            handle.is_finished(),
+            "stop_blocking must cancel a running server task"
+        );
+    }
+
+    #[test]
+    fn release_outside_a_runtime_does_not_panic() {
+        let (_rt, clean) = ended_task(async { Ok(()) });
+        let serving = Serving::new(clean);
+        let warned = std::thread::spawn(move || lifecycle::warnings::during(|| drop(serving)).1)
+            .join()
+            .unwrap();
         assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
     }
 }
