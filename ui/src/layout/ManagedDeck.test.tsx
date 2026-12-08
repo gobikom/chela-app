@@ -1,0 +1,299 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+import "../i18n";
+import { managementEvent } from "../bridge/management";
+import { ManagedDeck } from "./ManagedDeck";
+import { ManagedApp } from "../ManagedApp";
+
+class FixtureSocket {
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onmessage: ((message: { data: string }) => void) | null = null;
+  sent: string[] = [];
+  closed = false;
+  send(value: string) { this.sent.push(value); }
+  close() { this.closed = true; this.onclose?.(); }
+  frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
+}
+
+const first = "0000000000000001";
+const second = "0000000000000002";
+const initial = { task: first, request: null, phase: "ready" };
+const other = { task: second, request: "001122aabbccddee", phase: "ready" };
+
+it("keeps the surviving task and its draft while management confirms Close", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = vi.fn((url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  });
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  const b = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
+  act(() => { a.onopen?.(); b.onopen?.(); });
+  const user = userEvent.setup();
+  const panel = within(screen.getByRole("tabpanel"));
+  expect(panel.getByRole("textbox", { name: "Message to chela" })).toHaveAttribute("id", "composer-input");
+  expect(document.querySelectorAll("#composer-input")).toHaveLength(1);
+  act(() => {
+    a.frame({ type: "turn_started" });
+    a.frame({ type: "text", text: "reply A" });
+    a.frame({ type: "turn_ended", stop_reason: "done" });
+    a.frame({ type: "activity", category: "upstream_warning" });
+  });
+  expect(await panel.findByText("reply A")).toBeVisible();
+  expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
+  await user.type(panel.getByRole("textbox"), "keep A");
+  await user.click(screen.getByRole("button", { name: "Close Task 2" }));
+  expect(management.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: second }]);
+  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Close Task 2" })).toBeDisabled();
+  act(() => management.frame({ type: "result", operation: "close", id: second, disposition: "accepted" }));
+  expect(screen.getByRole("tab", { name: "Task 2" })).toBeInTheDocument();
+  act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "closing" }] }));
+  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  expect(b.closed).toBe(true);
+  act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "unconfirmed" }] }));
+  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Close Task 2" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  expect(document.getElementById(`composer-${second}`)).toBeDisabled();
+  expect(screen.getByText("Task 2: Task exit could not be confirmed")).toBeVisible();
+  expect(screen.queryByText("A task closed")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(screen.queryByRole("tab", { name: "Task 2" })).toBeNull();
+  expect(screen.getByRole("tab", { name: "Task 1" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "New task" })).toBeEnabled();
+  expect(panel.getByRole("textbox")).toHaveValue("keep A");
+  expect(panel.getByText("reply A")).toBeVisible();
+  expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
+  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
+  await user.click(panel.getByRole("button", { name: "Send" }));
+  expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "prompt", text: "keep A" }]);
+  expect(a.closed).toBe(false);
+  expect(open).toHaveBeenCalledTimes(3);
+});
+
+it("keeps two live clients and drafts independent across selection and closes an inactive task", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = vi.fn((url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  });
+  const close = vi.fn();
+  const create = vi.fn();
+  const snapshot = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial, other] }));
+  if (!snapshot || snapshot.type !== "snapshot") throw new Error("valid fixture");
+  const props = { token: "fixture", connected: true, inFlight: false, startupFailure: null, open, close, create };
+  const view = render(<ManagedDeck {...props} tasks={snapshot.tasks} />);
+  expect(open).toHaveBeenCalledTimes(2);
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  const b = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
+  act(() => { a.onopen?.(); b.onopen?.(); });
+  const taskUpdates = screen.getByRole("status", { name: "Task updates" });
+  expect(taskUpdates).toHaveTextContent("Task 2: Task ready");
+
+  const active = () => within(screen.getByRole("tabpanel"));
+  const user = userEvent.setup();
+  await user.type(active().getByRole("textbox"), "draft A");
+  const tab = screen.getByRole("tab", { name: "Task 1" });
+  tab.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Task 2" })).toHaveFocus();
+  await user.type(active().getByRole("textbox"), "prompt B");
+  await user.click(active().getByRole("button", { name: "Send" }));
+  expect(a.sent).toEqual([]);
+  expect(b.sent.map((value) => JSON.parse(value))).toEqual([{ type: "prompt", text: "prompt B" }]);
+  act(() => {
+    b.frame({ type: "turn_started" });
+    b.frame({ type: "text", text: "partial B" });
+    b.frame({ type: "approval_status", waiting: true });
+  });
+  expect(await active().findByText("partial B")).toBeVisible();
+  await user.click(tab);
+  expect(active().getByRole("textbox")).toHaveValue("draft A");
+  expect(open).toHaveBeenCalledTimes(2);
+
+  await user.click(screen.getByRole("button", { name: "Close Task 2" }));
+  expect(tab).toHaveFocus();
+  expect(close).toHaveBeenCalledWith(second);
+  expect(create).not.toHaveBeenCalled();
+  const [firstTask, secondTask] = snapshot.tasks;
+  for (const phase of ["closing", "unconfirmed"] as const) {
+    view.rerender(<ManagedDeck {...props} tasks={[firstTask!, { ...secondTask!, phase }]} />);
+    const panel = within(document.getElementById(`panel-${second}`)!);
+    act(() => b.frame({ type: "text", text: "retired task late reply" }));
+    expect(panel.queryByText("retired task late reply")).toBeNull();
+    expect(await panel.findByText("partial B")).toBeInTheDocument();
+    expect(await panel.findByText("Reply may be incomplete.")).toBeInTheDocument();
+    expect(panel.queryByText(/Connected/)).toBeNull();
+    expect(panel.queryByText(/Waiting for approval/)).toBeNull();
+    expect(screen.getByRole("status", { name: "Task updates" })).toBe(taskUpdates);
+    expect(taskUpdates).toHaveTextContent(phase === "closing" ? "Task 2: Stopping task" : "Task 2: Task exit could not be confirmed");
+    expect(active().getByRole("textbox")).toHaveValue("draft A");
+    expect(a.closed).toBe(false);
+  }
+  view.rerender(<ManagedDeck {...props} tasks={snapshot.tasks.slice(0, 1)} />);
+  expect(b.closed).toBe(true);
+  expect(a.closed).toBe(false);
+  act(() => b.frame({ type: "text", text: "closed task" }));
+  expect(active().queryByText("closed task")).toBeNull();
+  expect(active().getByRole("textbox")).toHaveValue("draft A");
+});
+
+it("fences old task state and sockets when the launch session changes", async () => {
+  const sockets: FixtureSocket[] = [];
+  const open = vi.fn<(url: string, protocols: string[]) => WebSocket>(() => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  });
+  const view = render(<ManagedApp token="first-session" open={open} />);
+  act(() => sockets[0]!.frame({ type: "snapshot", tasks: [initial] }));
+  act(() => {
+    sockets[1]!.onopen?.();
+    sockets[1]!.frame({ type: "turn_started" });
+    sockets[1]!.frame({ type: "text", text: "old reply" });
+    sockets[1]!.frame({ type: "turn_ended", stop_reason: "done" });
+  });
+  expect(await screen.findByText("old reply")).toBeVisible();
+  await userEvent.type(screen.getByRole("textbox"), "old draft");
+
+  view.rerender(<ManagedApp token="next-session" open={open} />);
+  expect(sockets).toHaveLength(3);
+  expect(sockets.slice(0, 2).every((socket) => socket.closed)).toBe(true);
+  expect(screen.queryByRole("tab")).toBeNull();
+  act(() => sockets[0]!.frame({ type: "snapshot", tasks: [initial] }));
+  expect(sockets).toHaveLength(3);
+  act(() => sockets[2]!.frame({ type: "snapshot", tasks: [initial] }));
+  expect(sockets).toHaveLength(4);
+  expect(open.mock.calls[3]?.[1]).toEqual(["chela.v1.next-session"]);
+  expect(screen.queryByText("old reply")).toBeNull();
+  expect(screen.getByRole("textbox")).toHaveValue("");
+});
+
+it("recovers focus as tasks arrive and leave and translates duplicate receipts", async () => {
+  const sockets: FixtureSocket[] = [];
+  const open = () => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets[0]!;
+  expect(screen.queryByText("No open tasks")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(screen.getByText("Task controls connected")).toBeVisible();
+  const user = userEvent.setup();
+  const newTask = screen.getByRole("button", { name: "New task" });
+  await user.click(newTask);
+  expect(screen.getByText("No open tasks")).toHaveFocus();
+  const { request } = JSON.parse(management.sent[0]!);
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "duplicate" }));
+  expect(screen.getByText(/This task action was already received/)).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(screen.getByRole("tab", { name: "Task 1" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Close Task 1" }));
+  act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(newTask).toHaveFocus();
+});
+
+it("does not give a closure announcement the surviving task's new name", async () => {
+  const sockets: FixtureSocket[] = [];
+  const open = () => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets[0]!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
+  const survivor = screen.getByRole("tab", { name: "Task 2" });
+  await userEvent.click(screen.getByRole("button", { name: "Close Task 1" }));
+  expect(management.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: first }]);
+  act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  expect(updates).not.toHaveTextContent("A task closed");
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "closing" }, other] }));
+  expect(updates).not.toHaveTextContent("A task closed");
+  act(() => management.frame({ type: "snapshot", tasks: [other] }));
+  expect(screen.getByRole("tab", { name: "Task 1" })).toBe(survivor);
+  expect(survivor).toHaveFocus();
+  expect(updates).toHaveTextContent("A task closed");
+  expect(updates).not.toHaveTextContent("Task 1 closed");
+  expect(sockets[1]!.closed).toBe(true);
+  expect(sockets[2]!.closed).toBe(false);
+});
+
+it("announces a reported startup failure without calling it a confirmed close", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
+  expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [], failed: first }));
+  expect.soft(within(updates).queryByText("Task could not start")).toBeVisible();
+  expect(screen.queryByText("A task closed")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect.soft(within(updates).queryByText("Task could not start")).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...other, phase: "failed" }] }));
+  expect(within(updates).getByText("Task 1: Task could not start")).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  const notice = within(updates).getByText("Task could not start");
+  expect.soft(notice).toBeVisible();
+  expect.soft(notice.closest(".sr-only")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(within(updates).getByText("Task could not start")).toBe(notice);
+  expect(notice).toBeVisible();
+  expect(screen.queryByText("A task closed")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
+  expect(within(updates).queryByText("Task could not start")).toBeNull();
+});
+
+it("distinguishes an unobserved removal from closure and announces successive confirmations", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  const firstClosing = { ...initial, phase: "closing" };
+  const secondClosing = { ...other, phase: "unconfirmed" };
+  const frame = (tasks: object[]) => act(() => management.frame({ type: "snapshot", tasks }));
+  frame([{ ...initial, phase: "starting" }]);
+  frame([]);
+  expect.soft(updates).toHaveTextContent("A task is no longer listed");
+  expect.soft(updates).not.toHaveTextContent("A task closed");
+  frame([firstClosing, secondClosing]);
+  frame([secondClosing]);
+  const firstNotice = within(updates).getByText("A task closed");
+  frame([]);
+  const nextNotice = within(updates).getByText("A task closed");
+  expect(nextNotice).not.toBe(firstNotice);
+  expect(firstNotice).not.toBeInTheDocument();
+});
+
+it.each([false, true])("preserves a failed startup during another task's Close (marker: %s)", (marker) => {
+  const sockets: FixtureSocket[] = [];
+  render(<ManagedApp token="fixture" open={() => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  }} />);
+  const management = sockets[0]!;
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "failed" }] }));
+  act(() => management.frame({ type: "snapshot", tasks: [initial], ...(marker ? { failed: second } : {}) }));
+  const notice = within(updates).getByText("Task could not start");
+  expect(notice).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "closing" }] }));
+  expect(within(updates).getByText("Task could not start")).toBe(notice);
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(notice).toBeVisible();
+  expect(within(updates).getByText("A task closed")).toBeVisible();
+});
