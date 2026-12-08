@@ -8,7 +8,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const ACK_WAIT: Duration = Duration::from_millis(50);
@@ -194,6 +194,11 @@ pub(crate) fn init() -> Result<(), InitFailure> {
 }
 
 pub(crate) fn report(line: &'static str) -> Delivery {
+    report_until(line, None)
+}
+
+/// Queue the diagnostic even when the caller has no time left to wait for it.
+pub(crate) fn report_until(line: &'static str, deadline: Option<Instant>) -> Delivery {
     let queued = match WRITER.get() {
         Some(Ok(send)) => enqueue(send, Record::Borrowed(line)),
         _ => Err(Delivery::Unavailable),
@@ -203,13 +208,19 @@ pub(crate) fn report(line: &'static str) -> Delivery {
             if line == crate::run::CHILD_EXIT_OBSERVED {
                 crate::run::smoke_notice_status("setup observed owner exit queued");
             }
-            wait(ack, ACK_WAIT)
+            wait(ack, acknowledgement_budget(deadline, Instant::now()))
         }
         Err(delivery) => {
             add_loss(&LOST, 1);
             delivery
         }
     }
+}
+
+fn acknowledgement_budget(deadline: Option<Instant>, now: Instant) -> Duration {
+    deadline.map_or(ACK_WAIT, |cutoff| {
+        ACK_WAIT.min(cutoff.saturating_duration_since(now))
+    })
 }
 
 fn wait(ack: mpsc::Receiver<io::Result<()>>, deadline: Duration) -> Delivery {
@@ -224,6 +235,27 @@ fn wait(ack: mpsc::Receiver<io::Result<()>>, deadline: Duration) -> Delivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_acknowledgements_spend_only_the_remaining_budget() {
+        let now = Instant::now();
+        let remaining = Duration::from_millis(12);
+        let deadline = Some(now + remaining);
+        assert_eq!(acknowledgement_budget(deadline, now), remaining);
+        assert_eq!(
+            acknowledgement_budget(deadline, now + remaining),
+            Duration::ZERO
+        );
+        assert_eq!(
+            acknowledgement_budget(deadline, now + ACK_WAIT),
+            Duration::ZERO
+        );
+        assert_eq!(acknowledgement_budget(None, now), ACK_WAIT);
+        assert_eq!(
+            acknowledgement_budget(Some(now + ACK_WAIT * 2), now),
+            ACK_WAIT
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
