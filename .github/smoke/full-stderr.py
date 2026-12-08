@@ -39,7 +39,7 @@ def owned_and_live(child, app_pid):
     return int(parent) == app_pid and state not in ("Z", "X", "x")
 
 
-def smoke(binary, scratch, case):
+def smoke(binary, scratch, case, mounted):
     status = scratch / "status"
     port = scratch / "port"
     pidfile = scratch / "pid"
@@ -208,8 +208,7 @@ def smoke(binary, scratch, case):
 
                 if mode != "writable":
                     capacity = saturate(fill_fd)
-                acted = time.monotonic()
-                deadline = acted + 10
+                deadline = time.monotonic() + 10
                 act({"setup": "close-setup", "toolkit-nonzero": "quit-7"}.get(fault, "quit"))
                 if mode == "red":
                     until(deadline, lambda: "inline warning entered" in status.read_text().splitlines(),
@@ -225,13 +224,17 @@ def smoke(binary, scratch, case):
                 until(deadline, lambda: "stop exited" in status.read_text().splitlines()
                       and not child.exists(), "native action did not observe and reap chela in 10 s")
                 print(f"full-stderr-{case}: native action observed and reaped chela", flush=True)
-                if unattended:
-                    observer = Path(__file__).with_name("quit-notice-x11.py")
-                    subprocess.run([sys.executable, str(observer), env["DISPLAY"], str(app.pid), "--observe"],
+                presented = None
+                if synthetic and mounted:
+                    helper = Path(__file__).with_name("quit-notice-x11.py")
+                    command = [sys.executable, str(helper), env["DISPLAY"], str(app.pid)]
+                    subprocess.run(command + (["--observe"] if unattended else []),
                                    check=True, timeout=max(0.1, deadline - time.monotonic()))
-                    deadline = acted + 45
+                    if unattended:
+                        presented = time.monotonic()
+                        deadline = presented + 36
                 check_exit(deadline)
-                if unattended and time.monotonic() - acted < 25:
+                if unattended and (presented is None or time.monotonic() - presented < 25):
                     raise RuntimeError("unattended warning ended before its presentation window")
                 lines = status.read_text().splitlines()
                 if fault == "setup":
@@ -276,13 +279,17 @@ def smoke(binary, scratch, case):
 
 
 if __name__ == "__main__":
+    mode = sys.argv[3:]
+    if mode not in ([], ["managed"], ["managed-multi"]):
+        raise SystemExit("expected optional managed or managed-multi mode")
+    mounted = bool(mode)
     cases = ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
                  "server:writable", "owner:red", "owner:full", "owner:writable",
                  "setup:red", "setup:full", "setup:writable",
                  "notice:red", "notice:healthy", "notice:owned", "notice:missing")
-    if sys.argv[3:] == ["1"]:
+    if mode == ["managed-multi"]:
         cases += ("uncertain-unattended",)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
-            smoke(sys.argv[1], Path(tmpdir), case)
+            smoke(sys.argv[1], Path(tmpdir), case, mounted)
         print(f"smoke full-stderr-{case} ok", flush=True)
