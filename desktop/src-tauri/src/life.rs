@@ -36,6 +36,8 @@ struct TaskObservation<O> {
     uncertain: Cell<bool>,
     #[cfg(test)]
     startup_failed: Cell<bool>,
+    #[cfg(test)]
+    terminal_published: Cell<bool>,
 }
 
 impl<O> TaskObservation<O> {
@@ -48,6 +50,8 @@ impl<O> TaskObservation<O> {
             uncertain: Cell::new(false),
             #[cfg(test)]
             startup_failed: Cell::new(false),
+            #[cfg(test)]
+            terminal_published: Cell::new(false),
         }
     }
 }
@@ -361,6 +365,8 @@ impl<S, R, O> Life<S, R, O> {
         };
         if unconfirmed {
             record.uncertain.set(true);
+        } else {
+            record.terminal_published.set(true);
         }
         true
     }
@@ -380,7 +386,10 @@ impl<S, R, O> Life<S, R, O> {
             .filter_map(|(id, phase, record)| {
                 let visible = match phase {
                     Some(Phase::Starting(_)) => VisiblePhase::Starting,
-                    Some(Phase::Running { .. }) if (self.confirmed_gone)(&record.owner) => {
+                    Some(Phase::Running { .. })
+                        if record.terminal_published.get()
+                            && (self.confirmed_gone)(&record.owner) =>
+                    {
                         VisiblePhase::Stopped
                     }
                     Some(Phase::Running { .. }) if record.uncertain.get() => {
@@ -793,12 +802,28 @@ mod tests {
         assert!(life.revealed());
         let gone = life.observe_task(id).unwrap();
         let view = || life.with_snapshot(|id, _, phase| (id, phase), |rows, _| rows);
-        assert!(life.note_terminal(id, true));
-        assert_eq!(view(), [(id, VisiblePhase::Unconfirmed)]);
         gone.set(true);
+        let TaskAdmission::Started(peer, ()) = life
+            .prepare_task(2, || Ok::<_, ()>((Rc::default(), ())))
+            .unwrap()
+        else {
+            panic!("peer startup was not admitted");
+        };
+        assert_eq!(
+            view(),
+            [(id, VisiblePhase::Ready), (peer, VisiblePhase::Starting)]
+        );
         assert!(life.note_terminal(id, false));
-        assert_eq!(view(), [(id, VisiblePhase::Stopped)]);
+        assert_eq!(
+            view(),
+            [(id, VisiblePhase::Stopped), (peer, VisiblePhase::Starting)]
+        );
         assert_eq!(life.close_task(id.value()), Some((id, Stop::Running(1))));
+        let peer_gone = life.observe_task(peer).unwrap();
+        assert!(life.close_task(peer.value()).is_some());
+        assert!(life.note_terminal(peer, true));
+        assert_eq!(view(), [(peer, VisiblePhase::Unconfirmed)]);
+        peer_gone.set(true);
         assert!(view().is_empty());
         let (live, detached) = life.quit_with_detached();
         assert!(live.is_empty() && detached.is_empty());
