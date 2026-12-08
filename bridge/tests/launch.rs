@@ -272,6 +272,62 @@ fn a_replaced_url_file_is_not_removed_on_exit() {
     assert_eq!(std::fs::read_to_string(&url_file).unwrap(), "foreign\n");
 }
 
+/// Exit removes by lstat identity: a symlink planted at the path, even one resolving to the
+/// original inode, is not the bridge's file, and neither is its target.
+#[test]
+fn a_symlink_to_the_url_file_inode_is_not_removed_on_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = working_chela(dir.path());
+    let url_file = dir.path().join("launch.url");
+    let mut child = base(&chela)
+        .arg("--url-file")
+        .arg(&url_file)
+        .spawn()
+        .unwrap();
+    let mut content = String::new();
+    for _ in 0..100 {
+        content = std::fs::read_to_string(&url_file).unwrap_or_default();
+        if content.ends_with('\n') {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(is_launch_url(&content), "{content:?}");
+    let moved = dir.path().join("moved.url");
+    std::fs::rename(&url_file, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &url_file).unwrap();
+    let pid = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut status = None;
+    for _ in 0..100 {
+        status = child.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let Some(status) = status else {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("the bridge ignored SIGTERM");
+    };
+    assert!(status.success(), "{status}");
+    assert!(
+        std::fs::symlink_metadata(&url_file)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the symlink was removed"
+    );
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), content);
+}
+
 /// Owns the bridge a test spawned and, through the pid file of its own wrapper, the chela that
 /// bridge started. Cleanup is best effort and never panics. It signals chela only while the
 /// bridge is still our unreaped child and chela's parent is that very bridge, so a pid the
