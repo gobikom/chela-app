@@ -38,17 +38,8 @@ while IFS= read -r _command; do :; done
         ui_dir: Some(ui.clone()),
     };
     let (server, owner) = TaskServer::bind(ui).unwrap();
-    let mut detached = None;
     let life = Life::new(Startup::child_observation, ChildObservation::confirmed_gone);
-    let first = life
-        .prepare(|| -> chela_bridge::Result<_> {
-            let (startup, pending) = server.prepare(&config)?;
-            detached = Some(startup.child_observation());
-            Ok((startup, pending))
-        })
-        .unwrap()
-        .unwrap();
-    let detached = detached.unwrap();
+    let first = life.prepare(|| server.prepare(&config)).unwrap().unwrap();
     let first_id = life.initial_id().unwrap();
     let ready = first.ready().await.unwrap();
     assert!(matches!(
@@ -86,7 +77,10 @@ while IFS= read -r _command; do :; done
     let (_, Stop::Running(closing_driver)) = life.close_task(first_id.value()).unwrap() else {
         panic!("Close did not detach the first running child");
     };
-    let stops = life.quit();
+    let (stops, closing) = life.quit();
+    let [detached] = closing.as_slice() else {
+        panic!("Quit did not retain only the detached child");
+    };
     assert!(matches!(
         detached.observe_until(Instant::now()),
         Teardown::TimedOut
@@ -118,5 +112,6 @@ while IFS= read -r _command; do :; done
         pids.iter()
             .all(|pid| !Path::new(&format!("/proc/{pid}")).exists())
     );
-    assert!(life.quit().is_empty());
+    let (stops, closing) = life.quit();
+    assert!(stops.is_empty() && closing.is_empty());
 }

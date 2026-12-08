@@ -25,20 +25,25 @@ fi
 printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 [ -n "${FAKE_GATE:-}" ] || echo $$ > "$PIDFILE"
+[ -z "${FAKE_PID_HISTORY:-}" ] || printf '%s\n' "$$" >> "$FAKE_PID_HISTORY"
 if [ -n "${FAKE_REPLY:-}" ]; then
+  trace() { [ -z "${FAKE_ROUTING_TRACE:-}" ] || printf '%s %s\n' "$1" "$$" >> "$FAKE_ROUTING_TRACE"; }
   while read -r line; do
     case "$line" in *'"type":"prompt"'*) ;; *) continue ;; esac
     case "$line" in
       *"\"text\":\"$FAKE_PROMPT\""*)
         echo "prompt ok" >> "$FAKE_SEEN"
+        trace prompt
         printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"$FAKE_REPLY\"}" \
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *"\"text\":\"${FAKE_PROMPT2:-@@none@@}\""*)
         echo "prompt2 ok" >> "$FAKE_SEEN"
+        trace prompt2
         printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"${FAKE_REPLY2-}\"}" \
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *"\"text\":\"${FAKE_PROMPT3:-@@none@@}\""*)
         echo "prompt3 ok" >> "$FAKE_SEEN"
+        trace prompt3
         printf '%s\n' '{"type":"turn_start"}' "{\"type\":\"message\",\"text\":\"${FAKE_REPLY3-}\"}" \
           '{"type":"turn_end","stop_reason":"end_turn"}' ;;
       *) echo "prompt mismatch" >> "$FAKE_SEEN" ;;
