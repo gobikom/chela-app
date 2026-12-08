@@ -52,7 +52,8 @@ struct Socket {
     flush_started: Option<oneshot::Sender<()>>,
     exhaust_budget_after_gate: bool,
     /// Hold the flush of frame `.0` (0-based) until `.1` fires; the frame is already visible.
-    gate_at_frame: Option<(usize, oneshot::Receiver<()>)>,
+    /// `.2` fires once that flush is first polled, i.e. once the write is provably in flight.
+    gate_at_frame: Option<(usize, oneshot::Receiver<()>, oneshot::Sender<()>)>,
 }
 
 impl Stream for Socket {
@@ -96,9 +97,11 @@ impl Sink<Message> for Socket {
         if self
             .gate_at_frame
             .as_ref()
-            .is_some_and(|(frame, _)| *frame == self.sent)
+            .is_some_and(|(frame, ..)| *frame == self.sent)
+            && let Some((_, gate, started)) = self.gate_at_frame.take()
         {
-            self.first_flush = self.gate_at_frame.take().map(|(_, gate)| gate);
+            self.first_flush = Some(gate);
+            self.flush_started = Some(started);
         }
         self.sent += 1;
         self.output.send(item).map_err(|_| ())
@@ -446,10 +449,17 @@ const TOKEN: &str = "fixture-token-103";
 /// Real-time deadline for the loopback test's network awaits.
 const WAIT: Duration = Duration::from_secs(5);
 
+/// The positive control `during_all` emits through the production `warn_failure` callsite.
+const CONTROL: &str = "management capture control: no receipt outstanding";
+
 /// WARN-or-worse events the calling thread emits while `f` runs, each rendered with every
 /// field (`message` first, then `name=value`), so a payload passed as a field is visible.
 /// `lifecycle::warnings::during` records only the message text, which cannot show that.
-fn during_all<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+///
+/// Before `f`, one control warning goes through the same callsite the carrier uses. The
+/// returned flag says whether it was captured; when it is not, the capture is blind and an
+/// empty result proves nothing. The control is removed from the returned events.
+fn during_all<T>(f: impl FnOnce() -> T) -> (T, Vec<String>, bool) {
     use std::sync::Mutex;
     use tracing::{
         Event, Level, Subscriber,
@@ -490,23 +500,24 @@ fn during_all<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
         // Re-evaluate every callsite against this subscriber: a callsite first reached by a
         // concurrent un-subscribed test would otherwise stay cached as disabled.
         tracing::callsite::rebuild_interest_cache();
+        super::warn_failure("capture control", false);
         f()
     });
-    let warned = seen.lock().unwrap().clone();
-    (out, warned)
+    let mut warned = seen.lock().unwrap().clone();
+    let live = warned.first().is_some_and(|first| first == CONTROL);
+    if live {
+        warned.remove(0);
+    }
+    (out, warned, live)
 }
 
 /// Runs `make()` on a current-thread runtime and returns the diagnostics it emitted.
 ///
-/// The scenario is self-contained, so it is repeated until at least `expected` diagnostics
-/// were seen (tracing's process-wide callsite cache can still hide a capture under heavy
-/// parallel load). `expected == 0` runs once; an absence is then asserted by the caller
-/// against the interest-cache rebuild above, and by the mutation checks in the PR body.
-fn capture<F: Future>(
-    paused: bool,
-    expected: usize,
-    make: impl Fn() -> F,
-) -> (F::Output, Vec<String>) {
+/// The scenario is self-contained. It is repeated only while the capture was blind (the
+/// control warning from `during_all` was not seen: tracing's process-wide callsite cache can
+/// still hide a capture under heavy parallel load). A live capture is never retried, so a
+/// scenario that emits too few or too many warnings fails in the caller's exact assertion.
+fn capture<F: Future>(paused: bool, make: impl Fn() -> F) -> (F::Output, Vec<String>) {
     let mut attempts = 0;
     loop {
         let mut builder = tokio::runtime::Builder::new_current_thread();
@@ -515,15 +526,14 @@ fn capture<F: Future>(
             builder.start_paused(true);
         }
         let rt = builder.build().unwrap();
-        let (out, warned) = during_all(|| rt.block_on(make()));
+        let (out, warned, live) = during_all(|| rt.block_on(make()));
         attempts += 1;
-        if warned.len() >= expected {
+        if live {
             return (out, warned);
         }
         assert!(
             attempts < 20,
-            "capture saw {} of {expected} diagnostics in {attempts} attempts: {warned:?}",
-            warned.len()
+            "capture stayed blind for {attempts} attempts; control warning never seen"
         );
     }
 }
@@ -542,12 +552,13 @@ fn warned_clean(warned: &[String]) {
 
 #[test]
 fn owner_loss_during_inflight_write_still_delivers_accepted() {
-    let ((), warned) = capture(true, 0, || async {
+    let ((), warned) = capture(true, || async {
         let (owner, transport) = manager_owner::channel(Snapshot::default());
         let (release, gate) = oneshot::channel();
+        let (started, flush_started) = oneshot::channel();
         // Frame 0 is the snapshot and frame 1 the busy rejection `submit` reads.
         let mut client = Client::start_with(&transport, |socket| {
-            socket.gate_at_frame = Some((2, gate));
+            socket.gate_at_frame = Some((2, gate, started));
         });
         assert_eq!(client.next().await["type"], "snapshot");
         client.submit("create").await;
@@ -559,17 +570,26 @@ fn owner_loss_during_inflight_write_still_delivers_accepted() {
         // The next observation writes the new snapshot; its flush is held open.
         time::advance(OBSERVE_EVERY).await;
         assert_eq!(client.next().await["type"], "snapshot");
+        // Positive proof the write is in flight: the carrier polled the gated flush. If the
+        // frame order ever shifts and the gate misses, `started` never fires and this
+        // times out instead of degrading into the plain earned-before-close test.
+        time::timeout(WAIT, flush_started)
+            .await
+            .expect("the gated snapshot flush was never polled")
+            .expect("carrier dropped the gated socket");
         // The earned receipt and the owner loss both land while that write is in flight.
         assert!(work.complete(Disposition::Accepted));
         owner.close();
-        // The write really is held: the receipt cannot be visible before the release. If the
-        // frame order ever shifts and the gate misses, this fails instead of degrading into
-        // the plain earned-before-close test.
+        // The flush is pending on the gate, so the receipt cannot be written before the
+        // release. The yields only give a wrongly ungated carrier room to show itself.
         for _ in 0..8 {
             tokio::task::yield_now().await;
         }
         assert!(
-            client.output.try_recv().is_err(),
+            matches!(
+                client.output.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ),
             "result passed a held write"
         );
         release.send(()).unwrap();
@@ -581,12 +601,11 @@ fn owner_loss_during_inflight_write_still_delivers_accepted() {
         assert!(matches!(transport.connect(), Err(LeaseError::Closed)));
     });
     assert!(warned.is_empty(), "{warned:?}");
-    warned_clean(&warned);
 }
 
 #[test]
 fn owner_close_with_pending_intent_yields_unknown_once() {
-    let ((), warned) = capture(true, 2, || async {
+    let ((), warned) = capture(true, || async {
         // Dispatched, never completed.
         let (owner, transport) = manager_owner::channel(Snapshot::default());
         let mut client = Client::start(&transport, false);
@@ -622,7 +641,7 @@ fn owner_close_with_pending_intent_yields_unknown_once() {
 
 #[test]
 fn expired_write_session_is_replaced_by_a_working_session() {
-    let ((), warned) = capture(true, 1, || async {
+    let ((), warned) = capture(true, || async {
         let (owner, transport) = manager_owner::channel(Snapshot::default());
         let stalled = Client::start(&transport, true);
         tokio::task::yield_now().await;
@@ -654,7 +673,7 @@ fn manage_upgrade_refuses_missing_or_wrong_token() {
         connect_async,
         tungstenite::{Error, client::IntoClientRequest},
     };
-    let ((), warned) = capture(false, 0, || async {
+    let ((), warned) = capture(false, || async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (app, owner) = router(
@@ -674,6 +693,33 @@ fn manage_upgrade_refuses_missing_or_wrong_token() {
             request
         };
         let local = format!("http://127.0.0.1:{port}");
+        let refused = |label: &'static str, request, status| async move {
+            match time::timeout(WAIT, connect_async(request))
+                .await
+                .unwrap_or_else(|_| panic!("{label}: no answer within the deadline"))
+            {
+                Err(Error::Http(response)) => assert_eq!(response.status(), status, "{label}"),
+                other => panic!("{label}: upgrade not refused: {:?}", other.map(|_| ())),
+            }
+        };
+        // Host is checked before Origin and token, so a bad Host wins over both.
+        for (label, protocol) in [
+            ("wrong host", Some(format!("chela.v1.{TOKEN}"))),
+            (
+                "wrong host, origin and token",
+                Some("chela.v1.wrong".to_owned()),
+            ),
+        ] {
+            let origin = if label == "wrong host" {
+                local.clone()
+            } else {
+                "http://evil.invalid".to_owned()
+            };
+            let mut bad = request(protocol, origin);
+            bad.headers_mut()
+                .insert("host", "evil.invalid".parse().unwrap());
+            refused(label, bad, 421).await;
+        }
         for (label, protocol, origin, status) in [
             ("no protocol", None, local.clone(), 401),
             (
@@ -708,18 +754,12 @@ fn manage_upgrade_refuses_missing_or_wrong_token() {
                 403,
             ),
         ] {
-            let attempt = time::timeout(WAIT, connect_async(request(protocol, origin)))
-                .await
-                .unwrap_or_else(|_| panic!("{label}: no answer within the deadline"));
-            match attempt {
-                Err(Error::Http(response)) => assert_eq!(response.status(), status, "{label}"),
-                other => panic!("{label}: upgrade not refused: {:?}", other.map(|_| ())),
-            }
+            refused(label, request(protocol, origin), status).await;
         }
         // The refusals never took the lease: the right credentials still connect.
         let (mut ws, _) = time::timeout(
             WAIT,
-            connect_async(request(Some(format!("chela.v1.{TOKEN}")), local)),
+            connect_async(request(Some(format!("chela.v1.{TOKEN}")), local.clone())),
         )
         .await
         .expect("authorised upgrade deadline")
@@ -733,11 +773,16 @@ fn manage_upgrade_refuses_missing_or_wrong_token() {
             serde_json::from_str::<Value>(text.as_str()).unwrap(),
             json!({"type":"snapshot","tasks":[]})
         );
+        let good = || request(Some(format!("chela.v1.{TOKEN}")), local.clone());
+        // The live session holds the lease: a second authorised upgrade is a conflict.
+        refused("second session", good(), 409).await;
+        // A closed owner is reported ahead of the held lease.
         owner.close();
+        refused("owner closed", good(), 503).await;
+        assert!(!server.is_finished(), "the server must still be serving");
         server.abort();
     });
     assert!(warned.is_empty(), "{warned:?}");
-    warned_clean(&warned);
 }
 
 #[tokio::test(start_paused = true)]
