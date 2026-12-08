@@ -892,6 +892,28 @@ pub(crate) fn smoke_notice_status(line: &str) {
     }
 }
 
+pub(crate) fn smoke_failed_reveal() -> bool {
+    cfg!(all(target_os = "linux", debug_assertions))
+        && std::env::var_os("CHELA_APP_SMOKE_FAILED_REVEAL").is_some()
+}
+
+fn smoke_reveal_cutoff(stage: &str, cutoff: Option<Instant>) {
+    if smoke_failed_reveal() {
+        smoke_status(&format!("failed reveal {stage}: {cutoff:?}"));
+    }
+}
+
+pub(crate) fn smoke_reveal_report(line: &str, cutoff: Option<Instant>, budget: Duration) {
+    if smoke_failed_reveal() && line == stop_diagnostic(&Teardown::TimedOut) {
+        let stage = if budget.is_zero() {
+            "queued with zero ack"
+        } else {
+            "queued with fresh ack"
+        };
+        smoke_reveal_cutoff(stage, cutoff);
+    }
+}
+
 /// Debug smoke: hold exit requests after the real terminal handler (late callbacks still run).
 pub fn smoke_keep() -> bool {
     cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_KEEP").is_some()

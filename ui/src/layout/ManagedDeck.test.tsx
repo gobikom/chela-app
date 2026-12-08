@@ -48,6 +48,32 @@ it("exposes one main landmark for the managed workspace, separate from its heade
   expect(within(main).getByRole("tabpanel", { name: "Task 1" })).toBeVisible();
 });
 
+it("keeps roving tab focus, selected panel and keyboard activation in sync", async () => {
+  const event = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial, other] }));
+  if (!event || event.type !== "snapshot") throw new Error("valid fixture");
+  const create = vi.fn();
+  const close = vi.fn();
+  render(<ManagedDeck token="fixture" connected inFlight={false} startupFailures={[]}
+    open={() => new FixtureSocket() as unknown as WebSocket} create={create} close={close}
+    tasks={event.tasks} />);
+  const user = userEvent.setup();
+  const firstTab = screen.getByRole("tab", { name: "Task 1" });
+  const secondTab = screen.getByRole("tab", { name: "Task 2" });
+  firstTab.focus();
+  for (const [key, selected, other] of [
+    ["{End}", secondTab, firstTab], ["{Home}", firstTab, secondTab],
+    ["{ArrowLeft}", secondTab, firstTab], ["{ArrowRight}", firstTab, secondTab],
+  ] as const) {
+    await user.keyboard(key);
+    expect(selected).toHaveFocus();
+    expect(selected).toHaveAttribute("aria-selected", "true");
+    expect(other).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", selected.getAttribute("aria-controls"));
+  }
+  expect(create).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
+
 it("keeps the surviving task and its draft while management confirms Close", async () => {
   const sockets = new Map<string, FixtureSocket>();
   const open = vi.fn((url: string) => {
