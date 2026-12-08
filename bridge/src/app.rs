@@ -215,6 +215,11 @@ impl ChildObservation {
             _ => None,
         }
     }
+
+    /// Observe a stop already handed to another caller without taking its ownership.
+    pub fn observe_until(&self, deadline: Instant) -> Teardown {
+        lifecycle::observe_until(&self.0, deadline)
+    }
 }
 
 /// Owns the serving task and thus the listening socket, not any driver.

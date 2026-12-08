@@ -411,6 +411,10 @@ impl<S, R, O> Life<S, R, O> {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "life/native_tests.rs"]
+mod native_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
