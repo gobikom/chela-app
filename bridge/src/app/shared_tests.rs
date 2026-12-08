@@ -238,7 +238,22 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     assert!(events.contains(&json!({"type":"text","text":"reply-exit"})));
     assert_eq!(received(dir.path()), ["finish"]);
     assert_reaped(fixture_pid(dir.path()), driver.stop().await);
-    server.shutdown().await;
+
+    let peer_dir = tempfile::tempdir_in(dir.path()).unwrap();
+    let (startup, pending) = server
+        .prepare(&fixture_config(peer_dir.path(), "B"))
+        .unwrap();
+    let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+    let peer = server.attach(2, false, startup, ready).unwrap();
+    let mut peer_socket = connect(server.port(), token, "task/0000000000000002")
+        .await
+        .unwrap();
+    prompt(&mut peer_socket, "before-listener-stop", "reply-B").await;
+    timeout(LIMIT, server.shutdown()).await.unwrap();
+    timeout(Duration::from_millis(400), closed(&mut peer_socket))
+        .await
+        .expect("listener shutdown must fence a live upgraded socket");
+    assert_reaped(fixture_pid(peer_dir.path()), peer.stop().await);
 }
 
 async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
