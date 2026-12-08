@@ -63,7 +63,7 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
   expect(document.getElementById(`composer-${second}`)).toBeDisabled();
   expect(screen.getByText("Task 2: Task exit could not be confirmed")).toBeVisible();
-  expect(screen.queryByText("Task 2 closed")).toBeNull();
+  expect(screen.queryByText("A task closed")).toBeNull();
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
   expect(screen.queryByRole("tab", { name: "Task 2" })).toBeNull();
   expect(screen.getByRole("tab", { name: "Task 1" })).toHaveFocus();
@@ -71,7 +71,7 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(panel.getByRole("textbox")).toHaveValue("keep A");
   expect(panel.getByText("reply A")).toBeVisible();
   expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
-  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 2 closed");
+  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
   await user.click(panel.getByRole("button", { name: "Send" }));
   expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "prompt", text: "keep A" }]);
   expect(a.closed).toBe(false);
@@ -89,7 +89,7 @@ it("keeps two live clients and drafts independent across selection and closes an
   const create = vi.fn();
   const snapshot = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial, other] }));
   if (!snapshot || snapshot.type !== "snapshot") throw new Error("valid fixture");
-  const props = { token: "fixture", connected: true, creating: false, open, close, create };
+  const props = { token: "fixture", connected: true, inFlight: false, startupFailure: null, open, close, create };
   const view = render(<ManagedDeck {...props} tasks={snapshot.tasks} />);
   expect(open).toHaveBeenCalledTimes(2);
   const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
@@ -184,6 +184,7 @@ it("recovers focus as tasks arrive and leave and translates duplicate receipts",
   };
   render(<ManagedApp token="fixture" open={open} />);
   const management = sockets[0]!;
+  expect(screen.queryByText("No open tasks")).toBeNull();
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect(screen.getByText("Task controls connected")).toBeVisible();
   const user = userEvent.setup();
@@ -199,4 +200,41 @@ it("recovers focus as tasks arrive and leave and translates duplicate receipts",
   act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect(newTask).toHaveFocus();
+});
+
+it("does not give a closure announcement the surviving task's new name", async () => {
+  const sockets: FixtureSocket[] = [];
+  const open = () => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets[0]!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
+  const survivor = screen.getByRole("tab", { name: "Task 2" });
+  await userEvent.click(screen.getByRole("button", { name: "Close Task 1" }));
+  expect(management.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: first }]);
+  act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  expect(updates).not.toHaveTextContent("A task closed");
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "closing" }, other] }));
+  expect(updates).not.toHaveTextContent("A task closed");
+  act(() => management.frame({ type: "snapshot", tasks: [other] }));
+  expect(screen.getByRole("tab", { name: "Task 1" })).toBe(survivor);
+  expect(survivor).toHaveFocus();
+  expect(updates).toHaveTextContent("A task closed");
+  expect(updates).not.toHaveTextContent("Task 1 closed");
+  expect(sockets[1]!.closed).toBe(true);
+  expect(sockets[2]!.closed).toBe(false);
+});
+
+it("announces a reported startup failure without calling it a confirmed close", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
+  expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [], failed: first }));
+  expect(screen.getByText(/Task could not start/)).toBeVisible();
+  expect(screen.queryByText("A task closed")).toBeNull();
 });

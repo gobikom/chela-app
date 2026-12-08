@@ -116,7 +116,9 @@ describe("Chat", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     act(() => useStore.getState().setConnection("failed"));
     expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+    client.retry.mockImplementationOnce(() => { useStore.getState().setConnection("connecting"); });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByRole("log", { name: "Conversation" })).toHaveFocus();
     expect(client.retry).toHaveBeenCalledTimes(1);
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept"]);

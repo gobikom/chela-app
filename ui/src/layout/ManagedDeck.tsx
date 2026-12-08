@@ -63,20 +63,21 @@ type Props = {
   token: string;
   open?: Open;
   connected: boolean;
-  creating: boolean;
+  inFlight: boolean;
+  startupFailure: TaskId | null;
   create: () => void;
   close: (task: TaskId) => void;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, creating, create, close }: Props) {
+export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailure, create, close }: Props) {
   const { t } = useTranslation();
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
-  const empty = useRef<HTMLParagraphElement>(null);
+  const empty = useRef<HTMLDivElement>(null);
   const newTask = useRef<HTMLButtonElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
   const previousTasks = useRef(tasks);
-  const [closed, setClosed] = useState<number[]>([]);
+  const [closedCount, setClosedCount] = useState(0);
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
@@ -91,11 +92,11 @@ export function ManagedDeck({ tasks, token, open, connected, creating, create, c
   });
   useEffect(() => {
     if (previousTasks.current === tasks) return;
-    const removed = previousTasks.current.flatMap((task, index) =>
-      tasks.some((present) => present.task === task.task) ? [] : [index + 1]);
+    const removed = previousTasks.current.filter((task) =>
+      task.task !== startupFailure && !tasks.some((present) => present.task === task.task)).length;
     previousTasks.current = tasks;
-    setClosed(removed);
-  }, [tasks]);
+    setClosedCount(removed);
+  }, [tasks, startupFailure]);
 
   return (
     <div className="flex flex-1 min-h-0 flex-col"
@@ -109,9 +110,12 @@ export function ManagedDeck({ tasks, token, open, connected, creating, create, c
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
-        {closed.map((number) => <p key={number} className="sr-only">{t("tabs.closed", { number })}</p>)}
+        {closedCount > 0 && <p className="sr-only">{t("tabs.closed", { count: closedCount })}</p>}
       </div>
-      <p ref={empty} hidden={!!current} tabIndex={-1} className="px-3 text-sm text-muted">{t("tabs.empty")}</p>
+      <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
+        tabIndex={-1} className="px-3 text-sm text-muted">
+        {connected && !current && t("tabs.empty")}
+      </div>
       <div className="flex items-center gap-2">
         <div role="tablist" aria-label={t("tabs.label")} className="flex flex-1 gap-1">
           {tasks.map((task, index) => {
@@ -146,7 +150,7 @@ export function ManagedDeck({ tasks, token, open, connected, creating, create, c
             );
           })}
         </div>
-        <button ref={newTask} data-task-action="create" type="button" disabled={!connected || creating || tasks.length >= 2} onClick={() => {
+        <button ref={newTask} data-task-action="create" type="button" disabled={!connected || inFlight || tasks.length >= 2} onClick={() => {
           if (current) focusCurrent();
           else empty.current?.focus();
           create();
@@ -158,7 +162,7 @@ export function ManagedDeck({ tasks, token, open, connected, creating, create, c
             key={task.task}
             data-task-action="close"
             type="button"
-            disabled={!connected || (task.phase !== "ready" && task.phase !== "starting")}
+            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting")}
             onClick={() => { focusCurrent(); close(task.task); }}
           >
             {t("tabs.close", { number: index + 1 })}
