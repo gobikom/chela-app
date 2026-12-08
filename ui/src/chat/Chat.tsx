@@ -102,6 +102,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 
   const note =
     !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
+  const conversation = useRef<HTMLDivElement>(null);
 
   // The approval wait is its own status line, independent of `note`: an error or a failed Stop never hides it,
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
@@ -117,6 +118,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <DraftKeeper keep={restoreDraft} />
       <ThreadPrimitive.Root className="flex h-full flex-col">
         <ThreadPrimitive.Viewport
+          ref={conversation}
+          tabIndex={-1}
           role="log"
           aria-label={t("chat.log")}
           aria-live="off"
@@ -143,7 +146,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         )}
         {interactive && connection === "failed" && stopped === null && (
           <div className="px-4 pb-2">
-            <Button variant="ghost" onClick={() => client.retry()}>
+            <Button variant="ghost" onClick={(event) => {
+              if (document.activeElement === event.currentTarget) conversation.current?.focus();
+              client.retry();
+            }}>
               {t("status.retry")}
             </Button>
           </div>

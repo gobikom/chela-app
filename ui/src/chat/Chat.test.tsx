@@ -117,6 +117,7 @@ describe("Chat", () => {
     act(() => useStore.getState().setConnection("failed"));
     expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByRole("log", { name: "Conversation" })).toHaveFocus();
     expect(client.retry).toHaveBeenCalledTimes(1);
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept"]);
   });
