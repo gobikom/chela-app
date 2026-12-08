@@ -220,7 +220,9 @@ fn every_outcome_handled_compiles() -> io::Result<()> {
          \x20   if !l.revealed() {}\n\
          \x20   if let Some(stop) = l.setup_closed() { let _ = stop; }\n\
          \x20   let _ = l.end();\n\
-         \x20   for _owned in l.quit() {}",
+         \x20   let (stops, closing) = l.quit();\n\
+         \x20   for _owned in stops {}\n\
+         \x20   for _observed in closing {}",
     )?;
     assert!(ok, "the explicit-handling control must compile\n{err}");
     Ok(())

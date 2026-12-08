@@ -437,4 +437,35 @@ scan reload
 [ "$got" = "reload ok" ] || fail "reload: ended '$got', want 'reload ok' (fake saw: '${seen% }')"
 [ "${seen% }" = "prompt ok prompt2 ok prompt3 ok" ] || fail "reload: the fake saw '${seen% }', want 'prompt ok prompt2 ok prompt3 ok'"
 echo "smoke reload ok ($got)"
+
+# Track each actual child, including the replacement after the inactive tab closes.
+MULTI=$T/multi-result; MULTIPIDS=$T/multi-pids; MULTITRACE=$T/multi-trace
+rm -f "$MULTI" "$MULTIPIDS" "$MULTITRACE" "$T/multi-seen"
+CHELA_APP_SMOKE_MULTI_FILE=$MULTI FAKE_PID_HISTORY=$MULTIPIDS FAKE_ROUTING_TRACE=$MULTITRACE \
+  FAKE_SEEN=$T/multi-seen FAKE_PROMPT="multi A" FAKE_REPLY="reply alpha" \
+  FAKE_PROMPT2="multi B" FAKE_REPLY2="reply beta" \
+  FAKE_PROMPT3="multi B again" FAKE_REPLY3="reply beta again" FAKE_EOF_BACKSTOP=20 start multi
+probe multi
+waitfor "$MULTI" "" 80 || fail "multi: no WebView result"
+[ "$(cat "$MULTI")" = "multi ok" ] || fail "multi: WebView did not complete task isolation"
+mapfile -t multi_pids < "$MULTIPIDS" || fail "multi: could not read child history"
+[ "${#multi_pids[@]}" = 3 ] || fail "multi: expected three child lifetimes"
+for p in "${multi_pids[@]}"; do [[ "$p" =~ ^[1-9][0-9]*$ ]] || fail "multi: invalid fixture PID"; done
+original=${multi_pids[0]} second=${multi_pids[1]} replacement=${multi_pids[2]}
+[[ "$original" != "$second" && "$original" != "$replacement" && "$second" != "$replacement" ]] ||
+  fail "multi: expected distinct child lifetimes"
+[ ! -e "/proc/$original" ] || fail "multi: inactive child was not reaped before replacement"
+if ! alive "$second" || ! alive "$replacement"; then
+  fail "multi: active children did not survive"
+fi
+expected=$(printf 'prompt %s\nprompt2 %s\nprompt3 %s' "$original" "$second" "$second")
+[ "$(cat "$MULTITRACE")" = "$expected" ] || fail "multi: prompts did not reach their own children"
+echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
+gone "$APP" 100 || fail "multi: native Quit did not finish"
+waitp "$APP" || fail "multi: native Quit returned nonzero"
+[[ ! -e "/proc/$second" && ! -e "/proc/$replacement" ]] ||
+  fail "multi: native Quit did not reap both active children"
+check_panic multi
+scan multi
+echo "smoke multi ok (isolated prompts, inactive Close and native Quit)"
 echo "smoke all ok"

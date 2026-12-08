@@ -7,6 +7,7 @@
 mod cycle;
 mod diag;
 mod life;
+mod managed;
 mod nav;
 mod run;
 // Startup only loads and validates; saving has no caller until a settings screen exists.

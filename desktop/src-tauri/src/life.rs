@@ -1,9 +1,11 @@
 //! Native task ownership. Admission, readiness publication and taking stop capabilities
 //! use the same lock. No stop wait or window call runs inside it.
 use chela_bridge::admission::{Admission, AdmissionError, TaskId};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-#[cfg(test)]
-use std::{cell::Cell, time::Instant};
+use std::{
+    cell::Cell,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Instant,
+};
 
 enum Phase<S, R> {
     Starting(S),
@@ -20,35 +22,28 @@ struct State<S, R, O> {
     tasks: Admission<Phase<S, R>, TaskObservation<O>>,
     initial: Initial,
     shown: bool,
-    #[cfg(test)]
     startup_failure: Option<TaskId>,
+    quitting: bool,
 }
 
 struct TaskObservation<O> {
     owner: O,
-    #[cfg(test)]
     request: Option<u64>,
-    #[cfg(test)]
     uncertain: Cell<bool>,
-    #[cfg(test)]
     startup_failed: Cell<bool>,
 }
 
 impl<O> TaskObservation<O> {
-    fn new(owner: O, #[cfg(test)] request: Option<u64>) -> Self {
+    fn new(owner: O, request: Option<u64>) -> Self {
         Self {
             owner,
-            #[cfg(test)]
             request,
-            #[cfg(test)]
             uncertain: Cell::new(false),
-            #[cfg(test)]
             startup_failed: Cell::new(false),
         }
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum TaskAdmission<T> {
     Started(TaskId, T),
@@ -56,7 +51,6 @@ pub(crate) enum TaskAdmission<T> {
     NotVisible,
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VisiblePhase {
     Starting,
@@ -78,7 +72,6 @@ pub enum Stop<S, R> {
 
 /// The caller has taken the stops from the registry. Signal them all before
 /// spending any of the one caller-side deadline on waiting or reporting.
-#[cfg(test)]
 pub fn drain_stops<S, R, T>(
     stops: Vec<Stop<S, R>>,
     deadline: Instant,
@@ -130,7 +123,6 @@ impl<S, R> Phase<S, R> {
 }
 
 impl<S, R, O> State<S, R, O> {
-    #[cfg(test)]
     fn record_startup_failure(&mut self, id: TaskId) {
         if let Some((_, _, record)) = self.tasks.records().find(|(key, _, _)| *key == id) {
             record.startup_failed.set(true);
@@ -138,7 +130,6 @@ impl<S, R, O> State<S, R, O> {
         }
     }
 
-    #[cfg(test)]
     fn resolve(&self, wire_id: u64) -> Option<TaskId> {
         self.tasks
             .records()
@@ -187,8 +178,8 @@ impl<S, R, O> Life<S, R, O> {
                 tasks: Admission::default(),
                 initial: Initial::Idle,
                 shown: false,
-                #[cfg(test)]
                 startup_failure: None,
+                quitting: false,
             }),
             observe,
             confirmed_gone,
@@ -213,11 +204,7 @@ impl<S, R, O> Life<S, R, O> {
             |record| (self.confirmed_gone)(&record.owner),
             || {
                 let (s, pending) = prepare()?;
-                let observation = TaskObservation::new(
-                    (self.observe)(&s),
-                    #[cfg(test)]
-                    None,
-                );
+                let observation = TaskObservation::new((self.observe)(&s), None);
                 Ok((Phase::Starting(s), observation, pending))
             },
         ) {
@@ -246,8 +233,6 @@ impl<S, R, O> Life<S, R, O> {
         outcome
     }
 
-    // Additional tasks are only exercised by ownership tests until the live route is connected.
-    #[cfg(test)]
     pub(crate) fn initial_id(&self) -> Option<TaskId> {
         match self.lock().initial {
             Initial::Installed(id) => Some(id),
@@ -255,7 +240,6 @@ impl<S, R, O> Life<S, R, O> {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn prepare_task<P, E>(
         &self,
         request: u64,
@@ -283,7 +267,6 @@ impl<S, R, O> Life<S, R, O> {
         Ok(TaskAdmission::Started(id, pending))
     }
 
-    #[cfg(test)]
     pub(crate) fn activate_task(
         &self,
         id: TaskId,
@@ -297,7 +280,6 @@ impl<S, R, O> Life<S, R, O> {
         outcome
     }
 
-    #[cfg(test)]
     pub(crate) fn fail_task(&self, id: TaskId) -> Option<Stop<S, R>> {
         let mut state = self.lock();
         let stop = state.tasks.transition(id, |phase| match phase {
@@ -308,14 +290,12 @@ impl<S, R, O> Life<S, R, O> {
         Some(stop)
     }
 
-    #[cfg(test)]
     pub(crate) fn close_task(&self, wire_id: u64) -> Option<(TaskId, Stop<S, R>)> {
         let mut state = self.lock();
         let id = state.resolve(wire_id)?;
         Some((id, state.tasks.close(id)?.into_stop()))
     }
 
-    #[cfg(test)]
     pub(crate) fn note_uncertain(&self, id: TaskId) {
         if let Some((_, _, record)) = self
             .lock()
@@ -327,7 +307,6 @@ impl<S, R, O> Life<S, R, O> {
         }
     }
 
-    #[cfg(test)]
     /// Commit the bounded publication before allowing any newer ownership transition.
     /// The consumer may replace mailbox data only. It must not wait or re-enter Life.
     pub(crate) fn with_snapshot<T, Rv>(
@@ -386,18 +365,31 @@ impl<S, R, O> Life<S, R, O> {
         self.lock().end_initial()
     }
 
-    /// Closes admission and takes every outstanding stop capability for application Quit.
-    #[must_use = "the caller must process all admitted stop capabilities"]
-    pub fn quit(&self) -> Vec<Stop<S, R>> {
+    /// Takes live stops and retains observations for work whose Close was already handed out.
+    #[must_use = "the caller must process all live and already-requested stops"]
+    pub fn quit(&self) -> (Vec<Stop<S, R>>, Vec<O>)
+    where
+        O: Clone,
+    {
         let mut state = self.lock();
+        if std::mem::replace(&mut state.quitting, true) {
+            return (Vec::new(), Vec::new());
+        }
         state.initial = Initial::Ended;
         state.shown = false;
-        state
+        let closing = state
+            .tasks
+            .records()
+            .filter(|(_, phase, record)| phase.is_none() && !(self.confirmed_gone)(&record.owner))
+            .map(|(_, _, record)| record.owner.clone())
+            .collect();
+        let stops = state
             .tasks
             .quit()
             .into_iter()
             .map(Phase::into_stop)
-            .collect()
+            .collect();
+        (stops, closing)
     }
 
     /// Setup closed: after `revealed` the handoff (`None`); before it terminal, like `end`.
@@ -461,7 +453,7 @@ mod tests {
             None,
             "initial task close does not undo the window handoff"
         );
-        assert_eq!(life.quit(), [Stop::Running(2)]);
+        assert_eq!(life.quit().0, [Stop::Running(2)]);
         assert_eq!(
             life.prepare_task(8, never::<(&str, ())>),
             Ok(TaskAdmission::NotVisible)
@@ -625,7 +617,8 @@ mod tests {
 
     #[test]
     fn initial_close_keeps_another_task_owned_until_global_quit() {
-        let l = started();
+        let l = Life::<&str, u8, &str>::new(|startup| *startup, |_| false);
+        l.prepare(|| Ok::<_, ()>(("startup", ()))).unwrap();
         let (other, ()) = l
             .lock()
             .tasks
@@ -634,7 +627,7 @@ mod tests {
                 || {
                     Ok::<_, ()>((
                         Phase::Starting("other"),
-                        TaskObservation::new((), Some(7)),
+                        TaskObservation::new("other", Some(7)),
                         (),
                     ))
                 },
@@ -645,18 +638,18 @@ mod tests {
             l.lock().tasks.phase_mut(other),
             Some(Phase::Starting("other"))
         ));
-        assert_eq!(l.quit(), vec![Stop::Startup("other")]);
-        assert!(l.quit().is_empty());
+        assert_eq!(l.quit(), (vec![Stop::Startup("other")], vec!["startup"]));
+        assert_eq!(l.quit(), (vec![], vec![]));
         assert_eq!(l.prepare(never::<(&str, ())>), Ok(None));
     }
 
     #[test]
     fn native_quit_before_prepare_or_readiness_denies_the_pending_transition() {
         let empty = L::default();
-        assert!(empty.quit().is_empty());
+        assert_eq!(empty.quit(), (vec![], vec![]));
         assert_eq!(empty.prepare(never::<(&str, ())>), Ok(None));
         let l = started();
-        assert_eq!(l.quit(), vec![Stop::Startup("startup")]);
+        assert_eq!(l.quit(), (vec![Stop::Startup("startup")], vec![]));
         assert_eq!(
             l.activate(|_| unreachable!("late readiness must not activate")),
             Activated::Late
@@ -690,7 +683,7 @@ mod tests {
         let (done, outcome) = mpsc::channel();
         let quit = thread::spawn(move || {
             attempt.send(()).unwrap();
-            done.send(quitting.quit()).unwrap();
+            done.send(quitting.quit().0).unwrap();
         });
         attempted.recv_timeout(LIMIT).unwrap();
         let early = outcome.try_recv();
@@ -702,7 +695,7 @@ mod tests {
         assert!(held_by_prepare);
         assert_eq!(early, Err(mpsc::TryRecvError::Empty));
         assert_eq!(stopped, [Stop::Startup("startup")]);
-        assert!(life.quit().is_empty());
+        assert_eq!(life.quit(), (vec![], vec![]));
         assert_eq!(life.prepare(never::<(&str, ())>), Ok(None));
     }
 
