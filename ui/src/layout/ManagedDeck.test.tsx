@@ -59,7 +59,8 @@ it("keeps roving tab focus, selected panel and keyboard activation in sync", asy
   const user = userEvent.setup();
   const firstTab = screen.getByRole("tab", { name: "Task 1" });
   const secondTab = screen.getByRole("tab", { name: "Task 2" });
-  firstTab.focus();
+  await user.tab();
+  expect(firstTab).toHaveFocus();
   for (const [key, selected, other] of [
     ["{End}", secondTab, firstTab], ["{Home}", firstTab, secondTab],
     ["{ArrowLeft}", secondTab, firstTab], ["{ArrowRight}", firstTab, secondTab],
@@ -67,6 +68,7 @@ it("keeps roving tab focus, selected panel and keyboard activation in sync", asy
     await user.keyboard(key);
     expect(selected).toHaveFocus();
     expect(selected).toHaveAttribute("aria-selected", "true");
+    expect(selected).toHaveAttribute("tabindex", "0");
     expect(other).toHaveAttribute("tabindex", "-1");
     expect(screen.getByRole("tabpanel")).toHaveAttribute("id", selected.getAttribute("aria-controls"));
   }
