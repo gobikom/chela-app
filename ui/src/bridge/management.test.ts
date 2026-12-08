@@ -9,7 +9,7 @@ describe("desktop management contract", () => {
   it("recognizes the server's bounded snapshot and rejection vocabulary", () => {
     const tasks = [initial, next];
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks }))).toEqual({
-      type: "snapshot", tasks,
+      type: "snapshot", tasks, startupFailures: [],
     });
     expect(managementEvent('{"type":"rejected","reason":"busy"}')).toEqual({
       type: "rejected", reason: "busy",
@@ -25,7 +25,21 @@ describe("desktop management contract", () => {
       tasks: [initial, { ...next, phase: "failed_unconfirmed" }],
       failed: next.task,
     };
-    expect(managementEvent(JSON.stringify(event))).toEqual(event);
+    expect(managementEvent(JSON.stringify(event))).toEqual({
+      type: "snapshot", tasks: event.tasks, startupFailures: [next.task],
+    });
+  });
+
+  it("preserves two distinct failure IDs in producer order and rejects malformed histories", () => {
+    const snapshot = { type: "snapshot", tasks: [] };
+    const failed = [next.task, initial.task];
+    expect(managementEvent(JSON.stringify({ ...snapshot, failed }))).toEqual({
+      ...snapshot, startupFailures: failed,
+    });
+    for (const invalid of [[], [next.task], [next.task, next.task], [...failed, "0000000000000003"],
+      [next.task, "bad-id"], null]) {
+      expect(managementEvent(JSON.stringify({ ...snapshot, failed: invalid }))).toBeNull();
+    }
   });
 
   it("rejects a foreign destination, duplicate ID, overflow or unknown state", () => {

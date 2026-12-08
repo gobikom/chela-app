@@ -8,7 +8,7 @@ export type ManagementState = {
   inFlight: boolean;
   outcome: Result["disposition"] | "busy" | "invalid" | "not_sent" | null;
   fault: "protocol" | null;
-  startupFailure: TaskId | null;
+  startupFailures: TaskId[];
 };
 type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome">;
 type Command = { type: "create"; request: string } | { type: "close"; task: TaskId };
@@ -32,7 +32,7 @@ function matches(command: Command, result: Result): boolean {
 export function connectManager({ token, update, open = (url, protocols) => new WebSocket(url, protocols), delay = backoff }: Options) {
   const target = managementSocket();
   let state: ManagementState = {
-    tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailure: null,
+    tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [],
   };
   let pending: Command | null = null;
   let ws: WebSocket | null = null;
@@ -110,7 +110,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
             if (ws === socket && state.status === "ready") attempts = 0;
           }, STABLE_OPEN_MS);
         }
-        publish({ tasks: event.tasks, status: "ready", fault: null, startupFailure: event.failed ?? null });
+        publish({ tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);
         pending = null;

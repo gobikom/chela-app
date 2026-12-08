@@ -16,6 +16,27 @@ impl TaskId {
     }
 }
 
+/// Latest two distinct accepted startup failures, oldest first. Slot reuse
+/// does not clear the history, and a third failure supersedes the oldest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StartupFailures<T> {
+    #[default]
+    None,
+    One(T),
+    Two([T; 2]),
+}
+
+impl<T: Copy + PartialEq> StartupFailures<T> {
+    pub fn record(&mut self, id: T) {
+        *self = match *self {
+            Self::None => Self::One(id),
+            Self::One(previous) if id != previous => Self::Two([previous, id]),
+            Self::Two([first, second]) if id != first && id != second => Self::Two([second, id]),
+            history => history,
+        };
+    }
+}
+
 /// Why admission did not publish a slot.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AdmissionError<E> {

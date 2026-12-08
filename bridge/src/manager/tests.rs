@@ -20,7 +20,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
     }];
     let event = serde_json::to_value(Event::Snapshot {
         tasks: &tasks,
-        failed: Some(&failed),
+        failed: Some(FailureIds::One(&failed)),
     })
     .unwrap();
     assert_eq!(
@@ -189,6 +189,36 @@ impl Client {
 const ID: &str = "0000000000000007";
 
 #[tokio::test(start_paused = true)]
+async fn coalesced_publication_delivers_both_failed_generations() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start(&transport, false);
+    assert_eq!(client.next().await, json!({"type":"snapshot","tasks":[]}));
+    assert!(owner.publish(Snapshot {
+        failed: StartupFailures::One(12.into()),
+        ..Snapshot::default()
+    }));
+    // No yield between publications. The reader can observe only the newest snapshot.
+    assert!(owner.publish(Snapshot {
+        tasks: vec![Task {
+            task: 13.into(),
+            request: Some(7.into()),
+            phase: Phase::Starting,
+        }],
+        failed: StartupFailures::Two([12.into(), 11.into()]),
+    }));
+    assert_eq!(
+        client.next().await,
+        json!({
+            "type": "snapshot",
+            "tasks": [{"task": "000000000000000d", "request": ID, "phase": "starting"}],
+            "failed": ["000000000000000c", "000000000000000b"]
+        })
+    );
+    owner.close();
+    client.closed().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn earned_result_precedes_close_and_no_late_snapshot_is_written() {
     let (owner, transport) = manager_owner::channel(Snapshot::default());
     let mut client = Client::start(&transport, false);
@@ -197,7 +227,7 @@ async fn earned_result_precedes_close_and_no_late_snapshot_is_written() {
     let work = owner.try_dispatch().unwrap();
     assert!(work.complete(Disposition::Accepted));
     assert!(owner.publish(Snapshot {
-        failed: Some(7.into()),
+        failed: StartupFailures::One(7.into()),
         ..Snapshot::default()
     }));
     owner.close();
@@ -230,7 +260,7 @@ async fn peer_close_is_read_before_a_second_snapshot() {
     // tick and peer Close eligible before the carrier can select another frame.
     time::advance(OBSERVE_EVERY * 2).await;
     assert!(owner.publish(Snapshot {
-        failed: Some(7.into()),
+        failed: StartupFailures::One(7.into()),
         ..Snapshot::default()
     }));
     client.input.send(Message::Close(None)).unwrap();

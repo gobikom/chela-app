@@ -14,18 +14,20 @@ export function ManagedApp({ token, open }: Props) {
   const { t } = useTranslation();
   return (
     <div className="flex h-screen flex-col">
-      <header className="flex justify-end border-b border-line bg-panel">
+      <header className="flex shrink-0 justify-end border-b border-line bg-panel">
         <LanguageSwitch />
       </header>
-      {token ? <ManagedSession key={token} token={token} open={open} />
-        : <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}
+      <main className="flex min-h-0 flex-1 flex-col">
+        {token ? <ManagedSession key={token} token={token} open={open} />
+          : <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}
+      </main>
     </div>
   );
 }
 
 function ManagedSession({ token, open }: Props & { token: string }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailure: null });
+  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [] });
   const [manager, setManager] = useState<Manager | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
 
@@ -56,7 +58,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         open={open}
         connected={state.status === "ready"}
         inFlight={state.inFlight}
-        startupFailure={state.startupFailure}
+        startupFailures={state.startupFailures}
         create={() => { manager?.create(); }}
         close={(task) => { manager?.closeTask(task); }}
       />

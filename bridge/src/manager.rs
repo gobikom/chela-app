@@ -4,6 +4,7 @@
 mod tests;
 pub use crate::manager_owner::{Command, Disposition, Owner, Phase, Snapshot, Task, WireId};
 use crate::{
+    admission::StartupFailures,
     auth::Guard,
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
 };
@@ -76,12 +77,19 @@ impl Pending {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum FailureIds<'a> {
+    One(&'a WireId),
+    Two(&'a [WireId; 2]),
+}
+
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event<'a> {
     Snapshot {
         tasks: &'a [Task],
         #[serde(skip_serializing_if = "Option::is_none")]
-        failed: Option<&'a WireId>,
+        failed: Option<FailureIds<'a>>,
     },
     Rejected {
         reason: &'static str,
@@ -247,7 +255,11 @@ where
             }
             let event = Event::Snapshot {
                 tasks: &view.snapshot.tasks,
-                failed: view.snapshot.failed.as_ref(),
+                failed: match &view.snapshot.failed {
+                    StartupFailures::None => None,
+                    StartupFailures::One(id) => Some(FailureIds::One(id)),
+                    StartupFailures::Two(ids) => Some(FailureIds::Two(ids)),
+                },
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {
                 return;

@@ -1,5 +1,7 @@
 //! Native task ownership. Admission, readiness publication and taking stop capabilities
 //! use the same lock. No stop wait or window call runs inside it.
+#[cfg(test)]
+use chela_bridge::admission::StartupFailures;
 use chela_bridge::admission::{Admission, AdmissionError, TaskId};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 #[cfg(test)]
@@ -21,7 +23,7 @@ struct State<S, R, O> {
     initial: Initial,
     shown: bool,
     #[cfg(test)]
-    startup_failure: Option<TaskId>,
+    startup_failures: StartupFailures<TaskId>,
 }
 
 struct TaskObservation<O> {
@@ -134,7 +136,7 @@ impl<S, R, O> State<S, R, O> {
     fn record_startup_failure(&mut self, id: TaskId) {
         if let Some((_, _, record)) = self.tasks.records().find(|(key, _, _)| *key == id) {
             record.startup_failed.set(true);
-            self.startup_failure = Some(id);
+            self.startup_failures.record(id);
         }
     }
 
@@ -188,7 +190,7 @@ impl<S, R, O> Life<S, R, O> {
                 initial: Initial::Idle,
                 shown: false,
                 #[cfg(test)]
-                startup_failure: None,
+                startup_failures: StartupFailures::None,
             }),
             observe,
             confirmed_gone,
@@ -333,7 +335,7 @@ impl<S, R, O> Life<S, R, O> {
     pub(crate) fn with_snapshot<T, Rv>(
         &self,
         project: impl Fn(TaskId, Option<u64>, VisiblePhase) -> T,
-        publish: impl FnOnce(Vec<T>, Option<TaskId>) -> Rv,
+        publish: impl FnOnce(Vec<T>, StartupFailures<TaskId>) -> Rv,
     ) -> Rv {
         let state = self.lock();
         let tasks = state
@@ -354,7 +356,7 @@ impl<S, R, O> Life<S, R, O> {
                 Some(project(id, record.request, visible))
             })
             .collect();
-        let published = publish(tasks, state.startup_failure);
+        let published = publish(tasks, state.startup_failures);
         drop(state);
         published
     }
@@ -489,7 +491,7 @@ mod tests {
             |id, _, phase| (id, phase),
             |tasks, failed| {
                 assert_eq!(tasks, [(initial, VisiblePhase::Starting)]);
-                assert_eq!(failed, None);
+                assert_eq!(failed, StartupFailures::None);
                 assert!(matches!(
                     life.state.try_lock(),
                     Err(std::sync::TryLockError::WouldBlock)
@@ -504,7 +506,7 @@ mod tests {
             |id, _, phase| (id, phase),
             |tasks, failed| {
                 assert_eq!(tasks, [(initial, VisiblePhase::Closing)]);
-                assert_eq!(failed, None);
+                assert_eq!(failed, StartupFailures::None);
             },
         );
     }
@@ -541,7 +543,7 @@ mod tests {
                             (second, VisiblePhase::Failed)
                         ]
                     );
-                    assert_eq!(failed, Some(second));
+                    assert_eq!(failed, StartupFailures::One(second));
                 },
             );
             life.note_uncertain(second);
@@ -560,7 +562,7 @@ mod tests {
                             (second, VisiblePhase::FailedUnconfirmed)
                         ]
                     );
-                    assert_eq!(failed, Some(second));
+                    assert_eq!(failed, StartupFailures::One(second));
                 },
             );
         }
@@ -596,7 +598,7 @@ mod tests {
                     (first, VisiblePhase::Ready),
                     (second, VisiblePhase::FailedUnconfirmed)
                 ],
-                Some(second)
+                StartupFailures::One(second)
             )
         );
         let third_start = || Ok::<_, ()>((Rc::default(), ()));
@@ -605,7 +607,13 @@ mod tests {
             Err(AdmissionError::AtCapacity)
         );
         second_exit.set(true);
-        assert_eq!(view(), (vec![(first, VisiblePhase::Ready)], Some(second)));
+        assert_eq!(
+            view(),
+            (
+                vec![(first, VisiblePhase::Ready)],
+                StartupFailures::One(second)
+            )
+        );
         let TaskAdmission::Started(third, ()) = life.prepare_task(8, third_start).unwrap() else {
             panic!("confirmed exit did not free the slot");
         };
@@ -622,7 +630,85 @@ mod tests {
                     (first, VisiblePhase::Ready),
                     (third, VisiblePhase::Starting)
                 ],
-                Some(second)
+                StartupFailures::One(second)
+            )
+        );
+    }
+
+    #[test]
+    fn two_accepted_failures_survive_reap_and_slot_reuse_before_snapshot() {
+        use std::rc::Rc;
+
+        let life = Life::<Rc<Cell<bool>>, u8, _>::new(Rc::clone, |exit| exit.get());
+        let initial_exit = Rc::new(Cell::new(false));
+        life.prepare(|| Ok::<_, ()>((Rc::clone(&initial_exit), ())))
+            .unwrap();
+        let initial = life.initial_id().unwrap();
+        assert_eq!(life.activate(|_| Ok(1)), Activated::Published);
+        assert!(life.revealed());
+        assert_eq!(
+            life.close_task(initial.value()),
+            Some((initial, Stop::Running(1)))
+        );
+        initial_exit.set(true);
+
+        let admit = |request| {
+            let owner = Rc::new(Cell::new(false));
+            let TaskAdmission::Started(id, ()) = life
+                .prepare_task(request, || Ok::<_, ()>((Rc::clone(&owner), ())))
+                .unwrap()
+            else {
+                panic!("expected an admitted task");
+            };
+            (id, owner)
+        };
+        let (a, a_exit) = admit(7);
+        let (b, b_exit) = admit(8);
+        assert!(matches!(
+            life.activate_task(b, |startup| Err((startup, "refused".into()))),
+            Activated::Refused(owner, _) if Rc::ptr_eq(&owner, &b_exit)
+        ));
+        life.note_uncertain(b);
+        assert_eq!(
+            life.prepare_task(9, never::<(Rc<Cell<bool>>, ())>),
+            Err(AdmissionError::AtCapacity)
+        );
+        b_exit.set(true);
+        let (peer, peer_exit) = admit(9);
+        assert_eq!(life.activate_task(peer, |_| Ok(2)), Activated::Published);
+        assert!(matches!(
+            life.fail_task(a), Some(Stop::Startup(owner)) if Rc::ptr_eq(&owner, &a_exit)
+        ));
+        a_exit.set(true);
+        let view =
+            || life.with_snapshot(|id, _, phase| (id, phase), |tasks, failed| (tasks, failed));
+        assert_eq!(
+            view(),
+            (
+                vec![(peer, VisiblePhase::Ready)],
+                StartupFailures::Two([b, a])
+            )
+        );
+
+        let (c, c_exit) = admit(10);
+        assert_eq!(life.fail_task(b), None);
+        assert_eq!(
+            view(),
+            (
+                vec![(peer, VisiblePhase::Ready), (c, VisiblePhase::Starting)],
+                StartupFailures::Two([b, a])
+            )
+        );
+        assert!(matches!(
+            life.fail_task(c), Some(Stop::Startup(owner)) if Rc::ptr_eq(&owner, &c_exit)
+        ));
+        c_exit.set(true);
+        assert!(!peer_exit.get());
+        assert_eq!(
+            view(),
+            (
+                vec![(peer, VisiblePhase::Ready)],
+                StartupFailures::Two([a, c])
             )
         );
     }

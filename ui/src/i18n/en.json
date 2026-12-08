@@ -17,6 +17,7 @@
   "tabs.phase.closing": "Stopping task…",
   "tabs.phase.unconfirmed": "Task exit could not be confirmed",
   "tabs.phase.failed": "Task could not start",
+  "tabs.startup_failures": "{{count}} tasks could not start",
   "tabs.phase.failed_unconfirmed": "Task could not start. Its exit could not be confirmed",
   "tabs.manager.connecting": "Connecting to task controls…",
   "tabs.manager.ready": "Task controls connected",

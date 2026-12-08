@@ -24,6 +24,30 @@ const second = "0000000000000002";
 const initial = { task: first, request: null, phase: "ready" };
 const other = { task: second, request: "001122aabbccddee", phase: "ready" };
 
+it("exposes one main landmark for the managed workspace, separate from its header", () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  const view = render(<ManagedApp token={null} open={open} />);
+  const main = screen.getByRole("main");
+  const header = screen.getByRole("banner");
+  expect(header.parentElement).toBe(main.parentElement);
+  expect(main).not.toContainElement(header);
+  expect(main).toHaveTextContent("Open chela from the link it printed in the terminal.");
+  expect(sockets.size).toBe(0);
+
+  view.rerender(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(screen.getByRole("main")).toBe(main);
+  expect(within(main).getByText("Task controls connected")).toBeVisible();
+  expect(within(main).getByRole("tablist", { name: "Tasks" })).toBeVisible();
+  expect(within(main).getByRole("tabpanel", { name: "Task 1" })).toBeVisible();
+});
+
 it("keeps the surviving task and its draft while management confirms Close", async () => {
   const sockets = new Map<string, FixtureSocket>();
   const open = vi.fn((url: string) => {
@@ -91,7 +115,7 @@ it("keeps two live clients and drafts independent across selection and closes an
   const create = vi.fn();
   const snapshot = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial, other] }));
   if (!snapshot || snapshot.type !== "snapshot") throw new Error("valid fixture");
-  const props = { token: "fixture", connected: true, inFlight: false, startupFailure: null, open, close, create };
+  const props = { token: "fixture", connected: true, inFlight: false, startupFailures: [], open, close, create };
   const view = render(<ManagedDeck {...props} tasks={snapshot.tasks} />);
   expect(open).toHaveBeenCalledTimes(2);
   const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
@@ -325,4 +349,38 @@ it("attributes failure in a snapshot that already admits a replacement", () => {
   expect(within(updates).getByText("Task could not start")).toBeVisible();
   expect(within(updates).getByText("Task 2: Starting task…")).toBeVisible();
   expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
+});
+
+it.each([false, true])("shows both coalesced failures and allows later startup to supersede them (rows seen: %s)", (seen) => {
+  const sockets = new Map<string, FixtureSocket>();
+  render(<ManagedApp token="fixture" open={(url) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  }} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  const third = { task: "0000000000000003", request: "001122aabbccddef", phase: "starting" };
+  const fourth = { task: "0000000000000004", request: "001122aabbccddf0", phase: "starting" };
+  const frame = (tasks: object[], failed?: string[]) =>
+    act(() => management.frame({ type: "snapshot", tasks, failed }));
+
+  if (seen) {
+    frame([{ ...initial, request: "001122aabbccddec", phase: "closing" }, { ...other, phase: "starting" }]);
+  }
+  const history = [second, first];
+  frame([third], history);
+  const notice = within(updates).getByText("2 tasks could not start");
+  expect(notice).toBeVisible();
+  expect(updates).not.toHaveTextContent(/closed|no longer listed|000000000000000[12]/);
+
+  const ready = { ...third, phase: "ready" };
+  frame([ready], history);
+  expect(within(updates).getByText("2 tasks could not start")).toBe(notice);
+  frame([ready, fourth], history);
+  expect(notice).not.toBeInTheDocument();
+  frame([{ ...third, phase: "closing" }, fourth], history);
+  frame([fourth], history);
+  expect(within(updates).getByText("A task closed")).toBeVisible();
+  expect(updates).not.toHaveTextContent(/could not start|no longer listed/);
 });

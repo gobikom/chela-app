@@ -12,7 +12,7 @@ export type ManagedTask = {
   phase: TaskPhase;
 };
 export type ManagementEvent =
-  | { type: "snapshot"; tasks: ManagedTask[]; failed?: TaskId }
+  | { type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[] }
   | { type: "result"; operation: "create" | "close"; id: TaskId; disposition: Disposition }
   | { type: "rejected"; reason: "invalid" | "busy" };
 
@@ -41,6 +41,18 @@ function row(value: unknown): ManagedTask | null {
   return { task, request, phase };
 }
 
+function failureIds(value: unknown): TaskId[] | null {
+  // Older publishers use a scalar. The two-ID form is ordered oldest first.
+  if (!Array.isArray(value)) {
+    const id = toId(value);
+    return id ? [id] : null;
+  }
+  if (value.length !== 2) return null;
+  const first = toId(value[0]);
+  const second = toId(value[1]);
+  return first && second && first !== second ? [first, second] : null;
+}
+
 export function managementEvent(raw: string): ManagementEvent | null {
   if (raw.length > SNAPSHOT_LIMIT) return null;
   let data: unknown;
@@ -67,8 +79,8 @@ export function managementEvent(raw: string): ManagementEvent | null {
   if (input.type !== "snapshot" || !Array.isArray(input.tasks) || input.tasks.length > TASK_LIMIT) {
     return null;
   }
-  const failed = toId(input.failed);
-  if (keys !== (failed ? 3 : 2)) return null;
+  const startupFailures = Object.hasOwn(input, "failed") ? failureIds(input.failed) : [];
+  if (!startupFailures || keys !== (startupFailures.length ? 3 : 2)) return null;
   const tasks: ManagedTask[] = [];
   for (const value of input.tasks as unknown[]) {
     const task = row(value);
@@ -77,7 +89,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
     }
     tasks.push(task);
   }
-  return failed ? { type: "snapshot", tasks, failed } : { type: "snapshot", tasks };
+  return { type: "snapshot", tasks, startupFailures };
 }
 
 type LocalAddress = Pick<Location, "protocol" | "hostname" | "port">;
