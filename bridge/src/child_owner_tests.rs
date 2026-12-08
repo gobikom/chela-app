@@ -137,6 +137,7 @@ fn absolute_observation_does_not_infer_visibility_time_from_terminal_alone() {
             .terminal
             .set(TerminalRecord {
                 result: terminal,
+                retirement_started: Instant::now(),
                 visible_at_latest: OnceLock::new(),
             })
             .unwrap();

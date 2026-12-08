@@ -9,9 +9,16 @@ struct Entries {
 }
 
 #[derive(Default)]
-pub(crate) struct Routes(RwLock<Entries>);
+pub(crate) struct Routes {
+    entries: RwLock<Entries>,
+    closed: Arc<AtomicBool>,
+}
 
 impl Routes {
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
+
     #[cfg(test)]
     fn install(&self, task: u64, controller: Arc<Controller>) -> bool {
         self.publish(task, false, controller, |controller| (controller, ()))
@@ -25,7 +32,10 @@ impl Routes {
         owned: T,
         activate: impl FnOnce(T) -> (Arc<Controller>, R),
     ) -> std::result::Result<(Arc<Controller>, R), T> {
-        let mut entries = self.0.write().unwrap_or_else(|error| error.into_inner());
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
         // Keep the initial alias tied to this ownership lifetime even after withdrawal.
         if entries.initial == Some(task) || (initial && entries.initial.is_some()) {
             return Err(owned);
@@ -43,7 +53,7 @@ impl Routes {
     }
 
     fn lookup(&self, task: u64) -> Option<Arc<Controller>> {
-        self.0
+        self.entries
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .controllers
@@ -52,21 +62,29 @@ impl Routes {
     }
 
     fn lookup_initial(&self) -> Option<Arc<Controller>> {
-        let entries = self.0.read().unwrap_or_else(|error| error.into_inner());
+        let entries = self
+            .entries
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
         entries.controllers.get(&entries.initial?).cloned()
     }
 
     fn has_live_controller(&self) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .controllers
-            .values()
-            .any(|controller| !controller.managed_closed())
+        !self.closed.load(Ordering::Relaxed)
+            && self
+                .entries
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .controllers
+                .values()
+                .any(|controller| !controller.managed_closed())
     }
 
     pub(crate) fn withdraw(&self, task: u64, owner: &Arc<Controller>) {
-        let mut entries = self.0.write().unwrap_or_else(|error| error.into_inner());
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
         if entries
             .controllers
             .get(&task)
@@ -111,7 +129,7 @@ async fn ws(
         &server,
         &headers,
         upgrade,
-        Controller::managed_closed,
+        ControlRoute::Managed(server.routes.closed.clone()),
         |routes| decode(&id).and_then(|task| routes.lookup(task)),
     )
 }
@@ -126,7 +144,7 @@ async fn initial(
         &server,
         &headers,
         upgrade,
-        Controller::is_closing,
+        ControlRoute::Legacy,
         Routes::lookup_initial,
     )
 }
@@ -143,7 +161,7 @@ fn upgrade_for(
     server: &TaskServer,
     headers: &HeaderMap,
     upgrade: WebSocketUpgrade,
-    closed: fn(&Controller) -> bool,
+    route: ControlRoute,
     lookup: impl FnOnce(&Routes) -> Option<Arc<Controller>>,
 ) -> Response {
     let protocol = match server.guard.check(headers) {
@@ -153,10 +171,10 @@ fn upgrade_for(
     let Some(controller) = lookup(&server.routes) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if closed(&controller) {
+    if route.rejects(&controller) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    controller_upgrade(controller, protocol, upgrade, closed)
+    controller_upgrade(controller, protocol, upgrade, route)
 }
 
 #[cfg(test)]
@@ -164,8 +182,13 @@ mod tests {
     use super::*;
     use crate::child_owner::{Owner, Policy, State as ChildState, Supervisor, Terminal, pair};
     use futures_util::{SinkExt, StreamExt};
-    use std::time::Duration;
-    use tokio::{net::TcpListener, time::timeout};
+    use std::{
+        pin::Pin,
+        sync::{Mutex, atomic::AtomicUsize},
+        task::{Context, Poll},
+        time::Duration,
+    };
+    use tokio::{net::TcpListener, sync::oneshot, time::timeout};
     use tokio_tungstenite::{
         MaybeTlsStream, WebSocketStream, connect_async,
         tungstenite::{Error, Message as ClientMessage, client::IntoClientRequest},
@@ -181,6 +204,17 @@ mod tests {
         controller: Arc<Controller>,
         received: mpsc::Receiver<UiCommand>,
         closing: Arc<AtomicBool>,
+    }
+
+    impl Fixture {
+        fn publish_natural_exit(&self) {
+            let terminal = Terminal::Exited {
+                status: std::process::ExitStatus::default(),
+                stop: None,
+                recovered: false,
+            };
+            assert!(self.supervisor.publish(ChildState::Terminal(terminal)));
+        }
     }
 
     fn fixture() -> Fixture {
@@ -202,6 +236,8 @@ mod tests {
                 stopped,
                 approval,
                 closing: closing.clone(),
+                managed_stopping: AtomicBool::new(false),
+                managed_active: watch::channel(false).0,
             }),
             received,
             closing,
@@ -229,6 +265,181 @@ mod tests {
         match failure.downcast_ref::<Error>() {
             Some(Error::Http(response)) => response.status().as_u16(),
             other => panic!("unexpected upgrade outcome: {other:?}"),
+        }
+    }
+
+    // A non-reader blocks every write, making the cutoff observable.
+    enum TestSocket<'a> {
+        NonReader(Option<oneshot::Sender<()>>),
+        Writable(&'a AtomicUsize, &'a Mutex<Vec<Message>>),
+    }
+
+    impl Stream for TestSocket<'_> {
+        type Item = std::result::Result<Message, std::io::Error>;
+
+        fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if let Self::Writable(reads, _) = *self
+                && reads.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                return Poll::Ready(Some(Ok(Message::text(
+                    r#"{"type":"prompt","text":"cannot enqueue"}"#,
+                ))));
+            }
+            Poll::Pending
+        }
+    }
+
+    impl Sink<Message> for TestSocket<'_> {
+        type Error = std::io::Error;
+
+        fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            let Self::NonReader(started) = &mut *self else {
+                return Poll::Ready(Ok(()));
+            };
+            if let Some(started) = started.take() {
+                let _ = started.send(());
+            }
+            Poll::Pending
+        }
+
+        fn start_send(self: Pin<&mut Self>, message: Message) -> std::io::Result<()> {
+            let Self::Writable(_, writes) = *self else {
+                unreachable!("non-reader")
+            };
+            writes.lock().unwrap().push(message);
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            match *self {
+                Self::Writable(..) => Poll::Ready(Ok(())),
+                Self::NonReader(_) => Poll::Pending,
+            }
+        }
+
+        fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            self.poll_flush(cx)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_non_reader_cannot_extend_the_os_anchored_deadline() {
+        let fixture = fixture();
+        let controller = fixture.controller.clone();
+        let (start, started) = oneshot::channel();
+        let task = tokio::spawn(control(
+            TestSocket::NonReader(Some(start)),
+            Slot::new(controller.clone(), true),
+            ControlRoute::Managed(Arc::default()),
+        ));
+        timeout(LIMIT, started).await.unwrap().unwrap();
+        fixture.publish_natural_exit();
+        let deadline = controller.drain_deadline().unwrap();
+        // Start this observer after part of the budget has already elapsed.
+        tokio::time::sleep_until(deadline - Duration::from_millis(50)).await;
+        assert!(!task.is_finished());
+        let observer = controller.clone();
+        let cutoff = deadline + Duration::from_millis(5);
+        tokio::time::timeout_at(cutoff, async {
+            let (ended, ()) = tokio::join!(task, observer.wait_for_managed_output());
+            ended.unwrap();
+        })
+        .await
+        .expect("the stalled writer and its observation share the original deadline");
+        assert!(!*controller.managed_active.borrow());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_pending_reservation_yields_to_the_ordered_tail() {
+        let mut fixture = fixture();
+        let controller = &fixture.controller;
+        let queued = UiCommand::Prompt {
+            text: "already queued".into(),
+        };
+        let capacity = controller.commands.max_capacity();
+        for _ in 0..capacity {
+            controller.commands.try_send(queued.clone()).unwrap();
+        }
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut active = std::pin::pin!(control(
+            TestSocket::Writable(&reads, &writes),
+            Slot::new(controller.clone(), true),
+            ControlRoute::Managed(Arc::default()),
+        ));
+        assert!(futures_util::poll!(&mut active).is_pending());
+        // The frame was read once and the loop is pending on the full queue.
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(writes.lock().unwrap().len(), 1);
+        assert_eq!(controller.commands.capacity(), 0);
+        assert!(controller.child.try_terminal().is_none());
+        fixture.publish_natural_exit();
+        let expected = [
+            UiEvent::TurnStarted,
+            UiEvent::Text {
+                text: "last reply".into(),
+            },
+            UiEvent::TurnEnded {
+                stop_reason: "done".into(),
+            },
+            UiEvent::AgentStopped {
+                reason: "fixture ended".into(),
+            },
+        ]
+        .into_iter()
+        .map(|event| {
+            let json = to_json(&event);
+            controller.events.send(event).unwrap();
+            Message::text(json)
+        })
+        .chain([Message::Close(None)])
+        .collect::<Vec<_>>();
+        let early = controller.drain_deadline().unwrap() - FENCE_POLL;
+        tokio::time::timeout_at(early, active)
+            .await
+            .expect("full queue held the tail until the deadline");
+        assert_eq!(&writes.lock().unwrap()[1..], expected);
+        assert_eq!(fixture.received.len(), capacity);
+        for _ in 0..capacity {
+            assert_eq!(fixture.received.try_recv().unwrap(), queued);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn managed_explicit_stop_listener_close_and_unconfirmed_exit_skip_the_drain() {
+        for action in 0..3 {
+            let fixture = fixture();
+            let controller = fixture.controller.clone();
+            let listener = Arc::<AtomicBool>::default();
+            let (start, started) = oneshot::channel();
+            let task = tokio::spawn(control(
+                TestSocket::NonReader(Some(start)),
+                Slot::new(controller.clone(), true),
+                ControlRoute::Managed(listener.clone()),
+            ));
+            timeout(LIMIT, started).await.unwrap().unwrap();
+            let terminal = if action == 2 {
+                Terminal::Unconfirmed {
+                    stop: None,
+                    last: crate::child_owner::Failure::SupervisorEnded,
+                    recovered: false,
+                }
+            } else {
+                Terminal::Exited {
+                    status: std::process::ExitStatus::default(),
+                    stop: None,
+                    recovered: false,
+                }
+            };
+            assert!(fixture.supervisor.publish(ChildState::Terminal(terminal)));
+            match action {
+                0 => controller.stop_managed_output(),
+                1 => listener.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+            timeout(FENCE_POLL * 2, task)
+                .await
+                .expect("hard fence left the stalled writer in its drain window")
+                .unwrap();
         }
     }
 
@@ -262,17 +473,41 @@ mod tests {
             Ok(Some(Ok(ClientMessage::Text(_))))
         ));
 
-        assert!(a.supervisor.publish(ChildState::Terminal(Terminal::Exited {
-            status: std::process::ExitStatus::default(),
-            stop: None,
-            recovered: false,
-        })));
+        a.publish_natural_exit();
         assert!(a.controller.stopped.borrow().is_none());
         assert_eq!(status(connect(port, "0000000000000001", true).await), 404);
         assert!(routes.has_live_controller());
         let lone = Routes::default();
         assert!(lone.install(1, a.controller.clone()));
         assert!(!lone.has_live_controller());
+        a_socket
+            .send(ClientMessage::text(r#"{"type":"prompt","text":"late A"}"#))
+            .await
+            .unwrap();
+        a_socket
+            .send(ClientMessage::Ping(Vec::new().into()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout(LIMIT, a_socket.next()).await,
+            Ok(Some(Ok(ClientMessage::Pong(_))))
+        ));
+        b_socket
+            .send(ClientMessage::text(r#"{"type":"prompt","text":"only B"}"#))
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout(LIMIT, b.received.recv()).await.unwrap(),
+            Some(UiCommand::Prompt { text }) if text == "only B"
+        ));
+        assert!(
+            a.controller
+                .events
+                .send(UiEvent::AgentStopped {
+                    reason: "fixture ended".into()
+                })
+                .is_ok()
+        );
         timeout(LIMIT, async {
             while let Some(Ok(_)) = a_socket.next().await {}
         })
@@ -284,14 +519,6 @@ mod tests {
         assert!(!routes.install(1, foreign.controller.clone()));
         assert!(routes.lookup_initial().is_none());
         assert_eq!(status(connect(port, "0000000000000001", true).await), 404);
-        b_socket
-            .send(ClientMessage::text(r#"{"type":"prompt","text":"only B"}"#))
-            .await
-            .unwrap();
-        assert!(matches!(
-            timeout(LIMIT, b.received.recv()).await.unwrap(),
-            Some(UiCommand::Prompt { text }) if text == "only B"
-        ));
         let mut a = a;
         assert!(a.received.try_recv().is_err());
         b.controller.stopped.send_replace(Some("ended".into()));

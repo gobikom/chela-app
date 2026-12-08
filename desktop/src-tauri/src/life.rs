@@ -24,6 +24,8 @@ struct State<S, R, O> {
     shown: bool,
     #[cfg(test)]
     startup_failures: StartupFailures<TaskId>,
+    #[cfg(test)]
+    quitting: bool,
 }
 
 struct TaskObservation<O> {
@@ -34,6 +36,8 @@ struct TaskObservation<O> {
     uncertain: Cell<bool>,
     #[cfg(test)]
     startup_failed: Cell<bool>,
+    #[cfg(test)]
+    terminal_published: Cell<bool>,
 }
 
 impl<O> TaskObservation<O> {
@@ -46,6 +50,8 @@ impl<O> TaskObservation<O> {
             uncertain: Cell::new(false),
             #[cfg(test)]
             startup_failed: Cell::new(false),
+            #[cfg(test)]
+            terminal_published: Cell::new(false),
         }
     }
 }
@@ -63,6 +69,7 @@ pub(crate) enum TaskAdmission<T> {
 pub(crate) enum VisiblePhase {
     Starting,
     Ready,
+    Stopped,
     Closing,
     Unconfirmed,
     Failed,
@@ -191,6 +198,8 @@ impl<S, R, O> Life<S, R, O> {
                 shown: false,
                 #[cfg(test)]
                 startup_failures: StartupFailures::None,
+                #[cfg(test)]
+                quitting: false,
             }),
             observe,
             confirmed_gone,
@@ -330,8 +339,41 @@ impl<S, R, O> Life<S, R, O> {
     }
 
     #[cfg(test)]
+    pub(crate) fn observe_task(&self, id: TaskId) -> Option<O>
+    where
+        O: Clone,
+    {
+        let state = self.lock();
+        if state.quitting {
+            return None;
+        }
+        state
+            .tasks
+            .records()
+            .find_map(|(key, _, record)| (key == id).then(|| record.owner.clone()))
+    }
+
+    /// A read-only observer cannot update a retired generation or publish after Quit.
+    #[cfg(test)]
+    pub(crate) fn note_terminal(&self, id: TaskId, unconfirmed: bool) -> bool {
+        let state = self.lock();
+        if state.quitting {
+            return false;
+        }
+        let Some((_, _, record)) = state.tasks.records().find(|(key, _, _)| *key == id) else {
+            return false;
+        };
+        if unconfirmed {
+            record.uncertain.set(true);
+        } else {
+            record.terminal_published.set(true);
+        }
+        true
+    }
+
     /// Commit the bounded publication before allowing any newer ownership transition.
     /// The consumer may replace mailbox data only. It must not wait or re-enter Life.
+    #[cfg(test)]
     pub(crate) fn with_snapshot<T, Rv>(
         &self,
         project: impl Fn(TaskId, Option<u64>, VisiblePhase) -> T,
@@ -344,6 +386,15 @@ impl<S, R, O> Life<S, R, O> {
             .filter_map(|(id, phase, record)| {
                 let visible = match phase {
                     Some(Phase::Starting(_)) => VisiblePhase::Starting,
+                    Some(Phase::Running { .. })
+                        if record.terminal_published.get()
+                            && (self.confirmed_gone)(&record.owner) =>
+                    {
+                        VisiblePhase::Stopped
+                    }
+                    Some(Phase::Running { .. }) if record.uncertain.get() => {
+                        VisiblePhase::Unconfirmed
+                    }
                     Some(Phase::Running { .. }) => VisiblePhase::Ready,
                     None if (self.confirmed_gone)(&record.owner) => return None,
                     None if record.startup_failed.get() && record.uncertain.get() => {
@@ -392,6 +443,34 @@ impl<S, R, O> Life<S, R, O> {
     #[must_use = "the caller must process all admitted stop capabilities"]
     pub fn quit(&self) -> Vec<Stop<S, R>> {
         let mut state = self.lock();
+        #[cfg(test)]
+        {
+            state.quitting = true;
+        }
+        Self::take_quit_stops(&mut state)
+    }
+
+    /// Snapshot detached observers before taking live stops, under the same lock.
+    #[cfg(test)]
+    #[must_use = "the caller must process all live and already-requested stops"]
+    pub(crate) fn quit_with_detached(&self) -> (Vec<Stop<S, R>>, Vec<O>)
+    where
+        O: Clone,
+    {
+        let mut state = self.lock();
+        if std::mem::replace(&mut state.quitting, true) {
+            return (Vec::new(), Vec::new());
+        }
+        let closing = state
+            .tasks
+            .records()
+            .filter(|(_, phase, record)| phase.is_none() && !(self.confirmed_gone)(&record.owner))
+            .map(|(_, _, record)| record.owner.clone())
+            .collect();
+        (Self::take_quit_stops(&mut state), closing)
+    }
+
+    fn take_quit_stops(state: &mut State<S, R, O>) -> Vec<Stop<S, R>> {
         state.initial = Initial::Ended;
         state.shown = false;
         state
@@ -711,6 +790,45 @@ mod tests {
                 StartupFailures::Two([a, c])
             )
         );
+    }
+
+    #[test]
+    fn terminal_projection_retires_only_reaped_detached_generations() {
+        use std::rc::Rc;
+        let life = Life::<Rc<Cell<bool>>, u8, _>::new(Rc::clone, |gone| gone.get());
+        life.prepare(|| Ok::<_, ()>((Rc::default(), ()))).unwrap();
+        let id = life.initial_id().unwrap();
+        assert!(matches!(life.activate(|_| Ok(1)), Activated::Published));
+        assert!(life.revealed());
+        let gone = life.observe_task(id).unwrap();
+        let view = || life.with_snapshot(|id, _, phase| (id, phase), |rows, _| rows);
+        gone.set(true);
+        let TaskAdmission::Started(peer, ()) = life
+            .prepare_task(2, || Ok::<_, ()>((Rc::default(), ())))
+            .unwrap()
+        else {
+            panic!("peer startup was not admitted");
+        };
+        assert_eq!(
+            view(),
+            [(id, VisiblePhase::Ready), (peer, VisiblePhase::Starting)]
+        );
+        assert!(life.note_terminal(id, false));
+        assert_eq!(
+            view(),
+            [(id, VisiblePhase::Stopped), (peer, VisiblePhase::Starting)]
+        );
+        assert_eq!(life.close_task(id.value()), Some((id, Stop::Running(1))));
+        let peer_gone = life.observe_task(peer).unwrap();
+        assert!(life.close_task(peer.value()).is_some());
+        assert!(life.note_terminal(peer, true));
+        assert_eq!(view(), [(peer, VisiblePhase::Unconfirmed)]);
+        peer_gone.set(true);
+        assert!(view().is_empty());
+        let (live, detached) = life.quit_with_detached();
+        assert!(live.is_empty() && detached.is_empty());
+        assert!(life.observe_task(id).is_none());
+        assert!(!life.note_terminal(id, true));
     }
 
     #[test]

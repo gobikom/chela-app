@@ -11,13 +11,14 @@ use axum::{
     Router,
     extract::{
         Request, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{Message, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
@@ -28,6 +29,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{broadcast, mpsc, watch};
+use tokio::time::Instant;
 use tower_http::services::ServeDir;
 
 struct App {
@@ -43,6 +45,8 @@ pub(crate) struct Controller {
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
     closing: Arc<AtomicBool>,
+    managed_stopping: AtomicBool,
+    managed_active: watch::Sender<bool>,
 }
 
 impl Controller {
@@ -55,6 +59,8 @@ impl Controller {
             stopped: handle.stopped.clone(),
             approval: handle.approval.clone(),
             closing: handle.closing.clone(),
+            managed_stopping: AtomicBool::new(false),
+            managed_active: watch::channel(false).0,
         })
     }
 
@@ -64,9 +70,36 @@ impl Controller {
 
     fn managed_closed(&self) -> bool {
         self.is_closing()
+            || self.managed_stopping.load(Ordering::Relaxed)
             || self.commands.is_closed()
             || self.stopped.borrow().is_some()
             || self.child.claim_command().is_none()
+    }
+
+    pub(crate) fn stop_managed_output(&self) {
+        self.managed_stopping.store(true, Ordering::Relaxed);
+    }
+
+    fn drain_deadline(&self) -> Option<Instant> {
+        const DRAIN_BUDGET: Duration = Duration::from_millis(500);
+        self.child
+            .natural_exit_at()
+            .map(|at| Instant::from_std(at + DRAIN_BUDGET))
+    }
+
+    pub(crate) async fn wait_for_managed_output(&self) {
+        let Some(deadline) = self.drain_deadline() else {
+            return;
+        };
+        let mut active = self.managed_active.subscribe();
+        let _ = tokio::time::timeout_at(deadline, async {
+            while *active.borrow_and_update() {
+                if active.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
     }
 }
 
@@ -136,10 +169,22 @@ async fn healthz(State(app): State<Arc<App>>) -> Response {
 }
 
 /// Releases the single controller slot when the socket task ends.
-struct Slot(Arc<Controller>);
+struct Slot(Arc<Controller>, bool);
+
+impl Slot {
+    fn new(controller: Arc<Controller>, managed: bool) -> Self {
+        if managed {
+            controller.managed_active.send_replace(true);
+        }
+        Self(controller, managed)
+    }
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        if self.1 {
+            self.0.managed_active.send_replace(false);
+        }
         self.0.busy.store(false, Ordering::SeqCst);
     }
 }
@@ -148,6 +193,60 @@ impl Drop for Slot {
 /// character up to six bytes (`\u00XX`), so a smaller cap would close the socket on a
 /// legitimate prompt before `parse_command` could answer `bad_command`.
 const MAX_FRAME: usize = MAX_TEXT * 6 + 1024;
+const FENCE_POLL: Duration = Duration::from_millis(20);
+
+enum ControlRoute {
+    Legacy,
+    Managed(Arc<AtomicBool>),
+}
+
+impl ControlRoute {
+    fn managed(&self) -> bool {
+        matches!(self, Self::Managed(_))
+    }
+
+    fn rejects(&self, controller: &Controller) -> bool {
+        match self {
+            Self::Legacy => controller.is_closing(),
+            Self::Managed(listener_closed) => {
+                listener_closed.load(Ordering::Relaxed) || controller.managed_closed()
+            }
+        }
+    }
+
+    async fn wait_for_end(&self, controller: &Controller) {
+        loop {
+            let now = Instant::now();
+            let mut next = now + FENCE_POLL;
+            if controller.is_closing() {
+                return;
+            }
+            if let Self::Managed(listener_closed) = self {
+                if listener_closed.load(Ordering::Relaxed)
+                    || controller.managed_stopping.load(Ordering::Relaxed)
+                    || controller.child.stop_selected()
+                {
+                    return;
+                }
+                // Sample the driver before the OS record: the driver can set
+                // stopped after reading that record and before sending its final event.
+                let stopped =
+                    controller.commands.is_closed() || controller.stopped.borrow().is_some();
+                let terminal = controller.child.try_terminal();
+                if let Some(deadline) = controller.drain_deadline() {
+                    if now >= deadline {
+                        tracing::warn!("managed controller output drain deadline elapsed");
+                        return;
+                    }
+                    next = next.min(deadline);
+                } else if stopped || terminal.is_some() {
+                    return;
+                }
+            }
+            tokio::time::sleep_until(next).await;
+        }
+    }
+}
 
 async fn ws(
     State(app): State<Arc<App>>,
@@ -165,7 +264,7 @@ async fn ws(
         app.controller.clone(),
         protocol,
         upgrade,
-        Controller::is_closing,
+        ControlRoute::Legacy,
     )
 }
 
@@ -173,20 +272,25 @@ fn controller_upgrade(
     controller: Arc<Controller>,
     protocol: String,
     upgrade: WebSocketUpgrade,
-    closed: fn(&Controller) -> bool,
+    route: ControlRoute,
 ) -> Response {
-    if closed(&controller) {
+    if route.rejects(&controller) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if controller.busy.swap(true, Ordering::SeqCst) {
         tracing::warn!("rejected /ws upgrade: a controller is already connected");
         return StatusCode::CONFLICT.into_response(); // B4: one controller
     }
-    let slot = Slot(controller);
+    let slot = Slot::new(controller, route.managed());
+    // Register the slot before the final check. After observing OS retirement
+    // a waiter either sees the slot or this upgrade cannot attach.
+    if route.managed() && route.rejects(&slot.0) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     upgrade
         .protocols([protocol])
         .max_message_size(MAX_FRAME)
-        .on_upgrade(move |socket| control(socket, slot, closed))
+        .on_upgrade(move |socket| control(socket, slot, route))
 }
 
 /// The stop frame for a controller that missed the live `agent_stopped` event.
@@ -203,27 +307,43 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
     })
 }
 
-async fn wait_for_close(controller: &Controller, closed: fn(&Controller) -> bool) {
-    while !closed(controller) {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute) {
+    while !route.rejects(controller) {
+        tokio::time::sleep(FENCE_POLL).await;
     }
 }
 
-async fn control(socket: WebSocket, slot: Slot, closed: fn(&Controller) -> bool) {
-    // Close fences the whole controller, including initial or backpressured I/O.
+async fn control<S, E>(socket: S, slot: Slot, route: ControlRoute)
+where
+    S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
+    E: std::fmt::Display,
+{
+    let events = slot.0.events.subscribe();
+    // A handshake which finished after retirement cannot join the drain.
+    if route.managed() && route.rejects(&slot.0) {
+        return;
+    }
     tokio::select! {
         biased;
-        () = wait_for_close(&slot.0, closed) => {},
-        () = serve_controller(socket, &slot, closed) => {},
+        () = route.wait_for_end(&slot.0) => {},
+        () = serve_controller(socket, &slot, &route, events) => {},
     }
 }
 
-async fn serve_controller(mut socket: WebSocket, slot: &Slot, closed: fn(&Controller) -> bool) {
-    let mut events = slot.0.events.subscribe();
+async fn serve_controller<S, E>(
+    mut socket: S,
+    slot: &Slot,
+    route: &ControlRoute,
+    mut events: broadcast::Receiver<UiEvent>,
+) where
+    S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
+    E: std::fmt::Display,
+{
     let mut approval = slot.0.approval.subscribe();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
     // `agent_stopped` is harmless, a missing one is not).
-    if let Some(json) = stop_frame(&slot.0)
+    if !route.managed()
+        && let Some(json) = stop_frame(&slot.0)
         && socket.send(Message::text(json)).await.is_err()
     {
         return;
@@ -236,14 +356,25 @@ async fn serve_controller(mut socket: WebSocket, slot: &Slot, closed: fn(&Contro
         return;
     }
     loop {
+        let mut final_event = false;
         let replies: Vec<String> = tokio::select! {
-            frame = socket.recv() => match frame {
+            frame = socket.next() => match frame {
+                Some(Ok(Message::Text(_) | Message::Binary(_)))
+                    if route.managed() && route.rejects(&slot.0) => vec![],
                 Some(Ok(Message::Text(raw))) => match parse_command(raw.as_str()) {
-                    Ok(command) => match slot.0.commands.reserve().await {
-                        Ok(permit) if !closed(&slot.0) => { permit.send(command); vec![] },
-                        Ok(_) => break,
-                        Err(_) => vec![error_json("agent_stopped")], // the driver is gone
-                    },
+                    Ok(command) => {
+                        let permit = tokio::select! {
+                            biased;
+                            () = wait_for_admission_end(&slot.0, route), if route.managed() => continue,
+                            permit = slot.0.commands.reserve() => permit,
+                        };
+                        match permit {
+                            Ok(permit) if !route.rejects(&slot.0) => { permit.send(command); vec![] },
+                            _ if route.managed() => vec![],
+                            Ok(_) => break,
+                            Err(_) => vec![error_json("agent_stopped")], // the driver is gone
+                        }
+                    }
                     Err(code) => vec![error_json(code)],
                 },
                 Some(Ok(Message::Binary(_))) => vec![error_json("bad_command")],
@@ -259,12 +390,17 @@ async fn serve_controller(mut socket: WebSocket, slot: &Slot, closed: fn(&Contro
                 Err(_) => break, // the bridge is gone
             },
             event = events.recv() => match event {
-                Ok(event) => vec![to_json(&event)],
+                Ok(event) => {
+                    final_event = route.managed() && matches!(event, UiEvent::AgentStopped { .. });
+                    vec![to_json(&event)]
+                },
                 Err(broadcast::error::RecvError::Lagged(lost)) => {
                     tracing::warn!(lost, "controller lagged; events dropped");
-                    // The dropped events may have held the stop: resend it from state.
                     let mut replies = vec![error_json("events_lost")];
-                    replies.extend(stop_frame(&slot.0));
+                    // Only the legacy route replays a stop ahead of the retained tail.
+                    if !route.managed() {
+                        replies.extend(stop_frame(&slot.0));
+                    }
                     replies.push(approval_frame(&mut approval));
                     replies
                 }
@@ -275,6 +411,10 @@ async fn serve_controller(mut socket: WebSocket, slot: &Slot, closed: fn(&Contro
             if socket.send(Message::text(json)).await.is_err() {
                 return;
             }
+        }
+        if final_event {
+            let _ = socket.send(Message::Close(None)).await;
+            return;
         }
     }
 }
