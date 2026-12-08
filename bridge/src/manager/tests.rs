@@ -51,6 +51,8 @@ struct Socket {
     close_flush: Option<(oneshot::Receiver<()>, oneshot::Sender<()>)>,
     flush_started: Option<oneshot::Sender<()>>,
     exhaust_budget_after_gate: bool,
+    /// Hold the flush of frame `.0` (0-based) until `.1` fires; the frame is already visible.
+    gate_at_frame: Option<(usize, oneshot::Receiver<()>)>,
 }
 
 impl Stream for Socket {
@@ -91,6 +93,13 @@ impl Sink<Message> for Socket {
     fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), ()> {
         // An application write also drives the automatically queued Pong.
         self.pong_queued = false;
+        if self
+            .gate_at_frame
+            .as_ref()
+            .is_some_and(|(frame, _)| *frame == self.sent)
+        {
+            self.first_flush = self.gate_at_frame.take().map(|(_, gate)| gate);
+        }
         self.sent += 1;
         self.output.send(item).map_err(|_| ())
     }
@@ -146,6 +155,7 @@ impl Client {
             close_flush: None,
             flush_started: None,
             exhaust_budget_after_gate: false,
+            gate_at_frame: None,
         };
         configure(&mut socket);
         let task = tokio::spawn(manage(socket, transport.connect().unwrap()));
@@ -429,6 +439,208 @@ async fn held_close_flush_releases_the_lease_at_the_write_deadline() {
     time::advance(Duration::from_millis(1)).await;
     client.closed().await;
     assert!(transport.connect().is_ok());
+}
+
+/// Fixture token for the `/manage` guard test; no warning may ever carry it.
+const TOKEN: &str = "fixture-token-103";
+
+/// Runs `make()` on a current-thread runtime and returns the WARN messages it emitted.
+///
+/// tracing caches a callsite's interest process-wide, so a concurrently running test that
+/// reaches the same `warn!` without a subscriber can hide a capture. With `expect_warning`
+/// the run is repeated (the scenario is self-contained) until a warning is seen.
+fn capture<F: Future>(
+    paused: bool,
+    expect_warning: bool,
+    make: impl Fn() -> F,
+) -> (F::Output, Vec<String>) {
+    let mut attempts = 0;
+    loop {
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all();
+        if paused {
+            builder.start_paused(true);
+        }
+        let rt = builder.build().unwrap();
+        let (out, warned) = crate::lifecycle::warnings::during(|| rt.block_on(make()));
+        attempts += 1;
+        if !expect_warning || !warned.is_empty() || attempts == 20 {
+            return (out, warned);
+        }
+    }
+}
+
+/// No intent id, token or URL may appear in a diagnostic.
+fn warned_clean(warned: &[String]) {
+    for warning in warned {
+        for secret in [ID, TOKEN, "ws://"] {
+            assert!(
+                !warning.contains(secret),
+                "warning leaks {secret:?}: {warning}"
+            );
+        }
+    }
+}
+
+#[test]
+fn owner_loss_during_inflight_write_still_delivers_accepted() {
+    let ((), warned) = capture(true, false, || async {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let (release, gate) = oneshot::channel();
+        // Frame 0 is the snapshot and frame 1 the busy rejection `submit` reads.
+        let mut client = Client::start_with(&transport, |socket| {
+            socket.gate_at_frame = Some((2, gate));
+        });
+        assert_eq!(client.next().await["type"], "snapshot");
+        client.submit("create").await;
+        let work = owner.try_dispatch().unwrap();
+        assert!(owner.publish(Snapshot {
+            failed: StartupFailures::One(7.into()),
+            ..Snapshot::default()
+        }));
+        // The next observation writes the new snapshot; its flush is held open.
+        time::advance(OBSERVE_EVERY).await;
+        assert_eq!(client.next().await["type"], "snapshot");
+        // The earned receipt and the owner loss both land while that write is in flight.
+        assert!(work.complete(Disposition::Accepted));
+        owner.close();
+        release.send(()).unwrap();
+        assert_eq!(
+            client.next().await,
+            json!({"type":"result","operation":"create","id":ID,"disposition":"accepted"})
+        );
+        client.closed().await;
+        assert!(matches!(transport.connect(), Err(LeaseError::Closed)));
+    });
+    assert!(warned.is_empty(), "{warned:?}");
+}
+
+#[test]
+fn owner_close_with_pending_intent_yields_unknown_once() {
+    let ((), warned) = capture(true, true, || async {
+        // Dispatched, never completed.
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let mut client = Client::start(&transport, false);
+        assert_eq!(client.next().await["type"], "snapshot");
+        client.submit("create").await;
+        let work = owner.try_dispatch().unwrap();
+        owner.close();
+        assert_eq!(
+            client.next().await,
+            json!({"type":"result","operation":"create","id":ID,"disposition":"unknown"})
+        );
+        client.closed().await;
+        assert!(!work.complete(Disposition::Accepted));
+
+        // Queued, never dispatched.
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let mut client = Client::start(&transport, false);
+        assert_eq!(client.next().await["type"], "snapshot");
+        client.submit("create").await;
+        owner.close();
+        assert_eq!(client.next().await["disposition"], "unknown");
+        client.closed().await;
+        assert!(owner.try_dispatch().is_none());
+    });
+    // One `owner_closed` diagnostic per session, with no id.
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(
+        warned.iter().all(|w| w.contains(OWNER_CLOSED)),
+        "{warned:?}"
+    );
+    warned_clean(&warned);
+}
+
+#[test]
+fn expired_write_session_is_replaced_by_a_working_session() {
+    let ((), warned) = capture(true, true, || async {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let stalled = Client::start(&transport, true);
+        tokio::task::yield_now().await;
+        time::advance(WRITE_WAIT - Duration::from_millis(1)).await;
+        assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
+        time::advance(Duration::from_millis(1)).await;
+        stalled.closed().await;
+
+        // The released permit yields a fully working session.
+        let mut next = Client::start(&transport, false);
+        assert_eq!(next.next().await, json!({"type":"snapshot","tasks":[]}));
+        next.submit("close").await;
+        assert!(owner.try_dispatch().unwrap().complete(Disposition::Denied));
+        assert_eq!(
+            next.next().await,
+            json!({"type":"result","operation":"close","id":ID,"disposition":"denied"})
+        );
+        owner.close();
+        next.closed().await;
+    });
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("write deadline elapsed"), "{warned:?}");
+    warned_clean(&warned);
+}
+
+#[test]
+fn manage_upgrade_refuses_missing_or_wrong_token() {
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Error, client::IntoClientRequest},
+    };
+    let ((), warned) = capture(false, false, || async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (app, owner) = router(
+            Arc::new(Guard::new(TOKEN.into(), port)),
+            Snapshot::default(),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let request = |protocol: Option<String>, origin: String| {
+            let mut request = format!("ws://127.0.0.1:{port}/manage")
+                .into_client_request()
+                .unwrap();
+            let headers = request.headers_mut();
+            headers.insert("origin", origin.parse().unwrap());
+            if let Some(protocol) = protocol {
+                headers.insert("sec-websocket-protocol", protocol.parse().unwrap());
+            }
+            request
+        };
+        let local = format!("http://127.0.0.1:{port}");
+        for (label, protocol, origin, status) in [
+            ("no protocol", None, local.clone(), 401),
+            (
+                "wrong token",
+                Some("chela.v1.wrong".to_owned()),
+                local.clone(),
+                401,
+            ),
+            (
+                "wrong origin",
+                Some(format!("chela.v1.{TOKEN}")),
+                "http://evil.invalid".to_owned(),
+                403,
+            ),
+        ] {
+            match connect_async(request(protocol, origin)).await {
+                Err(Error::Http(response)) => assert_eq!(response.status(), status, "{label}"),
+                other => panic!("{label}: upgrade not refused: {:?}", other.map(|_| ())),
+            }
+        }
+        // The refusals never took the lease: the right credentials still connect.
+        let (mut ws, _) = connect_async(request(Some(format!("chela.v1.{TOKEN}")), local))
+            .await
+            .unwrap();
+        let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = ws.next().await else {
+            panic!("expected the initial snapshot")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(text.as_str()).unwrap(),
+            json!({"type":"snapshot","tasks":[]})
+        );
+        owner.close();
+        server.abort();
+    });
+    assert!(warned.is_empty(), "{warned:?}");
+    warned_clean(&warned);
 }
 
 #[tokio::test(start_paused = true)]
