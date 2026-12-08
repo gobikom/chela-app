@@ -28,14 +28,16 @@ while IFS= read -r _command; do :; done
     )
     .unwrap();
     fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
+    let ui = scratch.path().join("ui");
+    fs::create_dir(&ui).unwrap();
     let config = Config {
         chela: fixture,
         cwd: scratch.path().into(),
         model: "fixture".into(),
         port: 0,
-        ui_dir: Some(scratch.path().into()),
+        ui_dir: Some(ui.clone()),
     };
-    let (server, owner) = TaskServer::bind(scratch.path().into()).unwrap();
+    let (server, owner) = TaskServer::bind(ui).unwrap();
     let mut detached = None;
     let life = Life::new(Startup::child_observation, ChildObservation::confirmed_gone);
     let first = life

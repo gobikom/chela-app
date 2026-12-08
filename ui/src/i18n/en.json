@@ -52,6 +52,7 @@
   "status.approval_pending": "Waiting for approval in chela. This app cannot approve for you.",
   "stopped.title": "Agent stopped — {{reason}}",
   "stopped.hint": "Restart chela-app to continue.",
+  "stopped.task_hint": "Close this task or switch to another tab.",
   "error.write_failed": "chela could not be reached.",
   "error.agent_stopped": "The agent has stopped.",
   "error.bad_command": "That message could not be sent.",

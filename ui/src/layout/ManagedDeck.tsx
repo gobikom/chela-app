@@ -53,6 +53,7 @@ function Panel({ task, token, open, selected, initial }: {
               client={ready ? (client ?? offline) : offline}
               composerId={initial ? "composer-input" : `composer-${task.task}`}
               interactive={ready && client !== null}
+              taskScoped
             />
           </section>
           <Workspace />
@@ -115,7 +116,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
     // that same snapshot still count, even if their rows were never seen.
     if (reportedFailures.length) {
       setFailedNotices((current) => {
-        const retained = newStartup ? [] : current.filter((id) => startupFailures.includes(id));
+        const retained = newStartup ? [] : current.filter((id) => !reportedFailures.includes(id));
         return [...retained, ...reportedFailures].slice(-2);
       });
     } else if (newStartup) {

@@ -680,16 +680,37 @@ mod tests {
             tokio::pin!(canceled);
             assert!(futures_util::poll!(&mut canceled).is_pending());
         }
-        let terminal = child.terminal();
-        tokio::pin!(terminal);
-        assert!(futures_util::poll!(&mut terminal).is_pending());
+        assert_eq!(supervisor.selected_stop(), None);
+        let (pending, started) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn({
+            let child = child.clone();
+            async move {
+                let terminal = child.terminal();
+                tokio::pin!(terminal);
+                let mut pending = Some(pending);
+                std::future::poll_fn(|cx| {
+                    let result = terminal.as_mut().poll(cx);
+                    if result.is_pending()
+                        && let Some(pending) = pending.take()
+                    {
+                        let _ = pending.send(());
+                    }
+                    result
+                })
+                .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), started)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(supervisor.publish(State::Terminal(Terminal::Exited {
             status: std::process::ExitStatus::from_raw(0),
             stop: None,
             recovered: false,
         })));
         assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(1), terminal).await.unwrap(),
+            tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap(),
             Teardown::Exited(status) if status.success()
         ));
         assert!(child.confirmed_gone());

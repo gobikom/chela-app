@@ -271,15 +271,15 @@ it("announces a reported startup failure without calling it a confirmed close", 
   act(() => management.frame({ type: "snapshot", tasks: [{ ...other, phase: "failed" }] }));
   expect(within(updates).getByText("Task 1: Task could not start")).toBeVisible();
   act(() => management.frame({ type: "snapshot", tasks: [] }));
-  const notice = within(updates).getByText("Task could not start");
+  const notice = within(updates).getByText("2 tasks could not start");
   expect.soft(notice).toBeVisible();
   expect.soft(notice.closest(".sr-only")).toBeNull();
   act(() => management.frame({ type: "snapshot", tasks: [] }));
-  expect(within(updates).getByText("Task could not start")).toBe(notice);
+  expect(within(updates).getByText("2 tasks could not start")).toBe(notice);
   expect(notice).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
   act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
-  expect(within(updates).queryByText("Task could not start")).toBeNull();
+  expect(updates).not.toHaveTextContent("could not start");
 });
 
 it("distinguishes an unobserved removal from closure and announces successive confirmations", () => {
@@ -344,8 +344,9 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   const view = render(<ManagedApp token="fixture" open={open} />);
   const management = sockets.get("ws://127.0.0.1:44125/manage")!;
   const stopped = { ...initial, phase: "stopped" };
-  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
   const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  const peer = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
   act(() => {
     child.onopen?.();
     child.frame({ type: "turn_started" });
@@ -354,27 +355,47 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   });
   expect(await screen.findByText("last reply")).toBeVisible();
   await userEvent.type(screen.getByRole("textbox"), "unsent draft");
-  act(() => management.frame({ type: "snapshot", tasks: [stopped] }));
+  act(() => child.frame({ type: "agent_stopped", reason: "chela exited" }));
+  act(() => management.frame({ type: "snapshot", tasks: [stopped, other] }));
   expect(child.closed).toBe(true);
+  expect(peer.closed).toBe(false);
+  expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
+  expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");
   expect(screen.getByText("last reply")).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveValue("unsent draft");
   expect(screen.getByRole("textbox")).toBeDisabled();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(screen.getByRole("button", { name: "Close Task 1" })).toBeEnabled();
-  expect(open).toHaveBeenCalledTimes(2);
+  expect(open).toHaveBeenCalledTimes(3);
   view.unmount();
 
   render(<ManagedApp token="fixture" open={open} />);
   const refreshed = sockets.get("ws://127.0.0.1:44125/manage")!;
   act(() => refreshed.frame({ type: "snapshot", tasks: [stopped] }));
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 1: Task stopped");
-  expect(open).toHaveBeenCalledTimes(3);
+  expect(open).toHaveBeenCalledTimes(4);
   await userEvent.click(screen.getByRole("button", { name: "Close Task 1" }));
   expect(refreshed.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: first }]);
   act(() => refreshed.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
   act(() => refreshed.frame({ type: "snapshot", tasks: [] }));
   expect(screen.queryByRole("tab")).toBeNull();
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
+});
+
+it.each([undefined, second])("retains an earlier observed failure with history %s", (failed) => {
+  const socket = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => socket as unknown as WebSocket} />);
+  const frame = (tasks: object[], marker?: string) =>
+    act(() => socket.frame({ type: "snapshot", tasks, failed: marker }));
+  const starting = { ...other, phase: "starting" };
+  frame([{ ...initial, phase: "failed" }, starting]);
+  frame([starting]);
+  frame([{ ...other, phase: "failed" }], failed);
+  frame([], failed);
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  expect(within(updates).getByText("2 tasks could not start")).toBeVisible();
+  expect(updates).not.toHaveTextContent(/closed|no longer listed/);
 });
 
 it("attributes failure in a snapshot that already admits a replacement", () => {
