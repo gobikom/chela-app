@@ -40,6 +40,9 @@ struct Socket {
     input: mpsc::UnboundedReceiver<Message>,
     output: mpsc::UnboundedSender<Message>,
     stalled: bool,
+    /// Stall every write after this many frames were sent.
+    stall_from_frame: Option<usize>,
+    sent: usize,
     on_read: Option<ReadHook>,
     stall_on_ping: bool,
     block_pong_only: bool,
@@ -75,7 +78,10 @@ impl Stream for Socket {
 
 impl Sink<Message> for Socket {
     type Error = ();
-    fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+    fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+        if self.stall_from_frame.is_some_and(|from| self.sent >= from) {
+            self.stalled = true;
+        }
         if self.stalled {
             Poll::Pending
         } else {
@@ -85,6 +91,7 @@ impl Sink<Message> for Socket {
     fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), ()> {
         // An application write also drives the automatically queued Pong.
         self.pong_queued = false;
+        self.sent += 1;
         self.output.send(item).map_err(|_| ())
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
@@ -129,6 +136,8 @@ impl Client {
             input: server_input,
             output: server_output,
             stalled: false,
+            stall_from_frame: None,
+            sent: 0,
             on_read: None,
             stall_on_ping: false,
             block_pong_only: false,
@@ -360,6 +369,49 @@ async fn blocked_ping_flush_releases_the_lease_at_the_write_deadline() {
         .send(Message::Ping(Default::default()))
         .unwrap();
     tokio::task::yield_now().await;
+    time::advance(WRITE_WAIT - Duration::from_millis(1)).await;
+    assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
+    time::advance(Duration::from_millis(1)).await;
+    client.closed().await;
+    assert!(transport.connect().is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_receipt_write_releases_the_lease_at_the_write_deadline() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    // Frame 0 is the snapshot and frame 1 the busy rejection `submit` reads; the receipt
+    // is the first write that stalls.
+    let mut client = Client::start_with(&transport, |socket| socket.stall_from_frame = Some(2));
+    assert_eq!(client.next().await["type"], "snapshot");
+    client.submit("create").await;
+    assert!(
+        owner
+            .try_dispatch()
+            .unwrap()
+            .complete(Disposition::Accepted)
+    );
+    tokio::task::yield_now().await;
+    time::advance(WRITE_WAIT - Duration::from_millis(1)).await;
+    assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
+    time::advance(Duration::from_millis(1)).await;
+    client.closed().await;
+    assert!(transport.connect().is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn held_close_flush_releases_the_lease_at_the_write_deadline() {
+    let (_owner, transport) = manager_owner::channel(Snapshot::default());
+    // The release sender stays alive and unused, so the flush gate never opens.
+    let (_release, flush_gate) = oneshot::channel();
+    let (started, flush_started) = oneshot::channel();
+    let mut client = Client::start_with(&transport, move |socket| {
+        socket.close_flush = Some((flush_gate, started));
+    });
+    assert_eq!(client.next().await["type"], "snapshot");
+    client.input.send(Message::Close(None)).unwrap();
+    flush_started
+        .await
+        .expect("carrier must try flushing peer Close");
     time::advance(WRITE_WAIT - Duration::from_millis(1)).await;
     assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
     time::advance(Duration::from_millis(1)).await;
