@@ -124,6 +124,15 @@ describe("Chat", () => {
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept"]);
   });
 
+  it("puts the connected conversation in keyboard tab order", async () => {
+    useStore.getState().setConnection("open");
+    render(<Chat client={client} />, { wrapper });
+    await userEvent.tab();
+    expect(screen.getByRole("log", { name: "Conversation" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveFocus();
+  });
+
   it("shows no retry while connecting, closed, or when the agent has stopped", () => {
     render(<Chat client={client} />, { wrapper });
     for (const c of ["connecting", "closed"] as const) {

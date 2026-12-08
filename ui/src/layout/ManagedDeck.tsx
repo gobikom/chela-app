@@ -77,7 +77,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const newTask = useRef<HTMLButtonElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
   const previousSnapshot = useRef<{ tasks: ManagedTask[]; failed: TaskId | null }>({ tasks: [], failed: null });
-  const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0, failed: false });
+  const [failedNotice, setFailedNotice] = useState<TaskId | null>(null);
+  const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
@@ -101,14 +102,18 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
     const removed = previous.tasks.filter((task) =>
       task.task !== startupFailure && !tasks.some((present) => present.task === task.task));
     const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed").length;
-    const failedRows = removed.filter(({ phase }) => phase === "failed").length;
-    const failedWithoutRow = startupFailure !== null &&
-      !tasks.some((task) => task.task === startupFailure && task.phase === "failed");
+    const failedRows = removed.filter(({ phase }) => phase === "failed");
+    const reportedFailure = (newFailure ? startupFailure : null) ?? failedRows[0]?.task;
+    const newStartup = tasks.some((task) =>
+      (task.phase === "starting" || task.phase === "ready") &&
+      !previous.tasks.some((old) => old.task === task.task));
+    // Changes to a surviving task cannot supersede another task's startup failure.
+    if (reportedFailure) setFailedNotice(reportedFailure);
+    else if (newStartup) setFailedNotice(null);
     setRemoval((event) => ({
       sequence: event.sequence + 1,
       closed,
-      failed: failedRows > 0 || failedWithoutRow,
-      unlisted: removed.length - closed - failedRows,
+      unlisted: removed.length - closed - failedRows.length,
     }));
   }, [tasks, startupFailure]);
 
@@ -124,11 +129,13 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
-        {(removal.closed > 0 || removal.unlisted > 0 || removal.failed) && (
+        {failedNotice && !tasks.some((task) => task.task === failedNotice && task.phase === "failed") && (
+          <p key={`failure-${failedNotice}`} className="text-warn">{t("tabs.phase.failed")}</p>
+        )}
+        {(removal.closed > 0 || removal.unlisted > 0) && (
           <div key={removal.sequence}>
             {removal.closed > 0 && <p className="text-muted">{t("tabs.closed", { count: removal.closed })}</p>}
             {removal.unlisted > 0 && <p className="text-muted">{t("tabs.unlisted", { count: removal.unlisted })}</p>}
-            {removal.failed && <p className="text-warn">{t("tabs.phase.failed")}</p>}
           </div>
         )}
       </div>

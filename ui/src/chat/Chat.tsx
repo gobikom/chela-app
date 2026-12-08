@@ -119,12 +119,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <ThreadPrimitive.Root className="flex h-full flex-col">
         <ThreadPrimitive.Viewport
           ref={conversation}
-          tabIndex={-1}
+          tabIndex={0}
           role="log"
           aria-label={t("chat.log")}
           aria-live="off"
           aria-busy={running}
-          className="flex-1 overflow-y-auto p-4"
+          className="flex-1 overflow-y-auto p-4 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
         >
           <ThreadPrimitive.Empty>
             <p className="text-sm text-muted">{t("chat.empty")}</p>

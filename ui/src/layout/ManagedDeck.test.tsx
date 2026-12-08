@@ -275,3 +275,23 @@ it("distinguishes an unobserved removal from closure and announces successive co
   expect(nextNotice).not.toBe(firstNotice);
   expect(firstNotice).not.toBeInTheDocument();
 });
+
+it.each([false, true])("preserves a failed startup during another task's Close (marker: %s)", (marker) => {
+  const sockets: FixtureSocket[] = [];
+  render(<ManagedApp token="fixture" open={() => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  }} />);
+  const management = sockets[0]!;
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "failed" }] }));
+  act(() => management.frame({ type: "snapshot", tasks: [initial], ...(marker ? { failed: second } : {}) }));
+  const notice = within(updates).getByText("Task could not start");
+  expect(notice).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "closing" }] }));
+  expect(within(updates).getByText("Task could not start")).toBe(notice);
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(notice).toBeVisible();
+  expect(within(updates).getByText("A task closed")).toBeVisible();
+});
