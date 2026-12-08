@@ -1,6 +1,8 @@
 """Find the shutdown dialog on the smoke's private Xvfb and dismiss it with Return."""
 
 import ctypes as c
+import re
+import sys
 import time
 
 x11 = c.CDLL("libX11.so.6")
@@ -23,6 +25,11 @@ query_tree = bind(x11, "XQueryTree", c.c_int, display_ptr, window_id,
                   c.POINTER(window_id), c.POINTER(window_id),
                   c.POINTER(c.POINTER(window_id)), c.POINTER(c.c_uint))
 fetch_name = bind(x11, "XFetchName", c.c_int, display_ptr, window_id, c.POINTER(c.c_char_p))
+atom = bind(x11, "XInternAtom", window_id, display_ptr, c.c_char_p, c.c_int)
+get_property = bind(x11, "XGetWindowProperty", c.c_int, display_ptr, window_id, window_id,
+                    c.c_long, c.c_long, c.c_int, window_id, c.POINTER(window_id),
+                    c.POINTER(c.c_int), c.POINTER(c.c_ulong), c.POINTER(c.c_ulong),
+                    c.POINTER(c.c_void_p))
 free = bind(x11, "XFree", c.c_int, c.c_void_p)
 focus = bind(x11, "XSetInputFocus", c.c_int, display_ptr, window_id, c.c_int, c.c_ulong)
 get_focus = bind(x11, "XGetInputFocus", c.c_int, display_ptr, c.POINTER(window_id), c.POINTER(c.c_int))
@@ -33,7 +40,21 @@ error_handler = c.CFUNCTYPE(c.c_int, display_ptr, c.c_void_p)
 set_error_handler = bind(x11, "XSetErrorHandler", c.c_void_p, error_handler)
 
 
-def dialog(display):
+def belongs_to_app(display, window, expected_pid):
+    kind, fmt, count, left, value = window_id(), c.c_int(), c.c_ulong(), c.c_ulong(), c.c_void_p()
+    cardinal = 6  # XA_CARDINAL
+    status = get_property(display, window, atom(display, b"_NET_WM_PID", 0), 0, 1, 0,
+                          cardinal, c.byref(kind), c.byref(fmt), c.byref(count), c.byref(left),
+                          c.byref(value))
+    try:
+        return (status == 0 and kind.value == cardinal and fmt.value == 32 and count.value == 1
+                and not left.value and value and c.cast(value, c.POINTER(c.c_ulong))[0] == expected_pid)
+    finally:
+        if value:
+            free(value)
+
+
+def dialog(display, expected_pid):
     root, parent, count = window_id(), window_id(), c.c_uint()
     children = c.POINTER(window_id)()
     if not query_tree(display, root_window(display), c.byref(root), c.byref(parent),
@@ -44,7 +65,7 @@ def dialog(display):
             title = c.c_char_p()
             if fetch_name(display, child, c.byref(title)):
                 try:
-                    if title.value == b"Chela App shutdown warning":
+                    if title.value == b"Chela App shutdown warning" and belongs_to_app(display, child, expected_pid):
                         return child
                 finally:
                     free(title)
@@ -53,7 +74,10 @@ def dialog(display):
     return None
 
 
-display = open_display(None)
+display_name, expected_pid = sys.argv[1:]
+if not re.fullmatch(r":[0-9]+", display_name) or not expected_pid.isdecimal():
+    raise SystemExit("expected the owned local Xvfb display and app PID")
+display = open_display(display_name.encode("ascii"))
 if not display:
     raise SystemExit("could not open the private X display")
 # The title can appear before mapping, and a Tauri window can vanish while
@@ -64,7 +88,7 @@ try:
     deadline = time.monotonic() + 8
     focused, revert = window_id(), c.c_int()
     while True:
-        if notice := dialog(display):
+        if notice := dialog(display, int(expected_pid)):
             # Xvfb has no window manager. X refuses focus on an unmapped window.
             focus(display, notice, 2, 0)
             get_focus(display, c.byref(focused), c.byref(revert))

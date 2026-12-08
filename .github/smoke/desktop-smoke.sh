@@ -86,11 +86,12 @@ export CHELA_APP_CHELA=$HERE/fake-chela.sh
 export CHELA_APP_UI_DIR=$SMOKE_UI_DIST
 
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
-Xvfb :99 -screen 0 1024x768x24 >"$T/xvfb.log" 2>&1 &
-reg $!
-export DISPLAY=:99
-for _ in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
-[ -e /tmp/.X11-unix/X99 ] || fail "Xvfb did not come up (see xvfb.log)"
+Xvfb -displayfd 3 -nolisten tcp -screen 0 1024x768x24 3>"$T/display" >"$T/xvfb.log" 2>&1 &
+xvfb_pid=$!; reg "$xvfb_pid"
+for _ in $(seq 50); do [ -s "$T/display" ] && break; sleep 0.1; done
+[[ $(cat "$T/display") =~ ^[0-9]+$ ]] && kill -0 "$xvfb_pid" || fail "owned Xvfb did not come up"
+export DISPLAY=":$(cat "$T/display")"
+export LANGUAGE=en
 
 # A zombie (exited, not yet reaped) counts as gone.
 alive() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" in "" | Z*) return 1 ;; esac; }
