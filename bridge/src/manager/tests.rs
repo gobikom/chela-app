@@ -48,6 +48,8 @@ struct Socket {
     stall_writes: Option<Arc<AtomicBool>>,
     /// Fired the first time a write stalls, so a test waits for the stall, not for time.
     stall_reached: Option<oneshot::Sender<()>>,
+    /// Frames written so far; `gate_at_frame` is matched against it.
+    sent: usize,
     on_read: Option<ReadHook>,
     stall_on_ping: bool,
     block_pong_only: bool,
@@ -56,6 +58,9 @@ struct Socket {
     close_flush: Option<(oneshot::Receiver<()>, oneshot::Sender<()>)>,
     flush_started: Option<oneshot::Sender<()>>,
     exhaust_budget_after_gate: bool,
+    /// Hold the flush of frame `.0` (0-based) until `.1` fires; the frame is already visible.
+    /// `.2` fires once that flush is first polled, i.e. once the write is provably in flight.
+    gate_at_frame: Option<(usize, oneshot::Receiver<()>, oneshot::Sender<()>)>,
 }
 
 impl Stream for Socket {
@@ -103,6 +108,16 @@ impl Sink<Message> for Socket {
     fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), ()> {
         // An application write also drives the automatically queued Pong.
         self.pong_queued = false;
+        if self
+            .gate_at_frame
+            .as_ref()
+            .is_some_and(|(frame, ..)| *frame == self.sent)
+            && let Some((_, gate, started)) = self.gate_at_frame.take()
+        {
+            self.first_flush = Some(gate);
+            self.flush_started = Some(started);
+        }
+        self.sent += 1;
         self.output.send(item).map_err(|_| ())
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
@@ -149,6 +164,7 @@ impl Client {
             stalled: false,
             stall_writes: None,
             stall_reached: None,
+            sent: 0,
             on_read: None,
             stall_on_ping: false,
             block_pong_only: false,
@@ -157,6 +173,7 @@ impl Client {
             close_flush: None,
             flush_started: None,
             exhaust_budget_after_gate: false,
+            gate_at_frame: None,
         };
         configure(&mut socket);
         let task = tokio::spawn(manage(socket, transport.connect().unwrap()));
@@ -448,6 +465,347 @@ async fn held_close_flush_releases_the_lease_at_the_write_deadline() {
     time::advance(Duration::from_millis(1)).await;
     client.closed().await;
     assert!(transport.connect().is_ok());
+}
+
+/// Fixture token for the `/manage` guard test; no warning may ever carry it.
+const TOKEN: &str = "fixture-token-103";
+/// Real-time deadline for the loopback test's network awaits.
+const WAIT: Duration = Duration::from_secs(5);
+
+/// The positive control `during_all` emits through the production `warn_failure` callsite.
+const CONTROL: &str = "management capture control: no receipt outstanding";
+
+/// WARN-or-worse events the calling thread emits while `f` runs, each rendered with every
+/// field (`message` first, then `name=value`), so a payload passed as a field is visible.
+/// `lifecycle::warnings::during` records only the message text, which cannot show that.
+///
+/// Before `f`, one control warning goes through the same callsite the carrier uses. The
+/// returned flag says whether it was captured; when it is not, the capture is blind and an
+/// empty result proves nothing. The control is removed from the returned events.
+fn during_all<T>(f: impl FnOnce() -> T) -> (T, Vec<String>, bool) {
+    use std::sync::Mutex;
+    use tracing::{
+        Event, Level, Subscriber,
+        field::{Field, Visit},
+    };
+    use tracing_subscriber::{
+        layer::{Context, Layer, SubscriberExt},
+        registry,
+    };
+
+    struct Fields(String);
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            if field.name() == "message" {
+                self.0.push_str(&format!("{value:?}"));
+            } else {
+                self.0.push_str(&format!("{}={value:?}", field.name()));
+            }
+        }
+    }
+    struct Seen(Arc<Mutex<Vec<String>>>);
+    impl<S: Subscriber> Layer<S> for Seen {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            // `Level` orders by verbosity: ERROR < WARN < INFO.
+            if *event.metadata().level() <= Level::WARN {
+                let mut fields = Fields(String::new());
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.0);
+            }
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let out = tracing::subscriber::with_default(registry().with(Seen(seen.clone())), || {
+        // Re-evaluate every callsite against this subscriber: a callsite first reached by a
+        // concurrent un-subscribed test would otherwise stay cached as disabled.
+        tracing::callsite::rebuild_interest_cache();
+        super::warn_failure("capture control", false);
+        f()
+    });
+    let mut warned = seen.lock().unwrap().clone();
+    let live = warned.first().is_some_and(|first| first == CONTROL);
+    if live {
+        warned.remove(0);
+    }
+    (out, warned, live)
+}
+
+/// Runs `make()` on a current-thread runtime and returns the diagnostics it emitted.
+///
+/// The scenario is self-contained. It is repeated only while the capture was blind (the
+/// control warning from `during_all` was not seen: tracing's process-wide callsite cache can
+/// still hide a capture under heavy parallel load). A live capture is never retried, so a
+/// scenario that emits too few or too many warnings fails in the caller's exact assertion.
+fn capture<F: Future>(paused: bool, make: impl Fn() -> F) -> (F::Output, Vec<String>) {
+    let mut attempts = 0;
+    loop {
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all();
+        if paused {
+            builder.start_paused(true);
+        }
+        let rt = builder.build().unwrap();
+        let (out, warned, live) = during_all(|| rt.block_on(make()));
+        attempts += 1;
+        if live {
+            return (out, warned);
+        }
+        assert!(
+            attempts < 20,
+            "capture stayed blind for {attempts} attempts; control warning never seen"
+        );
+    }
+}
+
+/// No intent id, token or URL may appear in a diagnostic, in the message or any field.
+fn warned_clean(warned: &[String]) {
+    for warning in warned {
+        for secret in [ID, TOKEN, "ws://", "http://", "#t="] {
+            assert!(
+                !warning.contains(secret),
+                "warning leaks {secret:?}: {warning}"
+            );
+        }
+    }
+}
+
+#[test]
+fn owner_loss_during_inflight_write_still_delivers_accepted() {
+    let ((), warned) = capture(true, || async {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let (release, gate) = oneshot::channel();
+        let (started, flush_started) = oneshot::channel();
+        // Frame 0 is the snapshot and frame 1 the busy rejection `submit` reads.
+        let mut client = Client::start_with(&transport, |socket| {
+            socket.gate_at_frame = Some((2, gate, started));
+        });
+        assert_eq!(client.next().await["type"], "snapshot");
+        client.submit("create").await;
+        let work = owner.try_dispatch().unwrap();
+        assert!(owner.publish(Snapshot {
+            failed: StartupFailures::One(7.into()),
+            ..Snapshot::default()
+        }));
+        // The next observation writes the new snapshot; its flush is held open.
+        time::advance(OBSERVE_EVERY).await;
+        assert_eq!(client.next().await["type"], "snapshot");
+        // Positive proof the write is in flight: the carrier polled the gated flush. If the
+        // frame order ever shifts and the gate misses, `started` never fires and this
+        // times out instead of degrading into the plain earned-before-close test.
+        time::timeout(WAIT, flush_started)
+            .await
+            .expect("the gated snapshot flush was never polled")
+            .expect("carrier dropped the gated socket");
+        // The earned receipt and the owner loss both land while that write is in flight.
+        assert!(work.complete(Disposition::Accepted));
+        owner.close();
+        // The flush is pending on the gate, so the receipt cannot be written before the
+        // release. The yields only give a wrongly ungated carrier room to show itself.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            matches!(
+                client.output.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ),
+            "result passed a held write"
+        );
+        release.send(()).unwrap();
+        assert_eq!(
+            client.next().await,
+            json!({"type":"result","operation":"create","id":ID,"disposition":"accepted"})
+        );
+        client.closed().await;
+        assert!(matches!(transport.connect(), Err(LeaseError::Closed)));
+    });
+    assert!(warned.is_empty(), "{warned:?}");
+}
+
+#[test]
+fn owner_close_with_pending_intent_yields_unknown_once() {
+    let ((), warned) = capture(true, || async {
+        // Dispatched, never completed.
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let mut client = Client::start(&transport, false);
+        assert_eq!(client.next().await["type"], "snapshot");
+        client.submit("create").await;
+        let work = owner.try_dispatch().unwrap();
+        owner.close();
+        assert_eq!(
+            client.next().await,
+            json!({"type":"result","operation":"create","id":ID,"disposition":"unknown"})
+        );
+        client.closed().await;
+        assert!(!work.complete(Disposition::Accepted));
+
+        // Queued, never dispatched.
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let mut client = Client::start(&transport, false);
+        assert_eq!(client.next().await["type"], "snapshot");
+        client.submit("create").await;
+        owner.close();
+        assert_eq!(client.next().await["disposition"], "unknown");
+        client.closed().await;
+        assert!(owner.try_dispatch().is_none());
+    });
+    // One `owner_closed` diagnostic per session, with no id.
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(
+        warned.iter().all(|w| w.contains(OWNER_CLOSED)),
+        "{warned:?}"
+    );
+    warned_clean(&warned);
+}
+
+#[test]
+fn expired_write_session_is_replaced_by_a_working_session() {
+    let ((), warned) = capture(true, || async {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let stalled = Client::start(&transport, true);
+        tokio::task::yield_now().await;
+        time::advance(WRITE_WAIT - Duration::from_millis(1)).await;
+        assert!(matches!(transport.connect(), Err(LeaseError::Busy)));
+        time::advance(Duration::from_millis(1)).await;
+        stalled.closed().await;
+
+        // The released permit yields a fully working session.
+        let mut next = Client::start(&transport, false);
+        assert_eq!(next.next().await, json!({"type":"snapshot","tasks":[]}));
+        next.submit("close").await;
+        assert!(owner.try_dispatch().unwrap().complete(Disposition::Denied));
+        assert_eq!(
+            next.next().await,
+            json!({"type":"result","operation":"close","id":ID,"disposition":"denied"})
+        );
+        owner.close();
+        next.closed().await;
+    });
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("write deadline elapsed"), "{warned:?}");
+    warned_clean(&warned);
+}
+
+#[test]
+fn manage_upgrade_refuses_missing_or_wrong_token() {
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Error, client::IntoClientRequest},
+    };
+    let ((), warned) = capture(false, || async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (app, owner) = router(
+            Arc::new(Guard::new(TOKEN.into(), port)),
+            Snapshot::default(),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let request = |protocol: Option<String>, origin: String| {
+            let mut request = format!("ws://127.0.0.1:{port}/manage")
+                .into_client_request()
+                .unwrap();
+            let headers = request.headers_mut();
+            headers.insert("origin", origin.parse().unwrap());
+            if let Some(protocol) = protocol {
+                headers.insert("sec-websocket-protocol", protocol.parse().unwrap());
+            }
+            request
+        };
+        let local = format!("http://127.0.0.1:{port}");
+        let refused = |label: &'static str, request, status| async move {
+            match time::timeout(WAIT, connect_async(request))
+                .await
+                .unwrap_or_else(|_| panic!("{label}: no answer within the deadline"))
+            {
+                Err(Error::Http(response)) => assert_eq!(response.status(), status, "{label}"),
+                other => panic!("{label}: upgrade not refused: {:?}", other.map(|_| ())),
+            }
+        };
+        // Host is checked before Origin and token, so a bad Host wins over both.
+        for (label, protocol) in [
+            ("wrong host", Some(format!("chela.v1.{TOKEN}"))),
+            (
+                "wrong host, origin and token",
+                Some("chela.v1.wrong".to_owned()),
+            ),
+        ] {
+            let origin = if label == "wrong host" {
+                local.clone()
+            } else {
+                "http://evil.invalid".to_owned()
+            };
+            let mut bad = request(protocol, origin);
+            bad.headers_mut()
+                .insert("host", "evil.invalid".parse().unwrap());
+            refused(label, bad, 421).await;
+        }
+        for (label, protocol, origin, status) in [
+            ("no protocol", None, local.clone(), 401),
+            (
+                "wrong token",
+                Some("chela.v1.wrong".to_owned()),
+                local.clone(),
+                401,
+            ),
+            (
+                "empty token",
+                Some("chela.v1.".to_owned()),
+                local.clone(),
+                401,
+            ),
+            (
+                "token prefix",
+                Some(format!("chela.v1.{}", &TOKEN[..TOKEN.len() - 1])),
+                local.clone(),
+                401,
+            ),
+            (
+                "wrong origin",
+                Some(format!("chela.v1.{TOKEN}")),
+                "http://evil.invalid".to_owned(),
+                403,
+            ),
+            // Origin is checked before the token.
+            (
+                "wrong origin and token",
+                Some("chela.v1.wrong".to_owned()),
+                "http://evil.invalid".to_owned(),
+                403,
+            ),
+        ] {
+            refused(label, request(protocol, origin), status).await;
+        }
+        // The refusals never took the lease: the right credentials still connect.
+        let (mut ws, _) = time::timeout(
+            WAIT,
+            connect_async(request(Some(format!("chela.v1.{TOKEN}")), local.clone())),
+        )
+        .await
+        .expect("authorised upgrade deadline")
+        .unwrap();
+        let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text)))) =
+            time::timeout(WAIT, ws.next()).await
+        else {
+            panic!("expected the initial snapshot")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(text.as_str()).unwrap(),
+            json!({"type":"snapshot","tasks":[]})
+        );
+        let good = || request(Some(format!("chela.v1.{TOKEN}")), local.clone());
+        // The live session holds the lease: a second authorised upgrade is a conflict.
+        refused("second session", good(), 409).await;
+        // A closed owner is reported ahead of the held lease.
+        owner.close();
+        refused("owner closed", good(), 503).await;
+        assert!(!server.is_finished(), "the server must still be serving");
+        server.abort();
+    });
+    assert!(warned.is_empty(), "{warned:?}");
 }
 
 #[tokio::test(start_paused = true)]
