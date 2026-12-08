@@ -20,6 +20,8 @@ struct State<S, R, O> {
     tasks: Admission<Phase<S, R>, TaskObservation<O>>,
     initial: Initial,
     shown: bool,
+    #[cfg(test)]
+    startup_failure: Option<TaskId>,
 }
 
 struct TaskObservation<O> {
@@ -28,6 +30,8 @@ struct TaskObservation<O> {
     request: Option<u64>,
     #[cfg(test)]
     uncertain: Cell<bool>,
+    #[cfg(test)]
+    startup_failed: Cell<bool>,
 }
 
 impl<O> TaskObservation<O> {
@@ -38,6 +42,8 @@ impl<O> TaskObservation<O> {
             request,
             #[cfg(test)]
             uncertain: Cell::new(false),
+            #[cfg(test)]
+            startup_failed: Cell::new(false),
         }
     }
 }
@@ -57,6 +63,8 @@ pub(crate) enum VisiblePhase {
     Ready,
     Closing,
     Unconfirmed,
+    Failed,
+    FailedUnconfirmed,
 }
 
 /// What an end took out of the state, at most once: the caller stops it.
@@ -123,6 +131,14 @@ impl<S, R> Phase<S, R> {
 
 impl<S, R, O> State<S, R, O> {
     #[cfg(test)]
+    fn record_startup_failure(&mut self, id: TaskId) {
+        if let Some((_, _, record)) = self.tasks.records().find(|(key, _, _)| *key == id) {
+            record.startup_failed.set(true);
+            self.startup_failure = Some(id);
+        }
+    }
+
+    #[cfg(test)]
     fn resolve(&self, wire_id: u64) -> Option<TaskId> {
         self.tasks
             .records()
@@ -171,6 +187,8 @@ impl<S, R, O> Life<S, R, O> {
                 tasks: Admission::default(),
                 initial: Initial::Idle,
                 shown: false,
+                #[cfg(test)]
+                startup_failure: None,
             }),
             observe,
             confirmed_gone,
@@ -261,6 +279,7 @@ impl<S, R, O> Life<S, R, O> {
                 Ok((Phase::Starting(startup), observation, pending))
             },
         )?;
+        state.startup_failure = None;
         Ok(TaskAdmission::Started(id, pending))
     }
 
@@ -270,7 +289,23 @@ impl<S, R, O> Life<S, R, O> {
         id: TaskId,
         activate: impl FnOnce(S) -> Result<R, (S, String)>,
     ) -> Activated<S> {
-        self.lock().activate_task(id, activate)
+        let mut state = self.lock();
+        let outcome = state.activate_task(id, activate);
+        if matches!(outcome, Activated::Refused(..)) {
+            state.record_startup_failure(id);
+        }
+        outcome
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_task(&self, id: TaskId) -> Option<Stop<S, R>> {
+        let mut state = self.lock();
+        let stop = state.tasks.transition(id, |phase| match phase {
+            Phase::Starting(startup) => (None, Some(Stop::Startup(startup))),
+            running => (Some(running), None),
+        })??;
+        state.record_startup_failure(id);
+        Some(stop)
     }
 
     #[cfg(test)]
@@ -293,11 +328,15 @@ impl<S, R, O> Life<S, R, O> {
     }
 
     #[cfg(test)]
-    pub(crate) fn snapshot<T>(
+    /// Commit the bounded publication before allowing any newer ownership transition.
+    /// The consumer may replace mailbox data only. It must not wait or re-enter Life.
+    pub(crate) fn with_snapshot<T, Rv>(
         &self,
         project: impl Fn(TaskId, Option<u64>, VisiblePhase) -> T,
-    ) -> Vec<T> {
-        self.lock()
+        publish: impl FnOnce(Vec<T>, Option<TaskId>) -> Rv,
+    ) -> Rv {
+        let state = self.lock();
+        let tasks = state
             .tasks
             .records()
             .filter_map(|(id, phase, record)| {
@@ -305,12 +344,19 @@ impl<S, R, O> Life<S, R, O> {
                     Some(Phase::Starting(_)) => VisiblePhase::Starting,
                     Some(Phase::Running { .. }) => VisiblePhase::Ready,
                     None if (self.confirmed_gone)(&record.owner) => return None,
+                    None if record.startup_failed.get() && record.uncertain.get() => {
+                        VisiblePhase::FailedUnconfirmed
+                    }
+                    None if record.startup_failed.get() => VisiblePhase::Failed,
                     None if record.uncertain.get() => VisiblePhase::Unconfirmed,
                     None => VisiblePhase::Closing,
                 };
                 Some(project(id, record.request, visible))
             })
-            .collect()
+            .collect();
+        let published = publish(tasks, state.startup_failure);
+        drop(state);
+        published
     }
 
     /// Running and not yet shown: the hidden Chat may be shown.
@@ -399,7 +445,7 @@ mod tests {
         assert_eq!(life.close_task(initial.value()), None);
         life.note_uncertain(initial);
         assert_eq!(
-            life.snapshot(|id, request, phase| (id, request, phase)),
+            life.with_snapshot(|id, request, phase| (id, request, phase), |tasks, _| tasks),
             [
                 (initial, None, VisiblePhase::Unconfirmed),
                 (second, Some(7), VisiblePhase::Starting),
@@ -429,6 +475,91 @@ mod tests {
             Ok(Some("pending"))
         );
         l
+    }
+
+    #[test]
+    fn snapshot_commit_holds_the_lifecycle_lock_until_publication() {
+        let life = started();
+        let initial = life.initial_id().unwrap();
+        life.with_snapshot(
+            |id, _, phase| (id, phase),
+            |tasks, failed| {
+                assert_eq!(tasks, [(initial, VisiblePhase::Starting)]);
+                assert_eq!(failed, None);
+                assert!(matches!(
+                    life.state.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+            },
+        );
+        assert_eq!(
+            life.close_task(initial.value()),
+            Some((initial, Stop::Startup("startup")))
+        );
+        life.with_snapshot(
+            |id, _, phase| (id, phase),
+            |tasks, failed| {
+                assert_eq!(tasks, [(initial, VisiblePhase::Closing)]);
+                assert_eq!(failed, None);
+            },
+        );
+    }
+
+    #[test]
+    fn failed_task_retains_its_generation_and_uncertainty_during_another_close() {
+        for refusal in [false, true] {
+            let life = started();
+            let initial = life.initial_id().unwrap();
+            assert_eq!(life.activate(|_| Ok(1)), Activated::Published);
+            assert!(life.revealed());
+            let TaskAdmission::Started(second, ()) = life
+                .prepare_task(7, || Ok::<_, ()>(("second", ())))
+                .unwrap()
+            else {
+                panic!("additional task was not admitted");
+            };
+            if refusal {
+                assert_eq!(
+                    life.activate_task(second, |startup| Err((startup, "refused".into()))),
+                    Activated::Refused("second", "refused".into())
+                );
+            } else {
+                assert_eq!(life.fail_task(second), Some(Stop::Startup("second")));
+            }
+            assert_eq!(life.fail_task(second), None);
+            life.with_snapshot(
+                |id, _, phase| (id, phase),
+                |tasks, failed| {
+                    assert_eq!(
+                        tasks,
+                        [
+                            (initial, VisiblePhase::Ready),
+                            (second, VisiblePhase::Failed)
+                        ]
+                    );
+                    assert_eq!(failed, Some(second));
+                },
+            );
+            life.note_uncertain(second);
+            assert_eq!(
+                life.close_task(initial.value()),
+                Some((initial, Stop::Running(1)))
+            );
+            assert_eq!(life.fail_task(initial), None);
+            life.with_snapshot(
+                |id, _, phase| (id, phase),
+                |tasks, failed| {
+                    assert_eq!(
+                        tasks,
+                        [
+                            (initial, VisiblePhase::Closing),
+                            (second, VisiblePhase::FailedUnconfirmed)
+                        ]
+                    );
+                    assert_eq!(failed, Some(second));
+                },
+            );
+        }
     }
 
     #[test]

@@ -19,6 +19,15 @@ describe("desktop management contract", () => {
     expect(managementEvent(JSON.stringify({ ...unknown, disposition: "external-error" }))).toBeNull();
   });
 
+  it("keeps the startup failure and unresolved exit on the same owned task", () => {
+    const event = {
+      type: "snapshot",
+      tasks: [initial, { ...next, phase: "failed_unconfirmed" }],
+      failed: next.task,
+    };
+    expect(managementEvent(JSON.stringify(event))).toEqual(event);
+  });
+
   it("rejects a foreign destination, duplicate ID, overflow or unknown state", () => {
     for (const tasks of [
       [{ ...initial, task: "ws://elsewhere.invalid/ws" }],
