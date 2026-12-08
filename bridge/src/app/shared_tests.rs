@@ -142,6 +142,86 @@ fn assert_reaped(pid: u32, outcome: Teardown) {
     let _ = pid;
 }
 
+#[tokio::test]
+async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _management) = TaskServer::bind(dir.path().to_owned()).unwrap();
+    let token = server.url().rsplit_once("#t=").unwrap().1;
+    let (startup, pending) = server.prepare(&fixture_config(dir.path(), "exit")).unwrap();
+    let child = startup.child_observation();
+    let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+    let driver = server.attach(1, false, startup, ready).unwrap();
+    let output = driver.managed_output();
+    let mut socket = connect(server.port(), token, "task/0000000000000001")
+        .await
+        .unwrap();
+    receive(
+        &mut socket,
+        json!({"type":"approval_status","waiting":false}),
+    )
+    .await;
+    socket
+        .send(Message::text(r#"{"type":"prompt","text":"finish"}"#))
+        .await
+        .unwrap();
+    // On this current-thread runtime neither the pipe reader nor the attached
+    // controller can move between releasing the child's tail and the OS reap.
+    timeout(LIMIT, async {
+        while !dir.path().join("received").exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(dir.path().join("release-tail"), []).unwrap();
+    assert_reaped(
+        fixture_pid(dir.path()),
+        child.observe_until(Instant::now() + LIMIT),
+    );
+    assert!(child.exit().unwrap().stop.is_none());
+    // Let the old polling close fence become eligible before polling Tokio again.
+    std::thread::sleep(Duration::from_millis(25));
+
+    socket
+        .send(Message::text(r#"{"type":"prompt","text":"late"}"#))
+        .await
+        .unwrap();
+    let denied = connect(server.port(), token, "task/0000000000000001")
+        .await
+        .expect_err("reaped generation admitted a new upgrade");
+    assert!(
+        matches!(denied.downcast_ref::<Error>(), Some(Error::Http(response)) if response.status().as_u16() == 404)
+    );
+    let mut events = Vec::new();
+    timeout(LIMIT, async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if let Ok(text) = frame.to_text()
+                && frame.is_text()
+            {
+                events.push(serde_json::from_str::<Value>(text).unwrap());
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event["type"].as_str()? {
+                "turn_started" | "text" | "turn_ended" | "agent_stopped" => event["type"].as_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["turn_started", "text", "turn_ended", "agent_stopped"],
+        "{events:?}"
+    );
+    assert!(events.contains(&json!({"type":"text","text":"reply-exit"})));
+    assert_eq!(received(dir.path()), ["finish"]);
+    output.wait_after_natural_exit().await;
+    assert_reaped(fixture_pid(dir.path()), driver.stop().await);
+    server.shutdown().await;
+}
+
 async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
     let mut private = tempfile::Builder::new();
     private.permissions(Permissions::from_mode(0o700));
