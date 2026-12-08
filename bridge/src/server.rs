@@ -458,7 +458,14 @@ async fn serve_controller<S, E>(
             }
         }
         if final_event {
-            let _ = socket.send(managed_terminal_close()).await;
+            if socket.send(managed_terminal_close()).await.is_ok() {
+                // Read the peer's close without admitting any more commands.
+                // Dropping a socket with unread TCP data can reset it and lose
+                // the tail. The outer drain fence bounds a peer that never closes.
+                while matches!(socket.next().await, Some(Ok(message)) if !matches!(message, Message::Close(_)))
+                {
+                }
+            }
             return;
         }
     }

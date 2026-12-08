@@ -222,7 +222,14 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
                 Some(Ok(Message::Text(text))) => {
                     events.push(serde_json::from_str::<Value>(&text).unwrap())
                 }
-                Some(Ok(Message::Close(_))) => break,
+                Some(Ok(Message::Close(_))) => {
+                    assert!(
+                        futures_util::poll!(&mut finished).is_pending(),
+                        "observer returned before the peer completed the close handshake"
+                    );
+                    socket.flush().await.unwrap();
+                    break;
+                }
                 other => panic!("expected a tail event or Close, got {other:?}"),
             }
         }
