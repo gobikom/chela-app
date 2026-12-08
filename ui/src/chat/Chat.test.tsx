@@ -59,6 +59,21 @@ describe("Chat", () => {
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["list files"]);
   });
 
+  it("keeps the default Send disabled when unavailable and retains a draft on disconnect", async () => {
+    render(<Chat client={client} />, { wrapper });
+    const input = screen.getByRole("textbox");
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(input).toHaveAttribute("id", "composer-input");
+    expect(send).toBeDisabled();
+    await userEvent.type(input, "keep this draft");
+    expect(send).toBeEnabled();
+    act(() => useStore.getState().setConnection("closed"));
+    expect(input).toHaveValue("keep this draft");
+    expect(send).toBeDisabled();
+    await userEvent.click(send);
+    expect(client.send).not.toHaveBeenCalled();
+  });
+
   it("does not record a prompt that could not be sent", async () => {
     client.send.mockReturnValueOnce(false);
     render(<Chat client={client} />, { wrapper });
@@ -101,9 +116,23 @@ describe("Chat", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     act(() => useStore.getState().setConnection("failed"));
     expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+    client.retry.mockImplementationOnce(() => { useStore.getState().setConnection("connecting"); });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("log", { name: "Conversation" })).toHaveFocus();
     expect(client.retry).toHaveBeenCalledTimes(1);
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept"]);
+  });
+
+  it("puts the connected conversation in keyboard tab order", async () => {
+    useStore.getState().setConnection("open");
+    render(<Chat client={client} />, { wrapper });
+    await userEvent.tab();
+    expect(screen.getByRole("log", { name: "Conversation" })).toHaveFocus();
+    await userEvent.tab();
+    const composer = screen.getByRole("textbox", { name: "Message to chela" });
+    expect(composer).toHaveFocus();
+    expect(composer).toHaveAttribute("id", "composer-input");
   });
 
   it("shows no retry while connecting, closed, or when the agent has stopped", () => {

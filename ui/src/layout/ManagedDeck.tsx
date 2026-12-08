@@ -1,0 +1,211 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { connect, type Client } from "../bridge/client";
+import { type ManagedTask, type TaskId, taskSocket } from "../bridge/management";
+import { TaskOwner } from "../bridge/owner";
+import { createTaskStore } from "../bridge/store";
+import { Chat } from "../chat/Chat";
+import { Workspace } from "./Workspace";
+
+type Open = (url: string, protocols: string[]) => WebSocket;
+const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
+
+function Panel({ task, token, open, selected, initial }: {
+  task: ManagedTask;
+  token: string;
+  open?: Open;
+  selected: boolean;
+  initial: boolean;
+}) {
+  const { t } = useTranslation();
+  const [store] = useState(createTaskStore);
+  const [client, setClient] = useState<Client | null>(null);
+  const url = taskSocket(task.task);
+  const ready = task.phase === "ready";
+  useEffect(() => {
+    if (!url || !ready) return;
+    const socket = connect({ store, token, url, socket: open });
+    setClient(socket);
+    return () => {
+      socket.close();
+      store.getState().setConnection("closed");
+      setClient(null);
+    };
+  }, [ready, store, token, url, open]);
+
+  return (
+    <div
+      id={`panel-${task.task}`}
+      aria-labelledby={`tab-${task.task}`}
+      role="tabpanel"
+      hidden={!selected}
+      className="min-h-0 flex-1"
+    >
+      <TaskOwner store={store}>
+        {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
+        <div className="grid h-full min-h-0 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <section className="min-h-0">
+            <Chat
+              client={ready ? (client ?? offline) : offline}
+              composerId={initial ? "composer-input" : `composer-${task.task}`}
+              interactive={ready && client !== null}
+            />
+          </section>
+          <Workspace />
+        </div>
+      </TaskOwner>
+    </div>
+  );
+}
+
+type Props = {
+  tasks: ManagedTask[];
+  token: string;
+  open?: Open;
+  connected: boolean;
+  inFlight: boolean;
+  startupFailure: TaskId | null;
+  create: () => void;
+  close: (task: TaskId) => void;
+};
+
+export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailure, create, close }: Props) {
+  const { t } = useTranslation();
+  const [requested, setRequested] = useState<TaskId | null>(null);
+  const current = tasks.find((task) => task.task === requested) ?? tasks[0];
+  const empty = useRef<HTMLDivElement>(null);
+  const newTask = useRef<HTMLButtonElement>(null);
+  const lastFocus = useRef<HTMLElement | null>(null);
+  const previousSnapshot = useRef<{ tasks: ManagedTask[]; failed: TaskId | null }>({ tasks: [], failed: null });
+  const [failedNotice, setFailedNotice] = useState<TaskId | null>(null);
+  const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
+  function focusCurrent() {
+    if (current) document.getElementById(`tab-${current.task}`)?.focus();
+    else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
+    else empty.current?.focus();
+  }
+  useLayoutEffect(() => {
+    const previous = lastFocus.current;
+    if (previous && (!previous.isConnected || previous.matches(":disabled") || (current && previous === empty.current)) &&
+      (document.activeElement === document.body || document.activeElement === previous)) {
+      focusCurrent();
+    }
+  });
+  useEffect(() => {
+    const previous = previousSnapshot.current;
+    previousSnapshot.current = { tasks, failed: startupFailure };
+    const rowsChanged = previous.tasks.length !== tasks.length ||
+      tasks.some((task) => !previous.tasks.some((old) => old.task === task.task && old.phase === task.phase));
+    const newFailure = startupFailure !== null && startupFailure !== previous.failed;
+    if (!rowsChanged && !newFailure) return;
+
+    const removed = previous.tasks.filter((task) =>
+      task.task !== startupFailure && !tasks.some((present) => present.task === task.task));
+    const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed").length;
+    const failedRows = removed.filter(({ phase }) => phase === "failed");
+    const reportedFailure = (newFailure ? startupFailure : null) ?? failedRows[0]?.task;
+    const newStartup = tasks.some((task) =>
+      (task.phase === "starting" || task.phase === "ready") &&
+      !previous.tasks.some((old) => old.task === task.task));
+    // Changes to a surviving task cannot supersede another task's startup failure.
+    if (reportedFailure) setFailedNotice(reportedFailure);
+    else if (newStartup) setFailedNotice(null);
+    setRemoval((event) => ({
+      sequence: event.sequence + 1,
+      closed,
+      unlisted: removed.length - closed - failedRows.length,
+    }));
+  }, [tasks, startupFailure]);
+
+  return (
+    <div className="flex flex-1 min-h-0 flex-col"
+      onFocusCapture={(event) => { if (event.target instanceof HTMLElement) lastFocus.current = event.target; }}
+      onBlurCapture={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) lastFocus.current = null;
+      }}>
+      <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
+        {tasks.map((task, index) => (
+          <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
+            {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
+          </p>
+        ))}
+        {failedNotice && !tasks.some((task) => task.task === failedNotice && task.phase === "failed") && (
+          <p key={`failure-${failedNotice}`} className="text-warn">{t("tabs.phase.failed")}</p>
+        )}
+        {(removal.closed > 0 || removal.unlisted > 0) && (
+          <div key={removal.sequence}>
+            {removal.closed > 0 && <p className="text-muted">{t("tabs.closed", { count: removal.closed })}</p>}
+            {removal.unlisted > 0 && <p className="text-muted">{t("tabs.unlisted", { count: removal.unlisted })}</p>}
+          </div>
+        )}
+      </div>
+      <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
+        tabIndex={-1} className="px-3 text-sm text-muted">
+        {connected && !current && t("tabs.empty")}
+      </div>
+      <div className="flex items-center gap-2">
+        <div role="tablist" aria-label={t("tabs.label")} className="flex flex-1 gap-1">
+          {tasks.map((task, index) => {
+            const selected = current?.task === task.task;
+            return (
+              <button
+                key={task.task}
+                id={`tab-${task.task}`}
+                type="button"
+                role="tab"
+                aria-controls={`panel-${task.task}`}
+                aria-selected={selected}
+                className={selected ? "border-b-2 border-accent" : "border-b-2 border-transparent"}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setRequested(task.task)}
+                onKeyDown={(event) => {
+                  const { key } = event;
+                  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+                  event.preventDefault();
+                  const direction = key === "ArrowLeft" ? -1 : 1;
+                  const nextIndex = key === "Home" ? 0
+                    : key === "End" ? tasks.length - 1
+                      : (index + direction + tasks.length) % tasks.length;
+                  const next = tasks[nextIndex];
+                  if (!next) return;
+                  setRequested(next.task);
+                  document.getElementById(`tab-${next.task}`)?.focus();
+                }}
+              >
+                {t("tabs.named", { number: index + 1 })}
+              </button>
+            );
+          })}
+        </div>
+        <button ref={newTask} data-task-action="create" type="button" disabled={!connected || inFlight || tasks.length >= 2} onClick={() => {
+          if (current) focusCurrent();
+          else empty.current?.focus();
+          create();
+        }}>
+          {t("tabs.new")}
+        </button>
+        {tasks.map((task, index) => (
+          <button
+            key={task.task}
+            data-task-action="close"
+            type="button"
+            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting")}
+            onClick={() => { focusCurrent(); close(task.task); }}
+          >
+            {t("tabs.close", { number: index + 1 })}
+          </button>
+        ))}
+      </div>
+      {tasks.map((task) => (
+        <Panel
+          key={task.task}
+          task={task}
+          token={token}
+          open={open}
+          selected={current?.task === task.task}
+          initial={task.request === null}
+        />
+      ))}
+    </div>
+  );
+}
