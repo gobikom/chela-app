@@ -59,6 +59,8 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         connected={state.status === "ready"}
         inFlight={state.inFlight}
         startupFailures={state.startupFailures}
+        pendingClose={state.pendingClose}
+        acceptedCloses={state.acceptedCloses}
         create={() => { manager?.create(); }}
         close={(task) => { manager?.closeTask(task); }}
       />

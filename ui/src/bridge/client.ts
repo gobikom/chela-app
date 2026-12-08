@@ -2,6 +2,11 @@ import { classifyEvent, type Classified, type UiCommand } from "../protocol";
 import type { TaskStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
+// Private to the managed task socket, mirrored by bridge/src/server.rs.
+const MANAGED_TERMINAL_CLOSE = 4001;
+const TERMINAL_DRAIN_MS = 1_000;
+const PROMPT_RECEIPT_MS = 3_000;
+const MAX_MANAGED_PROMPT_BYTES = 64 * 1024; // mirrors Bridge MAX_TEXT
 
 /** Read the launch token from `#t=...` and remove it from the address bar and history. */
 export function takeToken(win: Window = window): string | null {
@@ -19,8 +24,12 @@ export const QUIET = new Set(["thinking", "tool_started", "tool_finished", "diag
 
 export type Client = {
   send: (command: UiCommand) => boolean;
+  /** Managed only. Records an attempt and waits for a Bridge queue receipt. */
+  sendPrompt?: (text: string) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
+  /** Retire the client but let an already-open socket deliver its final frames. */
+  drain: () => void;
   close: () => void;
 };
 
@@ -33,7 +42,7 @@ type Options = {
   delay?: (attempt: number) => number;
   /** How long a socket must stay open before the retry budget is refilled. */
   stableMs?: number;
-  /** A managed task remains stopped until its owner removes it. */
+  /** Treat an agent stop or the private terminal close code as irreversible. */
   stopReconnectOnAgentStop?: boolean;
 };
 
@@ -58,12 +67,47 @@ export function connect({
   let ws: WebSocket | null = null;
   let attempt = 0;
   let closed = false;
+  let retired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stable: ReturnType<typeof setTimeout> | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
   const store = owner.getState;
+  let promptSequence = 0;
+  let pending: { id: number; message: string; timeout: ReturnType<typeof setTimeout> } | undefined;
+
+  const settlePrompt = (status: "queued" | "unknown") => {
+    if (!pending) return;
+    const { timeout, message } = pending;
+    pending = undefined;
+    clearTimeout(timeout);
+    store().settlePrompt(message, status);
+  };
+
+  const disconnect = () => {
+    const current = ws;
+    ws = null;
+    settlePrompt("unknown");
+    current?.close();
+  };
+
+  const drain = () => {
+    if (closed || retired) return;
+    retired = true;
+    clearTimeout(timer);
+    clearTimeout(stable);
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CLOSING)) {
+      drainTimer = setTimeout(() => {
+        disconnect();
+        store().setConnection("terminal");
+      }, TERMINAL_DRAIN_MS);
+    } else {
+      disconnect();
+      store().setConnection("terminal");
+    }
+  };
 
   const dial = () => {
-    if (closed) return;
+    if (closed || retired) return;
     store().setConnection("connecting");
     let current: WebSocket;
     try {
@@ -92,6 +136,10 @@ export function connect({
     current.onmessage = (message) => {
       if (closed || ws !== current) return;
       const frame = typeof message.data === "string" ? classifyEvent(message.data) : null;
+      if (frame?.kind === "managed-prompt-queued" && stopReconnectOnAgentStop) {
+        if (frame.id === pending?.id) settlePrompt("queued");
+        return;
+      }
       if (frame?.kind === "known") {
         const type = frame.event.type;
         if (QUIET.has(type) && !noted.has(type)) {
@@ -105,9 +153,10 @@ export function connect({
           console.warn("chela-app: approval request without an active turn");
         }
         store().apply(frame.event);
+        if (stopReconnectOnAgentStop && type === "agent_stopped") drain();
         return;
       }
-      if (frame?.kind === "unknown-type") {
+      if (frame?.kind === "unknown-type" || frame?.kind === "managed-prompt-queued") {
         // A newer bridge may speak more. Keep the turn going and say so once per socket, without the type string.
         // Trade-off: the UI cannot prove an unknown event is a turn exit, so it forces no terminal transition; a
         // renamed turn_ended would leave the turn running until the socket drops or a known exit arrives.
@@ -132,9 +181,12 @@ export function connect({
       if (ws !== current) return;
       ws = null;
       clearTimeout(stable);
+      clearTimeout(drainTimer);
+      settlePrompt("unknown");
       if (closed) return;
-      if (stopReconnectOnAgentStop && store().stopped !== null) {
-        store().setConnection("closed");
+      if (retired || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
+        retired = true;
+        store().setConnection("terminal");
         return;
       }
       // A refused or flapping socket never stays open, so `attempt` is not reset and it reaches the cap.
@@ -152,22 +204,39 @@ export function connect({
   };
   dial();
 
+  const sendPrompt = (text: string): boolean | "too_long" => {
+    if (new TextEncoder().encode(text).length > MAX_MANAGED_PROMPT_BYTES) return "too_long";
+    if (retired || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
+    const id = ++promptSequence;
+    try {
+      ws.send(JSON.stringify({ type: "managed_prompt", id, text }));
+    } catch {
+      return false;
+    }
+    const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
+    pending = { id, message: store().addUser(text, "pending"), timeout };
+    return true;
+  };
+
   return {
     send: (command) => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      if (retired || !ws || ws.readyState !== WebSocket.OPEN) return false;
       ws.send(JSON.stringify(command));
       return true;
     },
+    ...(stopReconnectOnAgentStop && { sendPrompt }),
     retry: () => {
-      if (closed || ws || timer !== undefined) return;
+      if (closed || retired || ws || timer !== undefined) return;
       attempt = 0;
       dial();
     },
+    drain,
     close: () => {
       closed = true;
       clearTimeout(timer);
       clearTimeout(stable);
-      ws?.close();
+      clearTimeout(drainTimer);
+      disconnect();
     },
   };
 }

@@ -6,6 +6,7 @@ const useStore = createTaskStore();
 
 class FakeSocket {
   static OPEN = 1;
+  static CLOSING = 2;
   readyState = 1;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
@@ -48,7 +49,7 @@ describe("takeToken", () => {
 });
 
 describe("connect", () => {
-  const harness = () => {
+  const harness = (managed = false) => {
     const sockets: FakeSocket[] = [];
     const client = connect({
       store: useStore,
@@ -60,6 +61,7 @@ describe("connect", () => {
         return s as unknown as WebSocket;
       },
       delay: () => 100,
+      stopReconnectOnAgentStop: managed,
     });
     return { sockets, client };
   };
@@ -68,6 +70,37 @@ describe("connect", () => {
     const { sockets } = harness();
     expect(sockets[0]!.protocols).toEqual(["chela.v1.tok"]);
     expect(sockets[0]!.url).not.toContain("tok");
+  });
+
+  it("bounds missing managed receipts and ignores late ones without replay", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = harness(true);
+    const first = sockets[0]!;
+    first.onopen!();
+    expect(client.sendPrompt?.("first")).toBe(true);
+    vi.advanceTimersByTime(3_000);
+    expect(useStore.getState().messages[0]?.promptStatus).toBe("unknown");
+    first.onclose!();
+    vi.advanceTimersByTime(100);
+    const second = sockets[1]!;
+    second.onopen!();
+    expect(second.sent).toEqual([]);
+    expect(client.sendPrompt?.("second")).toBe(true);
+    for (const [socket, id] of [[first, 2], [second, 1]] as const) {
+      socket.onmessage!({ data: JSON.stringify({ type: "managed_prompt_queued", id }) });
+    }
+    expect(useStore.getState().messages.map((m) => m.promptStatus)).toEqual(["unknown", "pending"]);
+    second.onmessage!({ data: '{"type":"managed_prompt_queued","id":2}' });
+    expect(useStore.getState().messages.map((m) => m.promptStatus)).toEqual(["unknown", "queued"]);
+    client.close();
+  });
+
+  it("accepts a managed prompt of exactly 64 KiB", () => {
+    const { sockets, client } = harness(true);
+    sockets[0]!.onopen!();
+    expect(client.sendPrompt?.("ก".repeat(21_845) + "a")).toBe(true);
+    expect(sockets[0]!.sent).toHaveLength(1);
+    client.close();
   });
 
   it("reconnects with backoff, keeps the conversation and takes the replayed stop", () => {
@@ -101,6 +134,37 @@ describe("connect", () => {
     client.close();
     vi.advanceTimersByTime(10_000);
     expect(sockets).toHaveLength(1);
+  });
+
+  it("bounds a stopped task's open socket without admitting new commands or retrying", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = harness(true);
+    const socket = sockets[0]!;
+    socket.onopen!();
+    const close = vi.spyOn(socket, "close");
+    client.drain();
+    expect(client.send({ type: "interrupt" })).toBe(false);
+    vi.advanceTimersByTime(999);
+    expect(close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(useStore.getState().connection).toBe("terminal");
+    socket.onmessage!({ data: '{"type":"text","text":"too late"}' });
+    client.retry();
+    vi.advanceTimersByTime(1_000);
+    expect(useStore.getState().messages).toEqual([]);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("cancels a pending redial when management confirms the stop", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = harness(true);
+    sockets[0]!.onclose!();
+    expect(useStore.getState().connection).toBe("closed");
+    client.drain();
+    vi.advanceTimersByTime(1_000);
+    expect(sockets).toHaveLength(1);
+    expect(useStore.getState().connection).toBe("terminal");
   });
 
   it("adds no message for frames that are not known events", () => {

@@ -9,6 +9,8 @@ export type ManagementState = {
   outcome: Result["disposition"] | "busy" | "invalid" | "not_sent" | null;
   fault: "protocol" | null;
   startupFailures: TaskId[];
+  pendingClose?: TaskId;
+  acceptedCloses?: TaskId[];
 };
 type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome">;
 type Command = { type: "create"; request: string } | { type: "close"; task: TaskId };
@@ -55,10 +57,10 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     const outcome = pending ? "unknown" : state.outcome;
     pending = null;
     if (attempts >= MAX_ATTEMPTS) {
-      publish({ status: "failed", inFlight: false, outcome, ...failure });
+      publish({ status: "failed", inFlight: false, pendingClose: undefined, outcome, ...failure });
       return;
     }
-    publish({ status: "closed", inFlight: false, outcome, ...failure });
+    publish({ status: "closed", inFlight: false, pendingClose: undefined, outcome, ...failure });
     if (ended) return;
     redial = setTimeout(dial, delay(attempts++));
   }
@@ -113,8 +115,14 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({ tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);
+        const closed = pending.type === "close" && event.type === "result" && event.disposition === "accepted"
+          ? pending.task : undefined;
         pending = null;
-        publish({ inFlight: false, outcome: event.type === "result" ? event.disposition : event.reason });
+        const acceptedCloses = closed
+          ? [...(state.acceptedCloses ?? []).filter((task) => task !== closed), closed].slice(-2)
+          : state.acceptedCloses;
+        publish({ inFlight: false, pendingClose: undefined, acceptedCloses,
+          outcome: event.type === "result" ? event.disposition : event.reason });
       }
     };
     socket.onclose = () => disconnected(socket);
@@ -135,7 +143,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     }
     pending = command;
     awaitResponse(socket);
-    publish({ inFlight: true, outcome: null });
+    publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null });
     return true;
   }
 

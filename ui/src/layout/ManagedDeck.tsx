@@ -24,18 +24,31 @@ function Panel({ task, token, open, selected, initial }: {
   const { t } = useTranslation();
   const [store] = useState(createTaskStore);
   const [client, setClient] = useState<Client | null>(null);
+  const active = useRef<Client | null>(null);
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
-  useEffect(() => {
-    if (!url || !ready) return;
-    const socket = connect({ store, token, url, socket: open, stopReconnectOnAgentStop: true });
-    setClient(socket);
-    return () => {
-      socket.close();
+  // Socket identity outlives its Ready phase so Stopped can keep the final frames.
+  useLayoutEffect(() => () => {
+    active.current?.close();
+    active.current = null;
+  }, [store, token, url, open]);
+  useLayoutEffect(() => {
+    if (task.phase === "stopped") {
+      if (active.current) active.current.drain();
+      else store.getState().setConnection("terminal");
+    } else if (url && ready) {
+      const { connection, stopped } = store.getState();
+      if (!active.current && connection !== "terminal" && stopped === null) {
+        active.current = connect({ store, token, url, socket: open, stopReconnectOnAgentStop: true });
+      }
+      setClient(active.current);
+    } else if (active.current) {
+      active.current.close();
+      active.current = null;
       store.getState().setConnection("closed");
       setClient(null);
-    };
-  }, [ready, store, token, url, open]);
+    }
+  }, [task.phase, ready, store, token, url, open]);
 
   return (
     <div
@@ -71,11 +84,13 @@ type Props = {
   connected: boolean;
   inFlight: boolean;
   startupFailures: TaskId[];
+  pendingClose?: TaskId;
+  acceptedCloses?: TaskId[];
   create: () => void;
   close: (task: TaskId) => void;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, create, close }: Props) {
+export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close }: Props) {
   const { t } = useTranslation();
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
@@ -86,6 +101,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const previousSnapshot = useRef<{ tasks: ManagedTask[]; failures: TaskId[] }>({ tasks: [], failures: [] });
   const [failedNotices, setFailedNotices] = useState<TaskId[]>([]);
   const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
+  const deferredRemoval = useRef<ManagedTask | undefined>(undefined);
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
@@ -124,17 +140,22 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
     } else if (newStartup) {
       setFailedNotices([]);
     }
-    if (!rowsChanged) return;
-    const removed = previous.tasks.filter(({ task }) =>
+    const waiting = deferredRemoval.current;
+    const removed = [...previous.tasks, ...(waiting ? [waiting] : [])].filter(({ task }) =>
       !wasFailed(task) && !startupFailures.includes(task) &&
       !tasks.some((present) => present.task === task));
-    const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed" || phase === "stopped").length;
+    const wasClosing = ({ phase }: ManagedTask) => phase === "closing" || phase === "unconfirmed" || phase === "stopped";
+    // A snapshot may remove the row before its correlated Close receipt arrives.
+    deferredRemoval.current = removed.find((row) => row.task === pendingClose && !wasClosing(row));
+    const settled = removed.filter((row) => row !== deferredRemoval.current);
+    if (!rowsChanged && settled.length === 0) return;
+    const closed = settled.filter((row) => wasClosing(row) || acceptedCloses?.includes(row.task)).length;
     setRemoval((event) => ({
       sequence: event.sequence + 1,
       closed,
-      unlisted: removed.length - closed,
+      unlisted: settled.length - closed,
     }));
-  }, [tasks, startupFailures]);
+  }, [tasks, startupFailures, pendingClose, acceptedCloses]);
 
   const unlistedFailures = failedNotices.filter((id) =>
     !tasks.some((task) => task.task === id && startupFailed(task.phase)));

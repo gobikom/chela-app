@@ -22,7 +22,7 @@ const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true } },
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus } },
 });
 
 const textOf = (message: AppendMessage) =>
@@ -31,6 +31,7 @@ const textOf = (message: AppendMessage) =>
 function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
   const { t } = useTranslation();
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
+  const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
   return (
     <MessagePrimitive.Root className="mb-3">
@@ -39,6 +40,7 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
         <MessagePrimitive.Parts />
       </div>
       {incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+      {promptStatus && <p role="status" className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}
     </MessagePrimitive.Root>
   );
 }
@@ -58,7 +60,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
 }
 
 export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true }: {
-  client: Pick<Client, "send" | "retry">;
+  client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
   taskScoped?: boolean;
@@ -82,13 +84,15 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     onNew: async (message) => {
       const text = textOf(message).trim();
       if (!text) return;
-      if (!client.send({ type: "prompt", text })) {
-        owner.getState().fail("send_failed");
+      const sent = client.sendPrompt ? client.sendPrompt(text) : client.send({ type: "prompt", text });
+      if (sent !== true) {
+        const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
+        owner.getState().fail(reason);
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(text), 0);
-        throw new Error("send_failed");
+        throw new Error(reason);
       }
-      owner.getState().addUser(text);
+      if (!client.sendPrompt) owner.getState().addUser(text);
     },
     onCancel: async () => {
       if (!client.send({ type: "interrupt" })) owner.getState().fail("interrupt_failed");
@@ -114,8 +118,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // A bridge that sends `approval_status` is the only source (it survives a reconnect, needs no running turn here
   // and starts none); an older bridge falls back to the live approval events of a running turn.
   const waiting = interactive && stopped === null && connection === "open" && (approvalStatus ?? (running && pendingApprovals.length > 0));
+  const inputDisabled = !interactive || connection === "terminal";
   const composerProps = {
-    disabled: !interactive,
+    disabled: inputDisabled,
     rows: 1,
     placeholder: t("chat.placeholder"),
     className: "flex-1 resize-none rounded-md border border-control bg-panel p-2 text-sm placeholder:text-muted",
@@ -174,12 +179,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             : <ComposerPrimitive.Input id={composerId} {...composerProps} />}
           {running ? (
             <ThreadPrimitive.If running>
-              <ComposerPrimitive.Cancel asChild disabled={!interactive}>
+              <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
                 <Button variant="ghost">{t("chat.interrupt")}</Button>
               </ComposerPrimitive.Cancel>
             </ThreadPrimitive.If>
           ) : (
-            <ComposerPrimitive.Send asChild disabled={!interactive}>
+            <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
               <Button>{t("chat.send")}</Button>
             </ComposerPrimitive.Send>
           )}

@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import { connect } from "../bridge/client";
 import { createTaskStore } from "../bridge/store";
 import { Chat } from "./Chat";
 import { TaskOwner } from "../bridge/owner";
@@ -21,7 +22,80 @@ beforeEach(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
+function managedChat() {
+  const socket = {
+    readyState: WebSocket.OPEN,
+    send: vi.fn(),
+    close: vi.fn(),
+    onopen: () => {},
+    onmessage: vi.fn<(message: { data: string }) => void>(),
+    onclose: vi.fn<(event: { code: number }) => void>(),
+  };
+  const managed = connect({
+    store: useStore,
+    token: "fixture",
+    socket: () => socket as unknown as WebSocket,
+    stopReconnectOnAgentStop: true,
+  });
+  act(() => socket.onopen());
+  render(<Chat client={managed} taskScoped />, { wrapper });
+  return {
+    managed,
+    socket,
+    receive: (frame: object) => act(() => socket.onmessage({ data: JSON.stringify(frame) })),
+  };
+}
+
 describe("Chat", () => {
+  it("keeps a managed draft exceeding the Bridge byte limit without sending it", async () => {
+    const { managed, socket } = managedChat();
+    const draft = "ก".repeat(21_846);
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: draft } });
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(socket.send.mock.calls.length).toBe(0);
+    expect(screen.getByText("This prompt exceeds the Bridge limit of 64 KiB.")).toHaveAttribute("role", "status");
+    await waitFor(() => expect((composer as HTMLTextAreaElement).value.length).toBe(draft.length));
+    expect(useStore.getState().messages).toHaveLength(0);
+    managed.close();
+  });
+
+  it("keeps the racing managed prompt visibly uncertain after older output and terminal close", async () => {
+    const { managed, socket, receive } = managedChat();
+    await userEvent.type(screen.getByRole("textbox"), "keep this prompt");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    receive({ type: "turn_started" });
+    receive({ type: "text", text: "Earlier reply" });
+    receive({ type: "turn_ended", stop_reason: "done" });
+    expect(screen.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    act(() => socket.onclose({ code: 4001 }));
+    expect(screen.getByText("Bridge queue outcome unknown. Copy this prompt to keep it.")).toBeVisible();
+    expect(screen.getByText("keep this prompt")).toBeVisible();
+    expect(screen.getByText("Earlier reply")).toBeVisible();
+    expect(socket.send).toHaveBeenCalledTimes(1);
+    managed.close();
+  });
+
+  it("retains a matching managed queue receipt across terminal close", async () => {
+    const { managed, socket, receive } = managedChat();
+    await userEvent.type(screen.getByRole("textbox"), "accepted prompt");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    const prompt = JSON.parse(socket.send.mock.calls[0]![0]);
+    expect(prompt).toEqual({ type: "managed_prompt", id: 1, text: "accepted prompt" });
+    await userEvent.type(screen.getByRole("textbox"), "next draft");
+    expect(screen.getByRole("textbox")).toHaveValue("next draft");
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    receive({ type: "managed_prompt_queued", id: prompt.id + 1 });
+    expect(screen.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    receive({ type: "managed_prompt_queued", id: prompt.id });
+    act(() => socket.onclose({ code: 4001 }));
+    expect(screen.getByText("Queued by Bridge.")).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveValue("next draft");
+    expect(screen.queryByText(/outcome unknown/)).not.toBeInTheDocument();
+    managed.close();
+  });
+
   it("shows thinking… with elapsed seconds while a turn runs with no text, then the text", () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
