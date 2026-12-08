@@ -184,6 +184,7 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
     use std::{
         pin::Pin,
+        sync::{Mutex, atomic::AtomicUsize},
         task::{Context, Poll},
         time::Duration,
     };
@@ -203,6 +204,17 @@ mod tests {
         controller: Arc<Controller>,
         received: mpsc::Receiver<UiCommand>,
         closing: Arc<AtomicBool>,
+    }
+
+    impl Fixture {
+        fn publish_natural_exit(&self) {
+            let terminal = Terminal::Exited {
+                status: std::process::ExitStatus::default(),
+                stop: None,
+                recovered: false,
+            };
+            assert!(self.supervisor.publish(ChildState::Terminal(terminal)));
+        }
     }
 
     fn fixture() -> Fixture {
@@ -256,38 +268,57 @@ mod tests {
         }
     }
 
-    // Polling the sink proves the controller attached. A permanently blocked
-    // write makes successful completion impossible and the cutoff observable.
-    struct NonReader(Option<oneshot::Sender<()>>);
+    // A non-reader blocks every write, making the cutoff observable.
+    enum TestSocket<'a> {
+        NonReader(Option<oneshot::Sender<()>>),
+        Writable(&'a AtomicUsize, &'a Mutex<Vec<Message>>),
+    }
 
-    impl Stream for NonReader {
+    impl Stream for TestSocket<'_> {
         type Item = std::result::Result<Message, std::io::Error>;
 
         fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if let Self::Writable(reads, _) = *self
+                && reads.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                return Poll::Ready(Some(Ok(Message::text(
+                    r#"{"type":"prompt","text":"cannot enqueue"}"#,
+                ))));
+            }
             Poll::Pending
         }
     }
 
-    impl Sink<Message> for NonReader {
+    impl Sink<Message> for TestSocket<'_> {
         type Error = std::io::Error;
 
         fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            if let Some(started) = self.0.take() {
+            let Self::NonReader(started) = &mut *self else {
+                return Poll::Ready(Ok(()));
+            };
+            if let Some(started) = started.take() {
                 let _ = started.send(());
             }
             Poll::Pending
         }
 
-        fn start_send(self: Pin<&mut Self>, _: Message) -> std::io::Result<()> {
-            unreachable!("non-reader never admits a frame")
+        fn start_send(self: Pin<&mut Self>, message: Message) -> std::io::Result<()> {
+            let Self::Writable(_, writes) = *self else {
+                unreachable!("non-reader")
+            };
+            writes.lock().unwrap().push(message);
+            Ok(())
         }
 
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Pending
+            match *self {
+                Self::Writable(..) => Poll::Ready(Ok(())),
+                Self::NonReader(_) => Poll::Pending,
+            }
         }
 
-        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Pending
+        fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            self.poll_flush(cx)
         }
     }
 
@@ -297,20 +328,12 @@ mod tests {
         let controller = fixture.controller.clone();
         let (start, started) = oneshot::channel();
         let task = tokio::spawn(control(
-            NonReader(Some(start)),
+            TestSocket::NonReader(Some(start)),
             Slot::new(controller.clone(), true),
             ControlRoute::Managed(Arc::default()),
         ));
         timeout(LIMIT, started).await.unwrap().unwrap();
-        assert!(
-            fixture
-                .supervisor
-                .publish(ChildState::Terminal(Terminal::Exited {
-                    status: std::process::ExitStatus::default(),
-                    stop: None,
-                    recovered: false,
-                }))
-        );
+        fixture.publish_natural_exit();
         let deadline = controller.drain_deadline().unwrap();
         // Start this observer after part of the budget has already elapsed.
         tokio::time::sleep_until(deadline - Duration::from_millis(50)).await;
@@ -327,6 +350,61 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn managed_pending_reservation_yields_to_the_ordered_tail() {
+        let mut fixture = fixture();
+        let controller = &fixture.controller;
+        let queued = UiCommand::Prompt {
+            text: "already queued".into(),
+        };
+        let capacity = controller.commands.max_capacity();
+        for _ in 0..capacity {
+            controller.commands.try_send(queued.clone()).unwrap();
+        }
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut active = std::pin::pin!(control(
+            TestSocket::Writable(&reads, &writes),
+            Slot::new(controller.clone(), true),
+            ControlRoute::Managed(Arc::default()),
+        ));
+        assert!(futures_util::poll!(&mut active).is_pending());
+        // The frame was read once and the loop is pending on the full queue.
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(writes.lock().unwrap().len(), 1);
+        assert_eq!(controller.commands.capacity(), 0);
+        assert!(controller.child.try_terminal().is_none());
+        fixture.publish_natural_exit();
+        let expected = [
+            UiEvent::TurnStarted,
+            UiEvent::Text {
+                text: "last reply".into(),
+            },
+            UiEvent::TurnEnded {
+                stop_reason: "done".into(),
+            },
+            UiEvent::AgentStopped {
+                reason: "fixture ended".into(),
+            },
+        ]
+        .into_iter()
+        .map(|event| {
+            let json = to_json(&event);
+            controller.events.send(event).unwrap();
+            Message::text(json)
+        })
+        .chain([Message::Close(None)])
+        .collect::<Vec<_>>();
+        let early = controller.drain_deadline().unwrap() - FENCE_POLL;
+        tokio::time::timeout_at(early, active)
+            .await
+            .expect("full queue held the tail until the deadline");
+        assert_eq!(&writes.lock().unwrap()[1..], expected);
+        assert_eq!(fixture.received.len(), capacity);
+        for _ in 0..capacity {
+            assert_eq!(fixture.received.try_recv().unwrap(), queued);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn managed_explicit_stop_listener_close_and_unconfirmed_exit_skip_the_drain() {
         for action in 0..3 {
             let fixture = fixture();
@@ -334,7 +412,7 @@ mod tests {
             let listener = Arc::<AtomicBool>::default();
             let (start, started) = oneshot::channel();
             let task = tokio::spawn(control(
-                NonReader(Some(start)),
+                TestSocket::NonReader(Some(start)),
                 Slot::new(controller.clone(), true),
                 ControlRoute::Managed(listener.clone()),
             ));
@@ -395,11 +473,7 @@ mod tests {
             Ok(Some(Ok(ClientMessage::Text(_))))
         ));
 
-        assert!(a.supervisor.publish(ChildState::Terminal(Terminal::Exited {
-            status: std::process::ExitStatus::default(),
-            stop: None,
-            recovered: false,
-        })));
+        a.publish_natural_exit();
         assert!(a.controller.stopped.borrow().is_none());
         assert_eq!(status(connect(port, "0000000000000001", true).await), 404);
         assert!(routes.has_live_controller());

@@ -522,6 +522,14 @@ fn failure_text(end: Option<&Teardown>, why: &str) -> String {
 
 /// Stops what an end handed out, bounded, on this thread, with no runtime progress.
 fn halt(_handle: &AppHandle, stop: Stop<Startup, Running>) -> Option<Teardown> {
+    let end = halt_child(stop)?;
+    #[cfg(target_os = "linux")]
+    UncertainStop::record(&_handle.state::<Bridge>().uncertain, &end);
+    Some(end)
+}
+
+/// Observe a child stop without deciding the eventual process exit status.
+fn halt_child(stop: Stop<Startup, Running>) -> Option<Teardown> {
     let end = match stop {
         Stop::Nothing => return None,
         Stop::Startup(startup) => startup.stop_blocking(EXIT_WAIT),
@@ -541,8 +549,6 @@ fn halt(_handle: &AppHandle, stop: Stop<Startup, Running>) -> Option<Teardown> {
     } else {
         end
     };
-    #[cfg(target_os = "linux")]
-    UncertainStop::record(&_handle.state::<Bridge>().uncertain, &end);
     Some(end)
 }
 

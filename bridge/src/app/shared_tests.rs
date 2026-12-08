@@ -144,8 +144,13 @@ fn assert_reaped(pid: u32, outcome: Teardown) {
 
 #[tokio::test]
 async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
-    let dir = tempfile::tempdir().unwrap();
-    let (server, _management) = TaskServer::bind(dir.path().to_owned()).unwrap();
+    let dir = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let ui = dir.path().join("ui");
+    std::fs::create_dir(&ui).unwrap();
+    let (server, _management) = TaskServer::bind(ui).unwrap();
     let token = server.url().rsplit_once("#t=").unwrap().1;
     let (startup, pending) = server.prepare(&fixture_config(dir.path(), "exit")).unwrap();
     let child = startup.child_observation();
@@ -181,6 +186,14 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     assert!(child.exit().unwrap().stop.is_none());
     // Let the old polling close fence become eligible before polling Tokio again.
     std::thread::sleep(Duration::from_millis(25));
+    let early = tokio::time::Instant::from_std(child.0.natural_exit_at().unwrap())
+        + Duration::from_millis(400);
+    let mut finished = std::pin::pin!(output.wait_after_natural_exit());
+    // The real controller is still attached and cannot run on this thread.
+    assert!(
+        futures_util::poll!(&mut finished).is_pending(),
+        "observer returned while the socket was held"
+    );
 
     socket
         .send(Message::text(r#"{"type":"prompt","text":"late"}"#))
@@ -193,17 +206,24 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
         matches!(denied.downcast_ref::<Error>(), Some(Error::Http(response)) if response.status().as_u16() == 404)
     );
     let mut events = Vec::new();
-    timeout(LIMIT, async {
-        while let Some(Ok(frame)) = socket.next().await {
-            if let Ok(text) = frame.to_text()
-                && frame.is_text()
-            {
-                events.push(serde_json::from_str::<Value>(text).unwrap());
+    tokio::time::timeout_at(early, async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    events.push(serde_json::from_str::<Value>(&text).unwrap())
+                }
+                Some(Ok(Message::Close(_))) => break,
+                other => panic!("expected a tail event or Close, got {other:?}"),
             }
         }
+        timeout(Duration::from_millis(50), finished).await.unwrap();
     })
     .await
-    .unwrap();
+    .expect("tail, Close and observer completion before the fallback deadline");
+    assert!(
+        !events.iter().any(|event| event["type"] == "error"),
+        "{events:?}"
+    );
     assert_eq!(
         events
             .iter()
@@ -217,7 +237,6 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     );
     assert!(events.contains(&json!({"type":"text","text":"reply-exit"})));
     assert_eq!(received(dir.path()), ["finish"]);
-    output.wait_after_natural_exit().await;
     assert_reaped(fixture_pid(dir.path()), driver.stop().await);
     server.shutdown().await;
 }
