@@ -5,12 +5,13 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
 import { takeToken } from "./bridge/client";
+import { isManagedWorkspace } from "./workspace-route";
 import "./i18n";
 import "./index.css";
 
 // Read once, before StrictMode can run the effect twice: the hash is stripped on first read.
 const token = takeToken();
-const managed = location.search === "?tasks=1" || location.search === "?tasks=1&doc=2";
+const managed = isManagedWorkspace(location);
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

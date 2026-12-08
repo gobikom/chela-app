@@ -199,16 +199,25 @@ pub(crate) fn report(line: &'static str) -> Delivery {
 
 /// Queue the diagnostic even when the caller has no time left to wait for it.
 pub(crate) fn report_until(line: &'static str, deadline: Option<Instant>) -> Delivery {
-    let queued = match WRITER.get() {
-        Some(Ok(send)) => enqueue(send, Record::Borrowed(line)),
-        _ => Err(Delivery::Unavailable),
-    };
+    let send = WRITER.get().and_then(|writer| writer.as_ref().ok());
+    report_using(send, line, deadline, wait)
+}
+
+fn report_using(
+    send: Option<&mpsc::SyncSender<Request>>,
+    line: &'static str,
+    deadline: Option<Instant>,
+    await_ack: impl FnOnce(mpsc::Receiver<io::Result<()>>, Duration) -> Delivery,
+) -> Delivery {
+    let queued = send.map_or(Err(Delivery::Unavailable), |send| {
+        enqueue(send, Record::Borrowed(line))
+    });
     match queued {
         Ok(ack) => {
             if line == crate::run::CHILD_EXIT_OBSERVED {
                 crate::run::smoke_notice_status("setup observed owner exit queued");
             }
-            wait(ack, acknowledgement_budget(deadline, Instant::now()))
+            await_ack(ack, acknowledgement_budget(deadline, Instant::now()))
         }
         Err(delivery) => {
             add_loss(&LOST, 1);
@@ -232,9 +241,29 @@ fn wait(ack: mpsc::Receiver<io::Result<()>>, deadline: Duration) -> Delivery {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn verify_expired_report(line: &'static str, deadline: Option<Instant>) {
+    let (send, received) = mpsc::sync_channel(1);
+    let delivery = report_using(Some(&send), line, deadline, |ack, budget| {
+        assert_eq!(budget, Duration::ZERO);
+        // The receiver still owns the queued acknowledgement sender and does not reply.
+        wait(ack, budget)
+    });
+    assert_eq!(delivery, Delivery::AckElapsed);
+    let queued = received.try_recv().unwrap();
+    assert!(queued.done.is_some());
+    assert!(matches!(queued.record, Record::Borrowed(queued_line) if queued_line == line));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn expired_report_queues_without_spending_ack_time() {
+        verify_expired_report("test stop record\n", Some(Instant::now()));
+    }
 
     #[test]
     fn quit_acknowledgements_spend_only_the_remaining_budget() {

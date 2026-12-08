@@ -1,4 +1,4 @@
-"""Find the shutdown dialog on the smoke's private Xvfb and dismiss it with Return."""
+"""Observe the owned shutdown dialog, or dismiss it with Return, on private Xvfb."""
 
 import ctypes as c
 import re
@@ -9,6 +9,18 @@ x11 = c.CDLL("libX11.so.6")
 xtest = c.CDLL("libXtst.so.6")
 display_ptr = c.c_void_p
 window_id = c.c_ulong
+
+
+class WindowAttributes(c.Structure):
+    _fields_ = (
+        [(name, c.c_int) for name in ("x", "y", "width", "height", "border_width", "depth")]
+        + [("visual", c.c_void_p), ("root", window_id)]
+        + [(name, c.c_int) for name in ("class", "bit_gravity", "win_gravity", "backing_store")]
+        + [("backing_planes", c.c_ulong), ("backing_pixel", c.c_ulong), ("save_under", c.c_int),
+           ("colormap", window_id), ("map_installed", c.c_int), ("map_state", c.c_int)]
+        + [(name, c.c_long) for name in ("all_event_masks", "your_event_mask", "do_not_propagate_mask")]
+        + [("override_redirect", c.c_int), ("screen", c.c_void_p)]
+    )
 
 
 def bind(lib, name, result, *args):
@@ -25,6 +37,8 @@ query_tree = bind(x11, "XQueryTree", c.c_int, display_ptr, window_id,
                   c.POINTER(window_id), c.POINTER(window_id),
                   c.POINTER(c.POINTER(window_id)), c.POINTER(c.c_uint))
 fetch_name = bind(x11, "XFetchName", c.c_int, display_ptr, window_id, c.POINTER(c.c_char_p))
+attributes = bind(x11, "XGetWindowAttributes", c.c_int, display_ptr, window_id,
+                  c.POINTER(WindowAttributes))
 atom = bind(x11, "XInternAtom", window_id, display_ptr, c.c_char_p, c.c_int)
 get_property = bind(x11, "XGetWindowProperty", c.c_int, display_ptr, window_id, window_id,
                     c.c_long, c.c_long, c.c_int, window_id, c.POINTER(window_id),
@@ -74,7 +88,9 @@ def dialog(display, expected_pid):
     return None
 
 
-display_name, expected_pid = sys.argv[1:]
+display_name, expected_pid, *mode = sys.argv[1:]
+if mode not in ([], ["--observe"]):
+    raise SystemExit("expected optional --observe")
 if not re.fullmatch(r":[0-9]+", display_name) or not expected_pid.isdecimal():
     raise SystemExit("expected the owned local Xvfb display and app PID")
 display = open_display(display_name.encode("ascii"))
@@ -89,11 +105,16 @@ try:
     focused, revert = window_id(), c.c_int()
     while True:
         if notice := dialog(display, int(expected_pid)):
-            # Xvfb has no window manager. X refuses focus on an unmapped window.
-            focus(display, notice, 2, 0)
-            get_focus(display, c.byref(focused), c.byref(revert))
-            if focused.value == notice:
-                break
+            if mode:
+                info = WindowAttributes()
+                if attributes(display, notice, c.byref(info)) and info.map_state == 2:  # IsViewable
+                    raise SystemExit(0)
+            else:
+                # Xvfb has no window manager. X refuses focus on an unmapped window.
+                focus(display, notice, 2, 0)
+                get_focus(display, c.byref(focused), c.byref(revert))
+                if focused.value == notice:
+                    break
         if time.monotonic() >= deadline:
             raise SystemExit("shutdown warning was not viewable and focusable")
         time.sleep(0.05)

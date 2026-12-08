@@ -39,7 +39,7 @@ def owned_and_live(child, app_pid):
     return int(parent) == app_pid and state not in ("Z", "X", "x")
 
 
-def smoke(binary, scratch, case):
+def smoke(binary, scratch, case, mounted):
     status = scratch / "status"
     port = scratch / "port"
     pidfile = scratch / "pid"
@@ -48,7 +48,8 @@ def smoke(binary, scratch, case):
                CHELA_APP_SMOKE_PORT_FILE=str(port), CHELA_APP_SMOKE_ACT_FILE=str(action),
                CHELA_APP_SMOKE_TOKEN_FILE=str(scratch / "token"),
                CHELA_APP_SMOKE_STATUS_FILE=str(status))
-    synthetic = case in ("uncertain", "toolkit-nonzero")
+    unattended = case == "uncertain-unattended"
+    synthetic = unattended or case in ("uncertain", "toolkit-nonzero")
     if synthetic:
         env["CHELA_APP_SMOKE_UNCERTAIN_STOP"] = "1"
     fault, _, mode = case.partition(":")
@@ -114,8 +115,9 @@ def smoke(binary, scratch, case):
                     tmp.replace(action)
 
                 def check_exit(deadline):
-                    result = until(deadline, exited, f"app still running 10 s after {case} with full stderr")
-                    expected = {"uncertain": 2, "toolkit-nonzero": 7, "notice:missing": 3}.get(case, 0)
+                    result = until(deadline, exited, f"app still running at the {case} deadline with full stderr")
+                    expected = {"uncertain": 2, "uncertain-unattended": 2,
+                                "toolkit-nonzero": 7, "notice:missing": 3}.get(case, 0)
                     if result.si_code != os.CLD_EXITED or result.si_status != expected:
                         raise RuntimeError(f"{case}: expected process exit {expected}, got {result}")
 
@@ -222,7 +224,18 @@ def smoke(binary, scratch, case):
                 until(deadline, lambda: "stop exited" in status.read_text().splitlines()
                       and not child.exists(), "native action did not observe and reap chela in 10 s")
                 print(f"full-stderr-{case}: native action observed and reaped chela", flush=True)
+                presented = None
+                if synthetic and mounted:
+                    helper = Path(__file__).with_name("quit-notice-x11.py")
+                    command = [sys.executable, str(helper), env["DISPLAY"], str(app.pid)]
+                    subprocess.run(command + (["--observe"] if unattended else []),
+                                   check=True, timeout=max(0.1, deadline - time.monotonic()))
+                    if unattended:
+                        presented = time.monotonic()
+                        deadline = presented + 36
                 check_exit(deadline)
+                if unattended and (presented is None or time.monotonic() - presented < 25):
+                    raise RuntimeError("unattended warning ended before its presentation window")
                 lines = status.read_text().splitlines()
                 if fault == "setup":
                     if port.exists() or lines.count("synthetic destroy error") != 1 or lines.count("stop exited") != 1:
@@ -266,10 +279,17 @@ def smoke(binary, scratch, case):
 
 
 if __name__ == "__main__":
-    for case in ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
+    mode = sys.argv[3:]
+    if mode not in ([], ["managed"], ["managed-multi"]):
+        raise SystemExit("expected optional managed or managed-multi mode")
+    mounted = bool(mode)
+    cases = ("quit", "uncertain", "toolkit-nonzero", "server:red", "server:full",
                  "server:writable", "owner:red", "owner:full", "owner:writable",
                  "setup:red", "setup:full", "setup:writable",
-                 "notice:red", "notice:healthy", "notice:owned", "notice:missing"):
+                 "notice:red", "notice:healthy", "notice:owned", "notice:missing")
+    if mode == ["managed-multi"]:
+        cases += ("uncertain-unattended",)
+    for case in cases:
         with tempfile.TemporaryDirectory(prefix=f"chela-full-stderr-{case}-", dir=sys.argv[2]) as tmpdir:
-            smoke(sys.argv[1], Path(tmpdir), case)
+            smoke(sys.argv[1], Path(tmpdir), case, mounted)
         print(f"smoke full-stderr-{case} ok", flush=True)

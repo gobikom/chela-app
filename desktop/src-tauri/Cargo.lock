@@ -385,6 +385,7 @@ version = "0.6.1"
 dependencies = [
  "chela-bridge",
  "futures-util",
+ "gtk",
  "serde",
  "serde_json",
  "tauri",
