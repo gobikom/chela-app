@@ -355,8 +355,7 @@ impl Serving {
 
     /// Stops the serve task without waiting: a task that already ended on its own is
     /// reported once, a task cancelled here is not. Never blocks, needs no runtime. A task
-    /// that ends between `is_finished` and the single poll is silent: seeing it would need
-    /// a wait.
+    /// still winding down after the abort is silent: seeing it would need a wait.
     fn release(&mut self) {
         let Some(mut serve) = self.0.take() else {
             return;
@@ -1300,14 +1299,46 @@ mod tests {
         assert_eq!(warned, ["the bridge server stopped unexpectedly"]);
     }
 
+    /// Drives a current-thread runtime until a task aborted on it has been torn down.
+    fn settle(rt: &tokio::runtime::Runtime, task: &tokio::task::AbortHandle) {
+        rt.block_on(async {
+            for _ in 0..1000 {
+                if task.is_finished() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+    }
+
     #[test]
-    fn drop_of_a_running_server_task_is_silent() {
+    fn drop_of_a_running_server_task_is_silent_and_aborts_it() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        let handle = idle.abort_handle();
         let (_, warned) = lifecycle::warnings::during(|| drop(Serving::new(idle)));
         assert!(warned.is_empty(), "{warned:?}");
+        settle(&rt, &handle);
+        assert!(
+            handle.is_finished(),
+            "drop must cancel a running server task"
+        );
+    }
+
+    #[test]
+    fn drop_after_the_runtime_is_gone_is_silent() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        drop(rt); // the task is now finished-with-Cancelled
+        let (_, warned) = lifecycle::warnings::during(|| drop(Serving::new(idle)));
+        assert!(
+            warned.is_empty(),
+            "a cancellation is never reported: {warned:?}"
+        );
     }
 
     #[test]
@@ -1354,6 +1385,7 @@ mod tests {
             .build()
             .unwrap();
         let idle = rt.spawn(std::future::pending::<std::io::Result<()>>());
+        let handle = idle.abort_handle();
         let (_, warned) = lifecycle::warnings::during(|| {
             let mut serving = Serving::new(idle);
             serving.stop_blocking();
@@ -1361,6 +1393,11 @@ mod tests {
             drop(serving);
         });
         assert!(warned.is_empty(), "{warned:?}");
+        settle(&rt, &handle);
+        assert!(
+            handle.is_finished(),
+            "stop_blocking must cancel a running server task"
+        );
     }
 
     #[test]
