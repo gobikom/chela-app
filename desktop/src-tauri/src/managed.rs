@@ -124,7 +124,7 @@ impl Managed {
     }
 
     pub(crate) fn publish(&self, life: &Life<Startup, TaskDriver, ChildObservation>) {
-        life.with_snapshot(
+        let _ = life.with_snapshot(
             |id, request, phase| TaskStatus {
                 task: id.value().into(),
                 request: request.map(Into::into),

@@ -193,10 +193,6 @@ pub(crate) fn init() -> Result<(), InitFailure> {
         .map_err(|stage| *stage)
 }
 
-pub(crate) fn report(line: &'static str) -> Delivery {
-    report_until(line, None)
-}
-
 /// Queue the diagnostic even when the caller has no time left to wait for it.
 pub(crate) fn report_until(line: &'static str, deadline: Option<Instant>) -> Delivery {
     let send = WRITER.get().and_then(|writer| writer.as_ref().ok());
