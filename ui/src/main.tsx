@@ -10,7 +10,7 @@ import "./index.css";
 
 // Read once, before StrictMode can run the effect twice: the hash is stripped on first read.
 const token = takeToken();
-const managed = location.search === "?tasks=1" || location.search === "?tasks=1&doc=2";
+const managed = location.pathname === "/" && ["?tasks=1", "?tasks=1&doc=2"].includes(location.search);
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

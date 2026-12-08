@@ -222,6 +222,10 @@ def smoke(binary, scratch, case):
                 until(deadline, lambda: "stop exited" in status.read_text().splitlines()
                       and not child.exists(), "native action did not observe and reap chela in 10 s")
                 print(f"full-stderr-{case}: native action observed and reaped chela", flush=True)
+                if synthetic:
+                    dismiss = Path(__file__).with_name("quit-notice-x11.py")
+                    subprocess.run([sys.executable, str(dismiss), env["DISPLAY"], str(app.pid)], check=True,
+                                   timeout=max(0.1, deadline - time.monotonic()))
                 check_exit(deadline)
                 lines = status.read_text().splitlines()
                 if fault == "setup":

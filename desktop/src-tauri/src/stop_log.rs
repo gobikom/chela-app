@@ -232,6 +232,17 @@ fn wait(ack: mpsc::Receiver<io::Result<()>>, deadline: Duration) -> Delivery {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn verify_expired_report(line: &'static str, deadline: Option<Instant>) {
+    let (send, received) = mpsc::sync_channel(1);
+    let ack = enqueue(&send, Record::Borrowed(line)).unwrap();
+    let queued = received.try_recv().unwrap();
+    let budget = acknowledgement_budget(deadline, Instant::now());
+    assert_eq!(budget, Duration::ZERO);
+    assert_eq!(wait(ack, budget), Delivery::AckElapsed);
+    assert!(queued.done.is_some());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

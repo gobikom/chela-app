@@ -6,13 +6,12 @@
 #[cfg(test)]
 mod cycle;
 mod diag;
-// Managed ownership has no production caller until the desktop entry switches over.
-#[cfg_attr(not(test), allow(dead_code))]
 mod life;
-#[cfg(all(test, target_os = "linux"))]
 mod managed;
 mod nav;
 mod quit;
+#[cfg(target_os = "linux")]
+mod quit_notice;
 mod run;
 // Startup only loads and validates; saving has no caller until a settings screen exists.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -20,6 +19,11 @@ mod settings;
 mod stop_log;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
+
+#[cfg(target_os = "linux")]
+use quit_notice::stop as stop_for_exit;
+#[cfg(not(target_os = "linux"))]
+use run::stop as stop_for_exit;
 
 pub fn run() {
     // A failed init never exits: in a GUI launch stderr is invisible. The reason is kept in
@@ -30,14 +34,21 @@ pub fn run() {
     let setup = run::Setup::default();
     #[cfg(target_os = "linux")]
     let uncertain = bridge.uncertain.clone();
-    let builder = tauri::Builder::default()
+    #[cfg(target_os = "linux")]
+    let quit_notice = quit_notice::QuitNotice::default();
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.manage(quit_notice.clone());
+    let builder = builder
         .manage(run::Diag(init_err))
         .manage(bridge)
         .manage(setup.clone())
         // App-level hooks exist before any window does, so none can be missed.
         // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
         .on_window_event(|window, event| match (window.label(), event) {
-            ("chat", WindowEvent::Destroyed) => run::stop(window.app_handle()),
+            ("chat", WindowEvent::Destroyed) => {
+                stop_for_exit(window.app_handle());
+            }
             ("setup", WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) => {
                 run::setup_closed(window.app_handle())
             }
@@ -69,7 +80,7 @@ pub fn run() {
     };
     let on_event = |handle: &tauri::AppHandle, event: RunEvent| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            run::stop(handle); // idempotent: the second event finds the attempt ended
+            stop_for_exit(handle); // idempotent: the second event finds the attempt ended
         }
         #[cfg(all(target_os = "linux", debug_assertions))]
         if matches!(event, RunEvent::Exit) {
@@ -86,12 +97,15 @@ pub fn run() {
     {
         // Like Tao's Linux `run`, return through the event loop (including Tauri cleanup)
         // before exiting. Do not request another exit or override a toolkit failure.
-        std::process::exit(stop_log::native_exit(
-            app.run_return(on_event),
+        let toolkit_status = app.run_return(on_event);
+        let status = stop_log::native_exit(
+            toolkit_status,
             uncertain.get().is_some(),
             setup.pending(),
             _writer_init,
-        ));
+        );
+        quit_notice.show_if_needed();
+        std::process::exit(status);
     }
     #[cfg(not(target_os = "linux"))]
     app.run(on_event);
