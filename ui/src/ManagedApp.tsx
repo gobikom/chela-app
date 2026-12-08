@@ -42,7 +42,6 @@ function ManagedSession({ token, open }: Props & { token: string }) {
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),
           state.outcome && state.outcome !== "accepted" && t(`tabs.manager.${state.outcome}`),
-          state.startupFailure && t("tabs.phase.failed"),
         ].filter(Boolean).join(" ")}
       </p>
       {state.status === "failed" && (

@@ -76,8 +76,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const empty = useRef<HTMLDivElement>(null);
   const newTask = useRef<HTMLButtonElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
-  const previousTasks = useRef(tasks);
-  const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0, failed: 0 });
+  const previousSnapshot = useRef<{ tasks: ManagedTask[]; failed: TaskId | null }>({ tasks: [], failed: null });
+  const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0, failed: false });
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
@@ -91,17 +91,24 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
     }
   });
   useEffect(() => {
-    if (previousTasks.current === tasks) return;
-    const removed = previousTasks.current.filter((task) =>
+    const previous = previousSnapshot.current;
+    previousSnapshot.current = { tasks, failed: startupFailure };
+    const rowsChanged = previous.tasks.length !== tasks.length ||
+      tasks.some((task) => !previous.tasks.some((old) => old.task === task.task && old.phase === task.phase));
+    const newFailure = startupFailure !== null && startupFailure !== previous.failed;
+    if (!rowsChanged && !newFailure) return;
+
+    const removed = previous.tasks.filter((task) =>
       task.task !== startupFailure && !tasks.some((present) => present.task === task.task));
     const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed").length;
-    const failed = removed.filter(({ phase }) => phase === "failed").length;
-    previousTasks.current = tasks;
+    const failedRows = removed.filter(({ phase }) => phase === "failed").length;
+    const failedWithoutRow = startupFailure !== null &&
+      !tasks.some((task) => task.task === startupFailure && task.phase === "failed");
     setRemoval((event) => ({
       sequence: event.sequence + 1,
       closed,
-      failed,
-      unlisted: removed.length - closed - failed,
+      failed: failedRows > 0 || failedWithoutRow,
+      unlisted: removed.length - closed - failedRows,
     }));
   }, [tasks, startupFailure]);
 
@@ -117,11 +124,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
-        {(removal.closed > 0 || removal.unlisted > 0 || removal.failed > 0) && (
-          <div key={removal.sequence} className="sr-only">
-            {removal.closed > 0 && <p>{t("tabs.closed", { count: removal.closed })}</p>}
-            {removal.unlisted > 0 && <p>{t("tabs.unlisted", { count: removal.unlisted })}</p>}
-            {removal.failed > 0 && <p>{t("tabs.phase.failed")}</p>}
+        {(removal.closed > 0 || removal.unlisted > 0 || removal.failed) && (
+          <div key={removal.sequence}>
+            {removal.closed > 0 && <p className="text-muted">{t("tabs.closed", { count: removal.closed })}</p>}
+            {removal.unlisted > 0 && <p className="text-muted">{t("tabs.unlisted", { count: removal.unlisted })}</p>}
+            {removal.failed && <p className="text-warn">{t("tabs.phase.failed")}</p>}
           </div>
         )}
       </div>

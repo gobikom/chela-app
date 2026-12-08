@@ -234,15 +234,26 @@ it("does not give a closure announcement the surviving task's new name", async (
 it("announces a reported startup failure without calling it a confirmed close", () => {
   const management = new FixtureSocket();
   render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  const updates = screen.getByRole("status", { name: "Task updates" });
   act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
   expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
   act(() => management.frame({ type: "snapshot", tasks: [], failed: first }));
-  expect(screen.getByText(/Task could not start/)).toBeVisible();
+  expect.soft(within(updates).queryByText("Task could not start")).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
-  act(() => management.frame({ type: "snapshot", tasks: [{ ...other, phase: "failed" }] }));
   act(() => management.frame({ type: "snapshot", tasks: [] }));
-  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task could not start");
+  expect.soft(within(updates).queryByText("Task could not start")).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...other, phase: "failed" }] }));
+  expect(within(updates).getByText("Task 1: Task could not start")).toBeVisible();
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  const notice = within(updates).getByText("Task could not start");
+  expect.soft(notice).toBeVisible();
+  expect.soft(notice.closest(".sr-only")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  expect(within(updates).getByText("Task could not start")).toBe(notice);
+  expect(notice).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
+  expect(within(updates).queryByText("Task could not start")).toBeNull();
 });
 
 it("distinguishes an unobserved removal from closure and announces successive confirmations", () => {
