@@ -26,7 +26,6 @@ function Panel({ task, token, open, selected, initial }: {
   const [client, setClient] = useState<Client | null>(null);
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
-  const exitUnconfirmed = task.phase === "unconfirmed" || task.phase === "failed_unconfirmed";
   useEffect(() => {
     if (!url || !ready) return;
     const socket = connect({ store, token, url, socket: open });
@@ -48,7 +47,6 @@ function Panel({ task, token, open, selected, initial }: {
     >
       <TaskOwner store={store}>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
-        {exitUnconfirmed && <p>{t("tabs.unconfirmed_hint")}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <section className="min-h-0">
             <Chat
@@ -81,6 +79,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const { t } = useTranslation();
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
+  const exitUnconfirmed = current?.phase === "unconfirmed" || current?.phase === "failed_unconfirmed";
   const empty = useRef<HTMLDivElement>(null);
   const newTask = useRef<HTMLButtonElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
@@ -152,6 +151,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
+        {exitUnconfirmed && (
+          <p className="text-muted">
+            {t(tasks.length > 1 ? "tabs.unconfirmed_hint" : "tabs.unconfirmed_quit_hint")}
+          </p>
+        )}
         {unlistedFailures.length > 0 && (
           <p key={unlistedFailures.join(",")} className="text-warn">
             {unlistedFailures.length === 1

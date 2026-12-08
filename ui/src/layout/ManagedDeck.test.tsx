@@ -328,6 +328,8 @@ it("retains a failed startup with unresolved exit and attributes its eventual re
   const updates = screen.getByRole("status", { name: "Task updates" });
   act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "failed_unconfirmed" }] }));
   expect(within(updates).getByText("Task 1: Task could not start. Its exit could not be confirmed")).toBeVisible();
+  expect(within(updates).getByText("Quit Chela App.")).toBeVisible();
+  expect(within(updates).queryByText(/switch to another task/i)).toBeNull();
   expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect(within(updates).getByText("Task could not start")).toBeVisible();
@@ -361,6 +363,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(peer.closed).toBe(false);
   expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
   expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");
+  expect(within(screen.getByRole("status", { name: "Task updates" })).queryByText(/quit Chela App/i)).toBeNull();
   expect(screen.getByText("last reply")).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveValue("unsent draft");
   expect(screen.getByRole("textbox")).toBeDisabled();
@@ -383,7 +386,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
 });
 
-it("guides recovery without suggesting a disabled Close for an unconfirmed exit", () => {
+it("guides recovery without suggesting a disabled Close for an unconfirmed exit", async () => {
   const sockets = new Map<string, FixtureSocket>();
   render(<ManagedApp token="fixture" open={(url) => {
     const socket = new FixtureSocket();
@@ -401,12 +404,19 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
     type: "snapshot",
     tasks: [{ ...initial, phase: "unconfirmed" }, other],
   }));
-  expect(screen.getByText("Switch to another task or quit Chela App.")).toBeVisible();
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  expect(within(updates).getByText("Switch to another task or quit Chela App.")).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent("exit status unavailable");
   expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
   expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Close Task 2" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  try {
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    expect(within(updates).getByText("สลับไปงานอื่นหรือออกจาก Chela App")).toBeVisible();
+  } finally {
+    await userEvent.selectOptions(screen.getByRole("combobox"), "en");
+  }
 });
 
 it.each([undefined, second])("retains an earlier observed failure with history %s", (failed) => {
