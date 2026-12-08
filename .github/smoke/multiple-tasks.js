@@ -46,7 +46,7 @@ void (async () => {
   };
 
   try {
-    await until(() => tabs().length === 1 && input());
+    await until(() => document.querySelector("main")?.contains(input()) && tabs().length === 1);
     const readyStatus = managementStatus();
     const a = tabs()[0].id;
     await send("multi A", "reply alpha");

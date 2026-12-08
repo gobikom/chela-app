@@ -437,4 +437,5 @@ scan reload
 [ "$got" = "reload ok" ] || fail "reload: ended '$got', want 'reload ok' (fake saw: '${seen% }')"
 [ "${seen% }" = "prompt ok prompt2 ok prompt3 ok" ] || fail "reload: the fake saw '${seen% }', want 'prompt ok prompt2 ok prompt3 ok'"
 echo "smoke reload ok ($got)"
+source "$HERE/desktop-multiple-tasks.sh"
 echo "smoke all ok"

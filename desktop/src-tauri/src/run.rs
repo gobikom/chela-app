@@ -399,6 +399,24 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;
             };
+            #[cfg(debug_assertions)]
+            if std::env::var_os("CHELA_APP_SMOKE_HOLD_TASK_CLOSE").is_some() {
+                // Close took the real owner. Keep its child alive until the harness releases it.
+                managed(handle).publish(life(handle));
+                let probe = life(handle).prepare_task::<(), _>(u64::MAX, || Err(()));
+                smoke_status(if matches!(probe, Err(AdmissionError::AtCapacity)) {
+                    "multi close capacity denied"
+                } else {
+                    "multi close capacity was not denied"
+                });
+                let app = handle.clone();
+                post_held("CHELA_APP_SMOKE_HOLD_TASK_CLOSE", move || {
+                    smoke_status("multi close released");
+                    request_task_stop(&stop);
+                    finish_task(app, id, stop);
+                });
+                return Disposition::Accepted;
+            }
             request_task_stop(&stop);
             managed(handle).publish(life(handle));
             finish_task(handle.clone(), id, stop);
@@ -943,22 +961,39 @@ fn smoke_multiple_tasks(handle: &AppHandle) {
     };
     let app = handle.clone();
     std::thread::spawn(move || {
-        let outcome = match app.get_webview_window("chat") {
-            Some(chat)
-                if chat
-                    .eval(include_str!("../../../.github/smoke/multiple-tasks.js"))
-                    .is_ok()
-                    && poll_true(&chat, "window.__chelaMulti !== undefined", 65)
-                    && poll_true(&chat, "window.__chelaMulti === 'multi ok'", 2) =>
-            {
-                "multi ok"
-            }
-            _ => "multi failed",
+        let outcome = if app
+            .get_webview_window("chat")
+            .is_some_and(|chat| smoke_multi_stages(&chat, &path))
+        {
+            "multi ok"
+        } else {
+            "multi failed"
         };
         if write_private(&path, outcome.as_bytes()).is_err() {
             eprintln!("chela-app: smoke could not write the multiple-task marker");
         }
     });
+}
+
+#[cfg(debug_assertions)]
+fn smoke_multi_stages(chat: &WebviewWindow, path: &std::ffi::OsStr) -> bool {
+    if chat
+        .eval(include_str!("../../../.github/smoke/multiple-tasks.js"))
+        .is_err()
+        || !poll_true(chat, "window.__chelaMulti === 'close held'", 40)
+        || write_private(&sidecar(path, "close-held"), b"held").is_err()
+    {
+        return false;
+    }
+    // Only the harness can permit another Create, after /proc confirms the reap.
+    let permit = sidecar(path, "create");
+    let until = Instant::now() + Duration::from_secs(15);
+    while !Path::new(&permit).exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Path::new(&permit).exists()
+        && chat.eval("window.__chelaMultiAllowCreate = true").is_ok()
+        && poll_true(chat, "window.__chelaMulti === 'multi ok'", 35)
 }
 
 /// Evaluates `js` on `chat` until it yields JSON `true`, for at most `secs` seconds.
@@ -1296,8 +1331,18 @@ pub fn stop(handle: &AppHandle) {
         |stop, deadline| halt_until(handle, stop, deadline),
     );
     let mut detached_uncertain = false;
+    #[cfg(debug_assertions)]
+    let smoke_multi = std::env::var_os("CHELA_APP_SMOKE_MULTI_FILE").is_some();
     for child in closing {
+        #[cfg(debug_assertions)]
+        if smoke_multi && !child.confirmed_gone() {
+            smoke_status("multi quit waiting for detached child");
+        }
         let end = child.observe_until(deadline);
+        #[cfg(debug_assertions)]
+        if smoke_multi && matches!(end, Teardown::Exited(_)) {
+            smoke_status("multi quit detached exit observed");
+        }
         #[cfg(target_os = "linux")]
         UncertainStop::record(&handle.state::<Bridge>().uncertain, &end);
         detached_uncertain |= matches!(end, Teardown::TimedOut | Teardown::Unconfirmed(_));
