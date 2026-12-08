@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
-import { type ManagedTask, type TaskId, taskSocket } from "../bridge/management";
+import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
@@ -9,6 +9,10 @@ import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
+
+function startupFailed(phase: TaskPhase): boolean {
+  return phase === "failed" || phase === "failed_unconfirmed";
+}
 
 function Panel({ task, token, open, selected, initial }: {
   task: ManagedTask;
@@ -102,7 +106,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
     const removed = previous.tasks.filter((task) =>
       task.task !== startupFailure && !tasks.some((present) => present.task === task.task));
     const closed = removed.filter(({ phase }) => phase === "closing" || phase === "unconfirmed").length;
-    const failedRows = removed.filter(({ phase }) => phase === "failed");
+    const failedRows = removed.filter(({ phase }) => startupFailed(phase));
     const reportedFailure = (newFailure ? startupFailure : null) ?? failedRows[0]?.task;
     const newStartup = tasks.some((task) =>
       (task.phase === "starting" || task.phase === "ready") &&
@@ -129,7 +133,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
-        {failedNotice && !tasks.some((task) => task.task === failedNotice && task.phase === "failed") && (
+        {failedNotice && !tasks.some((task) => task.task === failedNotice && startupFailed(task.phase)) && (
           <p key={`failure-${failedNotice}`} className="text-warn">{t("tabs.phase.failed")}</p>
         )}
         {(removal.closed > 0 || removal.unlisted > 0) && (

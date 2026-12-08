@@ -10,6 +10,30 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[test]
+fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
+    let failed = WireId::from(2);
+    let tasks = [Task {
+        task: failed.clone(),
+        request: Some(3.into()),
+        phase: Phase::FailedUnconfirmed,
+    }];
+    let event = serde_json::to_value(Event::Snapshot {
+        tasks: &tasks,
+        failed: Some(&failed),
+    })
+    .unwrap();
+    assert_eq!(
+        event,
+        json!({
+            "type": "snapshot",
+            "tasks": [{"task": "0000000000000002", "request": "0000000000000003",
+                       "phase": "failed_unconfirmed"}],
+            "failed": "0000000000000002"
+        })
+    );
+}
+
 type ReadHook = Box<dyn FnMut(&Message) + Send>;
 
 struct Socket {

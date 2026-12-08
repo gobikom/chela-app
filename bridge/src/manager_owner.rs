@@ -54,6 +54,7 @@ pub enum Phase {
     Closing,
     Unconfirmed,
     Failed,
+    FailedUnconfirmed,
 }
 
 #[derive(Clone, Debug, Serialize)]

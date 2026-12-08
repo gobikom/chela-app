@@ -4,7 +4,7 @@ const ID = /^[a-f0-9]{16}$/;
 
 declare const taskIdBrand: unique symbol;
 export type TaskId = string & { readonly [taskIdBrand]: true };
-const phases = ["starting", "ready", "closing", "unconfirmed", "failed"] as const;
+const phases = ["starting", "ready", "closing", "unconfirmed", "failed", "failed_unconfirmed"] as const;
 export type TaskPhase = (typeof phases)[number];
 export type ManagedTask = {
   task: TaskId;
