@@ -236,6 +236,9 @@ fn start_bridge(handle: AppHandle) {
             return show_error(&handle, "could not reserve the initial task");
         }
     };
+    if let Some(id) = life(&handle).initial_id() {
+        observe_task_terminal(&handle, id);
+    }
     managed(&handle).publish(life(&handle));
     schedule_management(handle.clone());
     // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`. The
@@ -374,6 +377,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
         TaskCommand::Create { request } => {
             match life(handle).prepare_task(request.value(), || managed(handle).prepare()) {
                 Ok(TaskAdmission::Started(id, pending)) => {
+                    observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));
                     await_task(handle.clone(), id, pending);
                     Disposition::Accepted
@@ -401,6 +405,13 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             Disposition::Accepted
         }
     }
+}
+
+fn observe_task_terminal(handle: &AppHandle, id: TaskId) {
+    let app = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        managed(&app).observe_terminal(life(&app), id).await;
+    });
 }
 
 fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {

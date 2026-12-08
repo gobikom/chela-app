@@ -55,6 +55,7 @@ pub(crate) enum TaskAdmission<T> {
 pub(crate) enum VisiblePhase {
     Starting,
     Ready,
+    Stopped,
     Closing,
     Unconfirmed,
     Failed,
@@ -307,6 +308,32 @@ impl<S, R, O> Life<S, R, O> {
         }
     }
 
+    pub(crate) fn observe_task(&self, id: TaskId) -> Option<O>
+    where
+        O: Clone,
+    {
+        let state = self.lock();
+        state.tasks.records().find_map(|(key, _, record)| {
+            (key == id && !state.quitting).then(|| record.owner.clone())
+        })
+    }
+
+    /// The observer owns no stop capability. A retired generation has no state
+    /// to update, and an outstanding record must match this exact task ID.
+    pub(crate) fn note_terminal(&self, id: TaskId, unconfirmed: bool) -> bool {
+        let state = self.lock();
+        if state.quitting {
+            return false;
+        }
+        let Some((_, _, record)) = state.tasks.records().find(|(key, _, _)| *key == id) else {
+            return false;
+        };
+        if unconfirmed {
+            record.uncertain.set(true);
+        }
+        true
+    }
+
     /// Commit the bounded publication before allowing any newer ownership transition.
     /// The consumer may replace mailbox data only. It must not wait or re-enter Life.
     pub(crate) fn with_snapshot<T, Rv>(
@@ -321,6 +348,12 @@ impl<S, R, O> Life<S, R, O> {
             .filter_map(|(id, phase, record)| {
                 let visible = match phase {
                     Some(Phase::Starting(_)) => VisiblePhase::Starting,
+                    Some(Phase::Running { .. }) if (self.confirmed_gone)(&record.owner) => {
+                        VisiblePhase::Stopped
+                    }
+                    Some(Phase::Running { .. }) if record.uncertain.get() => {
+                        VisiblePhase::Unconfirmed
+                    }
                     Some(Phase::Running { .. }) => VisiblePhase::Ready,
                     None if (self.confirmed_gone)(&record.owner) => return None,
                     None if record.startup_failed.get() && record.uncertain.get() => {
@@ -701,6 +734,70 @@ mod tests {
                 StartupFailures::Two([a, c])
             )
         );
+    }
+
+    #[test]
+    fn terminal_observation_retains_a_stopped_task_and_retires_a_detached_task() {
+        use std::rc::Rc;
+
+        let life = Life::<Rc<Cell<bool>>, u8, _>::new(Rc::clone, |exit| exit.get());
+        life.prepare(|| Ok::<_, ()>((Rc::default(), ()))).unwrap();
+        let first = life.initial_id().unwrap();
+        assert!(matches!(life.activate(|_| Ok(1)), Activated::Published));
+        assert!(life.revealed());
+        let TaskAdmission::Started(second, ()) = life
+            .prepare_task(7, || Ok::<_, ()>((Rc::default(), ())))
+            .unwrap()
+        else {
+            panic!("second task was not admitted");
+        };
+        assert!(matches!(
+            life.activate_task(second, |_| Ok(2)),
+            Activated::Published
+        ));
+        let view = || life.with_snapshot(|id, _, phase| (id, phase), |tasks, _| tasks);
+        let first_exit = life.observe_task(first).unwrap();
+        first_exit.set(true);
+        assert!(life.note_terminal(first, false));
+        assert_eq!(
+            view(),
+            [
+                (first, VisiblePhase::Stopped),
+                (second, VisiblePhase::Ready)
+            ]
+        );
+        assert_eq!(
+            life.close_task(first.value()),
+            Some((first, Stop::Running(1)))
+        );
+
+        let second_exit = life.observe_task(second).unwrap();
+        assert_eq!(
+            life.close_task(second.value()),
+            Some((second, Stop::Running(2)))
+        );
+        life.note_uncertain(second);
+        assert_eq!(view(), [(second, VisiblePhase::Unconfirmed)]);
+        second_exit.set(true);
+        assert!(life.note_terminal(second, false));
+        assert!(view().is_empty());
+
+        let TaskAdmission::Started(replacement, ()) = life
+            .prepare_task(8, || Ok::<_, ()>((Rc::default(), ())))
+            .unwrap()
+        else {
+            panic!("replacement was not admitted");
+        };
+        assert!(!life.note_terminal(second, true));
+        assert_eq!(view(), [(replacement, VisiblePhase::Starting)]);
+        assert!(matches!(
+            life.activate_task(replacement, |_| Ok(3)),
+            Activated::Published
+        ));
+        assert!(life.note_terminal(replacement, true));
+        assert_eq!(view(), [(replacement, VisiblePhase::Unconfirmed)]);
+        drop(life.quit());
+        assert!(!life.note_terminal(replacement, true));
     }
 
     #[test]
