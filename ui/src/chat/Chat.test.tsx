@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -47,6 +47,19 @@ function managedChat() {
 }
 
 describe("Chat", () => {
+  it("keeps a managed draft exceeding the Bridge byte limit without sending it", async () => {
+    const { managed, socket } = managedChat();
+    const draft = "ก".repeat(21_846);
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: draft } });
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(socket.send.mock.calls.length).toBe(0);
+    expect(screen.getByText("This prompt exceeds the Bridge limit of 64 KiB.")).toHaveAttribute("role", "status");
+    await waitFor(() => expect((composer as HTMLTextAreaElement).value.length).toBe(draft.length));
+    expect(useStore.getState().messages).toHaveLength(0);
+    managed.close();
+  });
+
   it("keeps the racing managed prompt visibly uncertain after older output and terminal close", async () => {
     const { managed, socket, receive } = managedChat();
     await userEvent.type(screen.getByRole("textbox"), "keep this prompt");

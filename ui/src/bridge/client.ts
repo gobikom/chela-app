@@ -6,6 +6,7 @@ const PROTOCOL = "chela.v1.";
 const MANAGED_TERMINAL_CLOSE = 4001;
 const TERMINAL_DRAIN_MS = 1_000;
 const PROMPT_RECEIPT_MS = 3_000;
+const MAX_MANAGED_PROMPT_BYTES = 64 * 1024; // mirrors Bridge MAX_TEXT
 
 /** Read the launch token from `#t=...` and remove it from the address bar and history. */
 export function takeToken(win: Window = window): string | null {
@@ -24,7 +25,7 @@ export const QUIET = new Set(["thinking", "tool_started", "tool_finished", "diag
 export type Client = {
   send: (command: UiCommand) => boolean;
   /** Managed only. Records an attempt and waits for a Bridge queue receipt. */
-  sendPrompt?: (text: string) => boolean;
+  sendPrompt?: (text: string) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
   /** Retire the client but let an already-open socket deliver its final frames. */
@@ -135,7 +136,7 @@ export function connect({
     current.onmessage = (message) => {
       if (closed || ws !== current) return;
       const frame = typeof message.data === "string" ? classifyEvent(message.data) : null;
-      if (frame?.kind === "managed-prompt-queued") {
+      if (frame?.kind === "managed-prompt-queued" && stopReconnectOnAgentStop) {
         if (frame.id === pending?.id) settlePrompt("queued");
         return;
       }
@@ -155,7 +156,7 @@ export function connect({
         if (stopReconnectOnAgentStop && type === "agent_stopped") drain();
         return;
       }
-      if (frame?.kind === "unknown-type") {
+      if (frame?.kind === "unknown-type" || frame?.kind === "managed-prompt-queued") {
         // A newer bridge may speak more. Keep the turn going and say so once per socket, without the type string.
         // Trade-off: the UI cannot prove an unknown event is a turn exit, so it forces no terminal transition; a
         // renamed turn_ended would leave the turn running until the socket drops or a known exit arrives.
@@ -203,7 +204,8 @@ export function connect({
   };
   dial();
 
-  const sendPrompt = (text: string) => {
+  const sendPrompt = (text: string): boolean | "too_long" => {
+    if (new TextEncoder().encode(text).length > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {

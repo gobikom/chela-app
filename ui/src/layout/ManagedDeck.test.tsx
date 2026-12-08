@@ -382,11 +382,17 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
     child.frame({ type: "turn_ended", stop_reason: "done" });
   });
   expect(await screen.findByText("last reply")).toBeVisible();
+  await userEvent.type(screen.getByRole("textbox"), "prompt awaiting receipt");
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(child.sent.map((frame) => JSON.parse(frame))).toEqual([
+    { type: "managed_prompt", id: 1, text: "prompt awaiting receipt" },
+  ]);
   await userEvent.type(screen.getByRole("textbox"), "unsent draft");
   act(() => management.frame({ type: "snapshot", tasks: [stopped, other] }));
   expect(screen.getByRole("textbox")).toBeDisabled();
   expect(child.closed).toBe(false);
   act(() => {
+    child.frame({ type: "managed_prompt_queued", id: 1 });
     child.frame({ type: "turn_started" });
     child.frame({ type: "text", text: "reply after stopped snapshot" });
     child.frame({ type: "turn_ended", stop_reason: "done" });
@@ -394,6 +400,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
     child.onclose?.({ code: 4001 });
   });
   expect(screen.getByText("reply after stopped snapshot")).toBeVisible();
+  expect(screen.getByText("Queued by Bridge.")).toBeVisible();
   expect(peer.closed).toBe(false);
   expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
   expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");

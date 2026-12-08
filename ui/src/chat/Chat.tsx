@@ -85,11 +85,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const text = textOf(message).trim();
       if (!text) return;
       const sent = client.sendPrompt ? client.sendPrompt(text) : client.send({ type: "prompt", text });
-      if (!sent) {
-        owner.getState().fail("send_failed");
+      if (sent !== true) {
+        const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
+        owner.getState().fail(reason);
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(text), 0);
-        throw new Error("send_failed");
+        throw new Error(reason);
       }
       if (!client.sendPrompt) owner.getState().addUser(text);
     },

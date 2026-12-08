@@ -179,6 +179,7 @@ fn upgrade_for(
 
 #[cfg(test)]
 mod tests {
+    use super::super::parse_controller_command;
     use super::*;
     use crate::child_owner::{Owner, Policy, State as ChildState, Supervisor, Terminal, pair};
     use futures_util::{SinkExt, StreamExt};
@@ -265,6 +266,33 @@ mod tests {
         match failure.downcast_ref::<Error>() {
             Some(Error::Http(response)) => response.status().as_u16(),
             other => panic!("unexpected upgrade outcome: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn managed_prompt_parser_checks_route_id_fields_and_bytes() {
+        let managed = ControlRoute::Managed(Arc::default());
+        let envelope = |id, text: &str| {
+            serde_json::json!({"type":"managed_prompt","id":id,"text":text}).to_string()
+        };
+        let at_limit = "ก".repeat(21_845) + "a";
+        let allowed = envelope(1, &at_limit);
+        assert!(
+            matches!(parse_controller_command(&allowed, &managed), Ok((_, Some(id))) if id.get() == 1)
+        );
+        assert_eq!(
+            parse_controller_command(&allowed, &ControlRoute::Legacy),
+            Err("bad_command")
+        );
+        for rejected in [
+            envelope(0, "fixture"),
+            envelope(1, &(at_limit + "b")),
+            r#"{"type":"managed_prompt","id":1,"text":"fixture","extra":true}"#.into(),
+        ] {
+            assert!(matches!(
+                parse_controller_command(&rejected, &managed),
+                Err("bad_command")
+            ));
         }
     }
 
@@ -359,7 +387,7 @@ mod tests {
                 && reads.fetch_add(1, Ordering::Relaxed) == 0
             {
                 return Poll::Ready(Some(Ok(Message::text(
-                    r#"{"type":"prompt","text":"cannot enqueue"}"#,
+                    r#"{"type":"managed_prompt","id":3,"text":"cannot enqueue"}"#,
                 ))));
             }
             Poll::Pending

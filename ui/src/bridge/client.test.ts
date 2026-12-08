@@ -95,6 +95,14 @@ describe("connect", () => {
     client.close();
   });
 
+  it("accepts a managed prompt of exactly 64 KiB", () => {
+    const { sockets, client } = harness(true);
+    sockets[0]!.onopen!();
+    expect(client.sendPrompt?.("ก".repeat(21_845) + "a")).toBe(true);
+    expect(sockets[0]!.sent).toHaveLength(1);
+    client.close();
+  });
+
   it("reconnects with backoff, keeps the conversation and takes the replayed stop", () => {
     vi.useFakeTimers();
     const { sockets, client } = harness();

@@ -62,6 +62,7 @@
   "error.unknown": "เกิดข้อผิดพลาด ({{code}})",
   "status.no_token": "เปิด chela จากลิงก์ที่แสดงในเทอร์มินัล",
   "error.send_failed": "ส่งข้อความไม่สำเร็จ ลองอีกครั้ง",
+  "error.prompt_too_long": "ข้อความนี้ยาวเกินขีดจำกัด 64 KiB ของ Bridge",
   "chat.incomplete": "คำตอบอาจไม่ครบ",
   "chat.prompt_pending": "กำลังรอการยืนยันว่า Bridge รับข้อความเข้าคิว",
   "chat.prompt_queued": "Bridge รับข้อความเข้าคิวแล้ว",

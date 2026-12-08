@@ -62,6 +62,7 @@
   "error.unknown": "Something went wrong ({{code}}).",
   "status.no_token": "Open chela from the link it printed in the terminal.",
   "error.send_failed": "That message was not sent. Try again.",
+  "error.prompt_too_long": "This prompt exceeds the Bridge limit of 64 KiB.",
   "chat.incomplete": "Reply may be incomplete.",
   "chat.prompt_pending": "Waiting for Bridge queue confirmation.",
   "chat.prompt_queued": "Queued by Bridge.",
