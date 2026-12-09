@@ -22,7 +22,7 @@ export function LanguageSwitch() {
             value={l.code}
             checked={current === l.code}
             onChange={() => {
-              void i18n.changeLanguage(l.code);
+              i18n.changeLanguage(l.code).catch((error: unknown) => console.warn("language change failed", error));
               try {
                 localStorage.setItem("lang", l.code);
               } catch {

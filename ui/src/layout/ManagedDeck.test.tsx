@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -670,7 +670,7 @@ it("keeps the task tabs visible on Settings and returns to the activated task wi
   expect(screen.queryByRole("tabpanel")).toBeNull();
   expect(composer).toBeInTheDocument();
   expect(composer).not.toBeVisible();
-  expect(screen.queryByRole("status", { name: "Task updates" })).toBeNull();
+  expect(screen.getByRole("status", { name: "Task updates" })).toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "Task 2" }));
   expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
@@ -683,6 +683,44 @@ it("keeps the task tabs visible on Settings and returns to the activated task wi
   expect(composer).toHaveValue("draft one");
   expect([...sockets.values()]).toEqual(live);
   expect(live.every((socket) => !socket.closed)).toBe(true);
+});
+
+it("keeps the manager notice, Retry and task updates visible and announced on Settings", async () => {
+  const user = userEvent.setup();
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, { ...other, phase: "stopped" }] }));
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  const updates = screen.getByRole("status", { name: "Task updates" });
+  expect(updates).toBeVisible();
+  expect(within(updates).getByText("Task 2: Task stopped")).toBeVisible();
+  act(() => management().frame({ type: "snapshot", tasks: [initial] }));
+  expect(within(updates).getByText(/closed|no longer listed/)).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  cleanup();
+  render(<ManagedApp token="fixture" open={() => { throw new Error("refused"); }} />);
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(document.querySelector('p[role="status"]')).toBeVisible();
+  expect(document.querySelector('p[role="status"]')).toHaveClass("text-warn");
+  expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
+it.each(["create", "close"])("%s from Settings returns to Tasks with focus on a visible element", async (action) => {
+  const user = userEvent.setup();
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial] }));
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(screen.getByRole("button", { name: action === "create" ? "New task" : "Close Task 1" }));
+  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement).toBeVisible();
+  if (action === "close") {
+    act(() => management().frame({ type: "snapshot", tasks: [] }));
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBeVisible();
+  }
 });
 
 it("keeps the management status first among status paragraphs and after the strip", () => {

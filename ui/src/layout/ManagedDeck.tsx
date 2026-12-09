@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
@@ -215,6 +216,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
         <button ref={newTask} data-task-action="create" type="button" title={t("tabs.new")}
           className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           disabled={!connected || inFlight || tasks.length >= 2} onClick={() => {
+            // Leave Settings first so the focus target below is visible.
+            flushSync(() => show("tasks"));
             if (current) focusCurrent();
             else empty.current?.focus();
             create();
@@ -229,13 +232,13 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             type="button"
             className="rounded-md px-2 py-1 text-xs text-muted hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
             disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
-            onClick={() => { focusCurrent(); close(task.task); }}
+            onClick={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           >
             {t("tabs.close", { number: index + 1 })}
           </button>
         ))}
       </div>
-      <TaskView className="flex min-h-0 flex-1 flex-col">
+      {/* Notice and live status stay outside TaskView so they remain visible and announced on Settings. */}
       {notice}
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
@@ -262,6 +265,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           </div>
         )}
       </div>
+      <TaskView className="flex min-h-0 flex-1 flex-col">
       <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
         tabIndex={-1} className="px-3 text-sm text-muted">
         {connected && !current && t("tabs.empty")}
