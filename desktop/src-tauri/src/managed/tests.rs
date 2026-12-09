@@ -81,7 +81,7 @@ while read -r _; do :; done
         port: 0,
         ui_dir: Some(assets.clone()),
     };
-    assert!(managed.prepare().is_err());
+    assert!(managed.prepare(TaskStart::default()).is_err());
     managed.start(config()).unwrap();
     assert!(managed.start(config()).is_err());
     let (launch, port) = managed.launch().unwrap();
@@ -89,7 +89,10 @@ while read -r _; do :; done
     assert_eq!(launch.port(), Some(port));
     assert_eq!(launch.query(), Some("tasks=1"));
     let life = Life::new(Startup::child_observation, ChildObservation::confirmed_gone);
-    let pending = life.prepare(|| managed.prepare()).unwrap().unwrap();
+    let pending = life
+        .prepare(|| managed.prepare(TaskStart::default()))
+        .unwrap()
+        .unwrap();
     let first = life.initial_id().unwrap();
     let ready = pending.ready().await.unwrap();
     assert!(matches!(
@@ -113,8 +116,12 @@ while read -r _; do :; done
     })
     .await
     .unwrap();
-    assert!(matches!(dispatch.command(), TaskCommand::Create { request } if request.value() == 7));
-    let TaskAdmission::Started(peer, pending) = life.prepare_task(7, || managed.prepare()).unwrap()
+    assert!(
+        matches!(dispatch.command(), TaskCommand::Create { request, .. } if request.value() == 7)
+    );
+    let TaskAdmission::Started(peer, pending) = life
+        .prepare_task(7, || managed.prepare(TaskStart::default()))
+        .unwrap()
     else {
         panic!("peer not admitted")
     };
@@ -185,7 +192,7 @@ while read -r _; do :; done
     .await
     .unwrap();
     assert!(managed.launch().is_none());
-    assert!(managed.prepare().is_err());
+    assert!(managed.prepare(TaskStart::default()).is_err());
     assert!(!peer_child.confirmed_gone());
     let (live, detached) = life.quit_with_detached();
     assert!(detached.is_empty());
@@ -229,7 +236,7 @@ async fn run_next_applies_without_holding_the_session_lock() {
             if acting.has_queued() == Some(true) {
                 break acting.run_next(|command| {
                     assert!(
-                        matches!(command, TaskCommand::Create { request } if request.value() == 9)
+                        matches!(command, TaskCommand::Create { request, .. } if request.value() == 9)
                     );
                     assert_eq!(acting.has_queued(), Some(false), "claimed, not queued");
                     Disposition::Accepted
@@ -248,5 +255,101 @@ async fn run_next_applies_without_holding_the_session_lock() {
         v["type"] == "result" && v["disposition"] == "accepted"
     })
     .await;
+    managed.close_listener();
+}
+
+/// A create naming a folder spawns chela with that canonical folder as its last argument,
+/// and the next snapshot lists it first in `recent_folders`, ahead of the launch folder (AC9, AC11).
+#[tokio::test(flavor = "current_thread")]
+async fn a_create_with_a_folder_spawns_there_and_becomes_the_most_recent() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    fs::create_dir(&assets).unwrap();
+    let launch_dir = dir.path().join("launch");
+    fs::create_dir(&launch_dir).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let canonical = fs::canonicalize(target.path()).unwrap();
+    let record = dir.path().join("cwd.rec");
+    let exe = dir.path().join("fixture");
+    fs::write(
+        &exe,
+        format!(
+            r#"#!/bin/sh
+for cwd do :; done
+printf '%s\n' "$cwd" >> '{}'
+read -r _init && read -r _probe || exit 1
+printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.49.1"}}'
+printf '%s\n' '{{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}}'
+while read -r _; do :; done
+"#,
+            record.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let managed = Managed::default();
+    managed
+        .start(Config {
+            chela: exe.clone(),
+            cwd: launch_dir.clone(),
+            model: "fixture".into(),
+            port: 0,
+            ui_dir: Some(assets),
+        })
+        .unwrap();
+    let (launch, _) = managed.launch().unwrap();
+    let launch = url::Url::parse(&launch).unwrap();
+    let life = Life::new(Startup::child_observation, ChildObservation::confirmed_gone);
+    let mut manager = connect(&launch, "/manage").await.unwrap();
+    let first = receive(&mut manager, |v| v["type"] == "snapshot").await;
+    assert_eq!(
+        first["sandbox_choice"],
+        json!(false),
+        "no preset choice on Linux"
+    );
+    let create = json!({"type":"create","request":"0000000000000007",
+        "folder": target.path().to_str().unwrap()});
+    manager
+        .send(Message::text(create.to_string()))
+        .await
+        .unwrap();
+    let dispatch = timeout(LIMIT, async {
+        loop {
+            if managed.has_queued() == Some(true) {
+                break managed.take_command().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let TaskCommand::Create { start, .. } = dispatch.command() else {
+        panic!("create expected")
+    };
+    let start = start.clone();
+    let folder = start.folder.clone().expect("validated folder");
+    assert_eq!(folder.path(), canonical);
+    let pending = life
+        .prepare(|| managed.prepare(start.clone()))
+        .unwrap()
+        .unwrap();
+    let _ready = pending.ready().await.unwrap();
+    managed.note_accepted(&folder);
+    assert!(dispatch.complete(Disposition::Accepted));
+    let recorded = fs::read_to_string(&record).unwrap();
+    assert_eq!(recorded.lines().last(), canonical.to_str());
+    managed.publish(&life);
+    let view = receive(&mut manager, |v| {
+        v["type"] == "snapshot" && v["recent_folders"].as_array().is_some_and(|r| r.len() == 2)
+    })
+    .await;
+    let launch_canonical = fs::canonicalize(&launch_dir).unwrap();
+    assert_eq!(
+        view["recent_folders"],
+        json!([
+            chela_bridge::folder::display_for(&canonical),
+            chela_bridge::folder::display_for(&launch_canonical)
+        ])
+    );
     managed.close_listener();
 }

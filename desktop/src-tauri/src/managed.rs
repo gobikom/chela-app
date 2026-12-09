@@ -4,11 +4,15 @@ use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        ChildObservation, Config, Disposition, Management, Startup, TaskCommand, TaskDriver,
-        TaskPending, TaskPhase, TaskReady, TaskServer, TaskSnapshot, TaskStatus, Teardown,
+        ChildObservation, Config, Disposition, MAX_RECENT_FOLDERS, Management, SANDBOX_CHOICE,
+        Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady, TaskServer,
+        TaskSnapshot, TaskStart, TaskStatus, Teardown, WorkFolder,
     },
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 use tokio::sync::watch;
 
 struct Session {
@@ -16,6 +20,17 @@ struct Session {
     config: Config,
     owner: Arc<Management>,
     terminal_watch: watch::Sender<()>,
+    /// Folders of accepted creates, most recent first, seeded with the launch folder.
+    /// Session memory only (plan PR7 D2).
+    recent: VecDeque<WorkFolder>,
+}
+
+/// Moves `folder` to the front, deduplicated by canonical path, keeping at most
+/// [`MAX_RECENT_FOLDERS`].
+fn remember(recent: &mut VecDeque<WorkFolder>, folder: &WorkFolder) {
+    recent.retain(|known| known.path() != folder.path());
+    recent.push_front(folder.clone());
+    recent.truncate(MAX_RECENT_FOLDERS);
 }
 
 #[derive(Default)]
@@ -36,6 +51,15 @@ impl Managed {
             .ui_dir
             .clone()
             .ok_or_else(|| chela_bridge::error("desktop UI unavailable"))?;
+        // The launch folder seeds the recents only if it passes the same check as a chosen one.
+        let mut recent = VecDeque::new();
+        if let Some(folder) = config
+            .cwd
+            .to_str()
+            .and_then(|cwd| chela_bridge::folder::resolve(cwd).ok())
+        {
+            recent.push_front(folder);
+        }
         let (listener, owner) = TaskServer::bind(ui)?;
         let (terminal_watch, _) = watch::channel(());
         *session = Some(Session {
@@ -43,18 +67,25 @@ impl Managed {
             owner: Arc::new(owner),
             config,
             terminal_watch,
+            recent,
         });
         Ok(())
     }
 
-    pub(crate) fn prepare(&self) -> chela_bridge::Result<(Startup, TaskPending)> {
+    /// `start` was validated by the management carrier; the launch `Config` is never changed.
+    pub(crate) fn prepare(&self, start: TaskStart) -> chela_bridge::Result<(Startup, TaskPending)> {
         let session = self.session();
         let session = session
             .as_ref()
             .ok_or_else(|| chela_bridge::error("desktop task listener closed"))?;
-        session
-            .listener
-            .prepare(&session.config, chela_bridge::app::TaskStart::default())
+        session.listener.prepare(&session.config, start)
+    }
+
+    /// Records the folder of an accepted create; the next `publish` carries it.
+    pub(crate) fn note_accepted(&self, folder: &WorkFolder) {
+        if let Some(session) = self.session().as_mut() {
+            remember(&mut session.recent, folder);
+        }
     }
 
     pub(crate) fn attach(
@@ -163,6 +194,12 @@ impl Managed {
                                 StartupFailures::Two(ids.map(|id| id.value().into()))
                             }
                         },
+                        recent_folders: session
+                            .recent
+                            .iter()
+                            .map(|folder| folder.display().to_owned())
+                            .collect(),
+                        sandbox_choice: SANDBOX_CHOICE,
                     });
                 }
             },
@@ -181,3 +218,37 @@ impl Managed {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+
+    #[test]
+    fn recents_are_most_recent_first_deduplicated_by_canonical_path_and_bounded() {
+        let dirs: Vec<_> = (0..7).map(|_| tempfile::tempdir().unwrap()).collect();
+        let folder =
+            |i: usize| chela_bridge::folder::resolve(dirs[i].path().to_str().unwrap()).unwrap();
+        let mut recent = VecDeque::new();
+        for i in 0..3 {
+            remember(&mut recent, &folder(i));
+        }
+        // The same folder through another spelling moves to the front, once.
+        let again =
+            chela_bridge::folder::resolve(&format!("{}/.", dirs[0].path().display())).unwrap();
+        remember(&mut recent, &again);
+        let paths =
+            |r: &VecDeque<WorkFolder>| r.iter().map(|f| f.path().to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            paths(&recent),
+            [folder(0), folder(2), folder(1)].map(|f| f.path().to_owned())
+        );
+        for i in 3..7 {
+            remember(&mut recent, &folder(i));
+        }
+        assert_eq!(recent.len(), MAX_RECENT_FOLDERS);
+        assert_eq!(
+            paths(&recent),
+            [6, 5, 4, 3, 0].map(|i| folder(i).path().to_owned())
+        );
+    }
+}

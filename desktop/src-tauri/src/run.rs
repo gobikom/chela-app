@@ -18,7 +18,7 @@ use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{
         ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver, TaskPending,
-        TaskReady, Teardown,
+        TaskReady, TaskStart, Teardown,
     },
 };
 use std::{
@@ -225,7 +225,7 @@ fn start_bridge(handle: AppHandle) {
         let rt = tauri::async_runtime::handle();
         let _runtime = rt.inner().enter();
         managed(&handle).start(cfg)?;
-        managed(&handle).prepare()
+        managed(&handle).prepare(TaskStart::default())
     }) {
         Ok(Some(pending)) => pending,
         Ok(None) => return, // an end came first: nothing was spawned
@@ -380,9 +380,13 @@ fn schedule_management(handle: AppHandle) {
 
 fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
     match command {
-        TaskCommand::Create { request } => {
-            match life(handle).prepare_task(request.value(), || managed(handle).prepare()) {
+        TaskCommand::Create { request, start } => {
+            let prepare = || managed(handle).prepare(start.clone());
+            match life(handle).prepare_task(request.value(), prepare) {
                 Ok(TaskAdmission::Started(id, pending)) => {
+                    if let Some(folder) = &start.folder {
+                        managed(handle).note_accepted(folder);
+                    }
                     observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));
                     await_task(handle.clone(), id, pending);
@@ -1761,7 +1765,7 @@ exec sleep 60
                 .unwrap();
             let pending = bridge
                 .life
-                .prepare(|| bridge.managed.prepare())
+                .prepare(|| bridge.managed.prepare(TaskStart::default()))
                 .unwrap()
                 .unwrap()
                 .ready()
@@ -1785,7 +1789,7 @@ exec sleep 60
         tauri::async_runtime::block_on(async {
             let TaskAdmission::Started(id, pending) = bridge
                 .life
-                .prepare_task(10, || bridge.managed.prepare())
+                .prepare_task(10, || bridge.managed.prepare(TaskStart::default()))
                 .unwrap()
             else {
                 panic!("second fixture was not admitted");
