@@ -222,7 +222,7 @@ async fn run_next_applies_without_holding_the_session_lock() {
     manager.send(create).await.unwrap();
     // The production apply path re-enters `Managed` (prepare, publish); a held
     // session guard would deadlock the acting thread, so run it off-thread and bound it.
-    let (done, wait) = std::sync::mpsc::channel();
+    let (done, wait) = tokio::sync::oneshot::channel();
     let acting = managed.clone();
     std::thread::spawn(move || {
         let outcome = loop {
@@ -239,7 +239,10 @@ async fn run_next_applies_without_holding_the_session_lock() {
         };
         let _ = done.send(outcome);
     });
-    let outcome = wait.recv_timeout(LIMIT).expect("run_next deadlocked");
+    let outcome = timeout(LIMIT, wait)
+        .await
+        .expect("run_next deadlocked")
+        .expect("acting thread panicked");
     assert_eq!(outcome, Some(true));
     receive(&mut manager, |v| {
         v["type"] == "result" && v["disposition"] == "accepted"
