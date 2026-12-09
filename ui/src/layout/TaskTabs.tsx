@@ -1,6 +1,9 @@
 import { useTranslation } from "react-i18next";
+import { useTaskAttention } from "../bridge/attention";
 import { useOwner } from "../bridge/owner";
 import type { Connection } from "../bridge/store";
+import { TabLabel, dotClass } from "./AttentionChip";
+import { useSection } from "./AppShell";
 
 // Tab dot colour only; the connection is also announced as text by the chat status line.
 const CONNECTION_DOT: Record<Connection, string> = {
@@ -12,12 +15,17 @@ const TAB = "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm";
 export function TaskTabs() {
   const { t } = useTranslation();
   const connection = useOwner((s) => s.connection);
+  const { section } = useSection();
+  // Visible = the task is what is on screen. A connection that is open already means the socket exists.
+  const visible = section === "tasks";
+  const attention = useTaskAttention(visible, true);
   return (
+    <>
     <div role="tablist" className="flex gap-1">
       <button role="tab" aria-selected="true"
         className={`${TAB} bg-raised font-semibold text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}>
-        <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${CONNECTION_DOT[connection]}`} />
-        {t("tabs.task")}
+        <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass(attention, CONNECTION_DOT[connection])}`} />
+        <TabLabel text={t("tabs.task")} attention={attention} />
       </button>
       <button
         role="tab"
@@ -29,5 +37,10 @@ export function TaskTabs() {
         + {t("tabs.new")}
       </button>
     </div>
+    {/* A sibling of the tablist (it may hold only tabs), outside TaskView so Settings does not hide it. */}
+    <div role="status" className="sr-only">
+      {attention && !visible && <p key={attention}>{t(`attention.announce.${attention}`, { number: 1 })}</p>}
+    </div>
+    </>
   );
 }
