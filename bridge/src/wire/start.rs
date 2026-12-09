@@ -28,7 +28,7 @@ const STARTUP: Duration = Duration::from_secs(10);
 /// then has no hardening and declines every action that needs approval (#183, accepted trade-off).
 pub const APPROVAL_CHANNEL: bool = cfg!(target_os = "linux");
 const APPROVAL_CHANNEL_OFF: &str = "approval channel unavailable on this OS: chela runs without it and declines actions that need approval";
-pub const APPROVAL_CHANNEL_REFUSED: &str = "chela refused its approval channel on this host (it needs Linux with kernel.yama.ptrace_scope of at least 1)";
+pub const APPROVAL_CHANNEL_REFUSED: &str = "chela refused its approval channel on this host; it needs Linux with kernel.yama.ptrace_scope set to at least 1";
 
 /// I-V: outside this range the bridge refuses to serve (fails closed).
 pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
@@ -108,7 +108,6 @@ pub(crate) fn prepare(
 ) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
-    note_approval_channel(APPROVAL_CHANNEL);
     let cmd = chela_command(executable, cwd, model, APPROVAL_CHANNEL);
     // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
     let pending = child_process::start(cmd, Policy::default())?;
@@ -152,6 +151,18 @@ fn refuses_approval_channel(v: &Value) -> bool {
             .is_some_and(|m| m.starts_with("--approval-channel refused"))
 }
 
+/// Names an unexpected first frame. An error frame shows its `code` only when it is a short
+/// `^[a-z_]{1,32}$` token; chela's free-text `message` never reaches the bridge error.
+fn first_frame(v: &Value) -> String {
+    let token = |c: &&str| {
+        (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    };
+    match (v["type"].as_str(), v["code"].as_str().filter(token)) {
+        (Some("error"), Some(code)) => format!("error (code={code})"),
+        (kind, _) => format!("{kind:?}"),
+    }
+}
+
 impl Handshake {
     /// Bounded by [`STARTUP`]. Dropping it drops the handoff receiver; the `Owner` holder
     /// still decides when chela is stopped.
@@ -192,6 +203,7 @@ async fn handoff(
     };
     let handoff =
         handoff.map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
+    note_approval_channel(APPROVAL_CHANNEL); // only once chela actually spawned
     let (Some(stdin), Some(stdout)) = (handoff.stdin, handoff.stdout) else {
         return Err(error("chela stdin or stdout is not piped").into());
     };
@@ -224,8 +236,8 @@ async fn ready(
         }
         if start["type"] != "process_start" || start["seq"] != 0 {
             return Err(error(&format!(
-                "expected process_start at seq 0; got {:?}",
-                start["type"].as_str()
+                "expected process_start at seq 0; got {}",
+                first_frame(&start)
             ))
             .into());
         }
@@ -337,5 +349,37 @@ mod tests {
         let mut no_message = refusal;
         no_message.as_object_mut().unwrap().remove("message");
         assert!(!refuses_approval_channel(&no_message));
+    }
+
+    #[test]
+    fn refusal_matcher_accepts_the_real_chela_frame() {
+        // Verbatim seq-0 stdout of chela 1.49.4 on macOS started with --approval-channel.
+        let real = r#"{"seq":0,"ts":"2026-12-09T10:32:08.461Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--approval-channel refused: it requires Linux (kernel.yama.ptrace_scope >= 1 and prctl(PR_SET_DUMPABLE, 0)); this OS has neither"}"#;
+        assert!(refuses_approval_channel(&startup_json(real).unwrap()));
+    }
+
+    #[test]
+    fn first_frame_shows_only_a_short_code_token() {
+        let frame = |code: Value| json!({"type":"error","code":code,"message":"SECRET"});
+        assert_eq!(first_frame(&frame(json!("usage"))), "error (code=usage)");
+        assert_eq!(
+            first_frame(&frame(json!("provider_auth"))),
+            "error (code=provider_auth)"
+        );
+        for bad in [
+            json!(""),
+            json!("Usage"),
+            json!("a-b"),
+            json!("x".repeat(33)),
+            json!(7),
+        ] {
+            assert_eq!(
+                first_frame(&frame(bad.clone())),
+                r#"Some("error")"#,
+                "{bad}"
+            );
+        }
+        assert_eq!(first_frame(&json!({"type":"nope"})), r#"Some("nope")"#);
+        assert_eq!(first_frame(&json!({})), "None");
     }
 }

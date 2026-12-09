@@ -105,5 +105,25 @@ async fn approval_channel_refusal_is_a_fixed_setup_error() {
 async fn approval_channel_unrecognised_refusal_keeps_the_generic_error() {
     let other = r#"{"seq":0,"type":"error","code":"other","fatal":true,"message":"--approval-channel refused: SYNTHETIC_DETAIL"}"#;
     let err = run(other).await.err().unwrap().to_string();
-    assert!(err.contains("expected process_start at seq 0"), "{err}");
+    assert!(
+        err.starts_with("expected process_start at seq 0; got error (code=other)"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("SYNTHETIC_DETAIL") && !err.contains("refused"),
+        "{err}"
+    );
+}
+
+/// Verbatim seq-0/seq-1 stdout of chela 1.49.4 on macOS started with --approval-channel.
+#[tokio::test]
+async fn approval_channel_real_chela_refusal_is_the_fixed_setup_error() {
+    let real = concat!(
+        r#"{"seq":0,"ts":"2026-12-09T10:32:08.461Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--approval-channel refused: it requires Linux (kernel.yama.ptrace_scope >= 1 and prctl(PR_SET_DUMPABLE, 0)); this OS has neither"}"#,
+        "\n",
+        r#"{"seq":1,"ts":"2026-12-09T10:32:08.462Z","agent":"chela","type":"turn_end","stop_reason":"error"}"#
+    );
+    let err = run(real).await.err().unwrap().to_string();
+    assert!(err.starts_with(wire::APPROVAL_CHANNEL_REFUSED), "{err}");
+    assert!(!err.contains("PR_SET_DUMPABLE"), "{err}");
 }
