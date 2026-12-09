@@ -174,7 +174,7 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   }
 
   return (
-    <div ref={backdrop} className="fixed inset-0 z-20 grid place-items-center bg-black/60 p-4" onMouseDown={(event) => {
+    <div ref={backdrop} className="fixed inset-0 z-20 grid place-items-center overflow-y-auto bg-black/60 p-4" onMouseDown={(event) => {
       // preventDefault: otherwise the browser moves focus to <body> on mousedown, after "+" already took it back.
       if (event.target === event.currentTarget) { event.preventDefault(); dismiss(); }
     }}>
@@ -185,7 +185,7 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
         aria-labelledby={`${id}-title`}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="w-full outline-none max-w-[520px] rounded-md border border-line bg-panel p-6 shadow-xl"
+        className="max-h-full w-full max-w-[520px] overflow-y-auto outline-none rounded-md border border-line bg-panel p-6 shadow-xl"
       >
         <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("newtask.title")}</h2>

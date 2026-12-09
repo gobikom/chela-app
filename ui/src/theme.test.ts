@@ -82,6 +82,9 @@ describe("theme contrast", () => {
   it("keeps the focus ring (accent) at 3:1 on every surface", () => {
     for (const surface of SURFACES) expect(ratio("accent", surface)).toBeGreaterThanOrEqual(3);
   });
+  it("resets letter-spacing for Thai so section headings keep their vowels and tone marks attached (F4)", () => {
+    expect(css).toMatch(/:lang\(th\)\s+\.tracking-wide\s*{\s*letter-spacing:\s*normal/);
+  });
   it("loads no remote font or CDN and honours reduced motion", () => {
     expect(css + html).not.toMatch(/https?:\/\//);
     expect(css).toMatch(/prefers-reduced-motion:\s*reduce/);

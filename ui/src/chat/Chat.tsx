@@ -47,8 +47,8 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
           <span aria-hidden="true" className="font-mono text-accent">❯</span>{t(who)}
         </p>
       )}
-      <div className={user ? "max-w-[80%] whitespace-pre-wrap rounded-md border border-line bg-raised px-4 py-3 text-sm"
-        : "whitespace-pre-wrap text-sm leading-relaxed"}>
+      <div className={user ? "max-w-[80%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-line bg-raised px-4 py-3 text-sm"
+        : "whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]"}>
         <MessagePrimitive.Parts />
       </div>
       {failure ? (
@@ -180,7 +180,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             {t("status.approval_pending")}
           </p>
         )}
-        {connected && <p className="px-4 pb-1 text-sm text-muted">✓ {t("status.connected")}</p>}
+        {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
         {note && (
           <p role="status" className="px-4 pb-1 text-sm text-warn">
             {note}
