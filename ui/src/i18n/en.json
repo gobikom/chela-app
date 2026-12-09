@@ -179,5 +179,17 @@
   "error.bad_frame": "An update from chela could not be read. The reply may be incomplete.",
   "error.interrupt_failed": "Stop could not be sent. The agent may still be working.",
   "status.connected": "Connected",
-  "lang.label": "Language"
+  "lang.label": "Language",
+  "workspace.label": "Task details",
+  "workspace.changes.title": "Changed files",
+  "workspace.changes.count_one": "1 file changed in this task",
+  "workspace.changes.count_other": "{{count}} files changed in this task",
+  "workspace.changes.empty": "chela hasn't changed any files in this task yet.",
+  "workspace.changes.read_only": "This task is Read only, so chela can't change files.",
+  "workspace.changes.unlisted": "chela also ran commands or other tools, which can change files that aren't listed here.",
+  "workspace.changes.outside_one": "1 change outside the work folder (not shown)",
+  "workspace.changes.outside_other": "{{count}} changes outside the work folder (not shown)",
+  "workspace.changes.unshown_one": "1 file name can't be shown safely",
+  "workspace.changes.unshown_other": "{{count}} file names can't be shown safely",
+  "workspace.changes.more": "…and {{count}} more"
 }

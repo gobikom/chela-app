@@ -8,6 +8,7 @@ export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
 };
+export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
 export type State = {
@@ -29,6 +30,12 @@ export type State = {
    * observation, not a query of chela, and it answers nothing.
    */
   approvalStatus: boolean | null;
+  /**
+   * The bridge's last `changed_files` snapshot for this task (replaced whole by each frame, kept across turns); null
+   * until that frame arrives (an older bridge never sends it) and again whenever the socket changes, like
+   * `approvalStatus`. It lists only what chela's own file tools changed; `unlisted` says other tools may have changed more.
+   */
+  changes: ChangedFiles | null;
   /**
    * The folder (the bridge's display form, home as `~`) and sandbox preset this task was started with, from its
    * `task_info` frame; null until that frame arrives. Read-only, kept across reconnects (a task never changes them);
@@ -103,18 +110,20 @@ export function createTaskStore(): TaskStore {
     failure: null,
     pendingApprovals: [],
     approvalStatus: null,
+    changes: null,
     taskInfo: null,
     stopped: null,
     error: null,
     // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
     // yet), so a dropped socket ends the running state; the conversation itself is kept.
     // A drop mid-turn may have lost events, so the last reply is marked incomplete.
-    // Approval status and Activity are per socket; neither carries over on reconnect.
+    // Approval status, changed files and Activity are per socket; neither carries over on reconnect.
     setConnection: (connection) =>
       set((s) => ({
         connection,
         activity: [],
         approvalStatus: null,
+        changes: null,
         ...(connection === "open" ? { error: null } : endTurn(s, false)),
       })),
     addUser: (text, promptStatus) => {
@@ -169,6 +178,10 @@ export function createTaskStore(): TaskStore {
             return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
           case "approval_status":
             return { approvalStatus: event.waiting };
+          case "changed_files": {
+            const { files, more, outside, unshown, unlisted } = event;
+            return { changes: { files, more, outside, unshown, unlisted } };
+          }
           case "task_info":
             return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider } };
           case "approval_asked":

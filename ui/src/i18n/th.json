@@ -179,5 +179,17 @@
   "error.bad_frame": "อ่านข้อมูลจาก chela ไม่ได้ คำตอบอาจไม่ครบ",
   "error.interrupt_failed": "ส่งคำสั่งหยุดไม่สำเร็จ เอเจนต์อาจยังทำงานอยู่",
   "status.connected": "เชื่อมต่อแล้ว",
-  "lang.label": "ภาษา"
+  "lang.label": "ภาษา",
+  "workspace.label": "รายละเอียดงาน",
+  "workspace.changes.title": "ไฟล์ที่เปลี่ยน",
+  "workspace.changes.count_one": "งานนี้เปลี่ยนไฟล์ 1 ไฟล์",
+  "workspace.changes.count_other": "งานนี้เปลี่ยนไฟล์ {{count}} ไฟล์",
+  "workspace.changes.empty": "งานนี้ chela ยังไม่ได้เปลี่ยนไฟล์ใด",
+  "workspace.changes.read_only": "งานนี้ตั้งเป็นอ่านอย่างเดียว chela จึงเปลี่ยนไฟล์ไม่ได้",
+  "workspace.changes.unlisted": "chela ใช้คำสั่งหรือเครื่องมืออื่นด้วย ซึ่งอาจเปลี่ยนไฟล์ที่ไม่ได้แสดงในรายการนี้",
+  "workspace.changes.outside_one": "มีการเปลี่ยน 1 รายการนอกโฟลเดอร์งาน (ไม่แสดง)",
+  "workspace.changes.outside_other": "มีการเปลี่ยน {{count}} รายการนอกโฟลเดอร์งาน (ไม่แสดง)",
+  "workspace.changes.unshown_one": "มีชื่อไฟล์ 1 รายการที่แสดงอย่างปลอดภัยไม่ได้",
+  "workspace.changes.unshown_other": "มีชื่อไฟล์ {{count}} รายการที่แสดงอย่างปลอดภัยไม่ได้",
+  "workspace.changes.more": "…และอีก {{count}} ไฟล์"
 }

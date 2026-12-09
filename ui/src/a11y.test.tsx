@@ -80,6 +80,27 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       screen.getByRole("alert");
       await check();
     });
+    const changed = { type: "changed_files", files: ["a.txt"], more: 0, outside: 0, unshown: 0, unlisted: false };
+    it("Changed files, empty", async () => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      act(() => socket()!.frame({ ...changed, files: [] }));
+      screen.getByRole("region", { name: i18n.t("workspace.changes.title") });
+      await check();
+    });
+    it("Changed files, counts with unlisted, outside and unshown", async () => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      act(() => socket()!.frame({ ...changed, more: 2, outside: 1, unshown: 2, unlisted: true }));
+      await check();
+    });
+    it("Changed files, Read only", async () => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      act(() => socket()!.frame({ ...info, sandbox: "read-only" }));
+      act(() => socket()!.frame(changed));
+      await check();
+    });
     it("Settings (fixed Safety)", async () => {
       cli();
       await rail("settings");
