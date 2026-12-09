@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ActivityCategory, TurnFailureReason, UiEvent } from "../protocol";
+import type { ActivityCategory, SandboxPreset, TurnFailureReason, UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -29,6 +29,12 @@ export type State = {
    * observation, not a query of chela, and it answers nothing.
    */
   approvalStatus: boolean | null;
+  /**
+   * The folder (the bridge's display form, home as `~`) and sandbox preset this task was started with, from its
+   * `task_info` frame; null until that frame arrives. Read-only, kept across reconnects (a task never changes them);
+   * `sandbox` is null when the host passed no preset.
+   */
+  taskInfo: { folder: string; sandbox: SandboxPreset | null } | null;
   /** Plain reason once the agent has stopped; null while it is alive. */
   stopped: string | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -97,6 +103,7 @@ export function createTaskStore(): TaskStore {
     failure: null,
     pendingApprovals: [],
     approvalStatus: null,
+    taskInfo: null,
     stopped: null,
     error: null,
     // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
@@ -162,6 +169,8 @@ export function createTaskStore(): TaskStore {
             return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
           case "approval_status":
             return { approvalStatus: event.waiting };
+          case "task_info":
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox } };
           case "approval_asked":
             // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
             return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};

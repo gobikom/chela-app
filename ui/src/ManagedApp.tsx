@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
 import { AppShell, STRIP, TaskView } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
+import { SafetyModeProvider } from "./layout/safety";
 import { Button } from "./ui/Button";
 
 type Props = {
@@ -26,7 +27,7 @@ export function ManagedApp({ token, open }: Props) {
 
 function ManagedSession({ token, open }: Props & { token: string }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [] });
+  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [], recentFolders: [], sandboxChoice: false });
   const [manager, setManager] = useState<Manager | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
 
@@ -36,14 +37,16 @@ function ManagedSession({ token, open }: Props & { token: string }) {
     return () => connected.close();
   }, [token, open]);
 
-  const alarm = state.status === "failed" || state.fault !== null || (state.outcome !== null && state.outcome !== "accepted");
+  const alarm = state.status === "failed" || state.fault !== null
+    || (state.outcome !== null && state.outcome !== "accepted" && !state.outcome.startsWith("folder_"));
   const notice = (
     <>
       <p ref={status} role="status" tabIndex={-1} className={`px-3 py-1 text-sm ${alarm ? "text-warn" : "text-muted"}`}>
         {[
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),
-          state.outcome && state.outcome !== "accepted" && t(`tabs.manager.${state.outcome}`),
+          // Folder refusals are explained inline in the New task dialog, so the status line stays out of it.
+          state.outcome && state.outcome !== "accepted" && !state.outcome.startsWith("folder_") && t(`tabs.manager.${state.outcome}`),
         ].filter(Boolean).join(" ")}
       </p>
       {state.status === "failed" && (
@@ -58,6 +61,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
   );
 
   return (
+    <SafetyModeProvider mode={state.sandboxChoice ? "choose" : "unavailable"}>
     <ManagedDeck
         tasks={state.tasks}
         token={token}
@@ -67,9 +71,12 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         startupFailures={state.startupFailures}
         pendingClose={state.pendingClose}
         acceptedCloses={state.acceptedCloses}
-        create={() => { manager?.create(); }}
+        outcome={state.outcome}
+        recentFolders={state.recentFolders}
+        create={(options) => manager?.create(options) ?? false}
         close={(task) => { manager?.closeTask(task); }}
         notice={notice}
       />
+    </SafetyModeProvider>
   );
 }

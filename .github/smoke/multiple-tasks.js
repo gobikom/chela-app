@@ -13,7 +13,8 @@ void (async () => {
   const panel = () => document.querySelector('[role="tabpanel"]:not([hidden])');
   const history = () => panel()?.querySelector('[role="log"]')?.textContent;
   const input = () => panel()?.querySelector("textarea:not(:disabled)");
-  const newTask = () => document.querySelector('[data-task-action="create"]:not(:disabled)');
+  const newTask = () => document.querySelector('[data-task-action="new"]:not(:disabled)');
+  const startButton = () => document.querySelector('[role="dialog"] [data-task-action="create"]:not(:disabled)');
   const setInput = (field, text) => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
     setter.call(field, text);
@@ -28,6 +29,8 @@ void (async () => {
   };
   const createWhileKeeping = async (id) => {
     (await until(newTask)).click();
+    // "+" opens the start dialog: the first recent folder (the launch folder) is preselected.
+    (await until(startButton)).click();
     const created = await until(() => tabs().length === 2 && tabs().find((tab) => tab.id !== id));
     created.click();
     await until(input);

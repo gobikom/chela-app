@@ -111,3 +111,15 @@ describe("PR-B hardening", () => {
     expect(s.running).toBe(before.running);
   });
 });
+
+it("keeps the task's folder and preset from task_info across a reconnect, and replaces them on a new frame", () => {
+  const store = createTaskStore();
+  expect(store.getState().taskInfo).toBeNull();
+  store.getState().apply({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write" });
+  expect(store.getState().taskInfo).toEqual({ folder: "~/Downloads", sandbox: "workspace-write" });
+  store.getState().setConnection("closed");
+  store.getState().setConnection("open");
+  expect(store.getState().taskInfo).toEqual({ folder: "~/Downloads", sandbox: "workspace-write" });
+  store.getState().apply({ type: "task_info", folder: "/srv", sandbox: null });
+  expect(store.getState().taskInfo).toEqual({ folder: "/srv", sandbox: null });
+});

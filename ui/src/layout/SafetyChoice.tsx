@@ -1,0 +1,71 @@
+import { useTranslation } from "react-i18next";
+import { useOwner } from "../bridge/owner";
+import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+
+const KEYS: Record<SafetyChoice, { title: string; desc: string }> = {
+  "read-only": { title: "safety.read_only", desc: "safety.read_only_desc" },
+  "workspace-write": { title: "safety.workspace_write", desc: "safety.workspace_write_desc" },
+};
+
+const NOTE = "mt-2 text-sm text-muted";
+
+/** The one Safety line of the single-task page: what this task started with, read-only. */
+function Fixed() {
+  const { t } = useTranslation();
+  const sandbox = useOwner((s) => s.taskInfo?.sandbox ?? null);
+  return sandbox === null
+    ? <p className={NOTE}>{t("safety.unavailable")}</p>
+    : (
+      <>
+        <p className="text-sm">{t("newtask.safety", { level: t(`safety.short.${sandbox}`) })}</p>
+        <p className={NOTE}>{t("safety.single_task")}</p>
+      </>
+    );
+}
+
+/** Settings → Safety: two radio cards (mockup rail-6). The choice applies to tasks started after it. */
+export function SafetyChoiceSection() {
+  const { t } = useTranslation();
+  const mode = useSafetyMode();
+  const { preset, setPreset } = useSafetyChoice();
+  if (mode === "fixed") return <Fixed />;
+  if (mode === "unavailable") return <p className={NOTE}>{t("safety.unavailable")}</p>;
+  return (
+    <>
+      <div role="radiogroup" aria-label={t("settings.safety")} className="flex flex-col gap-2">
+        {SAFETY_CHOICES.map((choice) => {
+          const ids = { title: `safety-${choice}-title`, desc: `safety-${choice}-desc` };
+          return (
+            <label
+              key={choice}
+              className="flex cursor-pointer items-start gap-3 rounded-md border border-line bg-panel px-4 py-3 text-sm motion-safe:transition-colors hover:bg-raised has-[:checked]:border-accent has-[:checked]:bg-accent/5 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+            >
+              <input
+                type="radio"
+                name="safety"
+                value={choice}
+                checked={preset === choice}
+                onChange={() => setPreset(choice)}
+                aria-labelledby={ids.title}
+                aria-describedby={ids.desc}
+                className="peer sr-only"
+              />
+              <span aria-hidden="true" className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
+              <span className="min-w-0">
+                <span id={ids.title} className="flex flex-wrap items-center gap-2 font-semibold">
+                  {t(KEYS[choice].title)}
+                  {choice === "workspace-write" && " "}
+                  {choice === "workspace-write" && (
+                    <span className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">{t("safety.recommended")}</span>
+                  )}
+                </span>
+                <span id={ids.desc} className="block text-muted">{t(KEYS[choice].desc)}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      <p className={NOTE}>{t("settings.safety_hint")}</p>
+    </>
+  );
+}
