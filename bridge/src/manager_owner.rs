@@ -1,4 +1,4 @@
-//! Unmounted management mailbox. The native owner never registers or invokes
+//! Management mailbox behind the mounted `/manage` route. The native owner never registers or invokes
 //! consumer callbacks: cross-boundary operations are synchronous state changes.
 
 use crate::admission::StartupFailures;

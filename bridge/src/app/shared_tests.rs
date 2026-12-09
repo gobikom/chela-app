@@ -1,5 +1,6 @@
 //! The production driver and serving owners, with two routers nested only in this fixture.
 use super::*;
+use crate::manager_owner::Dispatch;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{fs::Permissions, io, os::unix::fs::PermissionsExt, path::Path};
@@ -481,4 +482,186 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     closed(&mut ws_b).await;
     listener.shutdown().await;
     drop(server::bind("127.0.0.1", port).unwrap());
+}
+
+// Mounted `/manage` route (#171 S1). Real loopback through `TaskServer::bind`, real time.
+// Timer-exact proofs (paused time, held flushes) stay at the carrier level in `manager::tests`;
+// here only ordering and observable end-state are asserted.
+const MOUNT_ID: &str = "0000000000000987";
+
+async fn connect_manage(port: u16, token: &str) -> Result<Socket> {
+    connect_path(port, token, "/manage").await
+}
+
+/// Every text frame until the peer closes, parsed.
+async fn drain_frames(ws: &mut Socket) -> Vec<Value> {
+    let mut frames = Vec::new();
+    timeout(Duration::from_secs(6), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => frames.push(serde_json::from_str(&text).unwrap()),
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await
+    .expect("mounted route closed before deadline");
+    frames
+}
+
+fn results(frames: &[Value]) -> Vec<&Value> {
+    frames.iter().filter(|f| f["type"] == "result").collect()
+}
+
+/// No diagnostic may carry the id, the token or a URL.
+fn mounted_warned_clean(warned: &[String], token: &str) {
+    for warning in warned {
+        for secret in [MOUNT_ID, token, "ws://", "http://", "#t="] {
+            assert!(
+                !warning.contains(secret),
+                "warning leaks {secret:?}: {warning}"
+            );
+        }
+    }
+}
+
+async fn mounted_create(ui: &Path) -> (TaskServer, Management, String, Socket) {
+    let (listener, management) = TaskServer::bind(ui.to_owned()).unwrap();
+    let token = listener.url().split_once("#t=").unwrap().1.to_owned();
+    let mut ws = connect_manage(listener.port(), &token).await.unwrap();
+    receive(&mut ws, json!({"type":"snapshot","tasks":[]})).await;
+    ws.send(Message::text(
+        json!({"type":"create","request":MOUNT_ID}).to_string(),
+    ))
+    .await
+    .unwrap();
+    (listener, management, token, ws)
+}
+
+async fn dispatched(management: &Management) -> Dispatch {
+    timeout(LIMIT, async {
+        loop {
+            if let Some(intent) = management.try_dispatch() {
+                return intent;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("intent reached the native owner")
+}
+
+fn real_time<F: std::future::Future>(make: impl Fn() -> F) -> (F::Output, Vec<String>) {
+    crate::manager::tests::capture(false, make)
+}
+
+#[test]
+fn mounted_owner_close_delivers_earned_accepted_once() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let (listener, management, token, mut ws) = mounted_create(ui.path()).await;
+        let intent = dispatched(&management).await;
+        // Complete and close back to back on this current-thread runtime: the carrier cannot
+        // observe the earned receipt before the owner has also closed.
+        assert!(intent.complete(Disposition::Accepted));
+        management.close();
+        let frames = drain_frames(&mut ws).await;
+        let got = results(&frames);
+        assert_eq!(got.len(), 1, "{frames:?}");
+        assert_eq!(
+            *got[0],
+            json!({"type":"result","operation":"create","id":MOUNT_ID,"disposition":"accepted"})
+        );
+        listener.shutdown().await;
+        token
+    });
+    mounted_warned_clean(&warned, &token);
+}
+
+#[test]
+fn mounted_owner_close_pending_yields_unknown() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let (listener, management, token, mut ws) = mounted_create(ui.path()).await;
+        let _intent = dispatched(&management).await; // dispatched, never completed
+        management.close();
+        let frames = drain_frames(&mut ws).await;
+        let got = results(&frames);
+        assert_eq!(got.len(), 1, "{frames:?}");
+        assert_eq!(got[0]["disposition"], "unknown");
+        listener.shutdown().await;
+        token
+    });
+    // One `owner_closed` diagnostic, with no id.
+    assert!(
+        warned.iter().all(|w| w.contains("owner_closed")),
+        "{warned:?}"
+    );
+    mounted_warned_clean(&warned, &token);
+}
+
+#[test]
+fn mounted_receipt_deadline_precedes_observation_tick() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        // Never dispatched: only the receipt deadline (carrier RECEIPT_WAIT = 2 s) can answer.
+        let (listener, _management, token, mut ws) = mounted_create(ui.path()).await;
+        let start = tokio::time::Instant::now();
+        let result = timeout(Duration::from_secs(6), async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(Message::Text(t))) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if v["type"] == "result" {
+                            return v;
+                        }
+                    }
+                    other => panic!("socket ended before the result: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("unknown arrives");
+        let waited = start.elapsed();
+        assert_eq!(result["disposition"], "unknown");
+        assert!(waited >= Duration::from_millis(1500), "early: {waited:?}");
+        // Generous ceiling: the deadline, not a later tick or the write budget.
+        assert!(waited < Duration::from_millis(3500), "late: {waited:?}");
+        listener.shutdown().await;
+        token
+    });
+    mounted_warned_clean(&warned, &token);
+}
+
+#[test]
+fn mounted_held_close_flush_releases_permit() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let (listener, management) = TaskServer::bind(ui.path().to_owned()).unwrap();
+        let token = listener.url().split_once("#t=").unwrap().1.to_owned();
+        let port = listener.port();
+        let mut first = connect_manage(port, &token).await.unwrap();
+        receive(&mut first, json!({"type":"snapshot","tasks":[]})).await;
+        // The lease is the permit: a second upgrade is refused while the first is live.
+        assert!(connect_manage(port, &token).await.is_err());
+        first.send(Message::Close(None)).await.unwrap();
+        closed(&mut first).await;
+        // A held kernel flush cannot be staged; assert the end state within WRITE_WAIT (2 s).
+        let second = timeout(Duration::from_secs(4), async {
+            loop {
+                if let Ok(ws) = connect_manage(port, &token).await {
+                    return ws;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("permit released after the peer Close");
+        drop(second);
+        management.close();
+        listener.shutdown().await;
+        token
+    });
+    mounted_warned_clean(&warned, &token);
 }

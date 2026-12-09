@@ -552,7 +552,7 @@ fn during_all<T>(f: impl FnOnce() -> T) -> (T, Vec<String>, bool) {
 /// control warning from `during_all` was not seen: tracing's process-wide callsite cache can
 /// still hide a capture under heavy parallel load). A live capture is never retried, so a
 /// scenario that emits too few or too many warnings fails in the caller's exact assertion.
-fn capture<F: Future>(paused: bool, make: impl Fn() -> F) -> (F::Output, Vec<String>) {
+pub(crate) fn capture<F: Future>(paused: bool, make: impl Fn() -> F) -> (F::Output, Vec<String>) {
     let mut attempts = 0;
     loop {
         let mut builder = tokio::runtime::Builder::new_current_thread();
