@@ -224,6 +224,12 @@ mod tests {
         fixture_with(true)
     }
 
+    const TASK_INFO: &str = r#"{"type":"task_info","folder":"/w","sandbox":null}"#;
+
+    fn info() -> serde_json::Value {
+        serde_json::from_str(TASK_INFO).unwrap()
+    }
+
     fn fixture_with(approval_channel: bool) -> Fixture {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
         let child = owner.observer();
@@ -244,6 +250,7 @@ mod tests {
                 approval,
                 sandbox_unavailable: watch::channel(false).0,
                 approval_channel,
+                info: TASK_INFO.into(),
                 closing: closing.clone(),
                 managed_stopping: AtomicBool::new(false),
                 managed_active: watch::channel(false).0,
@@ -326,6 +333,7 @@ mod tests {
             next(timeout(LIMIT, socket.next()).await.unwrap())["type"],
             "approval_status"
         );
+        assert_eq!(next(timeout(LIMIT, socket.next()).await.unwrap()), info());
         socket
             .send(ClientMessage::text(
                 r#"{"type":"managed_prompt","id":1,"text":"live"}"#,
@@ -447,6 +455,8 @@ mod tests {
                     serde_json::json!({"type":"approval_status","waiting":false}),
                     "channel={channel} legacy={legacy}"
                 );
+                // Exactly one task_info, right after approval_status (AC8).
+                assert_eq!(frame(&mut socket).await, info(), "legacy={legacy}");
                 if !channel {
                     assert_eq!(
                         frame(&mut socket).await,
@@ -490,6 +500,7 @@ mod tests {
             // Live: published to the flag first, then broadcast (as the driver does).
             let mut live = connect_path(port, path, true).await.unwrap();
             assert_eq!(frame(&mut live).await["type"], "approval_status");
+            assert_eq!(frame(&mut live).await, info());
             barrier(&mut live).await;
             task.controller.sandbox_unavailable.send_replace(true);
             task.controller.events.send(SANDBOX_NOTICE).unwrap();
@@ -500,6 +511,7 @@ mod tests {
             // Late joiner: the flag alone replays it once on attach.
             let mut late = connect_path(port, path, true).await.unwrap();
             assert_eq!(frame(&mut late).await["type"], "approval_status");
+            assert_eq!(frame(&mut late).await, info());
             assert_eq!(frame(&mut late).await, notice, "legacy={legacy}");
             task.controller.events.send(SANDBOX_NOTICE).unwrap();
             barrier(&mut late).await; // a queued broadcast copy is skipped too
@@ -512,6 +524,7 @@ mod tests {
         let (mut task, port, server) = legacy_fixture().await;
         let mut socket = connect_path(port, "ws", true).await.unwrap();
         assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
         socket
             .send(ClientMessage::text(r#"{"type":"prompt","text":"live"}"#))
             .await
@@ -531,6 +544,7 @@ mod tests {
         let (mut task, port, server) = legacy_fixture().await;
         let mut socket = connect_path(port, "ws", true).await.unwrap();
         assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
         task.publish_natural_exit();
         assert!(task.controller.child.try_terminal().is_some());
         socket
@@ -589,6 +603,7 @@ mod tests {
         let (mut task, port, server) = legacy_fixture().await;
         let mut socket = connect_path(port, "ws", true).await.unwrap();
         assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
         // `Requested` takes the supervisor stop, which closes `claim_command`.
         task.supervisor.select_stop(StopCause::Requested);
         assert!(task.controller.child.try_terminal().is_none());
@@ -609,6 +624,7 @@ mod tests {
         let (mut task, port, server) = legacy_fixture().await;
         let mut socket = connect_path(port, "ws", true).await.unwrap();
         assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
         task.controller
             .stopped
             .send_replace(Some("fixture stopped".into()));
@@ -733,7 +749,8 @@ mod tests {
         assert!(futures_util::poll!(&mut active).is_pending());
         // The frame was read once and the loop is pending on the full queue.
         assert_eq!(reads.load(Ordering::Relaxed), 1);
-        assert_eq!(writes.lock().unwrap().len(), 1);
+        // The attach frames: approval_status and task_info.
+        assert_eq!(writes.lock().unwrap().len(), 2);
         assert_eq!(controller.commands.capacity(), 0);
         assert!(controller.child.try_terminal().is_none());
         fixture.publish_natural_exit();
@@ -764,7 +781,7 @@ mod tests {
         tokio::time::timeout_at(early, active)
             .await
             .expect("full queue held the tail until the deadline");
-        assert_eq!(&writes.lock().unwrap()[1..], expected);
+        assert_eq!(&writes.lock().unwrap()[2..], expected);
         assert_eq!(fixture.received.len(), capacity);
         for _ in 0..capacity {
             assert_eq!(fixture.received.try_recv().unwrap(), queued);
@@ -897,10 +914,12 @@ mod tests {
         assert_eq!(status(connect(port, "0000000000000002", true).await), 409);
         routes.withdraw(2, &foreign.controller);
         assert!(Arc::ptr_eq(&routes.lookup(2).unwrap(), &b.controller));
-        assert!(matches!(
-            timeout(LIMIT, a_socket.next()).await,
-            Ok(Some(Ok(ClientMessage::Text(_))))
-        ));
+        for _attach_frame in ["approval_status", "task_info"] {
+            assert!(matches!(
+                timeout(LIMIT, a_socket.next()).await,
+                Ok(Some(Ok(ClientMessage::Text(_))))
+            ));
+        }
 
         a.publish_natural_exit();
         assert!(a.controller.stopped.borrow().is_none());

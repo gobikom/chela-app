@@ -1,13 +1,14 @@
 //! The bridge as a library: the startup sequence both `chela-bridge` (CLI) and the desktop
 //! app run. A caller can only reach 127.0.0.1 (invariant (i) of plan
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
+pub use crate::folder::{TaskStart, WorkFolder};
 use crate::{
     Result, auth,
     child_owner::{Observer, Owner, State, Terminal},
     lifecycle, manager, server,
     wire::{self, Wire},
 };
-pub use lifecycle::Teardown;
+pub use lifecycle::{TaskInfo, Teardown};
 pub use manager::{
     Command as TaskCommand, Disposition, Owner as Management, Phase as TaskPhase,
     Snapshot as TaskSnapshot, Task as TaskStatus, WireId,
@@ -98,8 +99,10 @@ impl TaskServer {
     }
 
     /// The live listener is a precondition. The caller schedules under its admission lock.
-    pub fn prepare(&self, config: &Config) -> Result<(Startup, TaskPending)> {
-        prepare_driver(config).map(|(startup, pending)| (startup, TaskPending(pending)))
+    /// `start` is the task's validated options; its `None` fields mean `config.cwd` and
+    /// [`wire::DEFAULT_SANDBOX`]. `config` itself is never changed.
+    pub fn prepare(&self, config: &Config, start: TaskStart) -> Result<(Startup, TaskPending)> {
+        prepare_driver(config, &start).map(|(startup, pending)| (startup, TaskPending(pending)))
     }
 
     /// The caller has validated the admitted task generation. A duplicate route returns
@@ -501,7 +504,7 @@ async fn fail(startup: Startup, e: Box<dyn std::error::Error + Send + Sync>) -> 
 pub fn prepare(config: Config) -> Result<(Startup, Pending)> {
     let listener = server::bind("127.0.0.1", config.port)?; // before anything is spawned
     let port = listener.local_addr()?.port();
-    let (startup, driver) = prepare_driver(&config)?;
+    let (startup, driver) = prepare_driver(&config, &TaskStart::default())?;
     let pending = Pending {
         listener,
         port,
@@ -511,11 +514,21 @@ pub fn prepare(config: Config) -> Result<(Startup, Pending)> {
     Ok((startup, pending))
 }
 
-fn prepare_driver(config: &Config) -> Result<(Startup, PendingDriver)> {
+fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, PendingDriver)> {
+    let sandbox = start.sandbox.or(wire::DEFAULT_SANDBOX);
+    // The launch folder keeps its argv exactly as configured; it is canonicalized for display only.
+    let (cwd, folder) = match &start.folder {
+        Some(folder) => (folder.path(), folder.display().to_owned()),
+        None => (
+            config.cwd.as_path(),
+            crate::folder::display_for(&config.cwd),
+        ),
+    };
     let (owner, handshake) = wire::prepare(
         &config.chela,
-        &config.cwd,
+        cwd,
         &config.model,
+        sandbox,
         wire::WRITE_TIMEOUT,
     )?;
     let attempt = Arc::new(());
@@ -523,7 +536,15 @@ fn prepare_driver(config: &Config) -> Result<(Startup, PendingDriver)> {
         attempt: attempt.clone(),
         handshake,
     };
-    Ok((Startup { owner, attempt }, pending))
+    let info = TaskInfo { folder, sandbox };
+    Ok((
+        Startup {
+            owner,
+            attempt,
+            info,
+        },
+        pending,
+    ))
 }
 
 /// The stop capability for one prepared start. Not `Clone`. Dropping it stops chela
@@ -533,6 +554,7 @@ fn prepare_driver(config: &Config) -> Result<(Startup, PendingDriver)> {
 pub struct Startup {
     owner: Owner,
     attempt: Arc<()>,
+    info: TaskInfo,
 }
 
 impl fmt::Debug for Startup {
@@ -617,12 +639,15 @@ impl Startup {
 
     /// Transfer the owner only after `check_ready` and fallible listener setup succeed.
     fn into_handle(self, ready: ReadyDriver) -> lifecycle::Handle {
-        lifecycle::spawn(Wire {
-            owner: self.owner,
-            events: ready.events,
-            start: ready.start,
-            input: ready.input,
-        })
+        lifecycle::spawn(
+            Wire {
+                owner: self.owner,
+                events: ready.events,
+                start: ready.start,
+                input: ready.input,
+            },
+            self.info,
+        )
     }
 }
 

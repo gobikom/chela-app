@@ -47,6 +47,8 @@ pub(crate) struct Controller {
     sandbox_unavailable: watch::Sender<bool>,
     /// Whether chela runs with `--approval-channel` (Linux only, chela#1008).
     approval_channel: bool,
+    /// The fixed `task_info` frame, sent once per socket on attach.
+    info: String,
     closing: Arc<AtomicBool>,
     managed_stopping: AtomicBool,
     managed_active: watch::Sender<bool>,
@@ -63,6 +65,7 @@ impl Controller {
             approval: handle.approval.clone(),
             sandbox_unavailable: handle.sandbox_unavailable.clone(),
             approval_channel: handle.approval_channel,
+            info: to_json(&handle.info.event()),
             closing: handle.closing.clone(),
             managed_stopping: AtomicBool::new(false),
             managed_active: watch::channel(false).0,
@@ -405,6 +408,14 @@ async fn serve_controller<S, E>(
     }
     if socket
         .send(Message::text(approval_frame(&mut approval)))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    // The task's folder and preset never change: once per socket, on attach only.
+    if socket
+        .send(Message::text(slot.0.info.clone()))
         .await
         .is_err()
     {

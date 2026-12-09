@@ -418,13 +418,18 @@ async fn a_child_that_exits_in_time_has_its_status_and_no_request_suffix() {
     assert!(!reason.contains("stop requested"), "{reason}");
 }
 
-/// Off Linux each attach gets the fixed approval-channel notice right after `approval_status`;
-/// on Linux nothing sits between `approval_status` and the next reply.
+/// Each attach gets `approval_status`, then `task_info`. Off Linux the fixed approval-channel
+/// notice follows; on Linux nothing sits between `task_info` and the next reply.
 #[tokio::test]
 async fn attach_notice_matches_the_host() {
     let rig = rig(RECORD).await;
     let mut ws = rig.connect().await;
     assert_eq!(next_any(&mut ws).await["type"], "approval_status");
+    let sandbox = chela_bridge::wire::DEFAULT_SANDBOX.map(|p| p.as_arg());
+    assert_eq!(
+        next_any(&mut ws).await,
+        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox})
+    );
     #[cfg(not(target_os = "linux"))]
     assert_eq!(
         next_any(&mut ws).await,

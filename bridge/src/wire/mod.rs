@@ -13,8 +13,8 @@ use tokio::{
 };
 
 pub use start::{
-    APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, DEFAULT_SANDBOX, SANDBOX_REFUSED, SUPPORTED,
-    SandboxPreset, start, start_with,
+    APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, DEFAULT_SANDBOX, SANDBOX_CHOICE, SANDBOX_REFUSED,
+    SUPPORTED, SandboxPreset, start, start_with,
 };
 pub(crate) use start::{Handshake, prepare};
 

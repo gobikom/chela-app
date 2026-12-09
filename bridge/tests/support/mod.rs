@@ -58,7 +58,11 @@ pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBu
     let wire = wire::start_with(&child, std::path::Path::new("/tmp"), "m1", write_timeout)
         .await
         .unwrap();
-    let handle = lifecycle::spawn(wire);
+    let info = lifecycle::TaskInfo {
+        folder: "/tmp".into(),
+        sandbox: wire::DEFAULT_SANDBOX,
+    };
+    let handle = lifecycle::spawn(wire, info);
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let token = auth::new_token().unwrap();
@@ -197,13 +201,13 @@ pub async fn next_any(ws: &mut Ws) -> Value {
     }
 }
 
-/// The next UI event, skipping the passive attach frames (`approval_status`, read-only state
-/// with its own tests, and the off-Linux approval-channel notice).
+/// The next UI event, skipping the passive attach frames (`approval_status` and `task_info`,
+/// read-only state with their own tests, and the off-Linux approval-channel notice).
 pub async fn next(ws: &mut Ws) -> Value {
     let notice = serde_json::json!({"type":"activity","category":"approval_channel_unavailable"});
     loop {
         let frame = next_any(ws).await;
-        if frame["type"] != "approval_status" && frame != notice {
+        if frame["type"] != "approval_status" && frame["type"] != "task_info" && frame != notice {
             return frame;
         }
     }

@@ -39,7 +39,7 @@ fn fixture_pid(dir: &Path) -> u32 {
 
 async fn child(dir: &Path, label: &str, guard: auth::Guard) -> (Driver, axum::Router, u32) {
     let config = fixture_config(dir, label);
-    let (startup, pending) = prepare_driver(&config).unwrap();
+    let (startup, pending) = prepare_driver(&config, &TaskStart::default()).unwrap();
     let ready = pending.ready().await.unwrap();
     startup.check_ready(&ready).unwrap();
     let handle = startup.into_handle(ready);
@@ -160,7 +160,9 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     std::fs::create_dir(&ui).unwrap();
     let (server, _management) = TaskServer::bind(ui).unwrap();
     let token = server.url().rsplit_once("#t=").unwrap().1;
-    let (startup, pending) = server.prepare(&fixture_config(dir.path(), "exit")).unwrap();
+    let (startup, pending) = server
+        .prepare(&fixture_config(dir.path(), "exit"), TaskStart::default())
+        .unwrap();
     let child = startup.child_observation();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let driver = server.attach(1, false, startup, ready).unwrap();
@@ -262,7 +264,7 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
 
     let peer_dir = tempfile::tempdir_in(dir.path()).unwrap();
     let (startup, pending) = server
-        .prepare(&fixture_config(peer_dir.path(), "B"))
+        .prepare(&fixture_config(peer_dir.path(), "B"), TaskStart::default())
         .unwrap();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let peer = server.attach(2, false, startup, ready).unwrap();
@@ -366,7 +368,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     let port = listener.port();
     let token = listener.url().split_once("#t=").unwrap().1.to_owned();
     let (startup, pending) = listener
-        .prepare(&fixture_config(a_dir.path(), "A"))
+        .prepare(&fixture_config(a_dir.path(), "A"), TaskStart::default())
         .unwrap();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let a = listener.attach(7, true, startup, ready).unwrap();
@@ -412,7 +414,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     };
     assert_eq!(request.value(), 0x987);
     let (startup, pending) = listener
-        .prepare(&fixture_config(b_dir.path(), "B"))
+        .prepare(&fixture_config(b_dir.path(), "B"), TaskStart::default())
         .unwrap();
     let request = request.clone();
     assert!(intent.complete(Disposition::Accepted));

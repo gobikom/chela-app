@@ -52,7 +52,9 @@ impl Managed {
         let session = session
             .as_ref()
             .ok_or_else(|| chela_bridge::error("desktop task listener closed"))?;
-        session.listener.prepare(&session.config)
+        session
+            .listener
+            .prepare(&session.config, chela_bridge::app::TaskStart::default())
     }
 
     pub(crate) fn attach(
