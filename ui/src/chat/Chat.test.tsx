@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -495,6 +495,86 @@ describe("Chat", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "error", code: "events_lost" }));
       expect(screen.getByText("Some updates were missed.")).toBeInTheDocument();
+    });
+  });
+
+  describe("failed turns (#184)", () => {
+    const live = () => document.querySelector('[aria-live="polite"]');
+    const log = () => within(screen.getByRole("log"));
+    const copy = {
+      model_unavailable: ["This model isn't available on your account.", "Start chela with a different model, then send again.",
+        "บัญชีนี้ใช้ model นี้ไม่ได้", "เริ่ม chela ใหม่โดยเลือก model อื่น แล้วส่งอีกครั้ง"],
+      sign_in_required: ["chela needs you to sign in again.", "Sign in to your provider account for chela, then send again.",
+        "chela ต้องให้คุณเข้าสู่ระบบใหม่", "เข้าสู่ระบบบัญชีผู้ให้บริการของ chela อีกครั้ง แล้วส่งใหม่"],
+      usage_limit: ["You've reached your plan's limit for now.", "Try again later, or start chela with a different model.",
+        "ใช้ครบโควตาของแพ็กเกจแล้วในตอนนี้", "ลองใหม่ภายหลัง หรือเริ่ม chela ด้วย model อื่น"],
+      unknown: ["Something went wrong and chela stopped this reply.", "Try sending again. If it keeps happening, check chela's log.",
+        "เกิดข้อผิดพลาด chela จึงหยุดคำตอบนี้", "ลองส่งอีกครั้ง ถ้ายังเกิดซ้ำ ให้ดูบันทึกของ chela"],
+    } as const;
+    const reasons = Object.keys(copy) as (keyof typeof copy)[];
+    const failTurn = (receive: (frame: object) => void, frame: object) => {
+      receive({ type: "turn_started" });
+      receive(frame);
+      receive({ type: "turn_ended", stop_reason: "error" });
+    };
+
+    it.each(reasons)("EN %s: fixed message + hint, announced, never interrupted wording, no Activity", (reason) => {
+      const { managed, receive } = managedChat();
+      failTurn(receive, { type: "turn_failed", reason });
+      const [message, hint] = copy[reason];
+      expect(log().getByText(message)).toBeInTheDocument();
+      expect(log().getByText(hint)).toBeInTheDocument();
+      expect(log().queryByText(/No reply|Reply may be incomplete/)).toBeNull();
+      expect(live()).toHaveTextContent(message);
+      expect(live()).not.toHaveTextContent("Reply interrupted.");
+      expect(useStore.getState().activity).toEqual([]);
+      expect(screen.getByText(/Connected/)).toBeInTheDocument();
+      managed.close();
+    });
+
+    it.each(reasons)("TH %s: Thai message + hint", async (reason) => {
+      await i18n.changeLanguage("th");
+      const { managed, receive } = managedChat();
+      failTurn(receive, { type: "turn_failed", reason });
+      const [, , message, hint] = copy[reason];
+      expect(log().getByText(message)).toBeInTheDocument();
+      expect(log().getByText(hint)).toBeInTheDocument();
+      expect(live()).toHaveTextContent(message);
+      managed.close();
+    });
+
+    it("#21: diagnostic text riding on the frame never reaches the UI; an unknown reason shows the unknown copy", () => {
+      const { managed, receive } = managedChat();
+      failTurn(receive, {
+        type: "turn_failed",
+        reason: "future_reason",
+        message: "codex returned 401 SYNTHETIC_TOKEN /Users/someone",
+        detail: "https://example.invalid",
+      });
+      expect(log().getByText(copy.unknown[0])).toBeInTheDocument();
+      for (const marker of ["SYNTHETIC_TOKEN", "/Users/someone", "example.invalid", "401"]) {
+        expect(document.body.textContent).not.toContain(marker);
+      }
+      expect(useStore.getState().error).toBeNull();
+      managed.close();
+    });
+
+    it("control: an older bridge (no turn_failed) still shows the interrupted copy", () => {
+      const { managed, receive } = managedChat();
+      receive({ type: "turn_started" });
+      receive({ type: "turn_ended", stop_reason: "error" });
+      expect(screen.getByText("No reply \u2014 interrupted before any text.")).toBeInTheDocument();
+      expect(live()).toHaveTextContent("Reply interrupted.");
+      managed.close();
+    });
+
+    it("control: Stop still shows the interrupted copy", () => {
+      const { managed, receive } = managedChat();
+      receive({ type: "turn_started" });
+      receive({ type: "turn_ended", stop_reason: "interrupted" });
+      expect(screen.getByText("No reply \u2014 interrupted before any text.")).toBeInTheDocument();
+      expect(live()).toHaveTextContent("Reply interrupted.");
+      managed.close();
     });
   });
 });

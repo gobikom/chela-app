@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { UiEvent } from "../protocol";
+import { TURN_FAILURE_REASONS, type UiEvent } from "../protocol";
 import { createTaskStore, type State } from "./store";
 
 const useStore = createTaskStore();
@@ -160,6 +160,66 @@ describe("one turn-end path", () => {
     s.fail("send_failed");
     s.addUser("again");
     expect(useStore.getState().error).toBeNull();
+  });
+
+  describe("failed turns (#184)", () => {
+    const fail = (reason: (typeof TURN_FAILURE_REASONS)[number] = "model_unavailable") =>
+      useStore.getState().apply({ type: "turn_failed", reason });
+
+    it.each(TURN_FAILURE_REASONS)("F1 turn_failed %s then turn_ended error labels the turn failed", (reason) => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail(reason);
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      const now = useStore.getState();
+      expect([now.running, now.lastEnd, now.failure]).toEqual([false, "failed", reason]);
+      expect(now.messages.at(-1)).toMatchObject({ incomplete: true, failure: reason });
+    });
+
+    it("F2 turn_failed while not running changes nothing", () => {
+      useStore.getState().addUser("hi");
+      const before = useStore.getState();
+      fail();
+      expect(useStore.getState()).toEqual(before);
+    });
+
+    it("F3 turn_started after a failed turn resets failure and lastEnd", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail();
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      s.apply({ type: "turn_started" });
+      expect([useStore.getState().failure, useStore.getState().lastEnd]).toEqual([null, null]);
+    });
+
+    it("F4 turn_failed then a dropped socket still labels the turn failed", () => {
+      const s = useStore.getState();
+      s.setConnection("open");
+      s.apply({ type: "turn_started" });
+      fail("usage_limit");
+      s.setConnection("closed");
+      expect(useStore.getState().lastEnd).toBe("failed");
+      expect(useStore.getState().messages.at(-1)).toMatchObject({ incomplete: true, failure: "usage_limit" });
+    });
+
+    it("F5 turn_failed then a second turn_started (lost turn_ended) marks the earlier reply failed", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail("sign_in_required");
+      s.apply({ type: "turn_started" });
+      const now = useStore.getState();
+      expect(now.failure).toBeNull();
+      expect(now.running).toBe(true);
+      expect(now.messages.map((m) => m.failure)).toEqual(["sign_in_required", undefined]);
+    });
+
+    it("a recorded failure overrides a clean stop reason", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail("unknown");
+      s.apply({ type: "turn_ended", stop_reason: "done" });
+      expect(useStore.getState().lastEnd).toBe("failed");
+    });
   });
 
   it("structure: `running: false` appears only in the initial state and inside endTurn", () => {

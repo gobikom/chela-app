@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, SHAPE, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, SHAPE, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -30,7 +30,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason" } as const;
   const shapeOf = (source: string) => {
     const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
@@ -48,7 +48,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown" } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -61,6 +61,19 @@ describe("protocol mirror", () => {
     }
     for (const category of ["__proto__", "SYNTHETIC_TOKEN && echo marker"]) {
       expect(classifyEvent(JSON.stringify({ type: "activity", category }))).toEqual({ kind: "ignored-activity", reason: "unknown-category" });
+    }
+  });
+
+  it("mirrors the Rust turn failure reasons and projects away other fields", () => {
+    expect([...TURN_FAILURE_REASONS].sort()).toEqual(variants("TurnFailureReason").sort());
+    for (const reason of TURN_FAILURE_REASONS) {
+      const frame = { type: "turn_failed", reason, message: "SYNTHETIC_TOKEN /Users/someone", detail: "https://example.invalid" };
+      expect(classifyEvent(JSON.stringify(frame))).toEqual({ kind: "known", event: { type: "turn_failed", reason } });
+    }
+    // B10: a missing, mistyped or newer reason still labels the turn failed, never the malformed-frame path.
+    for (const reason of [undefined, null, 4, "__proto__", "future_reason", { detail: "SYNTHETIC_TOKEN" }]) {
+      expect(classifyEvent(JSON.stringify({ type: "turn_failed", reason })))
+        .toEqual({ kind: "known", event: { type: "turn_failed", reason: "unknown" } });
     }
   });
 
@@ -93,12 +106,12 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : "malformed");
+        expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "turn_failed" ? "known" : "malformed");
       }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status", "activity"];
+    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied"]; // next slice: approval state
     const quiet = [...QUIET];
     expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());

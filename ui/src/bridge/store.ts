@@ -1,11 +1,12 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ActivityCategory, UiEvent } from "../protocol";
+import type { ActivityCategory, TurnFailureReason, UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
 export type PromptStatus = "pending" | "queued" | "unknown";
 export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
+  failure?: TurnFailureReason;
 };
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
@@ -16,7 +17,9 @@ export type State = {
   running: boolean;
   turnStartedAt: number | null;
   /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
-  lastEnd: "clean" | "interrupted" | null;
+  lastEnd: "clean" | "interrupted" | "failed" | null;
+  /** Reason the bridge gave for the running or last turn's failure; set only by `turn_failed` while running, reset by `turn_started`. */
+  failure: TurnFailureReason | null;
   /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. A reconnect forgets them; an older bridge sends no status, so they are its only source. */
   pendingApprovals: string[];
   /**
@@ -40,10 +43,10 @@ export type State = {
   apply: (event: UiEvent, now?: number) => void;
 };
 
-function markLastAssistant(messages: Message[]): Message[] {
+function markLastAssistant(messages: Message[], failure?: TurnFailureReason): Message[] {
   const last = messages[messages.length - 1];
   if (!last || last.role !== "assistant") return messages;
-  return [...messages.slice(0, -1), { ...last, incomplete: true }];
+  return [...messages.slice(0, -1), { ...last, incomplete: true, ...(failure && { failure }) }];
 }
 
 /**
@@ -59,12 +62,14 @@ const CLEAN = new Set(["done", "assistant_stopped", "end_turn"]);
  */
 function endTurn(s: State, clean: boolean): Partial<State> {
   if (!s.running) return {};
+  // A recorded failure overrides a clean stop reason (fail closed) and any later "interrupted" cause.
+  const failed = s.failure !== null;
   return {
     running: false,
     turnStartedAt: null,
     pendingApprovals: [],
-    lastEnd: clean ? "clean" : "interrupted",
-    messages: clean ? s.messages : markLastAssistant(s.messages),
+    lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
+    messages: clean && !failed ? s.messages : markLastAssistant(s.messages, s.failure ?? undefined),
   };
 }
 
@@ -86,6 +91,7 @@ export function createTaskStore(): TaskStore {
     running: false,
     turnStartedAt: null,
     lastEnd: null,
+    failure: null,
     pendingApprovals: [],
     approvalStatus: null,
     stopped: null,
@@ -124,6 +130,7 @@ export function createTaskStore(): TaskStore {
               running: true,
               turnStartedAt: now,
               lastEnd: null,
+              failure: null,
               pendingApprovals: [],
               error: null,
               messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
@@ -138,6 +145,8 @@ export function createTaskStore(): TaskStore {
           }
           case "turn_ended":
             return endTurn(s, CLEAN.has(event.stop_reason));
+          case "turn_failed":
+            return s.running ? { failure: event.reason } : {};
           case "agent_stopped":
             return { ...endTurn(s, false), stopped: event.reason };
           case "error":
