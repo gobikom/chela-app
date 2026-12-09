@@ -47,7 +47,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const { i18n } = useTranslation();
   const mode = useSafetyMode();
   const { setPreset } = useSafetyChoice();
-  const { select, reset, defaultModel } = useModelChoice();
+  const { select, reset, defaultModel, models } = useModelChoice();
   const touched = useRef(new Set<Control>());
   const values = useRef<{ language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string | null }>({});
   const latest = useRef({ preferences, mode, save, defaultModel });
@@ -79,6 +79,17 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     }
   }, [preferences, signature, mode, i18n, setPreset, select, reset]);
 
+  // The catalog dropped a model the person picked (the model choice resets itself): forget it here too, so a later
+  // language or Safety save does not send a dropped id.
+  const picked = values.current.model;
+  useEffect(() => {
+    if (touched.current.has("model") && picked && !models.some((m) => m.id === picked)) {
+      touched.current.delete("model");
+      values.current.model = undefined;
+      setModelPicked(false);
+    }
+  }, [models, picked]);
+
   const flush = useCallback(() => {
     const controls = queued.current;
     const { preferences: held, mode: safetyMode, save: send } = latest.current;
@@ -91,7 +102,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     if (result === "busy") return; // another command is pending: try again when it ends
     queued.current = null;
     if (result === "sent") sent.current = controls;
-    else if (result === "offline") setFailed((all) => [...new Set([...all, ...controls])]);
+    else setFailed((all) => [...new Set([...all, ...controls])]);
   }, []);
 
   // How the last save ended: an accepted full save clears every failure; any other ending marks the controls it carried.

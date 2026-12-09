@@ -149,7 +149,12 @@ it("shows not_saved in AI services when the model was the change", async () => {
 });
 
 it("shows the model-gone note until the user picks a model, and the New task dialog shows the default", async () => {
-  setup({ language: null, sandbox: null, model: null, model_reset: true });
+  const { snapshot } = setup({ language: null, sandbox: null, model: GPT.id, model_reset: false });
+  await act(async () => {});
+  await go("New task");
+  expect(screen.getByText("Model: gpt-6.2 · ChatGPT")).toBeVisible();
+  await userEvent.setup().keyboard("{Escape}");
+  snapshot({ language: null, sandbox: null, model: null, model_reset: true });
   await go("New task");
   expect(screen.getByText("Model: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
   await userEvent.setup().keyboard("{Escape}");
@@ -157,6 +162,46 @@ it("shows the model-gone note until the user picks a model, and the New task dia
   expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
   await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
   expect(screen.queryByText(en["ai.saved_model_gone"])).toBeNull();
+});
+
+it("keeps a model the user picked when a later snapshot says otherwise", async () => {
+  const { snapshot } = setup();
+  await go("AI services");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  snapshot({ language: null, sandbox: null, model: null, model_reset: false });
+  await act(async () => {});
+  expect(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" })).toBeChecked();
+});
+
+it("holds a save behind a create in flight and sends exactly one after it ends", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await go("New task");
+  await u.click(screen.getByRole("button", { name: "Start task" }));
+  const create = JSON.parse(management.sent.at(-1)!) as { type: string; request: string };
+  expect(create.type).toBe("create");
+  await go("Settings");
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  expect(saves(management)).toHaveLength(0);
+  act(() => management.frame({ type: "result", operation: "create", id: create.request, disposition: "accepted" }));
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ sandbox: "read-only" });
+});
+
+it("does not send a model the catalog dropped with a later language save", async () => {
+  const { management, snapshot } = setup();
+  const u = userEvent.setup();
+  await go("AI services");
+  await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  answer(management, "accepted");
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
+    models: [CLAUDE], default_model: CLAUDE.id, preferences: NONE,
+  }));
+  snapshot(NONE);
+  await go("Settings");
+  await u.click(screen.getByRole("radio", { name: "ไทย" }));
+  expect(saves(management).at(-1)).toMatchObject({ language: "th", model: null });
 });
 
 it("renders the three new strings in Thai", async () => {
