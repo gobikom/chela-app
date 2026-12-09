@@ -24,9 +24,9 @@ struct Session {
     config: Config,
     owner: Arc<Management>,
     terminal_watch: watch::Sender<()>,
-    /// Folders of accepted creates, most recent first, seeded with the launch folder.
-    /// Session memory only (plan PR7 D2).
-    recent: VecDeque<WorkFolder>,
+    /// Display forms of the folders of accepted creates, most recent first: the launch folder,
+    /// then the saved ones (plan item 3, AC9). Saved with the preferences when there is a store.
+    recent: VecDeque<String>,
     /// The models a new task may choose (plan item 2, D1). Empty: no choice (a legacy `model`
     /// that fails the catalog's id rule). Fixed for the session.
     catalog: Catalog,
@@ -48,8 +48,7 @@ impl Session {
                 .model
                 .as_ref()
                 .map(|m| m.as_str().to_owned()),
-            // Recent folders are not remembered yet.
-            recent_folders: Vec::new(),
+            recent_folders: self.recent.iter().cloned().collect(),
         }
     }
 }
@@ -79,11 +78,11 @@ fn catalog(
     }
 }
 
-/// Moves `folder` to the front, deduplicated by canonical path, keeping at most
-/// [`MAX_RECENT_FOLDERS`].
-fn remember(recent: &mut VecDeque<WorkFolder>, folder: &WorkFolder) {
-    recent.retain(|known| known.path() != folder.path());
-    recent.push_front(folder.clone());
+/// Moves `folder` to the front, deduplicated by display form (the canonical path, home shown as
+/// `~`), keeping at most [`MAX_RECENT_FOLDERS`].
+fn remember(recent: &mut VecDeque<String>, folder: &str) {
+    recent.retain(|known| known != folder);
+    recent.push_front(folder.to_owned());
     recent.truncate(MAX_RECENT_FOLDERS);
 }
 
@@ -103,22 +102,36 @@ fn membership(catalog: &Catalog, model: &str) -> Membership {
     }
 }
 
-/// The loaded record as the session's starting values (plan D2/D4, AC6). A saved model the catalog no longer offers is dropped with
+/// The loaded record as the session's starting values (plan D2/D4, AC6/AC9). `launch` is the
+/// launch folder's display form when it passed the folder checks; the saved recents follow it,
+/// deduplicated, never probed. A saved model the catalog no longer offers is dropped with
 /// `model_reset`, and the returned flag asks for one write so it cannot come back if the model
 /// is listed again later. Safety is dropped where the host has no Safety choice.
-fn restore(record: Record, catalog: &Catalog, sandbox_choice: bool) -> (Preferences, bool) {
+fn restore(
+    record: Record,
+    catalog: &Catalog,
+    sandbox_choice: bool,
+    launch: Option<String>,
+) -> (Preferences, VecDeque<String>, bool) {
     let (model, model_reset) = match record.model.as_deref().map(|m| membership(catalog, m)) {
         None | Some(Membership::Default) => (None, false),
         Some(Membership::Chosen(id)) => (Some(id), false),
         Some(Membership::NotOffered) => (None, true),
     };
+    let mut recent = VecDeque::new();
+    for folder in launch.into_iter().chain(record.recent_folders) {
+        if !recent.contains(&folder) {
+            recent.push_back(folder);
+        }
+    }
+    recent.truncate(MAX_RECENT_FOLDERS);
     let preferences = Preferences {
         language: record.language,
         sandbox: record.sandbox.filter(|_| sandbox_choice),
         model,
         model_reset,
     };
-    (preferences, model_reset)
+    (preferences, recent, model_reset)
 }
 
 /// How a `preferences` command ended (plan D7/Q6).
@@ -177,14 +190,11 @@ impl Managed {
         })?;
         // The launch folder seeds the recents only if it passes the same checks as a chosen one.
         // Checked before the session lock is taken: it touches the filesystem.
-        let mut recent = VecDeque::new();
-        if let Some(folder) = config.cwd.to_str().and_then(|cwd| {
+        let launch = config.cwd.to_str().and_then(|cwd| {
             let folder = chela_bridge::folder::resolve(cwd).ok()?;
             chela_bridge::folder::permit(folder.path(), DEFAULT_SANDBOX).ok()?;
-            Some(folder)
-        }) {
-            recent.push_front(folder);
-        }
+            Some(folder.display().to_owned())
+        });
         let record = match store.as_ref().map(PreferencesStore::load) {
             None | Some(Ok(None)) => Record::default(),
             Some(Ok(Some(record))) => record,
@@ -193,7 +203,7 @@ impl Managed {
                 Record::default()
             }
         };
-        let (preferences, rewrite) = restore(record, &catalog, SANDBOX_CHOICE);
+        let (preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
         let mut session = self.session();
         if session.is_some() {
             return Err(chela_bridge::error("desktop task listener already started").into());
@@ -323,10 +333,16 @@ impl Managed {
         }
     }
 
-    /// Records the folder of a create whose task became ready; the next `publish` carries it.
+    /// Records the folder of a create whose task became ready and saves it (best effort); the
+    /// next `publish` carries it.
     pub(crate) fn note_accepted(&self, folder: &WorkFolder) {
-        if let Some(session) = self.session().as_mut() {
-            remember(&mut session.recent, folder);
+        let changed = self.session().as_mut().is_some_and(|session| {
+            let before = session.recent.clone();
+            remember(&mut session.recent, folder.display());
+            session.store.is_some() && session.recent != before
+        });
+        if changed {
+            self.save();
         }
     }
 
@@ -436,11 +452,7 @@ impl Managed {
                                 StartupFailures::Two(ids.map(|id| id.value().into()))
                             }
                         },
-                        recent_folders: session
-                            .recent
-                            .iter()
-                            .map(|folder| folder.display().to_owned())
-                            .collect(),
+                        recent_folders: session.recent.iter().cloned().collect(),
                         sandbox_choice: SANDBOX_CHOICE,
                         models: session.catalog.clone(),
                         preferences: session.store.as_ref().map(|_| Preferences {
@@ -480,26 +492,19 @@ mod recent_tests {
             |i: usize| chela_bridge::folder::resolve(dirs[i].path().to_str().unwrap()).unwrap();
         let mut recent = VecDeque::new();
         for i in 0..3 {
-            remember(&mut recent, &folder(i));
+            remember(&mut recent, folder(i).display());
         }
         // The same folder through another spelling moves to the front, once.
         let again =
             chela_bridge::folder::resolve(&format!("{}/.", dirs[0].path().display())).unwrap();
-        remember(&mut recent, &again);
-        let paths =
-            |r: &VecDeque<WorkFolder>| r.iter().map(|f| f.path().to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            paths(&recent),
-            [folder(0), folder(2), folder(1)].map(|f| f.path().to_owned())
-        );
+        remember(&mut recent, again.display());
+        let shown = |i: usize| folder(i).display().to_owned();
+        assert_eq!(Vec::from(recent.clone()), [shown(0), shown(2), shown(1)]);
         for i in 3..7 {
-            remember(&mut recent, &folder(i));
+            remember(&mut recent, folder(i).display());
         }
         assert_eq!(recent.len(), MAX_RECENT_FOLDERS);
-        assert_eq!(
-            paths(&recent),
-            [6, 5, 4, 3, 0].map(|i| folder(i).path().to_owned())
-        );
+        assert_eq!(Vec::from(recent), [6, 5, 4, 3, 0].map(shown));
     }
 }
 

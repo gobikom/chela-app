@@ -65,25 +65,25 @@ fn record(model: Option<&str>) -> Record {
 fn restore_checks_the_model_against_the_catalog() {
     let catalog = catalog();
     // An offered, non-default model is kept.
-    let (prefs, rewrite) = restore(record(Some(OTHER)), &catalog, true);
+    let (prefs, _, rewrite) = restore(record(Some(OTHER)), &catalog, true, None);
     assert_eq!(prefs.model.as_ref().map(ModelId::as_str), Some(OTHER));
     assert!(!prefs.model_reset && !rewrite);
     // Equal to the default reads as the default, so a later default change still applies.
-    let (prefs, rewrite) = restore(record(Some(DEFAULT)), &catalog, true);
+    let (prefs, _, rewrite) = restore(record(Some(DEFAULT)), &catalog, true, None);
     assert_eq!(prefs.model, None);
     assert!(!prefs.model_reset && !rewrite);
     // Stale: dropped, noted, and written once.
-    let (prefs, rewrite) = restore(record(Some("gpt-0")), &catalog, true);
+    let (prefs, _, rewrite) = restore(record(Some("gpt-0")), &catalog, true, None);
     assert_eq!(prefs.model, None);
     assert!(prefs.model_reset && rewrite);
     // A legacy single model offers no choice: any saved model is stale.
-    let (prefs, rewrite) = restore(record(Some(OTHER)), &Catalog::default(), true);
+    let (prefs, _, rewrite) = restore(record(Some(OTHER)), &Catalog::default(), true, None);
     assert_eq!(
         (prefs.model, prefs.model_reset, rewrite),
         (None, true, true)
     );
     // Nothing saved: nothing to reset.
-    let (prefs, rewrite) = restore(record(None), &catalog, true);
+    let (prefs, _, rewrite) = restore(record(None), &catalog, true, None);
     assert_eq!(
         (prefs.model, prefs.model_reset, rewrite),
         (None, false, false)
@@ -92,18 +92,30 @@ fn restore_checks_the_model_against_the_catalog() {
 
 #[test]
 fn restore_drops_safety_where_there_is_no_choice_and_keeps_the_language() {
-    let (prefs, _) = restore(record(None), &catalog(), true);
+    let (prefs, _, _) = restore(record(None), &catalog(), true, None);
     assert_eq!(prefs.sandbox, Some(SafetyPreference::ReadOnly));
     assert_eq!(prefs.language, Some(Language::Th));
-    let (prefs, _) = restore(record(None), &catalog(), false);
+    let (prefs, _, _) = restore(record(None), &catalog(), false, None);
     assert_eq!(prefs.sandbox, None);
     assert_eq!(prefs.language, Some(Language::Th));
 }
 
-/// D2: a stale model is dropped and the file rewritten once (other fields kept); the snapshot
-/// shows what memory holds.
+#[test]
+fn restore_puts_the_launch_folder_first_and_keeps_saved_recents_unprobed() {
+    let mut saved = record(None);
+    saved.recent_folders = ["~/a", "~/launch", "~/b", "~/c", "~/d", "~/e"]
+        .map(String::from)
+        .to_vec();
+    let (_, recent, _) = restore(saved.clone(), &catalog(), true, Some("~/launch".into()));
+    assert_eq!(Vec::from(recent), ["~/launch", "~/a", "~/b", "~/c", "~/d"]);
+    let (_, recent, _) = restore(saved, &catalog(), true, None);
+    assert_eq!(Vec::from(recent), ["~/a", "~/launch", "~/b", "~/c", "~/d"]);
+}
+
+/// D2: a stale model is dropped and the file rewritten once (other fields kept); recents of
+/// folders that no longer exist survive (never probed); the snapshot shows what memory holds.
 #[tokio::test(flavor = "current_thread")]
-async fn a_stale_model_is_reset_and_written_once() {
+async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
     write(
@@ -125,7 +137,7 @@ async fn a_stale_model_is_reset_and_written_once() {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":"th","sandbox":sandbox,"model":null,
-            "recent_folders":[]})
+            "recent_folders":[launch, "/no/such/folder/anywhere", "~/shop"]})
     );
     let life = life();
     let mut socket = manage(&managed).await;
@@ -138,7 +150,10 @@ async fn a_stale_model_is_reset_and_written_once() {
         snapshot["preferences"],
         json!({"language":"th","sandbox":sandbox,"model":null,"model_reset":true})
     );
-    assert_eq!(snapshot["recent_folders"], json!([launch]));
+    assert_eq!(
+        snapshot["recent_folders"],
+        json!([launch, "/no/such/folder/anywhere", "~/shop"])
+    );
     assert_eq!(snapshot["sandbox_choice"], SANDBOX_CHOICE);
     managed.close_listener();
 }
@@ -244,10 +259,14 @@ async fn a_preferences_command_is_saved_and_published() {
         snapshot["preferences"],
         json!({"language":"th","sandbox":sandbox,"model":OTHER,"model_reset":false})
     );
+    let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
+        .unwrap()
+        .display()
+        .to_owned();
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":"th","sandbox":sandbox,"model":OTHER,
-            "recent_folders":[]})
+            "recent_folders":[launch]})
     );
     managed.close_listener();
 }
@@ -409,4 +428,58 @@ async fn the_launch_task_uses_the_remembered_choices_and_is_unchanged_without_th
     let full = launch_argv(dir.path(), Some(PreferencesStore::in_dir(&prefs))).await;
     assert!(!full.contains("danger-full-access"), "{full}");
     assert_eq!(full, baseline);
+}
+
+/// AC9: an accepted folder is saved, most recent first, in display form.
+#[tokio::test(flavor = "current_thread")]
+async fn accepted_folders_are_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    let chosen = dir.path().join("chosen");
+    fs::create_dir(&chosen).unwrap();
+    let folder = chela_bridge::folder::resolve(chosen.to_str().unwrap()).unwrap();
+    managed.note_accepted(&folder);
+    let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
+        .unwrap()
+        .display()
+        .to_owned();
+    assert_eq!(
+        saved(&prefs)["recent_folders"],
+        json!([folder.display(), launch])
+    );
+    managed.close_listener();
+    // The next launch shows them after its own launch folder, without probing.
+    fs::remove_dir(&chosen).unwrap();
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    let life = life();
+    let mut socket = manage(&managed).await;
+    managed.publish(&life);
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot"
+            && v["recent_folders"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+    })
+    .await;
+    assert_eq!(
+        snapshot["recent_folders"],
+        json!([launch, folder.display()])
+    );
+    managed.close_listener();
 }
