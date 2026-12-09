@@ -577,4 +577,47 @@ describe("Chat", () => {
       managed.close();
     });
   });
+
+  describe("restyled thread and composer", () => {
+    it("greets an empty conversation with a heading that leaves once a message arrives", () => {
+      render(<Chat client={client} />, { wrapper });
+      expect(screen.getByRole("heading", { name: "What can I help with today?" })).toBeVisible();
+      act(() => { useStore.getState().addUser("hi"); });
+      expect(screen.queryByRole("heading", { name: "What can I help with today?" })).toBeNull();
+    });
+
+    it("keeps who-said-what for screen readers on the right-aligned user bubble", async () => {
+      render(<Chat client={client} />, { wrapper });
+      act(() => {
+        useStore.getState().addUser("hi");
+        useStore.getState().apply({ type: "turn_started" });
+        useStore.getState().apply({ type: "text", text: "hello back" });
+      });
+      expect(screen.getByText("You")).toHaveClass("sr-only");
+      expect(screen.getByText("hi")).toBeVisible();
+      expect(await screen.findByText("hello back")).toBeVisible();
+      expect(screen.getByText("chela", { selector: "p" })).not.toHaveClass("sr-only");
+    });
+
+    it("the round Send and Stop keep their text names", async () => {
+      render(<Chat client={client} />, { wrapper });
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send.textContent?.trim()).toBe("Send");
+      expect(send.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      const stop = screen.getByRole("button", { name: "Stop" });
+      expect(stop.textContent?.trim()).toBe("Stop");
+      expect(stop.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      await act(() => i18n.changeLanguage("th"));
+      expect(screen.getByRole("button", { name: "หยุด" })).toBeInTheDocument();
+      act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
+      expect(screen.getByRole("button", { name: "ส่ง" }).textContent?.trim()).toBe("ส่ง");
+    });
+
+    it("Send is the first button in the composer form", () => {
+      render(<Chat client={client} />, { wrapper });
+      expect(screen.getByRole("textbox").closest("form")!.querySelector("button"))
+        .toBe(screen.getByRole("button", { name: "Send" }));
+    });
+  });
 });
