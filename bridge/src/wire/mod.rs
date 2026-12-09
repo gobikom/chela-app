@@ -12,7 +12,10 @@ use tokio::{
     process::{ChildStdin, ChildStdout},
 };
 
-pub use start::{APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, SUPPORTED, start, start_with};
+pub use start::{
+    APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, DEFAULT_SANDBOX, SANDBOX_REFUSED, SUPPORTED,
+    SandboxPreset, start, start_with,
+};
 pub(crate) use start::{Handshake, prepare};
 
 /// One chela stdout line may not exceed this (B15).

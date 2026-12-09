@@ -30,6 +30,38 @@ pub const APPROVAL_CHANNEL: bool = cfg!(target_os = "linux");
 const APPROVAL_CHANNEL_OFF: &str = "approval channel unavailable on this OS: chela runs without it and declines actions that need approval";
 pub const APPROVAL_CHANNEL_REFUSED: &str = "chela refused its approval channel on this host; it needs Linux with kernel.yama.ptrace_scope set to at least 1";
 
+/// chela's operator sandbox presets (`chela --sandbox <preset>`, chela 1.47+).
+/// The later Settings slice chooses one; today only [`DEFAULT_SANDBOX`] is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SandboxPreset {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+impl SandboxPreset {
+    /// The exact `--sandbox` value chela parses (chela-kernel `SandboxPreset::from_str`).
+    pub const fn as_arg(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::DangerFullAccess => "danger-full-access",
+        }
+    }
+}
+
+/// macOS confines bash to the project folder with Seatbelt (chela 1.49.2+), so commands
+/// run there and writes outside it are refused. Linux is left as-is: with the approval
+/// channel an active preset makes bash ask for approval the passive UI cannot give
+/// (chela#1197). Windows has no backend, and chela refuses interactive mode there.
+pub const DEFAULT_SANDBOX: Option<SandboxPreset> = if cfg!(target_os = "macos") {
+    Some(SandboxPreset::WorkspaceWrite)
+} else {
+    None
+};
+pub const SANDBOX_REFUSED: &str =
+    "chela refused its sandbox setting on this computer; update chela to 1.49.2 or later";
+
 /// I-V: outside this range the bridge refuses to serve (fails closed).
 pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
 
@@ -108,7 +140,7 @@ pub(crate) fn prepare(
 ) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
-    let cmd = chela_command(executable, cwd, model, APPROVAL_CHANNEL);
+    let cmd = chela_command(executable, cwd, model, DEFAULT_SANDBOX, APPROVAL_CHANNEL);
     // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
     let pending = child_process::start(cmd, Policy::default())?;
     let handshake = Handshake {
@@ -121,11 +153,21 @@ pub(crate) fn prepare(
 }
 
 /// Argv order is load-bearing for the test fixtures: the model stays at `$7` and `--cwd DIR`
-/// stays last on every OS, so the optional flag sits between them.
-fn chela_command(executable: &Path, cwd: &Path, model: &str, approval_channel: bool) -> Command {
+/// stays last on every OS, so the optional flags sit between them: `--sandbox P`, then
+/// `--approval-channel`.
+fn chela_command(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    sandbox: Option<SandboxPreset>,
+    approval_channel: bool,
+) -> Command {
     let mut cmd = Command::new(executable);
     cmd.args(["--interactive", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--model", model]);
+    if let Some(preset) = sandbox {
+        cmd.args(["--sandbox", preset.as_arg()]);
+    }
     if approval_channel {
         cmd.arg("--approval-channel");
     }
@@ -149,6 +191,15 @@ fn refuses_approval_channel(v: &Value) -> bool {
         && v["message"]
             .as_str()
             .is_some_and(|m| m.starts_with("--approval-channel refused"))
+}
+
+/// Fail closed: the start fails and is never retried without `--sandbox`.
+fn refuses_sandbox(v: &Value) -> bool {
+    v["type"] == "error"
+        && v["code"] == "usage"
+        && v["message"].as_str().is_some_and(|m| {
+            m.starts_with("--sandbox") || m.starts_with("unrecognised argument: --sandbox")
+        })
 }
 
 /// Names an unexpected first frame. An error frame shows its `code` only when it is a short
@@ -234,6 +285,9 @@ async fn ready(
         if refuses_approval_channel(&start) {
             return Err(error(APPROVAL_CHANNEL_REFUSED).into());
         }
+        if refuses_sandbox(&start) {
+            return Err(error(SANDBOX_REFUSED).into());
+        }
         if start["type"] != "process_start" || start["seq"] != 0 {
             return Err(error(&format!(
                 "expected process_start at seq 0; got {}",
@@ -294,7 +348,7 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn chela_argv_carries_the_flag_only_when_enabled() {
+    fn chela_argv_matrix_keeps_model_seventh_and_cwd_last() {
         let base = [
             "--interactive",
             "--input-format",
@@ -304,19 +358,86 @@ mod tests {
             "--model",
             "m",
         ];
-        for enabled in [true, false] {
-            let cmd = chela_command(Path::new("chela"), Path::new("/w"), "m", enabled);
-            let args: Vec<&OsStr> = cmd.get_args().collect();
-            let mut expected: Vec<&str> = base.to_vec();
-            if enabled {
-                expected.push("--approval-channel");
+        let presets = [
+            None,
+            Some(SandboxPreset::ReadOnly),
+            Some(SandboxPreset::WorkspaceWrite),
+            Some(SandboxPreset::DangerFullAccess),
+        ];
+        for sandbox in presets {
+            for channel in [false, true] {
+                let cmd = chela_command(Path::new("chela"), Path::new("/w"), "m", sandbox, channel);
+                let args: Vec<&OsStr> = cmd.get_args().collect();
+                let mut expected: Vec<&str> = base.to_vec();
+                if let Some(p) = sandbox {
+                    expected.extend(["--sandbox", p.as_arg()]);
+                }
+                if channel {
+                    expected.push("--approval-channel");
+                }
+                expected.extend(["--cwd", "/w"]);
+                assert_eq!(args, expected, "sandbox={sandbox:?} channel={channel}");
+                // The fixture contract: the model is `$7` and the cwd is last.
+                assert_eq!(args[6], "m");
+                assert_eq!(args.last().copied(), Some(OsStr::new("/w")));
             }
-            expected.extend(["--cwd", "/w"]);
-            assert_eq!(args, expected, "enabled={enabled}");
-            // The fixture contract: the model is `$7` and the cwd is last.
-            assert_eq!(args[6], "m");
-            assert_eq!(args.last().copied(), Some(OsStr::new("/w")));
         }
+    }
+
+    #[test]
+    fn sandbox_preset_args_are_chelas_spellings() {
+        assert_eq!(SandboxPreset::ReadOnly.as_arg(), "read-only");
+        assert_eq!(SandboxPreset::WorkspaceWrite.as_arg(), "workspace-write");
+        assert_eq!(
+            SandboxPreset::DangerFullAccess.as_arg(),
+            "danger-full-access"
+        );
+    }
+
+    #[test]
+    fn default_sandbox_follows_the_host_os() {
+        assert_eq!(
+            DEFAULT_SANDBOX,
+            cfg!(target_os = "macos").then_some(SandboxPreset::WorkspaceWrite)
+        );
+    }
+
+    #[test]
+    fn sandbox_refusal_matcher_needs_type_code_and_prefix() {
+        let refusal = json!({"seq":0,"type":"error","code":"usage","fatal":true,
+            "message":"--sandbox: expected read-only"});
+        assert!(refuses_sandbox(&refusal));
+        let mut unrecognised = refusal.clone();
+        unrecognised["message"] = json!("unrecognised argument: --sandbox");
+        assert!(refuses_sandbox(&unrecognised));
+        let mut other_flag = refusal.clone();
+        other_flag["message"] = json!("unrecognised argument: --x");
+        assert!(!refuses_sandbox(&other_flag));
+        let mut other_code = refusal.clone();
+        other_code["code"] = json!("other");
+        assert!(!refuses_sandbox(&other_code));
+        let mut mid_string = refusal.clone();
+        mid_string["message"] = json!("usage: --sandbox bad");
+        assert!(!refuses_sandbox(&mid_string));
+        let mut other_type = refusal.clone();
+        other_type["type"] = json!("process_start");
+        assert!(!refuses_sandbox(&other_type));
+        let mut no_message = refusal;
+        no_message.as_object_mut().unwrap().remove("message");
+        assert!(!refuses_sandbox(&no_message));
+    }
+
+    #[test]
+    fn sandbox_refusal_matcher_accepts_the_real_chela_frames() {
+        // Verbatim seq-0 stdout of chela 1.49.4 on macOS (`--sandbox bogus`, `--sandbox`).
+        for real in [
+            r#"{"seq":0,"ts":"2026-12-09T10:40:00.000Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--sandbox: expected read-only, workspace-write, or danger-full-access"}"#,
+            r#"{"seq":0,"ts":"2026-12-09T10:40:00.000Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--sandbox requires a value"}"#,
+        ] {
+            assert!(refuses_sandbox(&startup_json(real).unwrap()), "{real}");
+        }
+        let approval = r#"{"seq":0,"ts":"2026-12-09T10:32:08.461Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--approval-channel refused: it requires Linux (kernel.yama.ptrace_scope >= 1 and prctl(PR_SET_DUMPABLE, 0)); this OS has neither"}"#;
+        assert!(!refuses_sandbox(&startup_json(approval).unwrap()));
     }
 
     #[test]
