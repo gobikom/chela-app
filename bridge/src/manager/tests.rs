@@ -576,6 +576,7 @@ pub(crate) fn capture<F: Future>(paused: bool, make: impl Fn() -> F) -> (F::Outp
 /// The real carrier deadlines, visible to the mounted-route tests (the consts are private).
 pub(crate) const RECEIPT_DEADLINE: Duration = RECEIPT_WAIT;
 pub(crate) const WRITE_DEADLINE: Duration = WRITE_WAIT;
+pub(crate) const OBSERVE_INTERVAL: Duration = OBSERVE_EVERY;
 
 /// No intent id, token or URL may appear in a diagnostic, in the message or any field.
 fn warned_clean(warned: &[String]) {

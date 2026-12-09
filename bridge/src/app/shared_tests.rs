@@ -1,8 +1,9 @@
 //! The production driver and serving owners, with two routers nested only in this fixture.
 //! The `mounted_*` tests at the end use the real `TaskServer::bind` and its merged `/manage`.
 use super::*;
-use crate::manager::tests::{RECEIPT_DEADLINE, WRITE_DEADLINE};
+use crate::manager::tests::{OBSERVE_INTERVAL, RECEIPT_DEADLINE, WRITE_DEADLINE};
 use crate::manager_owner::Dispatch;
+use crate::manager_owner::Snapshot;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{fs::Permissions, io, os::unix::fs::PermissionsExt, path::Path};
@@ -705,5 +706,226 @@ fn mounted_peer_close_releases_permit() {
         listener.shutdown().await;
         token
     });
+    mounted_warned_clean(&warned, &token);
+}
+
+// Stalled vs idle reader on the mounted route (#171 S2, C6/C7). The seam is `TaskServer::bind_with`:
+// the real listener and router stay, only the accepted stream is wrapped so a test can make
+// writes to one peer pend deterministically (no kernel buffer sizing).
+use std::{
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+/// Per-connection write gate: while stalled, `poll_write` returns `Pending`.
+#[derive(Default)]
+struct Gate {
+    stalled: AtomicBool,
+    stalled_polls: AtomicUsize,
+    writes: AtomicUsize,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Gate {
+    fn stall(&self) {
+        self.stalled.store(true, Ordering::SeqCst);
+    }
+    fn open(&self) {
+        self.stalled.store(false, Ordering::SeqCst);
+        if let Some(waker) = self.waker.lock().unwrap().take() {
+            waker.wake();
+        }
+    }
+}
+
+struct GatedIo {
+    inner: tokio::net::TcpStream,
+    gate: Arc<Gate>,
+}
+
+impl AsyncRead for GatedIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for GatedIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.gate.stalled.load(Ordering::SeqCst) {
+            self.gate.stalled_polls.fetch_add(1, Ordering::SeqCst);
+            *self.gate.waker.lock().unwrap() = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        if !buf.is_empty() {
+            self.gate.writes.fetch_add(1, Ordering::SeqCst);
+        }
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Wraps each accepted connection; `gates[n]` belongs to the n-th accepted connection.
+struct GatedListener {
+    inner: tokio::net::TcpListener,
+    gates: Gates,
+}
+
+impl axum::serve::Listener for GatedListener {
+    type Io = GatedIo;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let (inner, addr) = axum::serve::Listener::accept(&mut self.inner).await;
+        let gate = Arc::new(Gate::default());
+        self.gates.lock().unwrap().push(gate.clone());
+        (GatedIo { inner, gate }, addr)
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.inner.local_addr()
+    }
+}
+
+type Gates = Arc<Mutex<Vec<Arc<Gate>>>>;
+
+fn gated(ui: &Path) -> (TaskServer, Management, String, Gates) {
+    let gates = Arc::new(Mutex::new(Vec::new()));
+    let seen = gates.clone();
+    let (server, management) =
+        TaskServer::bind_with(ui.to_owned(), |inner| GatedListener { inner, gates: seen }).unwrap();
+    let token = server.url().split_once("#t=").unwrap().1.to_owned();
+    (server, management, token, gates)
+}
+
+/// A Ping the peer answers only while it is connected and reading.
+async fn ping_pong(ws: &mut Socket) -> Vec<u8> {
+    ws.send(Message::Ping(vec![7].into())).await.unwrap();
+    timeout(LIMIT, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Pong(body))) => return body.to_vec(),
+                Some(Ok(Message::Text(t))) => panic!("unexpected frame {t:?}"),
+                Some(Ok(_)) => {}
+                other => panic!("disconnected before the pong: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("pong")
+}
+
+fn gate(gates: &Mutex<Vec<Arc<Gate>>>, n: usize) -> Arc<Gate> {
+    gates.lock().unwrap()[n].clone()
+}
+
+#[test]
+fn mounted_nonreading_peer_released_by_write_deadline() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let (listener, management, token, gates) = gated(ui.path());
+        let port = listener.port();
+        let mut first = connect_manage(port, &token).await.unwrap();
+        receive(&mut first, json!({"type":"snapshot","tasks":[]})).await;
+        // The peer stops reading: every further server write to it pends.
+        let stalled = gate(&gates, 0);
+        stalled.stall();
+        assert!(management.publish(Snapshot::default()));
+        let start = tokio::time::Instant::now();
+        // The stalled session holds the permit: refused with 409, not by timeout or handshake.
+        assert_eq!(refusal(connect_manage(port, &token).await), 409);
+        let mut last_refusal = None;
+        let released = timeout(WRITE_DEADLINE + Duration::from_millis(500), async {
+            loop {
+                match connect_manage(port, &token).await {
+                    Ok(ws) => return ws,
+                    Err(err) => last_refusal = Some(refusal(Err(err))),
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        let second = released.unwrap_or_else(|_| {
+            panic!(
+                "stalled reader not released by the write deadline; last refusal {last_refusal:?}"
+            )
+        });
+        let waited = start.elapsed();
+        // Released by the deadline itself, not early and not before the write was attempted.
+        assert!(
+            waited + Duration::from_millis(250) >= WRITE_DEADLINE,
+            "released early: {waited:?}"
+        );
+        assert!(
+            stalled.stalled_polls.load(Ordering::SeqCst) > 0,
+            "the stalled write was never attempted"
+        );
+        drop(second);
+        stalled.open();
+        drop(first);
+        management.close();
+        listener.shutdown().await;
+        token
+    });
+    assert!(
+        warned
+            .iter()
+            .any(|w| w.contains("socket write deadline elapsed")),
+        "{warned:?}"
+    );
+    mounted_warned_clean(&warned, &token);
+}
+
+#[test]
+fn mounted_idle_reading_peer_stays_connected() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let (listener, management, token, gates) = gated(ui.path());
+        let port = listener.port();
+        let mut ws = connect_manage(port, &token).await.unwrap();
+        receive(&mut ws, json!({"type":"snapshot","tasks":[]})).await;
+        assert_eq!(ping_pong(&mut ws).await, [7]);
+        let writes = gate(&gates, 0).writes.load(Ordering::SeqCst);
+        // No state change for well over an observation tick, while this peer keeps reading.
+        let idle = OBSERVE_INTERVAL * 10;
+        let quiet = timeout(idle, async {
+            match ws.next().await {
+                None => panic!("disconnected while idle"),
+                Some(frame) => panic!("unexpected traffic while idle: {frame:?}"),
+            }
+        })
+        .await;
+        assert!(quiet.is_err(), "idle window must end by timeout");
+        assert_eq!(
+            gate(&gates, 0).writes.load(Ordering::SeqCst),
+            writes,
+            "a write was attempted with nothing to send"
+        );
+        // Still connected and still holding the permit.
+        assert_eq!(ping_pong(&mut ws).await, [7]);
+        assert_eq!(refusal(connect_manage(port, &token).await), 409);
+        drop(ws);
+        management.close();
+        listener.shutdown().await;
+        token
+    });
+    assert!(warned.is_empty(), "{warned:?}");
     mounted_warned_clean(&warned, &token);
 }
