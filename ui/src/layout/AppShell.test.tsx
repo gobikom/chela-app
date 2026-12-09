@@ -37,23 +37,32 @@ it("lists the 7 app sections in order with Tasks current and AI services and Set
   expect(ai).not.toHaveAttribute("aria-disabled");
   expect(ai).not.toHaveAttribute("aria-current");
   expect(ai).toHaveAttribute("title", "AI services");
-  for (const button of [buttons[1]!, buttons[2]!, buttons[4]!, buttons[5]!]) {
+  for (const button of [buttons[1]!, buttons[2]!, buttons[4]!]) {
+    expect(button).not.toHaveAttribute("aria-disabled");
     expect(button).not.toHaveAttribute("aria-current");
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    expect(button).toHaveAccessibleDescription("Coming soon");
   }
+  expect(buttons[5]).toHaveAttribute("aria-disabled", "true");
+  expect(buttons[5]).toHaveAccessibleDescription("Coming soon");
 });
 
-it("a not-yet-available section does nothing when activated", async () => {
+it.each([["Skills", "Skills"], ["Instructions", "Instructions"], ["Connectors", "Connectors"]])("%s opens its screen from the rail", async (name, heading) => {
+  render(<AppShell><TaskView><p>body</p></TaskView></AppShell>);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name }));
+  expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("heading", { name: heading, level: 1 })).toBeInTheDocument();
+});
+
+it("Changed files does nothing when activated", async () => {
   render(<AppShell><p>body</p></AppShell>);
   const user = userEvent.setup();
   const main = screen.getByRole("main");
-  const skills = screen.getByRole("button", { name: "Skills" });
-  await user.click(skills);
+  const item = screen.getByRole("button", { name: "Changed files" });
+  await user.click(item);
   await user.keyboard("{Enter}");
-  expect(skills).toHaveFocus();
+  expect(item).toHaveFocus();
   expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
-  expect(skills).not.toHaveAttribute("aria-current");
+  expect(item).not.toHaveAttribute("aria-current");
   expect(main).toHaveTextContent(/^body$/);
 });
 
@@ -80,7 +89,7 @@ it("is localized in Thai", async () => {
   await act(() => i18n.changeLanguage("th"));
   const nav = screen.getByRole("navigation", { name: "เมนูของแอป" });
   expect(within(nav).getAllByRole("button")[0]).toHaveAccessibleName("งาน");
-  expect(within(nav).getAllByRole("button")[1]).toHaveAccessibleDescription("เร็ว ๆ นี้");
+  expect(within(nav).getAllByRole("button")[5]).toHaveAccessibleDescription("เร็ว ๆ นี้");
 });
 
 it("names the rail once, on the navigation landmark only", () => {

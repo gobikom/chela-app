@@ -1,8 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AiServices } from "./AiServices";
+import { Connectors } from "./Connectors";
+import { Instructions } from "./Instructions";
 import { ModelChoiceProvider } from "./model-choice";
 import { Settings } from "./Settings";
+import { Skills } from "./Skills";
 import { SafetyProvider } from "./safety";
 
 /** The 52px top strip inside `main`; `ps-10` keeps its content clear of the brand that overhangs the 64px header cell. */
@@ -19,7 +22,7 @@ const SECTIONS = [
   ["settings", "M3 5.5h14M3 10h14M3 14.5h14M7 4v3M13 8.5v3M9 13v3"],
 ] as const;
 
-export type Section = "tasks" | "ai_services" | "settings";
+export type Section = "tasks" | "skills" | "instructions" | "ai_services" | "connectors" | "settings";
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
 // `focusHeading`: the section was opened by an in-page button (not the rail), so it should move focus to its h1.
 // The rail keeps focus on its own button, so arrowing through it is never interrupted.
@@ -41,7 +44,7 @@ export function useHeadingFocus() {
   return heading;
 }
 
-/** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings or AI services takes its place. */
+/** Task content below the strip. Stays mounted (sockets, drafts) but hidden while another screen takes its place. */
 export function TaskView({ className, panel, children }: {
   className?: string;
   /** Makes the task content the tabpanel of a tab (the CLI page); the managed deck draws its own panels. */
@@ -60,7 +63,10 @@ export function TaskView({ className, panel, children }: {
         {children}
       </div>
       {section === "settings" && <Settings />}
+      {section === "skills" && <Skills />}
+      {section === "instructions" && <Instructions />}
       {section === "ai_services" && <AiServices />}
+      {section === "connectors" && <Connectors />}
     </>
   );
 }
@@ -84,7 +90,7 @@ function Rail({ section, show }: { section: Section; show: (section: Section, op
         className="flex flex-col items-center gap-1">
         {SECTIONS.map(([key, path], i) => {
           const label = t(`rail.${key}`);
-          const enabled = key === "tasks" || key === "ai_services" || key === "settings";
+          const enabled = key !== "changed_files";
           const current = key === section;
           return (
             <button

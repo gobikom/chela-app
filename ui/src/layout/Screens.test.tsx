@@ -1,0 +1,128 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import i18n from "../i18n";
+import en from "../i18n/en.json";
+import th from "../i18n/th.json";
+import { ManagedApp } from "../ManagedApp";
+import { SHOW_CONNECTOR_NAMES } from "./Connectors";
+import { SHOW_SKILL_NAMES } from "./Skills";
+
+class FixtureSocket {
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onclose: ((event?: { code: number }) => void) | null = null;
+  onmessage: ((message: { data: string }) => void) | null = null;
+  send() {}
+  close() { this.onclose?.(); }
+  frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
+}
+
+const first = "0000000000000001";
+const info = (extra: object = {}) => ({
+  type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
+  skills: 3, connectors: 2, ...extra,
+});
+
+async function open(name: string, taskInfo: object | null = info()) {
+  const sockets = new Map<string, FixtureSocket>();
+  const opener = (url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; };
+  render(<ManagedApp token="fixture" open={opener} />);
+  act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({
+    type: "snapshot", tasks: [{ task: first, request: null, phase: "ready" }],
+    models: [{ id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }], default_model: "chatgpt-codex/gpt-6.2", sandbox_choice: true, recent_folders: ["~/shop"],
+  }));
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => task.onopen?.());
+  if (taskInfo) act(() => task.frame(taskInfo));
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name }));
+  return u;
+}
+
+/** The open screen only: the task pane stays mounted (hidden) behind it and has its own composer. */
+const main = () => screen.getByRole("heading", { level: 1, name: /^(Skills|Instructions|Connectors)$/ }).parentElement!;
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+});
+
+it("name constants are off", () => {
+  expect(SHOW_SKILL_NAMES).toBe(false);
+  expect(SHOW_CONNECTOR_NAMES).toBe(false);
+});
+
+it.each([
+  [3, "chela found 3 skills in this task's folder."],
+  [1, "chela found 1 skill in this task's folder."],
+  [0, "chela didn't find any skills in this task's folder."],
+  [null, "chela didn't report its skills for this task."],
+])("Skills count %s", async (skills, text) => {
+  await open("Skills", info({ skills }));
+  expect(screen.getByRole("heading", { name: "Skills", level: 1 })).toBeInTheDocument();
+  expect(screen.getByText(text)).toBeInTheDocument();
+  expect(screen.queryByText(en["skills.agent_model"])).toBeNull();
+  expect(screen.getByText(en["skills.names_hidden"])).toBeInTheDocument();
+});
+
+it("Skills with no task info says it was not reported", async () => {
+  await open("Skills", null);
+  expect(screen.getByText(en["skills.unknown"])).toBeInTheDocument();
+});
+
+it("Skills shows the Claude Code line only for claude_code", async () => {
+  await open("Skills", info({ provider: "claude_code", model: "agent/claude-sonnet-5" }));
+  expect(screen.getByText(en["skills.agent_model"])).toBeInTheDocument();
+});
+
+it.each([
+  [2, "2 connectors connected for this task."],
+  [1, "1 connector connected for this task."],
+  [0, "No connectors are connected for this task."],
+  [null, "chela didn't report its connectors for this task."],
+])("Connectors count %s", async (connectors, text) => {
+  await open("Connectors", info({ connectors }));
+  expect(screen.getByRole("heading", { name: "Connectors", level: 1 })).toBeInTheDocument();
+  expect(screen.getByText(text)).toBeInTheDocument();
+});
+
+it("Connectors copy writes the exact constant", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const u = await open("Connectors");
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  await u.click(screen.getByRole("button", { name: "Copy" }));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("chela mcp list");
+});
+
+it("Instructions shows the fixed path and no command or Copy", async () => {
+  await open("Instructions");
+  expect(screen.getByRole("heading", { name: "Instructions", level: 1 })).toBeInTheDocument();
+  expect(screen.getByText("~/.claude/CLAUDE.md")).toBeInTheDocument();
+  expect(screen.getByText(en["instructions.global"])).toBeInTheDocument();
+  expect(screen.getByText(en["instructions.edit_any"])).toBeInTheDocument();
+  expect(main().querySelector("button")).toBeNull();
+  expect(main().querySelector("code")?.textContent).toBe("~/.claude/CLAUDE.md");
+  expect(main().textContent).not.toMatch(/open -e|touch|mkdir/);
+});
+
+it.each(["Skills", "Instructions", "Connectors"])("%s has no toggle, textarea or action button (only Copy)", async (name) => {
+  await open(name);
+  const scope = main();
+  expect(scope.querySelector('[role="switch"], textarea, input')).toBeNull();
+  const labels = [...scope.querySelectorAll("button")].map((b) => b.textContent);
+  for (const label of labels) expect(label).not.toMatch(/^(Import|Create|Add|Use|View|Save)/);
+  expect(scope.textContent).not.toMatch(/Running|\bOff\b/);
+});
+
+it.each([["Skills", "สกิล"], ["Instructions", "คำสั่งประจำ"], ["Connectors", "ตัวเชื่อมต่อ"]])("%s renders in Thai", async (name, title) => {
+  await i18n.changeLanguage("th");
+  await open(i18n.t(`rail.${name.toLowerCase()}`));
+  expect(screen.getByRole("heading", { name: title, level: 1 })).toBeInTheDocument();
+});
+
+it("Thai copy for the Instructions edit line is the settled text", () => {
+  expect(th["instructions.edit_any"]).toBe("เปิดแก้ไขได้ด้วยโปรแกรมแก้ไขข้อความใดก็ได้");
+  expect(en["instructions.edit_any"]).toBe("Open it in any text editor.");
+  expect(Object.keys(en)).not.toContain("instructions.edit_terminal");
+});

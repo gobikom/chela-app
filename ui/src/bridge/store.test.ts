@@ -116,13 +116,13 @@ it("keeps the task's folder and preset from task_info across a reconnect, and re
   const store = createTaskStore();
   expect(store.getState().taskInfo).toBeNull();
   store.getState().apply({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: "glm-5.2", provider: "zai", skills: 2, connectors: 0 });
-  const first = { folder: "~/Downloads", sandbox: "workspace-write", model: "glm-5.2", provider: "zai" };
+  const first = { folder: "~/Downloads", sandbox: "workspace-write", model: "glm-5.2", provider: "zai", skills: 2, connectors: 0 };
   expect(store.getState().taskInfo).toEqual(first);
   store.getState().setConnection("closed");
   store.getState().setConnection("open");
   expect(store.getState().taskInfo).toEqual(first);
   store.getState().apply({ type: "task_info", folder: "/srv", sandbox: null, model: null, provider: "other", skills: null, connectors: null });
-  expect(store.getState().taskInfo).toEqual({ folder: "/srv", sandbox: null, model: null, provider: "other" });
+  expect(store.getState().taskInfo).toEqual({ folder: "/srv", sandbox: null, model: null, provider: "other", skills: null, connectors: null });
 });
 
 describe("changed files", () => {
