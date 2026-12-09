@@ -502,14 +502,14 @@ describe("Chat", () => {
     const live = () => document.querySelector('[aria-live="polite"]');
     const log = () => within(screen.getByRole("log"));
     const copy = {
-      model_unavailable: ["This model isn't available on your account.", "Start chela with a different model, then send again.",
-        "บัญชีนี้ใช้ model นี้ไม่ได้", "เริ่ม chela ใหม่โดยเลือก model อื่น แล้วส่งอีกครั้ง"],
-      sign_in_required: ["chela needs you to sign in again.", "Sign in to your provider account for chela, then send again.",
-        "chela ต้องให้คุณเข้าสู่ระบบใหม่", "เข้าสู่ระบบบัญชีผู้ให้บริการของ chela อีกครั้ง แล้วส่งใหม่"],
-      usage_limit: ["You've reached your plan's limit for now.", "Try again later, or start chela with a different model.",
-        "ใช้ครบโควตาของแพ็กเกจแล้วในตอนนี้", "ลองใหม่ภายหลัง หรือเริ่ม chela ด้วย model อื่น"],
-      unknown: ["Something went wrong and chela stopped this reply.", "Try sending again. If it keeps happening, check chela's log.",
-        "เกิดข้อผิดพลาด chela จึงหยุดคำตอบนี้", "ลองส่งอีกครั้ง ถ้ายังเกิดซ้ำ ให้ดูบันทึกของ chela"],
+      model_unavailable: ["This AI model isn't available on your account.", "Restart chela with a different model, then send your message again.",
+        "บัญชีของคุณใช้โมเดล AI นี้ไม่ได้", "เปิด chela ใหม่โดยเลือกโมเดลอื่น แล้วส่งข้อความอีกครั้ง"],
+      sign_in_required: ["You need to sign in again.", "Sign in to your AI account, then send your message again.",
+        "ต้องเข้าสู่ระบบอีกครั้ง", "เข้าสู่ระบบบัญชี AI ของคุณ แล้วส่งข้อความอีกครั้ง"],
+      usage_limit: ["You've reached your plan's usage limit for now.", "Wait a while and try again, or restart chela with a different model.",
+        "ใช้งานครบโควตาของแพ็กเกจแล้วในตอนนี้", "รอสักพักแล้วลองใหม่ หรือเปิด chela ใหม่โดยเลือกโมเดลอื่น"],
+      unknown: ["Something went wrong, so chela stopped this reply.", "Try sending your message again. If it keeps happening, restart chela.",
+        "เกิดข้อผิดพลาด chela จึงหยุดคำตอบนี้", "ลองส่งข้อความอีกครั้ง ถ้ายังเกิดซ้ำ ให้เปิด chela ใหม่"],
     } as const;
     const reasons = Object.keys(copy) as (keyof typeof copy)[];
     const failTurn = (receive: (frame: object) => void, frame: object) => {
