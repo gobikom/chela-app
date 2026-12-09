@@ -63,7 +63,7 @@ Tests: `cargo test --locked` (in `desktop/src-tauri`).
 On Linux, the app exits with status `2` when it cannot confirm child cleanup during an otherwise successful app shutdown. If a display is available, Quit also shows a warning in Thai or English according to the desktop language. It closes on acknowledgement or after 30 seconds. Select **More time** to extend the warning once, up to a minute total. Closing an individual task keeps its slot occupied until the app observes the child's exit. Status `3` means a startup error was still waiting for the Setup window to accept it at exit. Status `4` signals stderr handle setup failed and `5` signals logger startup failed. An existing nonzero toolkit status takes precedence, followed by child shutdown, Setup delivery, and then logger startup.
 
 ### Install on macOS (unsigned preview)
-An **unsigned**, **Apple-silicon-only** `.dmg` you build yourself on a Mac. It is not signed or notarized, nothing is published, and Windows and Linux installers are not provided.
+An **unsigned**, **Apple-silicon-only** `.dmg` you build yourself on a Mac. It carries only an ad-hoc signature (no Apple developer certificate) and is not notarized, nothing is published, and Windows and Linux installers are not provided.
 
 1. Build it (needs Rust, Node and Xcode command-line tools; the script fetches pnpm 10.34.3 and the Tauri CLI 2.13.0 with `npx`):
    ```sh

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Build a local, UNSIGNED Apple-silicon .dmg of the desktop app (roadmap item 1).
+# Build a local, UNSIGNED (ad-hoc signature only) Apple-silicon .dmg of the desktop app (item 1).
 # Builds ui/dist, then bundles it into the .app with the Tauri CLI using tauri.dmg.conf.json
 # (the base tauri.conf.json keeps bundling off, so `cargo run` / `cargo test` never need ui/dist).
-# No signing identity, no notarization, nothing is uploaded. Output stays under target/.
+# No signing identity or credential (ad-hoc "-" only), no notarization, nothing is uploaded.
+# Output stays under target/.
 set -euo pipefail
 
 PNPM_VERSION=10.34.3
@@ -60,29 +61,46 @@ cleanup_dmg_leftovers() {
   rm -f "$bundle_dir"/dmg/rw.*.dmg "$bundle_dir"/macos/rw.*.dmg
 }
 
-# Fallback dmg without mounting anything: `hdiutil create -srcfolder` (used by Tauri's dmg step)
-# mounts a temporary, browsable volume and then often cannot unmount it ("Resource busy": the
-# system starts indexing or scanning the new volume). `makehybrid` writes the image directly from
-# a staging folder (the app + an Applications link), then `convert` compresses it. Same file name
-# as Tauri's; no custom volume icon.
-make_dmg_without_mount() {
-  local app="$1" version name work
+# Detach a mount point, waiting for the system to let go of it: a freshly written volume is often
+# "busy" for several seconds (indexing/scanning). Up to ~30 s, never forced.
+detach_with_retry() {
+  local wait
+  for wait in 0 1 2 4 8 16; do
+    sleep "$wait"
+    hdiutil detach -quiet "$1" && return 0
+  done
+  return 1
+}
+
+# Fallback dmg: `hdiutil create -srcfolder` (Tauri's dmg step) mounts a temporary, browsable
+# volume and then often cannot unmount it ("Resource busy") because hdiutil's own retries are too
+# quick. Here: a blank HFS+ image (no mount), attached hidden (-nobrowse) at a private mount point,
+# the signed app copied in with `ditto` plus an Applications link, detached with patient retries,
+# then compressed. Same file name as Tauri's; no custom volume icon. (`makehybrid` was rejected:
+# it adds com.apple.FinderInfo to every file, which breaks `codesign --verify --strict`.)
+make_dmg_fallback() {
+  local app="$1" version name work size_mb ok=1
   version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
   name="chela-app_${version}_aarch64.dmg"
   work="$(mktemp -d)"
-  mkdir "$work/stage"
-  ditto "$app" "$work/stage/${app##*/}"
-  ln -s /Applications "$work/stage/Applications"
-  mkdir -p "$bundle_dir/dmg"
-  rm -f "$bundle_dir/dmg/$name"
-  if hdiutil makehybrid -quiet -hfs -hfs-volume-name chela-app -default-volume-name chela-app \
-    -o "$work/image.dmg" "$work/stage" &&
-    hdiutil convert -quiet "$work/image.dmg" -format UDZO -o "$bundle_dir/dmg/$name"; then
-    rm -rf "$work"
-    return 0
+  size_mb=$(($(du -sk "$app" | cut -f1) / 1024 + 20))
+  mkdir "$work/mnt"
+  if hdiutil create -quiet -size "${size_mb}m" -fs HFS+ -volname chela-app -type UDIF \
+    -layout NONE "$work/rw.dmg" &&
+    hdiutil attach -quiet -nobrowse -noautoopen -noverify -readwrite \
+      -mountpoint "$work/mnt" "$work/rw.dmg"; then
+    if ditto "$app" "$work/mnt/${app##*/}" && ln -s /Applications "$work/mnt/Applications"; then
+      ok=0
+    fi
+    detach_with_retry "$work/mnt" || ok=1
+  fi
+  if [[ $ok -eq 0 ]]; then
+    mkdir -p "$bundle_dir/dmg"
+    rm -f "$bundle_dir/dmg/$name"
+    hdiutil convert -quiet "$work/rw.dmg" -format UDZO -o "$bundle_dir/dmg/$name" || ok=1
   fi
   rm -rf "$work"
-  return 1
+  return $ok
 }
 
 cleanup_dmg_leftovers
@@ -93,11 +111,11 @@ tauri() {
   (cd "$tauri_dir" && npx -y "@tauri-apps/cli@$TAURI_CLI_VERSION" "$@" --config tauri.dmg.conf.json)
 }
 
-echo "==> bundling the app and dmg (unsigned)"
+echo "==> bundling the app and dmg (ad-hoc signed, no identity, not notarized)"
 # CI=true makes the dmg step skip its Finder AppleScript styling (no window pops up).
 if ! CI=true tauri build --bundles app,dmg; then
-  # Tauri's dmg step failed (typically hdiutil "Resource busy", see make_dmg_without_mount).
-  # If the app was built, clean up and retry the dmg once without mounting anything.
+  # Tauri's dmg step failed (typically hdiutil "Resource busy", see make_dmg_fallback).
+  # If the app was built (and signed), clean up and retry the dmg once.
   shopt -s nullglob
   built=("$bundle_dir"/macos/*.app)
   shopt -u nullglob
@@ -105,10 +123,10 @@ if ! CI=true tauri build --bundles app,dmg; then
     echo "build-dmg.sh: the app build failed (see the output above)" >&2
     exit 1
   fi
-  echo "==> Tauri's dmg step failed; cleaning up and retrying the dmg once (no mount)"
+  echo "==> Tauri's dmg step failed; cleaning up and retrying the dmg once (hidden mount)"
   cleanup_dmg_leftovers
   rm -f "$bundle_dir"/dmg/*.dmg
-  if ! make_dmg_without_mount "${built[0]}"; then
+  if ! make_dmg_fallback "${built[0]}"; then
     cleanup_dmg_leftovers
     echo "build-dmg.sh: the dmg step failed twice: eject any mounted chela-app disk image and run the script again" >&2
     exit 1
@@ -126,8 +144,28 @@ if [[ ! -f "${apps[0]}/Contents/Resources/ui/index.html" ]]; then
   echo "build-dmg.sh: the app bundle has no Contents/Resources/ui/index.html" >&2
   exit 1
 fi
+# The whole bundle must carry a valid ad-hoc signature (tauri.dmg.conf.json signingIdentity "-"),
+# in the build folder and inside the dmg, or a downloaded copy may be reported as damaged.
+if ! codesign --verify --deep --strict "${apps[0]}"; then
+  echo "build-dmg.sh: the app bundle's signature does not verify" >&2
+  exit 1
+fi
+check="$(mktemp -d)"
+if ! hdiutil attach -quiet -nobrowse -noautoopen -readonly -mountpoint "$check" "${dmgs[0]}"; then
+  rmdir "$check"
+  echo "build-dmg.sh: the dmg could not be opened for checking" >&2
+  exit 1
+fi
+signed=0
+codesign --verify --deep --strict "$check/${apps[0]##*/}" || signed=1
+detach_with_retry "$check" || echo "build-dmg.sh: warning: the check mount could not be detached; eject it in Finder" >&2
+rmdir "$check" 2>/dev/null || true
+if [[ $signed -ne 0 ]]; then
+  echo "build-dmg.sh: the app inside the dmg does not verify" >&2
+  exit 1
+fi
 
-echo "==> done (unsigned; see README \"Install on macOS\")"
+echo "==> done (ad-hoc signed, not notarized; see README \"Install on macOS\")"
 echo "app:    ${apps[0]}"
 echo "dmg:    ${dmgs[0]}"
 echo "size:   $(stat -f %z "${dmgs[0]}") bytes"

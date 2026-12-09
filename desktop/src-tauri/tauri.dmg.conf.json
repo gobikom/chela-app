@@ -10,6 +10,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": { "../../ui/dist/": "ui/" }
+    "resources": { "../../ui/dist/": "ui/" },
+    "macOS": { "signingIdentity": "-" }
   }
 }
