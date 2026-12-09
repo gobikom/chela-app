@@ -441,3 +441,24 @@ async fn attach_notice_matches_the_host() {
         assert_eq!(next_any(&mut ws).await, err("bad_command"));
     }
 }
+
+/// The golden `task_info` frame shared with the UI tests (plan PR7 D3).
+#[test]
+fn task_info_matches_its_contract_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../contract/fixtures/task/task_info.json");
+    let golden = std::fs::read_to_string(path).unwrap();
+    let event = chela_bridge::protocol::UiEvent::TaskInfo {
+        folder: "~/Downloads".into(),
+        sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+    };
+    assert_eq!(serde_json::to_string(&event).unwrap(), golden.trim_end());
+    let none = chela_bridge::protocol::UiEvent::TaskInfo {
+        folder: "/w".into(),
+        sandbox: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&none).unwrap(),
+        json!({"type":"task_info","folder":"/w","sandbox":null})
+    );
+}

@@ -10,8 +10,8 @@ use crate::{
 };
 pub use lifecycle::{TaskInfo, Teardown};
 pub use manager::{
-    Command as TaskCommand, Disposition, Owner as Management, Phase as TaskPhase,
-    Snapshot as TaskSnapshot, Task as TaskStatus, WireId,
+    Command as TaskCommand, Disposition, MAX_RECENT_FOLDERS, Owner as Management,
+    Phase as TaskPhase, Snapshot as TaskSnapshot, Task as TaskStatus, WireId,
 };
 use std::{
     fmt,
@@ -21,6 +21,7 @@ use std::{
 };
 use tokio::task::JoinHandle;
 use tower_http::services::ServeDir;
+pub use wire::{SANDBOX_CHOICE, SandboxPreset};
 
 pub struct Config {
     pub chela: PathBuf,
@@ -72,7 +73,11 @@ impl TaskServer {
         let listener = wrap(tokio::net::TcpListener::from_std(listener)?);
         let routes = Arc::new(server::task_routes::Routes::default());
         let guard = Arc::new(auth::Guard::new(token, port));
-        let (management_router, owner) = manager::router(guard.clone(), TaskSnapshot::default());
+        let initial = TaskSnapshot {
+            sandbox_choice: wire::SANDBOX_CHOICE,
+            ..TaskSnapshot::default()
+        };
+        let (management_router, owner) = manager::router(guard.clone(), initial);
         let router = server::task_routes::router(guard.clone(), routes.clone())
             .merge(management_router)
             .fallback_service(ServeDir::new(ui_dir));

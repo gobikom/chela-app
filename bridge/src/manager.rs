@@ -3,11 +3,15 @@
 
 #[cfg(test)]
 pub(crate) mod tests;
-pub use crate::manager_owner::{Command, Disposition, Owner, Phase, Snapshot, Task, WireId};
+pub use crate::manager_owner::{
+    Command, Disposition, Owner, Phase, Snapshot, Task, WireCommand, WireId,
+};
 use crate::{
     admission::StartupFailures,
     auth::Guard,
+    folder::{self, FolderError, TaskStart, WorkFolder},
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
+    wire::{SANDBOX_CHOICE, SandboxPreset},
 };
 use axum::{
     Router,
@@ -22,16 +26,22 @@ use axum::{
 use futures_util::{FutureExt, Sink, SinkExt, Stream, StreamExt};
 use serde::Serialize;
 use std::{
+    pin::Pin,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::time::{self, MissedTickBehavior};
 
-const MAX_MESSAGE: usize = 256;
-const MAX_WRITE_BUFFER: usize = 4096;
+// A create carries a folder of up to `folder::MAX_FOLDER` bytes, which JSON escaping can
+// double; everything else in a command is short and fixed.
+const MAX_MESSAGE: usize = 4096;
+// Tungstenite refuses a frame larger than this, so the snapshot budget below must fit it.
+const MAX_WRITE_BUFFER: usize = 16384;
 // Each task has two fixed-width IDs and a fixed phase. The native admission
 // limit is smaller; this is the carrier's independent encoding budget.
 const MAX_SNAPSHOT_TASKS: usize = 32;
+/// At most this many recent folders, each at most `folder::MAX_FOLDER` bytes, cross.
+pub const MAX_RECENT_FOLDERS: usize = 5;
 const RECEIPT_WAIT: Duration = Duration::from_secs(2);
 const WRITE_WAIT: Duration = Duration::from_secs(2);
 const OBSERVE_EVERY: Duration = Duration::from_millis(20);
@@ -53,7 +63,7 @@ struct Pending {
 impl Pending {
     fn new(command: &Command, deadline: Instant) -> Self {
         let (operation, id) = match command {
-            Command::Create { request } => (Operation::Create, request),
+            Command::Create { request, .. } => (Operation::Create, request),
             Command::Close { task } => (Operation::Close, task),
         };
         Self {
@@ -91,6 +101,8 @@ enum Event<'a> {
         tasks: &'a [Task],
         #[serde(skip_serializing_if = "Option::is_none")]
         failed: Option<FailureIds<'a>>,
+        recent_folders: &'a [String],
+        sandbox_choice: bool,
     },
     Rejected {
         reason: &'static str,
@@ -105,6 +117,97 @@ enum Event<'a> {
 struct Manager {
     guard: Arc<Guard>,
     transport: Transport,
+    checks: Checks,
+}
+
+/// How the carrier validates a create's start options. Production is [`Checks::HOST`];
+/// tests swap the folder check, its timeout and the host gate.
+#[derive(Clone, Copy)]
+pub(crate) struct Checks {
+    pub(crate) resolve: fn(&str) -> Result<WorkFolder, FolderError>,
+    pub(crate) timeout: Duration,
+    pub(crate) sandbox_choice: bool,
+}
+
+impl Checks {
+    pub(crate) const HOST: Self = Self {
+        resolve: folder::resolve,
+        timeout: folder::CHECK_TIMEOUT,
+        sandbox_choice: SANDBOX_CHOICE,
+    };
+}
+
+/// A create whose folder is still being checked off the carrier's task.
+struct Checking {
+    request: WireId,
+    sandbox: Option<SandboxPreset>,
+    check: Pin<Box<dyn Future<Output = Result<WorkFolder, FolderError>> + Send>>,
+}
+
+enum Checked {
+    Ready(Command),
+    Folder {
+        request: WireId,
+        raw: String,
+        sandbox: Option<SandboxPreset>,
+    },
+}
+
+/// The synchronous rules of a command. A missing `sandbox` means `DEFAULT_SANDBOX` and a
+/// missing `folder` the launch folder, so an omitted field never widens access.
+fn check(command: WireCommand, sandbox_choice: bool) -> Result<Checked, &'static str> {
+    let (request, folder, sandbox, confirm) = match command {
+        WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
+        WireCommand::Create {
+            request,
+            folder,
+            sandbox,
+            confirm_full_access,
+        } => (request, folder, sandbox, confirm_full_access),
+    };
+    let full = sandbox == Some(SandboxPreset::DangerFullAccess);
+    if confirm.is_some() && !full {
+        return Err("invalid"); // a confirm belongs to full access only
+    }
+    if sandbox.is_some() && !sandbox_choice {
+        return Err("sandbox_unavailable");
+    }
+    if full && confirm != Some(true) {
+        return Err("confirm_required");
+    }
+    Ok(match folder {
+        None => Checked::Ready(Command::Create {
+            request,
+            start: TaskStart {
+                folder: None,
+                sandbox,
+            },
+        }),
+        Some(raw) => Checked::Folder {
+            request,
+            raw,
+            sandbox,
+        },
+    })
+}
+
+/// Completes with the running folder check and clears it; pends forever when none runs.
+/// Cancel safe: the check stays in `slot` until it completes.
+async fn folder_check(
+    slot: &mut Option<Checking>,
+) -> (
+    WireId,
+    Option<SandboxPreset>,
+    Result<WorkFolder, FolderError>,
+) {
+    let Some(checking) = slot.as_mut() else {
+        return std::future::pending().await;
+    };
+    let result = checking.check.as_mut().await;
+    let Checking {
+        request, sandbox, ..
+    } = slot.take().expect("a running folder check");
+    (request, sandbox, result)
 }
 
 /// Builds the authenticated `/manage` router. Mounting is the caller's choice; `app::TaskServer::bind`
@@ -113,7 +216,11 @@ pub fn router(guard: Arc<Guard>, initial: Snapshot) -> (Router, Owner) {
     let (owner, transport) = manager_owner::channel(initial);
     let route = Router::new()
         .route("/manage", get(upgrade))
-        .with_state(Arc::new(Manager { guard, transport }));
+        .with_state(Arc::new(Manager {
+            guard,
+            transport,
+            checks: Checks::HOST,
+        }));
     (route, owner)
 }
 
@@ -127,6 +234,7 @@ async fn upgrade(
         Err(status) => return status.into_response(),
     };
     // The mailbox lease is also the upgrade permit. There is no separate slot.
+    let checks = manager.checks;
     let lease = match manager.transport.connect() {
         Ok(lease) => lease,
         Err(LeaseError::Busy) => return StatusCode::CONFLICT.into_response(),
@@ -141,7 +249,7 @@ async fn upgrade(
         .max_frame_size(MAX_MESSAGE)
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_WRITE_BUFFER)
-        .on_upgrade(move |socket| manage(socket, lease))
+        .on_upgrade(move |socket| manage(socket, lease, checks))
 }
 
 async fn write_before_deadline<E>(
@@ -185,7 +293,24 @@ async fn wait_deadline(pending: Option<Instant>) {
     }
 }
 
-async fn manage<S, E>(mut socket: S, mut lease: Lease)
+/// Submits a validated command. `Some(reason)` is a rejection to send.
+fn admit(
+    lease: &mut Lease,
+    pending: &mut Option<Pending>,
+    command: Command,
+) -> Option<&'static str> {
+    let admitted = Pending::new(&command, Instant::now() + RECEIPT_WAIT);
+    match lease.submit(command, admitted.deadline) {
+        Ok(()) => {
+            *pending = Some(admitted);
+            None
+        }
+        Err(SubmitError::Closed) => None,
+        Err(SubmitError::Busy | SubmitError::Expired | SubmitError::Exhausted) => Some("busy"),
+    }
+}
+
+async fn manage<S, E>(mut socket: S, mut lease: Lease, checks: Checks)
 where
     S: Stream<Item = Result<Message, E>> + Sink<Message> + Unpin,
 {
@@ -193,6 +318,7 @@ where
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut seen: Option<Arc<Snapshot>> = None;
     let mut pending: Option<Pending> = None;
+    let mut checking: Option<Checking> = None;
     let mut rejection = None;
     let mut pong_queued = false;
     let mut peer_turn = false;
@@ -251,7 +377,11 @@ where
                 .as_ref()
                 .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot))
         {
-            if view.snapshot.tasks.len() > MAX_SNAPSHOT_TASKS {
+            let recent = &view.snapshot.recent_folders;
+            if view.snapshot.tasks.len() > MAX_SNAPSHOT_TASKS
+                || recent.len() > MAX_RECENT_FOLDERS
+                || recent.iter().any(|f| f.len() > folder::MAX_FOLDER)
+            {
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());
                 return;
             }
@@ -262,6 +392,8 @@ where
                     StartupFailures::One(id) => Some(FailureIds::One(id)),
                     StartupFailures::Two(ids) => Some(FailureIds::Two(ids)),
                 },
+                recent_folders: recent,
+                sandbox_choice: view.snapshot.sandbox_choice,
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {
                 return;
@@ -279,27 +411,49 @@ where
             None => tokio::select! {
                 biased;
                 _ = wait_deadline(deadline) => continue,
+                (request, sandbox, checked) = folder_check(&mut checking) => {
+                    rejection = match checked {
+                        Ok(folder) => {
+                            let start = TaskStart { folder: Some(folder), sandbox };
+                            admit(&mut lease, &mut pending, Command::Create { request, start })
+                        }
+                        // The code only: never the path or the OS error (#21).
+                        Err(error) => Some(error.as_code()),
+                    };
+                    continue;
+                }
                 _ = tick.tick() => continue,
                 message = socket.next() => message,
             },
         };
         let reason = match message {
             Some(Ok(Message::Text(text))) if text.len() <= MAX_MESSAGE => {
-                match serde_json::from_str::<Command>(text.as_str()) {
-                    Ok(_) if pending.is_some() => "busy",
-                    Ok(command) => {
-                        let admitted = Pending::new(&command, Instant::now() + RECEIPT_WAIT);
-                        match lease.submit(command, admitted.deadline) {
-                            Ok(()) => {
-                                pending = Some(admitted);
-                                continue;
+                match serde_json::from_str::<WireCommand>(text.as_str()) {
+                    Ok(_) if pending.is_some() || checking.is_some() => "busy",
+                    Ok(command) => match check(command, checks.sandbox_choice) {
+                        Ok(Checked::Ready(command)) => {
+                            match admit(&mut lease, &mut pending, command) {
+                                Some(reason) => reason,
+                                None => continue,
                             }
-                            Err(SubmitError::Closed) => continue,
-                            Err(
-                                SubmitError::Busy | SubmitError::Expired | SubmitError::Exhausted,
-                            ) => "busy",
                         }
-                    }
+                        Ok(Checked::Folder {
+                            request,
+                            raw,
+                            sandbox,
+                        }) => {
+                            // Off this task: the carrier keeps serving snapshots and pings.
+                            let check =
+                                folder::resolve_bounded(raw, checks.timeout, checks.resolve);
+                            checking = Some(Checking {
+                                request,
+                                sandbox,
+                                check: Box::pin(check),
+                            });
+                            continue;
+                        }
+                        Err(reason) => reason,
+                    },
                     Err(_) => "invalid",
                 }
             }

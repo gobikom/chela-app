@@ -25,6 +25,8 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
     let event = serde_json::to_value(Event::Snapshot {
         tasks: &tasks,
         failed: Some(FailureIds::One(&failed)),
+        recent_folders: &["~/a".into()],
+        sandbox_choice: true,
     })
     .unwrap();
     assert_eq!(
@@ -33,9 +35,16 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
             "type": "snapshot",
             "tasks": [{"task": "0000000000000002", "request": "0000000000000003",
                        "phase": "failed_unconfirmed"}],
-            "failed": "0000000000000002"
+            "failed": "0000000000000002",
+            "recent_folders": ["~/a"],
+            "sandbox_choice": true
         })
     );
+}
+
+/// The snapshot frame of `Snapshot::default()`.
+fn empty() -> Value {
+    json!({"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":false})
 }
 
 type ReadHook = Box<dyn FnMut(&Message) + Send>;
@@ -160,6 +169,14 @@ impl Client {
     }
 
     fn start_with(transport: &Transport, configure: impl FnOnce(&mut Socket)) -> Self {
+        Self::start_checked(transport, Checks::HOST, configure)
+    }
+
+    fn start_checked(
+        transport: &Transport,
+        checks: Checks,
+        configure: impl FnOnce(&mut Socket),
+    ) -> Self {
         let (input, server_input) = mpsc::unbounded_channel();
         let (server_output, output) = mpsc::unbounded_channel();
         let mut socket = Socket {
@@ -180,7 +197,7 @@ impl Client {
             gate_at_frame: None,
         };
         configure(&mut socket);
-        let task = tokio::spawn(manage(socket, transport.connect().unwrap()));
+        let task = tokio::spawn(manage(socket, transport.connect().unwrap(), checks));
         Self {
             input,
             output,
@@ -233,7 +250,7 @@ const ID: &str = "0000000000000007";
 async fn coalesced_publication_delivers_both_failed_generations() {
     let (owner, transport) = manager_owner::channel(Snapshot::default());
     let mut client = Client::start(&transport, false);
-    assert_eq!(client.next().await, json!({"type":"snapshot","tasks":[]}));
+    assert_eq!(client.next().await, empty());
     assert!(owner.publish(Snapshot {
         failed: StartupFailures::One(12.into()),
         ..Snapshot::default()
@@ -246,13 +263,16 @@ async fn coalesced_publication_delivers_both_failed_generations() {
             phase: Phase::Starting,
         }],
         failed: StartupFailures::Two([12.into(), 11.into()]),
+        ..Snapshot::default()
     }));
     assert_eq!(
         client.next().await,
         json!({
             "type": "snapshot",
             "tasks": [{"task": "000000000000000d", "request": ID, "phase": "starting"}],
-            "failed": ["000000000000000c", "000000000000000b"]
+            "failed": ["000000000000000c", "000000000000000b"],
+            "recent_folders": [],
+            "sandbox_choice": false
         })
     );
     owner.close();
@@ -263,7 +283,7 @@ async fn coalesced_publication_delivers_both_failed_generations() {
 async fn earned_result_precedes_close_and_no_late_snapshot_is_written() {
     let (owner, transport) = manager_owner::channel(Snapshot::default());
     let mut client = Client::start(&transport, false);
-    assert_eq!(client.next().await, json!({"type":"snapshot","tasks":[]}));
+    assert_eq!(client.next().await, empty());
     client.submit("create").await;
     let work = owner.try_dispatch().unwrap();
     assert!(work.complete(Disposition::Accepted));
@@ -296,7 +316,7 @@ async fn peer_close_is_read_before_a_second_snapshot() {
         socket.first_flush = Some(first_flush);
         socket.exhaust_budget_after_gate = true;
     });
-    assert_eq!(client.next().await, json!({"type":"snapshot","tasks":[]}));
+    assert_eq!(client.next().await, empty());
     // The first write started but cannot flush. Make both the next observation
     // tick and peer Close eligible before the carrier can select another frame.
     time::advance(OBSERVE_EVERY * 2).await;
@@ -692,7 +712,7 @@ fn expired_write_session_is_replaced_by_a_working_session() {
 
         // The released permit yields a fully working session.
         let mut next = Client::start(&transport, false);
-        assert_eq!(next.next().await, json!({"type":"snapshot","tasks":[]}));
+        assert_eq!(next.next().await, empty());
         next.submit("close").await;
         assert!(owner.try_dispatch().unwrap().complete(Disposition::Denied));
         assert_eq!(
@@ -811,7 +831,7 @@ fn manage_upgrade_refuses_missing_or_wrong_token() {
         };
         assert_eq!(
             serde_json::from_str::<Value>(text.as_str()).unwrap(),
-            json!({"type":"snapshot","tasks":[]})
+            empty()
         );
         let good = || request(Some(format!("chela.v1.{TOKEN}")), local.clone());
         // The live session holds the lease: a second authorised upgrade is a conflict.
@@ -907,4 +927,290 @@ async fn abort_releases_interval_and_lease_and_blocked_write_is_bounded() {
     time::advance(Duration::from_millis(1)).await;
     stalled.closed().await;
     assert!(transport.connect().is_ok());
+}
+
+fn host(sandbox_choice: bool) -> Checks {
+    Checks {
+        sandbox_choice,
+        ..Checks::HOST
+    }
+}
+
+/// Sends one create and returns the carrier's next frame.
+async fn create_reply(client: &mut Client, frame: &Value) -> Value {
+    client.input.send(Message::text(frame.to_string())).unwrap();
+    client.next().await
+}
+
+async fn dispatched_command(owner: &Owner) -> Command {
+    let work = time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(work) = owner.try_dispatch() {
+                return work;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the create reached the owner");
+    let command = match work.command() {
+        Command::Create { request, start } => Command::Create {
+            request: request.clone(),
+            start: start.clone(),
+        },
+        Command::Close { task } => Command::Close { task: task.clone() },
+    };
+    assert!(work.complete(Disposition::Accepted));
+    command
+}
+
+#[tokio::test]
+async fn minimal_create_means_launch_folder_and_default_preset() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, empty());
+    client.submit("create").await;
+    assert_eq!(
+        dispatched_command(&owner).await,
+        Command::Create {
+            request: 7.into(),
+            start: TaskStart::default(),
+        }
+    );
+    owner.close();
+}
+
+#[tokio::test]
+async fn create_with_options_reaches_the_owner_validated_and_canonical() {
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = std::fs::canonicalize(dir.path()).unwrap();
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, empty());
+    let frame = json!({"type":"create","request":ID,"folder":format!("{}/.", dir.path().display()),
+        "sandbox":"danger-full-access","confirm_full_access":true});
+    client.input.send(Message::text(frame.to_string())).unwrap();
+    let Command::Create { start, .. } = dispatched_command(&owner).await else {
+        panic!("create expected")
+    };
+    assert_eq!(start.folder.as_ref().unwrap().path(), canonical);
+    assert_eq!(start.sandbox, Some(SandboxPreset::DangerFullAccess));
+    assert_eq!(
+        client.next().await,
+        json!({"type":"result","operation":"create","id":ID,"disposition":"accepted"})
+    );
+    owner.close();
+}
+
+#[tokio::test]
+async fn start_option_rules_reject_with_fixed_codes_before_any_submit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("f");
+    std::fs::write(&file, "x").unwrap();
+    let missing = dir.path().join("gone");
+    let cases = [
+        (
+            true,
+            json!({"sandbox":"danger-full-access"}),
+            "confirm_required",
+        ),
+        (
+            true,
+            json!({"sandbox":"danger-full-access","confirm_full_access":false}),
+            "confirm_required",
+        ),
+        (
+            true,
+            json!({"sandbox":"workspace-write","confirm_full_access":true}),
+            "invalid",
+        ),
+        (true, json!({"confirm_full_access":true}), "invalid"),
+        (true, json!({"sandbox":"everything"}), "invalid"),
+        (true, json!({"folder":3}), "invalid"),
+        (true, json!({"cwd":"/tmp"}), "invalid"),
+        (false, json!({"sandbox":"read-only"}), "sandbox_unavailable"),
+        (
+            false,
+            json!({"sandbox":"danger-full-access","confirm_full_access":true}),
+            "sandbox_unavailable",
+        ),
+        (
+            true,
+            json!({"folder": missing.to_str().unwrap()}),
+            "folder_missing",
+        ),
+        (
+            true,
+            json!({"folder": file.to_str().unwrap()}),
+            "folder_not_a_folder",
+        ),
+        (true, json!({"folder":"/"}), "folder_not_allowed"),
+        (true, json!({"folder":"rel"}), "folder_not_allowed"),
+        (true, json!({"folder":""}), "folder_not_allowed"),
+        (
+            true,
+            json!({"folder":"/tmp/\u{202E}x"}),
+            "folder_not_allowed",
+        ),
+    ];
+    for (choice, fields, reason) in cases {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let mut client = Client::start_checked(&transport, host(choice), |_| {});
+        assert_eq!(client.next().await, empty());
+        let mut frame = json!({"type":"create","request":ID});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let reply = create_reply(&mut client, &frame).await;
+        assert_eq!(
+            reply,
+            json!({"type":"rejected","reason":reason}),
+            "{frame} choice={choice}"
+        );
+        assert!(owner.try_dispatch().is_none(), "{frame}");
+        owner.close();
+    }
+}
+
+/// A folder check that outlives its timeout is `folder_unavailable`; meanwhile the carrier
+/// keeps delivering snapshots and answers another command with `busy` (AC7).
+#[tokio::test]
+async fn a_slow_folder_check_times_out_while_the_carrier_keeps_serving() {
+    fn slow(_: &str) -> Result<WorkFolder, FolderError> {
+        std::thread::sleep(Duration::from_millis(600));
+        Err(FolderError::Missing)
+    }
+    let checks = Checks {
+        resolve: slow,
+        timeout: Duration::from_millis(300),
+        sandbox_choice: true,
+    };
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start_checked(&transport, checks, |_| {});
+    assert_eq!(client.next().await, empty());
+    let frame = json!({"type":"create","request":ID,"folder":"/anywhere"});
+    client.input.send(Message::text(frame.to_string())).unwrap();
+    // A second command while the folder is checked.
+    client
+        .input
+        .send(Message::text(json!({"type":"close","task":ID}).to_string()))
+        .unwrap();
+    assert_eq!(
+        client.next().await,
+        json!({"type":"rejected","reason":"busy"})
+    );
+    assert!(owner.publish(Snapshot {
+        recent_folders: vec!["~/a".into()],
+        ..Snapshot::default()
+    }));
+    assert_eq!(
+        client.next().await,
+        json!({"type":"snapshot","tasks":[],"recent_folders":["~/a"],"sandbox_choice":false})
+    );
+    assert_eq!(
+        client.next().await,
+        json!({"type":"rejected","reason":"folder_unavailable"})
+    );
+    assert!(owner.try_dispatch().is_none());
+    owner.close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_frame_limit_is_max_message() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start(&transport, false);
+    assert_eq!(client.next().await, empty());
+    let base = json!({"type":"close","task":ID}).to_string();
+    // Pad with insignificant JSON whitespace: 4096 bytes is parsed, 4097 is not.
+    for (len, reply) in [(MAX_MESSAGE, "busy"), (MAX_MESSAGE + 1, "invalid")] {
+        let padded = format!("{}{}", base, " ".repeat(len - base.len()));
+        assert_eq!(padded.len(), len);
+        client.input.send(Message::text(padded)).unwrap();
+        if reply == "busy" {
+            // The close was submitted: a second command proves it.
+            client.input.send(Message::text(base.clone())).unwrap();
+        }
+        assert_eq!(
+            client.next().await,
+            json!({"type":"rejected","reason":reply})
+        );
+    }
+    owner.close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_over_the_recent_folder_budget_is_never_written() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let client = Client::start(&transport, false);
+    assert!(owner.publish(Snapshot {
+        recent_folders: vec!["~/a".into(); MAX_RECENT_FOLDERS + 1],
+        ..Snapshot::default()
+    }));
+    client.closed().await;
+}
+
+fn fixture(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../contract/fixtures")
+        .join(name);
+    std::fs::read_to_string(path).unwrap().trim_end().to_owned()
+}
+
+/// The golden `/manage` frames shared with the UI tests (plan PR7 D3).
+#[test]
+fn management_contract_fixtures_match_the_rust_types() {
+    let request = WireId::from(0x0011_2233_aabb_ccdd);
+    let decode = |name| serde_json::from_str::<WireCommand>(&fixture(name)).unwrap();
+    assert_eq!(
+        decode("management/create_minimal.json"),
+        WireCommand::Create {
+            request: request.clone(),
+            folder: None,
+            sandbox: None,
+            confirm_full_access: None,
+        }
+    );
+    assert_eq!(
+        decode("management/create_options.json"),
+        WireCommand::Create {
+            request: request.clone(),
+            folder: Some("~/Downloads".into()),
+            sandbox: Some(SandboxPreset::WorkspaceWrite),
+            confirm_full_access: None,
+        }
+    );
+    let full = decode("management/create_full_access.json");
+    assert_eq!(
+        full,
+        WireCommand::Create {
+            request,
+            folder: Some("/Users/a/p".into()),
+            sandbox: Some(SandboxPreset::DangerFullAccess),
+            confirm_full_access: Some(true),
+        }
+    );
+    assert!(matches!(check(full, true), Ok(Checked::Folder { .. })));
+    let tasks = [Task {
+        task: 1.into(),
+        request: None,
+        phase: Phase::Ready,
+    }];
+    let snapshot = Event::Snapshot {
+        tasks: &tasks,
+        failed: None,
+        recent_folders: &["~/Downloads".into(), "~/Documents/shop".into()],
+        sandbox_choice: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        fixture("management/snapshot_options.json")
+    );
+    let rejected = Event::Rejected {
+        reason: FolderError::Missing.as_code(),
+    };
+    assert_eq!(
+        serde_json::to_string(&rejected).unwrap(),
+        fixture("management/rejected_folder.json")
+    );
 }
