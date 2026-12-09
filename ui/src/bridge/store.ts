@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ActivityCategory, SandboxPreset, TurnFailureReason, UiEvent } from "../protocol";
+import type { ActivityCategory, Provider, SandboxPreset, TurnFailureReason, UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -34,7 +34,7 @@ export type State = {
    * `task_info` frame; null until that frame arrives. Read-only, kept across reconnects (a task never changes them);
    * `sandbox` is null when the host passed no preset.
    */
-  taskInfo: { folder: string; sandbox: SandboxPreset | null } | null;
+  taskInfo: { folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider } | null;
   /** Plain reason once the agent has stopped; null while it is alive. */
   stopped: string | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -170,7 +170,7 @@ export function createTaskStore(): TaskStore {
           case "approval_status":
             return { approvalStatus: event.waiting };
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider } };
           case "approval_asked":
             // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
             return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};

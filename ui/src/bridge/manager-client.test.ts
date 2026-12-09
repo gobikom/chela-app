@@ -264,11 +264,23 @@ it("sends the folder and Safety level, and gives every folder refusal its own ou
   const sentOptions = JSON.parse(socket.sent[1]!) as Record<string, string>;
   expect(sentOptions.request).toMatch(/^[0-9a-f]{16}$/);
   expect(withoutRequest(sentOptions)).toEqual(withoutRequest(fixture("create_options")));
+  // A model choice goes out exactly as the shared golden frame; the snapshot's catalog lands in the state.
+  socket.frame(JSON.parse(readFileSync(resolve(process.cwd(), "../contract/fixtures/management/snapshot_models.json"), "utf8")) as object);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    defaultModel: "agent/claude-sonnet-5",
+    models: [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }],
+  }));
+  socket.frame({ type: "rejected", reason: "invalid" });
+  expect(manager.create({ folder: "~/shop", sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2" })).toBe(true);
+  expect(withoutRequest(JSON.parse(socket.sent.at(-1)!) as Record<string, string>)).toEqual(withoutRequest(fixture("create_model")));
+  socket.frame({ type: "rejected", reason: "model_not_offered" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome: "model_not_offered", code: undefined }));
+  expect(manager.create({ folder: "~/x" })).toBe(true);
   const expected: Record<string, string> = {
     folder_missing: "folder_missing", folder_not_a_folder: "folder_not_a_folder",
     folder_not_allowed: "folder_not_allowed", folder_unavailable: "folder_unavailable",
     folder_busy: "folder_busy", sandbox_unavailable: "invalid", confirm_required: "invalid", invalid: "invalid", busy: "busy",
-    model_not_offered: "invalid",
+    model_not_offered: "model_not_offered",
   };
   // Every closed-set reason has a deliberate outcome.
   expect(Object.keys(expected).sort()).toEqual([...REJECTED_REASONS].sort());
@@ -276,7 +288,7 @@ it("sends the folder and Safety level, and gives every folder refusal its own ou
     socket.frame({ type: "rejected", reason });
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome }));
     // The mapped codes stay debuggable; nothing else carries one.
-    const mapped = reason === "sandbox_unavailable" || reason === "confirm_required" || reason === "model_not_offered";
+    const mapped = reason === "sandbox_unavailable" || reason === "confirm_required";
     expect(update.mock.lastCall?.[0].code).toBe(mapped ? reason : undefined);
     expect(manager.create({ folder: "~/x" })).toBe(true);
     // Without a Safety level (the host offers no choice) no sandbox key is sent.

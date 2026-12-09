@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { useStore } from "zustand";
 import type { State, TaskStore } from "./store";
 
-const OwnerContext = createContext<TaskStore | null>(null);
+export const OwnerContext = createContext<TaskStore | null>(null);
 
 /** Gives one task's views their store. A view outside any owner is a bug, never a silent default. */
 export function TaskOwner({ store, children }: { store: TaskStore; children: ReactNode }) {

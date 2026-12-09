@@ -1,5 +1,7 @@
 import { createContext, useContext, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { AiServices } from "./AiServices";
+import { ModelChoiceProvider } from "./model-choice";
 import { Settings } from "./Settings";
 import { SafetyProvider } from "./safety";
 
@@ -17,19 +19,21 @@ const SECTIONS = [
   ["settings", "M3 5.5h14M3 10h14M3 14.5h14M7 4v3M13 8.5v3M9 13v3"],
 ] as const;
 
-type Section = "tasks" | "settings";
+export type Section = "tasks" | "ai_services" | "settings";
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
 const SectionContext = createContext<{ section: Section; show: (section: Section) => void }>({ section: "tasks", show: () => {} });
 export const useSection = () => useContext(SectionContext);
 
-/** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings takes its place. */
+/** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings or AI services takes its place. */
 export function TaskView({ className, children }: { className?: string; children: ReactNode }) {
-  const settings = useSection().section === "settings";
+  const { section } = useSection();
+  const away = section !== "tasks";
   return (
     <>
       {/* No display utility while hidden: Tailwind's preflight `[hidden]` rule would lose to it. */}
-      <div hidden={settings} className={settings ? undefined : className}>{children}</div>
-      {settings && <Settings />}
+      <div hidden={away} className={away ? undefined : className}>{children}</div>
+      {section === "settings" && <Settings />}
+      {section === "ai_services" && <AiServices />}
     </>
   );
 }
@@ -53,7 +57,7 @@ function Rail({ section, show }: { section: Section; show: (section: Section) =>
         className="flex flex-col items-center gap-1">
         {SECTIONS.map(([key, path], i) => {
           const label = t(`rail.${key}`);
-          const enabled = key === "tasks" || key === "settings";
+          const enabled = key === "tasks" || key === "ai_services" || key === "settings";
           const current = key === section;
           return (
             <button
@@ -90,6 +94,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <SectionContext.Provider value={{ section, show }}>
     <SafetyProvider>
+    <ModelChoiceProvider>
     <div className="grid h-screen grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <header className="relative z-10 col-start-1 row-start-1 flex items-center gap-2 whitespace-nowrap border-b border-line ps-3.5">
         <span aria-hidden="true" className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent font-mono text-sm text-accent-fg">❯</span>
@@ -98,6 +103,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Rail section={section} show={show} />
       <main className="col-start-2 row-span-2 row-start-1 flex min-h-0 flex-col">{children}</main>
     </div>
+    </ModelChoiceProvider>
     </SafetyProvider>
     </SectionContext.Provider>
   );

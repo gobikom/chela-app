@@ -1,6 +1,6 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
-import { managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type RejectedReason, type TaskId } from "./management";
+import { managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type OfferedModel, type RejectedReason, type TaskId } from "./management";
 
 type Result = Extract<ManagementEvent, { type: "result" }>;
 /** Folder refusals keep their own code so each one can show its own message (`folder.error.*`). */
@@ -8,13 +8,13 @@ export const FOLDER_OUTCOMES = [
   "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable", "folder_busy",
 ] as const;
 export type FolderOutcome = (typeof FOLDER_OUTCOMES)[number];
-export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | FolderOutcome;
+export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered" | FolderOutcome;
 export type ManagementState = {
   tasks: ManagedTask[];
   status: "connecting" | "ready" | "closed" | "failed";
   inFlight: boolean;
   outcome: Outcome | null;
-  /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable` / `model_not_offered`. For debugging only; never shown. */
+  /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable`. For debugging only; never shown. */
   code?: RejectedReason;
   fault: "protocol" | null;
   startupFailures: TaskId[];
@@ -22,13 +22,17 @@ export type ManagementState = {
   recentFolders: string[];
   /** Whether a new task may choose its sandbox preset on this host. */
   sandboxChoice: boolean;
+  /** The models a new task may choose, default first; [] on a bridge without model choice. */
+  models: OfferedModel[];
+  /** The id of `models[0]`; null exactly when `models` is empty. */
+  defaultModel: string | null;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
 type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome">;
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
-export type CreateOptions = { folder: string; sandbox?: SandboxPreset };
-type Command = { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset } | { type: "close"; task: TaskId };
+export type CreateOptions = { folder: string; sandbox?: SandboxPreset; model?: string };
+type Command = { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string } | { type: "close"; task: TaskId };
 type Options = {
   token: string;
   update: (state: ManagementState) => void;
@@ -42,13 +46,13 @@ function newRequest(): string {
 }
 
 /**
- * Each folder refusal keeps its own code. `confirm_required`, `sandbox_unavailable` and `model_not_offered`
- * need a bridge/UI mismatch (this UI never asks for full access, omits `sandbox` when it is unavailable and
- * does not send `model` yet), so they read as the generic "invalid" outcome.
+ * Each folder refusal keeps its own code, and so does `model_not_offered` (the list changed under the choice).
+ * `confirm_required` and `sandbox_unavailable` need a bridge/UI mismatch (this UI never asks for full access
+ * and omits `sandbox` when it is unavailable), so they read as the generic "invalid" outcome.
  */
 function outcomeOf(reason: RejectedReason): Exclude<Outcome, Result["disposition"] | "not_sent"> {
   if (reason === "busy" || reason === "invalid") return reason;
-  return reason === "confirm_required" || reason === "sandbox_unavailable" || reason === "model_not_offered" ? "invalid" : reason;
+  return reason === "confirm_required" || reason === "sandbox_unavailable" ? "invalid" : reason;
 }
 
 function matches(command: Command, result: Result): boolean {
@@ -60,7 +64,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   const target = managementSocket();
   let state: ManagementState = {
     tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [],
-    recentFolders: [], sandboxChoice: false,
+    recentFolders: [], sandboxChoice: false, models: [], defaultModel: null,
   };
   let pending: Command | null = null;
   let ws: WebSocket | null = null;
@@ -141,6 +145,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
+          models: event.models, defaultModel: event.defaultModel,
         });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);
@@ -181,7 +186,11 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   return {
     create: (options?: CreateOptions) => send({
       type: "create", request: newRequest(),
-      ...(options && { folder: options.folder, ...(options.sandbox && { sandbox: options.sandbox }) }),
+      ...(options && {
+        folder: options.folder,
+        ...(options.sandbox && { sandbox: options.sandbox }),
+        ...(options.model && { model: options.model }),
+      }),
     }),
     closeTask: (task: TaskId) => send({ type: "close", task }),
     retry: () => {
