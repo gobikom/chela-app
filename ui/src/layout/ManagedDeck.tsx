@@ -5,7 +5,7 @@ import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../br
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
-import { STRIP } from "./AppShell";
+import { STRIP, TaskView, useSection } from "./AppShell";
 import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
@@ -95,14 +95,13 @@ type Props = {
   acceptedCloses?: TaskId[];
   create: () => void;
   close: (task: TaskId) => void;
-  /** Right end of the top strip (the language select). */
-  end?: ReactNode;
   /** Rendered right after the strip (the management status line). */
   notice?: ReactNode;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close, end, notice }: Props) {
+export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close, notice }: Props) {
   const { t } = useTranslation();
+  const { show } = useSection();
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
   const exitUnconfirmed = current?.phase === "unconfirmed" || current?.phase === "failed_unconfirmed";
@@ -191,7 +190,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
                 aria-selected={selected}
                 className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}
                 tabIndex={selected ? 0 : -1}
-                onClick={() => setRequested(task.task)}
+                onClick={() => { setRequested(task.task); show("tasks"); }}
                 onKeyDown={(event) => {
                   const { key } = event;
                   if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
@@ -203,6 +202,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
                   const next = tasks[nextIndex];
                   if (!next) return;
                   setRequested(next.task);
+                  show("tasks");
                   document.getElementById(`tab-${next.task}`)?.focus();
                 }}
               >
@@ -234,9 +234,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.close", { number: index + 1 })}
           </button>
         ))}
-        <span className="flex-1" />
-        {end}
       </div>
+      <TaskView className="flex min-h-0 flex-1 flex-col">
       {notice}
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
@@ -277,6 +276,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           initial={task.request === null}
         />
       ))}
+      </TaskView>
     </div>
   );
 }

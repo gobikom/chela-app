@@ -2,7 +2,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import "../i18n";
+import i18n from "../i18n";
 import { managementEvent } from "../bridge/management";
 import { ManagedDeck } from "./ManagedDeck";
 import { ManagedApp } from "../ManagedApp";
@@ -534,10 +534,10 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   expect(screen.getByRole("button", { name: "Close Task 2" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
   try {
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    await act(() => i18n.changeLanguage("th"));
     expect(within(updates).getByText("สลับไปงานอื่นหรือออกจาก Chela App")).toBeVisible();
   } finally {
-    await userEvent.selectOptions(screen.getByRole("combobox"), "en");
+    await act(() => i18n.changeLanguage("en"));
   }
 });
 
@@ -629,16 +629,60 @@ it("keeps tab names free of the status dot and marks phases visually only", () =
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 2: Task stopped");
 });
 
-it("shows the language switch in the strip in every managed state", () => {
-  const { open, management } = managed();
+it("offers Language only in Settings, in every managed state, without touching the management socket", async () => {
+  const user = userEvent.setup();
+  const { sockets, open, management } = managed();
+  const settingsRoundTrip = async () => {
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("radio", { name: "English" })).toBeNull();
+    const before = sockets.size;
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("radiogroup", { name: "Language" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Tasks" }));
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(sockets.size).toBe(before);
+  };
   const view = render(<ManagedApp token={null} open={open} />);
-  expect(screen.getByRole("combobox", { name: "Language" })).toBeInTheDocument();
+  await settingsRoundTrip();
   view.rerender(<ManagedApp token="fixture" open={open} />);
-  expect(screen.getByRole("combobox", { name: "Language" })).toBeInTheDocument();
-  act(() => management().frame({ type: "snapshot", tasks: [initial] }));
-  const select = screen.getByRole("combobox", { name: "Language" });
-  expect(screen.getByRole("main")).toContainElement(select);
-  expect(screen.getByRole("tablist")).not.toContainElement(select);
+  await settingsRoundTrip();
+  act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+  await user.click(screen.getByRole("tab", { name: "Task 2" }));
+  await settingsRoundTrip();
+  expect(management().closed).toBe(false);
+  expect(screen.getByRole("tab", { name: "Task 2" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tabpanel", { name: "Task 2" })).toBeVisible();
+});
+
+it("keeps the task tabs visible on Settings and returns to the activated task with its draft and sockets", async () => {
+  const user = userEvent.setup();
+  const { sockets, open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+  for (const socket of sockets.values()) act(() => socket.onopen?.());
+  const composer = screen.getByRole("textbox", { name: "Message to chela" });
+  await user.type(composer, "draft one");
+  const live = [...sockets.values()];
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  expect(screen.getByRole("tablist", { name: "Tasks" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  expect(screen.queryByRole("tabpanel")).toBeNull();
+  expect(composer).toBeInTheDocument();
+  expect(composer).not.toBeVisible();
+  expect(screen.queryByRole("status", { name: "Task updates" })).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "Task 2" }));
+  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("tabpanel", { name: "Task 2" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  screen.getByRole("tab", { name: "Task 1" }).focus();
+  await user.keyboard("{ArrowRight}{ArrowLeft}");
+  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("tabpanel", { name: "Task 1" })).toBeVisible();
+  expect(composer).toHaveValue("draft one");
+  expect([...sockets.values()]).toEqual(live);
+  expect(live.every((socket) => !socket.closed)).toBe(true);
 });
 
 it("keeps the management status first among status paragraphs and after the strip", () => {

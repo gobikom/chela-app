@@ -1,5 +1,6 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { Settings } from "./Settings";
 
 /** The 52px top strip inside `main`; `ps-10` keeps its content clear of the brand that overhangs the 64px header cell. */
 export const STRIP = "relative flex h-[52px] shrink-0 items-center gap-2 border-b border-line ps-10 pe-3";
@@ -15,7 +16,24 @@ const SECTIONS = [
   ["settings", "M3 5.5h14M3 10h14M3 14.5h14M7 4v3M13 8.5v3M9 13v3"],
 ] as const;
 
-function Rail() {
+type Section = "tasks" | "settings";
+// Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
+const SectionContext = createContext<{ section: Section; show: (section: Section) => void }>({ section: "tasks", show: () => {} });
+export const useSection = () => useContext(SectionContext);
+
+/** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings takes its place. */
+export function TaskView({ className, children }: { className?: string; children: ReactNode }) {
+  const settings = useSection().section === "settings";
+  return (
+    <>
+      {/* No display utility while hidden: Tailwind's preflight `[hidden]` rule would lose to it. */}
+      <div hidden={settings} className={settings ? undefined : className}>{children}</div>
+      {settings && <Settings />}
+    </>
+  );
+}
+
+function Rail({ section, show }: { section: Section; show: (section: Section) => void }) {
   const { t } = useTranslation();
   const [focus, setFocus] = useState(0);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -34,7 +52,8 @@ function Rail() {
         className="flex flex-col items-center gap-1">
         {SECTIONS.map(([key, path], i) => {
           const label = t(`rail.${key}`);
-          const current = key === "tasks";
+          const enabled = key === "tasks" || key === "settings";
+          const current = key === section;
           return (
             <button
               key={key}
@@ -42,11 +61,12 @@ function Rail() {
               type="button"
               tabIndex={i === focus ? 0 : -1}
               onFocus={() => setFocus(i)}
+              onClick={enabled ? () => show(key) : undefined}
               aria-current={current ? "page" : undefined}
-              aria-disabled={current ? undefined : "true"}
-              aria-describedby={current ? undefined : "rail-soon"}
-              title={current ? label : `${label} — ${t("tabs.soon")}`}
-              className={`grid h-10 w-10 place-items-center rounded-md motion-safe:transition-colors hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${current ? "bg-accent/10 text-accent" : "text-muted opacity-60"}`}
+              aria-disabled={enabled ? undefined : "true"}
+              aria-describedby={enabled ? undefined : "rail-soon"}
+              title={enabled ? label : `${label} — ${t("tabs.soon")}`}
+              className={`grid h-10 w-10 place-items-center rounded-md motion-safe:transition-colors hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${current ? "bg-accent/10 text-accent" : enabled ? "text-muted" : "text-muted opacity-60"}`}
             >
               <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 20 20" fill="none"
                 stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -62,17 +82,20 @@ function Rail() {
   );
 }
 
-/** App frame: brand banner, section rail, and `main` (which starts with a STRIP supplied by the caller). */
+/** App frame: brand banner, section rail, and `main` (a STRIP supplied by the caller, then a TaskView). Navigation is in-memory only: a reload starts on Tasks. */
 export function AppShell({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
+  const [section, show] = useState<Section>("tasks");
   return (
+    <SectionContext.Provider value={{ section, show }}>
     <div className="grid h-screen grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <header className="relative z-10 col-start-1 row-start-1 flex items-center gap-2 whitespace-nowrap border-b border-line ps-3.5">
         <span aria-hidden="true" className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent font-mono text-sm text-accent-fg">❯</span>
         <span className="text-sm font-semibold">{t("app.title")}</span>
       </header>
-      <Rail />
+      <Rail section={section} show={show} />
       <main className="col-start-2 row-span-2 row-start-1 flex min-h-0 flex-col">{children}</main>
     </div>
+    </SectionContext.Provider>
   );
 }

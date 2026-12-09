@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
-import { AppShell, STRIP } from "./layout/AppShell";
-import { LanguageSwitch } from "./layout/LanguageSwitch";
+import { AppShell, STRIP, TaskView } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
 import { Button } from "./ui/Button";
 
@@ -18,8 +17,8 @@ export function ManagedApp({ token, open }: Props) {
     <AppShell>
       {token ? <ManagedSession key={token} token={token} open={open} />
         : <>
-          <div className={STRIP}><span className="flex-1" /><LanguageSwitch /></div>
-          <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>
+          <div className={STRIP} />
+          <TaskView><p className="p-4 text-sm text-warn">{t("status.no_token")}</p></TaskView>
         </>}
     </AppShell>
   );
@@ -70,7 +69,6 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         acceptedCloses={state.acceptedCloses}
         create={() => { manager?.create(); }}
         close={(task) => { manager?.closeTask(task); }}
-        end={<LanguageSwitch />}
         notice={notice}
       />
   );

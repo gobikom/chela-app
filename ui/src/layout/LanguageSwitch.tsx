@@ -5,30 +5,35 @@ const LANGS = [
   { code: "th", name: "ไทย" },
 ] as const;
 
-/** Header language choice (EN/TH). Changes the live i18next instance only: no remount, no connection effect. */
+/** Language choice (EN/TH) as a segmented pair of native radios. Changes the live i18next instance only: no remount, no connection effect. */
 export function LanguageSwitch() {
   const { t, i18n } = useTranslation();
   const current = i18n.language === "th" ? "th" : "en";
   return (
-    <select
-      aria-label={t("lang.label")}
-      value={current}
-      onChange={(e) => {
-        const lang = e.target.value === "th" ? "th" : "en";
-        void i18n.changeLanguage(lang);
-        try {
-          localStorage.setItem("lang", lang);
-        } catch {
-          // Storage can be blocked: the switch still works for this session, it just is not remembered.
-        }
-      }}
-      className="rounded-md border border-control bg-raised px-2 py-1 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-    >
+    <div role="radiogroup" aria-label={t("lang.label")} className="flex gap-0.5 rounded-md border border-control bg-bg p-0.5">
       {LANGS.map((l) => (
-        <option key={l.code} value={l.code}>
+        <label
+          key={l.code}
+          className="cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted motion-safe:transition-colors hover:text-fg has-[:checked]:border-control has-[:checked]:bg-raised has-[:checked]:font-semibold has-[:checked]:text-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+        >
+          <input
+            type="radio"
+            name="lang"
+            value={l.code}
+            checked={current === l.code}
+            onChange={() => {
+              void i18n.changeLanguage(l.code);
+              try {
+                localStorage.setItem("lang", l.code);
+              } catch {
+                // Storage can be blocked: the switch still works for this session, it just is not remembered.
+              }
+            }}
+            className="sr-only"
+          />
           {l.name}
-        </option>
+        </label>
       ))}
-    </select>
+    </div>
   );
 }
