@@ -16,10 +16,19 @@ export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | 
 export type PreferenceOutcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered";
 /** What a save sends: the full set every time (replace, not merge); null = back to the default. */
 export type SavedPreferences = Omit<Preferences, "modelReset">;
+/**
+ * What `savePreferences` did. "sent": on the wire, the result arrives as `preferenceOutcome`. "busy": another command is
+ * in flight; nothing was published, queue it and try again after the result. "unsupported": the host cannot save
+ * (no `preferences` in the snapshot). "offline": no ready socket, or the socket failed while sending.
+ */
+export type SaveResult = "sent" | "busy" | "unsupported" | "offline";
 export type ManagementState = {
   tasks: ManagedTask[];
   status: "connecting" | "ready" | "closed" | "failed";
+  /** A create or close is waiting for its result. */
   inFlight: boolean;
+  /** A preferences save is waiting for its result. Kept apart from `inFlight`, so a save never reads as a create result. */
+  saving: boolean;
   outcome: Outcome | null;
   /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable`. For debugging only; never shown. */
   code?: RejectedReason;
@@ -81,7 +90,7 @@ function matches(command: Command, result: Result): boolean {
 export function connectManager({ token, update, open = (url, protocols) => new WebSocket(url, protocols), delay = backoff }: Options) {
   const target = managementSocket();
   let state: ManagementState = {
-    tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [],
+    tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [],
     recentFolders: [], sandboxChoice: false, models: [], defaultModel: null,
   };
   let pending: Command | null = null;
@@ -107,10 +116,10 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     const preferenceOutcome = saving ? "unknown" : state.preferenceOutcome;
     pending = null;
     if (attempts >= MAX_ATTEMPTS) {
-      publish({ status: "failed", inFlight: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
+      publish({ status: "failed", inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
       return;
     }
-    publish({ status: "closed", inFlight: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
+    publish({ status: "closed", inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
     if (ended) return;
     redial = setTimeout(dial, delay(attempts++));
   }
@@ -171,7 +180,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         clearTimeout(response);
         pending = null;
         publish({
-          inFlight: false,
+          saving: false,
           preferenceOutcome: event.type === "result" ? event.disposition : preferenceOutcomeOf(event.reason),
         });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
@@ -190,28 +199,44 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     socket.onclose = () => disconnected(socket);
   }
 
-  function send(command: Command) {
+  function transmit(command: Command): SaveResult {
     const socket = ws;
-    if (ended || state.status !== "ready" || pending || !socket) return false;
+    if (ended || state.status !== "ready" || !socket) return "offline";
+    if (pending) return "busy";
     const saving = command.type === "preferences";
     if (socket.readyState !== WebSocket.OPEN) {
       retire(socket, saving ? { preferenceOutcome: "not_sent" } : { outcome: "not_sent" });
-      return false;
+      return "offline";
     }
     try {
       socket.send(JSON.stringify(command));
     } catch {
       retire(socket, saving ? { preferenceOutcome: "unknown" } : { outcome: "unknown" });
-      return false;
+      return "offline";
     }
     pending = command;
     awaitResponse(socket);
     if (saving) {
-      publish({ inFlight: true, preferenceOutcome: null });
+      publish({ saving: true, preferenceOutcome: null });
     } else {
       publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
     }
-    return true;
+    return "sent";
+  }
+
+  const send = (command: Command) => transmit(command) === "sent";
+
+  function savePreferences({ language, sandbox, model }: SavedPreferences): SaveResult {
+    if (ended) return "offline";
+    if (state.status !== "ready" || !ws) {
+      publish({ preferenceOutcome: "not_sent" });
+      return "offline";
+    }
+    if (!state.preferences) {
+      publish({ preferenceOutcome: "not_sent" });
+      return "unsupported";
+    }
+    return transmit({ type: "preferences", request: newRequest(), language, sandbox, model });
   }
 
   dial();
@@ -225,10 +250,8 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       }),
     }),
     closeTask: (task: TaskId) => send({ type: "close", task }),
-    /** Sends the full set; refused (false) while another command is in flight or when the host cannot save. */
-    savePreferences: ({ language, sandbox, model }: SavedPreferences) => state.preferences
-      ? send({ type: "preferences", request: newRequest(), language, sandbox, model })
-      : false,
+    /** Sends the full set. Anything but "sent" means nothing went out; see {@link SaveResult}. */
+    savePreferences,
     retry: () => {
       if (ended || state.status !== "failed") return;
       attempts = 0;

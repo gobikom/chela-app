@@ -417,7 +417,10 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
         }
         // Unreachable until item 3b: the snapshot shows no preferences, so the carrier refuses the
         // command as `invalid` before it is ever submitted.
-        TaskCommand::Preferences { .. } => Disposition::Denied,
+        TaskCommand::Preferences { .. } => {
+            stop_log::warning("chela-app: preferences save is not supported yet\n".into());
+            Disposition::Denied
+        }
         TaskCommand::Close { task } => {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;

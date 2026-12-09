@@ -143,6 +143,30 @@ impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
     }
 }
 
+/// The snapshot's preferences as the UI may see them. The UI refuses a remembered model it is
+/// not offered, so such a model is shown as the default with `model_reset` set (plan D4), and a
+/// Safety choice is never shown where it cannot be saved (`sandbox_unavailable`). The dropped id
+/// is never logged (#21).
+fn project_preferences<'a>(
+    preferences: &'a Preferences,
+    catalog: &Catalog,
+    sandbox_choice: bool,
+) -> PreferencesEntry<'a> {
+    let mut entry = PreferencesEntry::from(preferences);
+    if entry
+        .model
+        .is_some_and(|model| catalog.get(model).is_none())
+    {
+        tracing::warn!("management snapshot preferences model not offered: shown as the default");
+        entry.model = None;
+        entry.model_reset = true;
+    }
+    if !sandbox_choice {
+        entry.sandbox = None;
+    }
+    entry
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event<'a> {
@@ -497,13 +521,13 @@ where
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());
                 return;
             }
-            // The UI refuses a remembered model it is not offered; never write such a frame.
-            if let Some(model) = preferences.and_then(|p| p.model.as_ref())
-                && catalog.get(model.as_str()).is_none()
-            {
-                warn_failure("snapshot preferences model not offered", pending.is_some());
-                return;
-            }
+            let preferences = preferences.map(|p| {
+                project_preferences(
+                    p,
+                    catalog,
+                    checks.sandbox_choice && view.snapshot.sandbox_choice,
+                )
+            });
             let event = Event::Snapshot {
                 tasks: &view.snapshot.tasks,
                 failed: match &view.snapshot.failed {
@@ -521,7 +545,7 @@ where
                     })
                     .collect(),
                 default_model: catalog.default_model().map(ModelId::as_str),
-                preferences: preferences.map(PreferencesEntry::from),
+                preferences,
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {
                 return;

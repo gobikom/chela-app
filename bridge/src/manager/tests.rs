@@ -1780,34 +1780,71 @@ async fn an_unanswered_save_yields_unknown_once() {
     client.closed().await;
 }
 
-/// The snapshot shows the host's preferences; a model outside the catalog is never written (AC4).
+/// The snapshot shows the host's preferences; a model outside the catalog is never written:
+/// the frame shows the default with `model_reset` instead, and the socket stays open (AC4, D4).
 #[tokio::test(start_paused = true)]
-async fn the_snapshot_shows_preferences_and_never_an_unoffered_model() {
+async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
     let (owner, transport) = manager_owner::channel(Snapshot::default());
-    let mut client = Client::start(&transport, false);
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
     assert_eq!(client.next().await, empty());
     let catalog = sample_catalog();
+    let saved = Preferences {
+        language: Some(Language::En),
+        sandbox: Some(SafetyPreference::WorkspaceWrite),
+        model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
+        model_reset: false,
+    };
     assert!(owner.publish(Snapshot {
-        preferences: Some(Preferences {
-            language: Some(Language::En),
-            sandbox: Some(SafetyPreference::WorkspaceWrite),
-            model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
-            model_reset: true,
-        }),
+        preferences: Some(saved.clone()),
+        sandbox_choice: true,
         ..with_models()
     }));
     let mut expected = models_frame();
+    expected["sandbox_choice"] = json!(true);
     expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
-        "model":"chatgpt-codex/gpt-6.2","model_reset":true});
+        "model":"chatgpt-codex/gpt-6.2","model_reset":false});
     assert_eq!(client.next().await, expected);
     // The same model id from a catalog this snapshot does not carry.
     let other = Catalog::new("glm-5.2", &[]).unwrap();
     assert!(owner.publish(Snapshot {
         preferences: Some(Preferences {
             model: other.get("glm-5.2").cloned(),
-            ..Preferences::default()
+            ..saved.clone()
         }),
+        sandbox_choice: true,
         ..with_models()
     }));
+    expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
+        "model":null,"model_reset":true});
+    assert_eq!(client.next().await, expected);
+    // A host that offers no Safety choice never shows a saved one.
+    assert!(owner.publish(Snapshot {
+        preferences: Some(saved.clone()),
+        ..with_models()
+    }));
+    let mut expected = models_frame();
+    expected["preferences"] = json!({"language":"en","sandbox":null,
+        "model":"chatgpt-codex/gpt-6.2","model_reset":false});
+    assert_eq!(client.next().await, expected);
+    owner.close();
+    client.closed().await;
+}
+
+/// A carrier whose gate refuses a Safety choice shows none, even if the snapshot offers one.
+#[tokio::test(start_paused = true)]
+async fn the_snapshot_hides_a_saved_sandbox_the_carrier_would_refuse() {
+    let (owner, transport) = manager_owner::channel(Snapshot {
+        preferences: Some(Preferences {
+            sandbox: Some(SafetyPreference::ReadOnly),
+            ..Preferences::default()
+        }),
+        sandbox_choice: true,
+        ..with_models()
+    });
+    let mut client = Client::start_checked(&transport, host(false), |_| {});
+    let mut expected = preferences_frame();
+    expected["sandbox_choice"] = json!(true);
+    assert_eq!(client.next().await, expected);
+    owner.close();
     client.closed().await;
 }
