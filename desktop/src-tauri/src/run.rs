@@ -171,10 +171,11 @@ fn bundled_ui_dir(handle: &AppHandle) -> Option<PathBuf> {
 }
 
 /// Trust boundary for the bundled UI (plan D2): the executable must sit at `<X>.app/Contents/MacOS/`
-/// (after canonicalizing, so a symlinked launcher resolves to the real bundle), the resolved
-/// resource dir must be that bundle's own `Contents/Resources`, and `ui` must canonicalize to a
-/// folder strictly inside it (a `ui` symlink leading out of the bundle is refused). Anything else
-/// is `None`. Reads metadata only.
+/// (checked on the canonical path), the resolved resource dir must be that bundle's own
+/// `Contents/Resources`, and `ui` must canonicalize to a folder strictly inside it (a `ui` symlink
+/// leading out of the bundle is refused). Anything else is `None`. Reads metadata only. A
+/// symlinked launcher never gets here in practice: on macOS Tauri's `resource_dir` refuses an
+/// executable path containing a symlink, so `bundled_ui_dir` is `None` (fails closed, `NO_UI`).
 fn ui_in_bundle(exe: &Path, resource_dir: &Path) -> Option<PathBuf> {
     let exe = exe.canonicalize().ok()?;
     let macos = exe.parent()?;
@@ -1884,7 +1885,10 @@ mod tests {
         symlink(&outside, &res).unwrap();
         assert_eq!(ui_in_bundle(&exe, &res), None);
 
-        // A symlinked launcher resolves to the real bundle and is accepted.
+        // `ui_in_bundle` alone canonicalizes a symlinked exe path to the real bundle. This does not
+        // make a symlinked launcher work: on macOS Tauri's `resource_dir` (`starting_binary`)
+        // refuses a symlinked executable, so `bundled_ui_dir` gets no resource dir, returns
+        // `None`, and the launch fails closed with `NO_UI`.
         let (exe, res) = fake_bundle(root, "c.app");
         let link = root.join("launcher");
         symlink(&exe, &link).unwrap();
