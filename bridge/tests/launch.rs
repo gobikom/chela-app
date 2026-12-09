@@ -12,9 +12,11 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_chela-bridge");
 
-fn base(chela: &Path) -> Command {
+fn base(chela: &Path, cwd: &Path) -> Command {
     let mut cmd = Command::new(BIN);
-    cmd.args(["--model", "m1", "--cwd", "/tmp", "--chela"])
+    cmd.args(["--model", "m1", "--cwd"])
+        .arg(cwd)
+        .arg("--chela")
         .arg(chela)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -53,7 +55,7 @@ fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
     let dir = tempfile::tempdir().unwrap();
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
-    let mut child = base(&chela)
+    let mut child = base(&chela, dir.path())
         .arg("--url-file")
         .arg(&url_file)
         .spawn()
@@ -86,7 +88,10 @@ fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
 #[test]
 fn non_tty_without_url_file_refuses_before_spawning_chela() {
     // `--chela /nonexistent` would fail to spawn: the url-file error must come first.
-    let out = base(Path::new("/nonexistent")).output().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = base(Path::new("/nonexistent"), dir.path())
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("pass --url-file"), "{stderr}");
@@ -105,7 +110,11 @@ fn existing_url_file_is_refused() {
     let link = dir.path().join("link.url");
     symlink(&target, &link).unwrap();
     for path in [&existing, &link] {
-        let out = base(&chela).arg("--url-file").arg(path).output().unwrap();
+        let out = base(&chela, dir.path())
+            .arg("--url-file")
+            .arg(path)
+            .output()
+            .unwrap();
         assert_eq!(out.status.code(), Some(1), "{}", path.display());
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(&path.display().to_string()), "{stderr}");
@@ -155,7 +164,7 @@ fn a_refused_url_file_does_not_leave_chela_running() {
     let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
     let existing = dir.path().join("exists.url");
     std::fs::write(&existing, "orig").unwrap();
-    let out = base(&chela)
+    let out = base(&chela, dir.path())
         .arg("--url-file")
         .arg(&existing)
         .output()
@@ -182,7 +191,7 @@ fn url_file_is_removed_on_exit_so_a_restart_works() {
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
     for run in 1..=2 {
-        let mut child = base(&chela)
+        let mut child = base(&chela, dir.path())
             .arg("--url-file")
             .arg(&url_file)
             .spawn()
@@ -231,7 +240,7 @@ fn a_replaced_url_file_is_not_removed_on_exit() {
     let dir = tempfile::tempdir().unwrap();
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
-    let mut child = base(&chela)
+    let mut child = base(&chela, dir.path())
         .arg("--url-file")
         .arg(&url_file)
         .spawn()
@@ -279,7 +288,7 @@ fn a_symlink_to_the_url_file_inode_is_not_removed_on_exit() {
     let dir = tempfile::tempdir().unwrap();
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
-    let mut child = base(&chela)
+    let mut child = base(&chela, dir.path())
         .arg("--url-file")
         .arg(&url_file)
         .spawn()
@@ -374,7 +383,7 @@ fn spawn_bridge(dir: &Path) -> (Spawned, std::path::PathBuf, std::path::PathBuf)
     let pidfile = dir.join("chela.pid");
     let chela = pid_recording_chela(dir, &fake, &pidfile);
     let url_file = dir.join("launch.url");
-    let bridge = base(&chela)
+    let bridge = base(&chela, dir)
         .arg("--url-file")
         .arg(&url_file)
         .spawn()
