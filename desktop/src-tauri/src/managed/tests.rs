@@ -82,8 +82,8 @@ while read -r _; do :; done
         ui_dir: Some(assets.clone()),
     };
     assert!(managed.prepare(TaskStart::default()).is_err());
-    managed.start(config(), &[]).unwrap();
-    assert!(managed.start(config(), &[]).is_err());
+    managed.start(config(), &[], None).unwrap();
+    assert!(managed.start(config(), &[], None).is_err());
     let (launch, port) = managed.launch().unwrap();
     let launch = url::Url::parse(&launch).unwrap();
     assert_eq!(launch.port(), Some(port));
@@ -222,6 +222,7 @@ async fn run_next_applies_without_holding_the_session_lock() {
                 ui_dir: Some(assets),
             },
             &[],
+            None,
         )
         .unwrap();
     let (launch, _) = managed.launch().unwrap();
@@ -301,6 +302,7 @@ while read -r _; do :; done
                 ui_dir: Some(assets),
             },
             &[],
+            None,
         )
         .unwrap();
     let (launch, _) = managed.launch().unwrap();

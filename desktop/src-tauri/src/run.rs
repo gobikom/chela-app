@@ -9,16 +9,17 @@ use crate::{
     life::{Activated, Life, Stop, TaskAdmission},
     managed::Managed,
     nav,
+    preferences::PreferencesStore,
     settings::{SettingsError, SettingsStore},
     stop_log,
 };
 #[cfg(test)]
-use chela_bridge::app::{self, Running};
+use chela_bridge::app::{self, Running, TaskStart};
 use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{
         ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver, TaskPending,
-        TaskReady, TaskStart, Teardown, WorkFolder,
+        TaskReady, Teardown, WorkFolder,
     },
 };
 use std::{
@@ -148,6 +149,13 @@ fn launch_config_from(
     Ok((config, settings.models))
 }
 
+/// The app-owned `preferences.json` in the app config folder, next to `config.json` (plan D8),
+/// whatever the launch source. `None` when the folder cannot be resolved: nothing is remembered.
+fn preferences_store(handle: &AppHandle) -> Option<PreferencesStore> {
+    let dir = handle.path().app_config_dir().ok()?;
+    dir.is_absolute().then(|| PreferencesStore::in_dir(&dir))
+}
+
 /// Desktop launch only (the bridge/CLI keep their API-only mode): `index.html` under the resolved
 /// UI directory must be a readable regular file. Every failure is the one fixed `NO_UI` text, so
 /// neither the value nor the path reaches the page. Launch-time check only: `metadata` runs before
@@ -230,8 +238,10 @@ fn start_bridge(handle: AppHandle) {
     let pending = match life(&handle).prepare(|| {
         let rt = tauri::async_runtime::handle();
         let _runtime = rt.inner().enter();
-        managed(&handle).start(cfg, &models)?;
-        managed(&handle).prepare(TaskStart::default())
+        managed(&handle).start(cfg, &models, preferences_store(&handle))?;
+        // The remembered Safety and model (plan D6); nothing remembered is `TaskStart::default()`.
+        let start = managed(&handle).launch_start();
+        managed(&handle).prepare(start)
     }) {
         Ok(Some(pending)) => pending,
         Ok(None) => return, // an end came first: nothing was spawned
@@ -415,12 +425,12 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
                 }
             }
         }
-        // Unreachable until item 3b: the snapshot shows no preferences, so the carrier refuses the
-        // command as `invalid` before it is ever submitted.
-        TaskCommand::Preferences { .. } => {
-            stop_log::warning("chela-app: preferences save is not supported yet\n".into());
-            Disposition::Denied
-        }
+        TaskCommand::Preferences {
+            language,
+            sandbox,
+            model,
+            ..
+        } => managed(handle).apply_preferences(life(handle), *language, *sandbox, model.as_ref()),
         TaskCommand::Close { task } => {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;
@@ -1838,6 +1848,7 @@ exec sleep 60
                         ui_dir: Some(dir.path().to_owned()),
                     },
                     &[],
+                    None,
                 )
                 .unwrap();
             let pending = bridge

@@ -9,8 +9,6 @@ mod diag;
 mod life;
 mod managed;
 mod nav;
-// The store lands before its caller (item 3b, C3 -> C4).
-#[cfg_attr(not(test), allow(dead_code))]
 mod preferences;
 mod quit;
 #[cfg(target_os = "linux")]

@@ -11,10 +11,10 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
-const LIMIT: Duration = Duration::from_secs(5);
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+pub(super) const LIMIT: Duration = Duration::from_secs(5);
 
-async fn manage(managed: &Managed) -> Socket {
+pub(super) async fn manage(managed: &Managed) -> Socket {
     let (launch, _) = managed.launch().unwrap();
     let launch = url::Url::parse(&launch).unwrap();
     let token = launch.fragment().unwrap().strip_prefix("t=").unwrap();
@@ -37,7 +37,7 @@ async fn manage(managed: &Managed) -> Socket {
         .0
 }
 
-async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> bool) -> Value {
+pub(super) async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> bool) -> Value {
     timeout(LIMIT, async {
         while let Some(frame) = socket.next().await {
             let frame = frame.unwrap();
@@ -76,7 +76,7 @@ while read -r _; do :; done
     (exe, record)
 }
 
-fn config(dir: &Path, exe: &Path, model: &str) -> Config {
+pub(super) fn config(dir: &Path, exe: &Path, model: &str) -> Config {
     let assets = dir.join("assets");
     fs::create_dir_all(&assets).unwrap();
     let work = dir.join("work");
@@ -90,7 +90,7 @@ fn config(dir: &Path, exe: &Path, model: &str) -> Config {
     }
 }
 
-fn life() -> Life<Startup, TaskDriver, ChildObservation> {
+pub(super) fn life() -> Life<Startup, TaskDriver, ChildObservation> {
     Life::new(Startup::child_observation, ChildObservation::confirmed_gone)
 }
 
@@ -137,6 +137,7 @@ async fn an_offered_model_is_published_rechecked_and_spawned() {
         .start(
             config(dir.path(), &exe, "agent/claude-sonnet-5"),
             &["glm-5.2".to_owned()],
+            None,
         )
         .unwrap();
     let life = life();
@@ -196,7 +197,7 @@ async fn a_legacy_default_offers_no_models() {
     let (exe, _) = fixture(dir.path());
     let managed = Managed::default();
     managed
-        .start(config(dir.path(), &exe, "legacy model"), &[])
+        .start(config(dir.path(), &exe, "legacy model"), &[], None)
         .unwrap();
     let life = life();
     let mut socket = manage(&managed).await;
