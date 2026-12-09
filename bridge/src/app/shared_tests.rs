@@ -1,5 +1,7 @@
 //! The production driver and serving owners, with two routers nested only in this fixture.
+//! The `mounted_*` tests at the end use the real `TaskServer::bind` and its merged `/manage`.
 use super::*;
+use crate::manager::tests::{RECEIPT_DEADLINE, WRITE_DEADLINE};
 use crate::manager_owner::Dispatch;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -493,21 +495,42 @@ async fn connect_manage(port: u16, token: &str) -> Result<Socket> {
     connect_path(port, token, "/manage").await
 }
 
-/// Every text frame until the peer closes, parsed.
+/// Every text frame until the peer closes, parsed. Ends only the ways `closed()` accepts
+/// (a Close frame, end of stream, or the close-handshake errors); any other socket error panics.
 async fn drain_frames(ws: &mut Socket) -> Vec<Value> {
     let mut frames = Vec::new();
-    timeout(Duration::from_secs(6), async {
+    timeout(RECEIPT_DEADLINE * 3, async {
         loop {
             match ws.next().await {
-                Some(Ok(Message::Text(text))) => frames.push(serde_json::from_str(&text).unwrap()),
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(Message::Text(text))) => frames.push(
+                    serde_json::from_str(&text)
+                        .unwrap_or_else(|err| panic!("bad frame {text:?}: {err}")),
+                ),
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Err(Error::ConnectionClosed | Error::AlreadyClosed)) => break,
+                Some(Err(Error::Protocol(
+                    tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+                ))) => break,
                 Some(Ok(_)) => {}
+                Some(Err(err)) => panic!("unexpected socket error: {err}"),
             }
         }
     })
     .await
     .expect("mounted route closed before deadline");
     frames
+}
+
+/// The HTTP status a refused upgrade came back with. A timeout, a bad handshake or a refused
+/// connection is not a refusal and panics, so it can never pass for one.
+fn refusal(result: Result<Socket>) -> u16 {
+    match result {
+        Ok(_) => panic!("upgrade unexpectedly succeeded"),
+        Err(err) => match err.downcast_ref::<Error>() {
+            Some(Error::Http(response)) => response.status().as_u16(),
+            _ => panic!("not an HTTP refusal: {err}"),
+        },
+    }
 }
 
 fn results(frames: &[Value]) -> Vec<&Value> {
@@ -576,6 +599,8 @@ fn mounted_owner_close_delivers_earned_accepted_once() {
         listener.shutdown().await;
         token
     });
+    // An earned receipt that was delivered warns about nothing.
+    assert!(warned.is_empty(), "{warned:?}");
     mounted_warned_clean(&warned, &token);
 }
 
@@ -593,30 +618,32 @@ fn mounted_owner_close_pending_yields_unknown() {
         listener.shutdown().await;
         token
     });
-    // One `owner_closed` diagnostic, with no id.
-    assert!(
-        warned.iter().all(|w| w.contains("owner_closed")),
-        "{warned:?}"
-    );
+    // Exactly one `owner_closed` diagnostic (an empty list fails), with no id.
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("owner_closed"), "{warned:?}");
     mounted_warned_clean(&warned, &token);
 }
 
 #[test]
-fn mounted_receipt_deadline_precedes_observation_tick() {
+fn mounted_undispatched_intent_yields_unknown_at_receipt_wait() {
     let (token, warned) = real_time(|| async {
         let ui = tempfile::tempdir().unwrap();
-        // Never dispatched: only the receipt deadline (carrier RECEIPT_WAIT = 2 s) can answer.
-        let (listener, _management, token, mut ws) = mounted_create(ui.path()).await;
+        // Never dispatched: nothing but the receipt wait can answer. Whether the deadline wake
+        // or the 20 ms observation tick delivers it is a carrier-level proof (`manager::tests`).
+        let (listener, management, token, mut ws) = mounted_create(ui.path()).await;
         let start = tokio::time::Instant::now();
-        let result = timeout(Duration::from_secs(6), async {
+        // The hang guard is derived from the real deadline, and is not an assertion ceiling.
+        let result = timeout(RECEIPT_DEADLINE * 3, async {
             loop {
                 match ws.next().await {
                     Some(Ok(Message::Text(t))) => {
-                        let v: Value = serde_json::from_str(&t).unwrap();
+                        let v: Value = serde_json::from_str(&t)
+                            .unwrap_or_else(|err| panic!("bad frame {t:?}: {err}"));
                         if v["type"] == "result" {
                             return v;
                         }
                     }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                     other => panic!("socket ended before the result: {other:?}"),
                 }
             }
@@ -624,10 +651,17 @@ fn mounted_receipt_deadline_precedes_observation_tick() {
         .await
         .expect("unknown arrives");
         let waited = start.elapsed();
-        assert_eq!(result["disposition"], "unknown");
-        assert!(waited >= Duration::from_millis(1500), "early: {waited:?}");
-        // Generous ceiling: the deadline, not a later tick or the write budget.
-        assert!(waited < Duration::from_millis(3500), "late: {waited:?}");
+        assert_eq!(
+            result,
+            json!({"type":"result","operation":"create","id":MOUNT_ID,"disposition":"unknown"})
+        );
+        // Not early: it was not answered before the receipt wait (small scheduling slack).
+        assert!(
+            waited + Duration::from_millis(250) >= RECEIPT_DEADLINE,
+            "early: {waited:?}"
+        );
+        // An answered-unknown intent was never started.
+        assert!(management.try_dispatch().is_none());
         listener.shutdown().await;
         token
     });
@@ -635,7 +669,7 @@ fn mounted_receipt_deadline_precedes_observation_tick() {
 }
 
 #[test]
-fn mounted_held_close_flush_releases_permit() {
+fn mounted_peer_close_releases_permit() {
     let (token, warned) = real_time(|| async {
         let ui = tempfile::tempdir().unwrap();
         let (listener, management) = TaskServer::bind(ui.path().to_owned()).unwrap();
@@ -643,21 +677,29 @@ fn mounted_held_close_flush_releases_permit() {
         let port = listener.port();
         let mut first = connect_manage(port, &token).await.unwrap();
         receive(&mut first, json!({"type":"snapshot","tasks":[]})).await;
-        // The lease is the permit: a second upgrade is refused while the first is live.
-        assert!(connect_manage(port, &token).await.is_err());
+        // The lease is the permit: a second upgrade is refused (409 Conflict) while the first
+        // is live. Any other failure (timeout, bad handshake, refused connect) panics here.
+        assert_eq!(refusal(connect_manage(port, &token).await), 409);
         first.send(Message::Close(None)).await.unwrap();
         closed(&mut first).await;
-        // A held kernel flush cannot be staged; assert the end state within WRITE_WAIT (2 s).
-        let second = timeout(Duration::from_secs(4), async {
+        // This proves only the end state: the permit is free again after the peer Close,
+        // within the real write deadline plus scheduling slack. A held kernel flush cannot be
+        // staged here; that proof stays at the carrier level in `manager::tests` (#170).
+        let mut last_refusal = None;
+        let released = timeout(WRITE_DEADLINE + Duration::from_millis(500), async {
             loop {
-                if let Ok(ws) = connect_manage(port, &token).await {
-                    return ws;
+                match connect_manage(port, &token).await {
+                    Ok(ws) => return ws,
+                    // Only the permit refusal may keep us waiting; anything else panics.
+                    Err(err) => last_refusal = Some(refusal(Err(err))),
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
-        .await
-        .expect("permit released after the peer Close");
+        .await;
+        let second = released.unwrap_or_else(|_| {
+            panic!("permit not released after the peer Close; last refusal {last_refusal:?}")
+        });
         drop(second);
         management.close();
         listener.shutdown().await;
