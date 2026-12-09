@@ -338,3 +338,22 @@ fn one_shot_policy_capability_denied_frame_keeps_the_fatal_path() {
     let ev = s.on_event(&json!({"type":"error","code":"policy_capability_denied","fatal":true,"message":"the `bash` capability is denied"}));
     assert_eq!(kinds(&ev), ["error", "turn_ended"]);
 }
+
+#[test]
+fn policy_block_reason_never_reaches_the_ui() {
+    // #21/#190: chela's policy reason suggests `--policy allow-all`; only a fixed marker is sent.
+    let raw = "credentials are present on disk; the `bash` capability is denied (chela#24). Pass --policy allow-all to opt out explicitly.";
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    let ev = s.on_event(&json!({"type":"policy_block","policy_id":"headless.bash-capability","id":"t1","reason":raw}));
+    let frame = serde_json::to_string(&ev).unwrap();
+    assert!(
+        !frame.contains("allow-all")
+            && !frame.contains("chela#24")
+            && !frame.contains("credentials"),
+        "{frame}"
+    );
+    assert!(
+        matches!(&ev[0], UiEvent::ToolFinished { ok: false, output, .. } if output == chela_bridge::session::POLICY_BLOCKED_OUTPUT)
+    );
+}
