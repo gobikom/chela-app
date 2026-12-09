@@ -77,6 +77,25 @@ it("keeps a focusable additions-only feed and preserves duplicate item nodes thr
   expect(afterEviction).not.toContain(rows()[0]);
 });
 
+it("shows the fixed sandbox notice in English and Thai without chela's text", async () => {
+  render(<Workspace />, { wrapper });
+  const pane = within(screen.getByRole("complementary", { name: "Activity" }));
+  const marker = "secret path inside workspace: /Users/someone/.codex/auth.json";
+  act(() => {
+    const event = parseEvent(JSON.stringify({ type: "activity", category: "sandbox_unavailable", message: marker }));
+    if (event) useStore.getState().apply(event);
+  });
+  const labels = () => pane.getAllByRole("listitem").map((row) => row.textContent);
+  expect(labels()).toEqual([
+    "chela can't run commands in this folder. Choose a different project folder to let it run commands.",
+  ]);
+  expect(pane.queryByText("/Users/someone", { exact: false })).not.toBeInTheDocument();
+
+  await act(async () => { await i18n.changeLanguage("th"); });
+  expect(labels()).toEqual(["chela รันคำสั่งในโฟลเดอร์นี้ไม่ได้ ถ้าต้องการให้รันคำสั่ง ให้เลือกโฟลเดอร์โปรเจกต์อื่น"]);
+  expect(pane.queryByText("/Users/someone", { exact: false })).not.toBeInTheDocument();
+});
+
 it("shows the fixed approval-channel notice in English and Thai", async () => {
   render(<Workspace />, { wrapper });
   const pane = within(screen.getByRole("complementary", { name: "Activity" }));

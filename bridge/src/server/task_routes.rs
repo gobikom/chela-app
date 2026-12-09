@@ -242,6 +242,7 @@ mod tests {
                 events,
                 stopped,
                 approval,
+                sandbox_unavailable: watch::channel(false).0,
                 approval_channel,
                 closing: closing.clone(),
                 managed_stopping: AtomicBool::new(false),
@@ -457,6 +458,52 @@ mod tests {
                 barrier(&mut socket).await;
                 server.abort();
             }
+        }
+    }
+
+    /// chela reports the downgrade at startup, before any socket: a late joiner still sees the
+    /// notice once, and a socket that saw it live does not get it twice.
+    #[tokio::test]
+    async fn sandbox_notice_reaches_each_socket_once() {
+        let notice = serde_json::json!({"type":"activity","category":"sandbox_unavailable"});
+        for legacy in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let routes = Arc::new(Routes::default());
+            let task = fixture();
+            if legacy {
+                assert!(
+                    routes
+                        .publish(1, true, task.controller.clone(), |c| (c, ()))
+                        .is_ok()
+                );
+            } else {
+                assert!(routes.install(1, task.controller.clone()));
+            }
+            let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let path = if legacy {
+                "ws"
+            } else {
+                "task/0000000000000001/ws"
+            };
+            // Live: published to the flag first, then broadcast (as the driver does).
+            let mut live = connect_path(port, path, true).await.unwrap();
+            assert_eq!(frame(&mut live).await["type"], "approval_status");
+            barrier(&mut live).await;
+            task.controller.sandbox_unavailable.send_replace(true);
+            task.controller.events.send(SANDBOX_NOTICE).unwrap();
+            assert_eq!(frame(&mut live).await, notice, "legacy={legacy}");
+            task.controller.events.send(SANDBOX_NOTICE).unwrap();
+            barrier(&mut live).await; // the repeat was skipped
+            drop(live);
+            // Late joiner: the flag alone replays it once on attach.
+            let mut late = connect_path(port, path, true).await.unwrap();
+            assert_eq!(frame(&mut late).await["type"], "approval_status");
+            assert_eq!(frame(&mut late).await, notice, "legacy={legacy}");
+            task.controller.events.send(SANDBOX_NOTICE).unwrap();
+            barrier(&mut late).await; // a queued broadcast copy is skipped too
+            server.abort();
         }
     }
 

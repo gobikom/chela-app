@@ -5,20 +5,25 @@ use std::{os::unix::fs::PermissionsExt, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-// Writes a fake chela (a sh script) that insists on `--model m1` and the host's approval-channel
-// argv (required after the model on Linux, absent elsewhere), then plays `output`.
+// Writes a fake chela (a sh script) that insists on the host's exact argv tail from `--model m1`
+// to `--cwd /tmp` (`--sandbox P` and `--approval-channel` present exactly when the host constants
+// say so, absent otherwise), then plays `output`.
 async fn run(output: &str) -> Result<wire::Wire> {
     static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir()?;
     let child = dir.path().join("fake-chela");
-    let flag = if cfg!(target_os = "linux") {
-        "*'--model m1'*'--approval-channel'*) ;;"
-    } else {
-        "*'--approval-channel'*) exit 3 ;; *'--model m1'*) ;;"
-    };
+    let mut tail = String::from("--model m1");
+    if let Some(p) = wire::DEFAULT_SANDBOX {
+        tail.push_str(" --sandbox ");
+        tail.push_str(p.as_arg());
+    }
+    if wire::APPROVAL_CHANNEL {
+        tail.push_str(" --approval-channel");
+    }
+    tail.push_str(" --cwd /tmp");
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in {flag} *) exit 3 ;; esac\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\ncat <<'EOT'\n{output}\nEOT\n"
+        "#!/bin/sh\ncase \"$*\" in *'{tail}') ;; *) exit 3 ;; esac\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\ncat <<'EOT'\n{output}\nEOT\n"
     );
     std::fs::write(&child, script)?;
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
@@ -31,7 +36,7 @@ fn start(version: Option<&str>) -> String {
 const ACK: &str =
     r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#;
 
-/// Also proves the host's approval-channel flag (see `run`).
+/// Also proves the host's exact argv tail: sandbox preset and approval-channel flag (see `run`).
 #[tokio::test]
 async fn ready_with_a_supported_version_and_the_model_flag() {
     let wire = run(&format!("{}\n{ACK}", start(Some("1.49.1"))))
@@ -126,4 +131,51 @@ async fn approval_channel_real_chela_refusal_is_the_fixed_setup_error() {
     let err = run(real).await.err().unwrap().to_string();
     assert!(err.starts_with(wire::APPROVAL_CHANNEL_REFUSED), "{err}");
     assert!(!err.contains("PR_SET_DUMPABLE"), "{err}");
+}
+
+#[tokio::test]
+async fn sandbox_refusal_is_a_fixed_setup_error() {
+    let refusal = r#"{"seq":0,"type":"error","code":"usage","fatal":true,"message":"--sandbox: SYNTHETIC_DETAIL /secret/path"}"#;
+    let err = run(refusal).await.err().unwrap().to_string();
+    assert!(err.starts_with(wire::SANDBOX_REFUSED), "{err}");
+    assert!(
+        !err.contains("SYNTHETIC_DETAIL") && !err.contains("/secret/path"),
+        "{err}"
+    );
+}
+
+/// Verbatim seq-0/seq-1 stdout of chela 1.49.4 on macOS started with `--sandbox bogus`.
+#[tokio::test]
+async fn sandbox_real_chela_refusal_is_the_fixed_setup_error() {
+    let real = concat!(
+        r#"{"seq":0,"ts":"2026-12-09T10:40:00.000Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--sandbox: expected read-only, workspace-write, or danger-full-access"}"#,
+        "\n",
+        r#"{"seq":1,"ts":"2026-12-09T10:40:00.001Z","agent":"chela","type":"turn_end","stop_reason":"error"}"#
+    );
+    let err = run(real).await.err().unwrap().to_string();
+    assert!(err.starts_with(wire::SANDBOX_REFUSED), "{err}");
+    assert!(!err.contains("expected read-only"), "{err}");
+}
+
+#[tokio::test]
+async fn sandbox_unrecognised_refusal_keeps_the_generic_error() {
+    let other = r#"{"seq":0,"type":"error","code":"other","fatal":true,"message":"--sandbox: SYNTHETIC_DETAIL"}"#;
+    let err = run(other).await.err().unwrap().to_string();
+    assert!(
+        err.starts_with("expected process_start at seq 0; got error (code=other)"),
+        "{err}"
+    );
+    assert!(!err.contains("SYNTHETIC_DETAIL"), "{err}");
+}
+
+/// The chela 1.49.4 downgrade frame (home path replaced) is non-fatal and stays buffered.
+#[tokio::test]
+async fn sandbox_downgrade_warning_does_not_fail_readiness() {
+    let downgrade = r#"{"seq":1,"ts":"2026-12-09T10:41:00.000Z","agent":"chela","type":"error","code":"sandbox_confinement_downgraded","fatal":false,"message":"operator sandbox preset 'workspace-write': secret path inside workspace: /home/someone/.codex/auth.json"}"#;
+    let mut w = run(&format!("{}\n{downgrade}\n{ACK}", start(Some("1.49.4"))))
+        .await
+        .unwrap();
+    let event = w.events.next_event().await.unwrap();
+    assert_eq!(event["code"], "sandbox_confinement_downgraded");
+    assert_eq!(event["fatal"], false);
 }

@@ -125,6 +125,11 @@ pub(crate) fn teardown_of(terminal: Terminal) -> Teardown {
     }
 }
 
+/// Sent to each controller socket once, live or on attach (see `Handle::sandbox_unavailable`).
+pub(crate) const SANDBOX_NOTICE: UiEvent = UiEvent::Activity {
+    category: crate::protocol::ActivityCategory::SandboxUnavailable,
+};
+
 pub struct Handle {
     pub commands: mpsc::Sender<UiCommand>,
     pub events: broadcast::Sender<UiEvent>,
@@ -133,6 +138,9 @@ pub struct Handle {
     /// Whether an unresolved approval is observed (see `Session::waiting`); `false` once chela
     /// is gone. A read-only mirror for controller sockets; it answers nothing.
     pub approval: watch::Sender<bool>,
+    /// `true` once chela reported it cannot confine commands to the project folder. Never
+    /// reset; late joiners read it so the notice reaches every controller socket once.
+    pub sandbox_unavailable: watch::Sender<bool>,
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
@@ -156,6 +164,7 @@ impl Handle {
             events: broadcast::channel(1).0,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
+            sandbox_unavailable: watch::channel(false).0,
             approval_channel: true,
             closing: Arc::new(AtomicBool::new(false)),
             task,
@@ -220,6 +229,7 @@ pub fn spawn(wire: Wire) -> Handle {
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
     let (approval, _) = watch::channel(false);
+    let (sandbox_unavailable, _) = watch::channel(false);
     let closing = Arc::new(AtomicBool::new(false));
     let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
@@ -232,6 +242,7 @@ pub fn spawn(wire: Wire) -> Handle {
         Shared {
             stopped: stopped.clone(),
             approval: approval.clone(),
+            sandbox_unavailable: sandbox_unavailable.clone(),
         },
     ));
     Handle {
@@ -239,6 +250,7 @@ pub fn spawn(wire: Wire) -> Handle {
         events,
         stopped,
         approval,
+        sandbox_unavailable,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         closing,
         task,
@@ -251,6 +263,7 @@ pub fn spawn(wire: Wire) -> Handle {
 struct Shared {
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
+    sandbox_unavailable: watch::Sender<bool>,
 }
 
 /// Aborts the wrapped task when dropped, so aborting the supervisor also kills chela.
@@ -325,6 +338,9 @@ async fn drive(
         if let UiEvent::AgentStopped { reason } = &event {
             tracing::warn!(%reason, "chela stopped");
             state.stopped.send_replace(Some(reason.clone())); // before the broadcast: late joiners read it
+        }
+        if event == SANDBOX_NOTICE {
+            state.sandbox_unavailable.send_replace(true); // before the broadcast: late joiners read it
         }
         let _ = out.send(event); // no listener = no controller connected; `state` still holds a stop
     };
@@ -562,6 +578,40 @@ mod tests {
         output.stderr
     }
 
+    /// The buffered startup downgrade frame sets the late-joiner flag before its broadcast.
+    #[tokio::test]
+    async fn startup_sandbox_downgrade_sets_the_flag_before_broadcasting() {
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (pipe, chela, input) = pipe_fixture(VecDeque::from([json!({"type":"error",
+            "code":"sandbox_confinement_downgraded","fatal":false,
+            "message":"secret path inside workspace: /Users/someone/.codex/auth.json"})]));
+        let (send, commands) = mpsc::channel(1);
+        let (out, mut events) = broadcast::channel(8);
+        let flag = watch::channel(false).0;
+        let state = Shared {
+            stopped: watch::channel(None).0,
+            approval: watch::channel(false).0,
+            sandbox_unavailable: flag.clone(),
+        };
+        let driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        let event = timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event, SANDBOX_NOTICE);
+        assert!(*flag.borrow());
+        drop((send, driver, pipe));
+    }
+
     #[tokio::test]
     async fn retired_owner_refuses_queued_command_before_touching_live_pipe() {
         for explicit in [true, false] {
@@ -574,6 +624,7 @@ mod tests {
             let state = Shared {
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
+                sandbox_unavailable: watch::channel(false).0,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -650,6 +701,7 @@ mod tests {
             let state = Shared {
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
+                sandbox_unavailable: watch::channel(false).0,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -931,6 +983,7 @@ mod tests {
                 events: broadcast::channel(1).0,
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
+                sandbox_unavailable: watch::channel(false).0,
                 approval_channel: true,
                 closing: Arc::new(AtomicBool::new(false)),
                 task,
