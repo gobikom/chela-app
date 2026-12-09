@@ -13,8 +13,10 @@ use crate::{
     settings::{SettingsError, SettingsStore},
     stop_log,
 };
+#[cfg(all(test, target_os = "linux"))]
+use chela_bridge::app::TaskStart;
 #[cfg(test)]
-use chela_bridge::app::{self, Running, TaskStart};
+use chela_bridge::app::{self, Running};
 use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{

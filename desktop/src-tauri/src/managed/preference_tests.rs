@@ -155,6 +155,26 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
         json!([launch, "/no/such/folder/anywhere", "~/shop"])
     );
     assert_eq!(snapshot["sandbox_choice"], SANDBOX_CHOICE);
+    // A save that leaves the model at the default keeps the note; picking a model clears it (D4).
+    let catalog = catalog();
+    assert_eq!(
+        managed.apply_preferences(&life, Some(Language::En), None, None),
+        Disposition::Accepted
+    );
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["language"] == "en"
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["model_reset"], true);
+    assert_eq!(
+        managed.apply_preferences(&life, Some(Language::En), None, catalog.get(OTHER)),
+        Disposition::Accepted
+    );
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["model"] == OTHER
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["model_reset"], false);
     managed.close_listener();
 }
 

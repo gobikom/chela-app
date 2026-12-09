@@ -287,11 +287,16 @@ impl Managed {
                     return Save::Refused;
                 }
             };
+            // The "saved model is gone" note stays until the user picks a model (plan D4): a save
+            // that leaves the model at the default (a language or Safety change) keeps it.
+            let model_reset = session.preferences.model_reset
+                && model.is_none()
+                && session.preferences.model.is_none();
             session.preferences = Preferences {
                 language,
                 sandbox,
                 model,
-                model_reset: false,
+                model_reset,
             };
         }
         if self.save() {
