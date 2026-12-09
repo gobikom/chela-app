@@ -12,8 +12,8 @@ use tokio::{
     process::{ChildStdin, ChildStdout},
 };
 
+pub use start::{APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, SUPPORTED, start, start_with};
 pub(crate) use start::{Handshake, prepare};
-pub use start::{SUPPORTED, start, start_with};
 
 /// One chela stdout line may not exceed this (B15).
 pub const MAX_LINE: usize = 1 << 20;

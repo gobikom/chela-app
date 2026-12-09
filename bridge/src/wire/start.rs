@@ -23,6 +23,13 @@ use tokio::{
 /// Bounds handle acquisition and the readiness handshake together.
 const STARTUP: Duration = Duration::from_secs(10);
 
+/// chela#1008: chela offers `--approval-channel` only on Linux (Yama ptrace_scope >= 1 and
+/// PR_SET_DUMPABLE). Elsewhere it refuses the flag, so the bridge never passes it there: chela
+/// then has no hardening and declines every action that needs approval (#183, accepted trade-off).
+pub const APPROVAL_CHANNEL: bool = cfg!(target_os = "linux");
+const APPROVAL_CHANNEL_OFF: &str = "approval channel unavailable on this OS: chela runs without it and declines actions that need approval";
+pub const APPROVAL_CHANNEL_REFUSED: &str = "chela refused its approval channel on this host; it needs Linux with kernel.yama.ptrace_scope set to at least 1";
+
 /// I-V: outside this range the bridge refuses to serve (fails closed).
 pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
 
@@ -101,13 +108,7 @@ pub(crate) fn prepare(
 ) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
-    let mut cmd = Command::new(executable);
-    cmd.args(["--interactive", "--input-format", "stream-json"])
-        .args(["--output-format", "stream-json", "--approval-channel"])
-        .args(["--model", model, "--cwd"])
-        .arg(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
+    let cmd = chela_command(executable, cwd, model, APPROVAL_CHANNEL);
     // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
     let pending = child_process::start(cmd, Policy::default())?;
     let handshake = Handshake {
@@ -117,6 +118,49 @@ pub(crate) fn prepare(
         write_timeout,
     };
     Ok((pending.owner, handshake))
+}
+
+/// Argv order is load-bearing for the test fixtures: the model stays at `$7` and `--cwd DIR`
+/// stays last on every OS, so the optional flag sits between them.
+fn chela_command(executable: &Path, cwd: &Path, model: &str, approval_channel: bool) -> Command {
+    let mut cmd = Command::new(executable);
+    cmd.args(["--interactive", "--input-format", "stream-json"])
+        .args(["--output-format", "stream-json", "--model", model]);
+    if approval_channel {
+        cmd.arg("--approval-channel");
+    }
+    cmd.arg("--cwd")
+        .arg(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    cmd
+}
+
+fn note_approval_channel(enabled: bool) {
+    if !enabled {
+        tracing::warn!("{APPROVAL_CHANNEL_OFF}");
+    }
+}
+
+/// Picks the message only; the start fails either way (fail closed, never a retry without the flag).
+fn refuses_approval_channel(v: &Value) -> bool {
+    v["type"] == "error"
+        && v["code"] == "usage"
+        && v["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("--approval-channel refused"))
+}
+
+/// Names an unexpected first frame. An error frame shows its `code` only when it is a short
+/// `^[a-z_]{1,32}$` token; chela's free-text `message` never reaches the bridge error.
+fn first_frame(v: &Value) -> String {
+    let token = |c: &&str| {
+        (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    };
+    match (v["type"].as_str(), v["code"].as_str().filter(token)) {
+        (Some("error"), Some(code)) => format!("error (code={code})"),
+        (kind, _) => format!("{kind:?}"),
+    }
 }
 
 impl Handshake {
@@ -159,6 +203,7 @@ async fn handoff(
     };
     let handoff =
         handoff.map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
+    note_approval_channel(APPROVAL_CHANNEL); // only once chela actually spawned
     let (Some(stdin), Some(stdout)) = (handoff.stdin, handoff.stdout) else {
         return Err(error("chela stdin or stdout is not piped").into());
     };
@@ -186,10 +231,13 @@ async fn ready(
             .await?
             .ok_or_else(|| error("chela stdout closed before process_start"))?;
         let start = startup_json(&first)?;
+        if refuses_approval_channel(&start) {
+            return Err(error(APPROVAL_CHANNEL_REFUSED).into());
+        }
         if start["type"] != "process_start" || start["seq"] != 0 {
             return Err(error(&format!(
-                "expected process_start at seq 0; got {:?}",
-                start["type"].as_str()
+                "expected process_start at seq 0; got {}",
+                first_frame(&start)
             ))
             .into());
         }
@@ -237,4 +285,101 @@ async fn ready(
         ended: false,
     };
     Ok((events, start?, input))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lifecycle::warnings;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn chela_argv_carries_the_flag_only_when_enabled() {
+        let base = [
+            "--interactive",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            "m",
+        ];
+        for enabled in [true, false] {
+            let cmd = chela_command(Path::new("chela"), Path::new("/w"), "m", enabled);
+            let args: Vec<&OsStr> = cmd.get_args().collect();
+            let mut expected: Vec<&str> = base.to_vec();
+            if enabled {
+                expected.push("--approval-channel");
+            }
+            expected.extend(["--cwd", "/w"]);
+            assert_eq!(args, expected, "enabled={enabled}");
+            // The fixture contract: the model is `$7` and the cwd is last.
+            assert_eq!(args[6], "m");
+            assert_eq!(args.last().copied(), Some(OsStr::new("/w")));
+        }
+    }
+
+    #[test]
+    fn approval_channel_follows_the_host_os() {
+        assert_eq!(APPROVAL_CHANNEL, cfg!(target_os = "linux"));
+    }
+
+    #[test]
+    fn disabled_channel_logs_one_fixed_warning() {
+        let ((), warned) = warnings::during(|| note_approval_channel(false));
+        assert_eq!(warned, [APPROVAL_CHANNEL_OFF]);
+        let ((), warned) = warnings::during(|| note_approval_channel(true));
+        assert!(warned.is_empty(), "{warned:?}");
+    }
+
+    #[test]
+    fn refusal_matcher_needs_type_code_and_prefix() {
+        let refusal = json!({"seq":0,"type":"error","code":"usage","fatal":true,
+            "message":"--approval-channel refused: it requires Linux"});
+        assert!(refuses_approval_channel(&refusal));
+        let mut other_code = refusal.clone();
+        other_code["code"] = json!("provider_auth");
+        assert!(!refuses_approval_channel(&other_code));
+        let mut other_message = refusal.clone();
+        other_message["message"] = json!("usage: --approval-channel refused");
+        assert!(!refuses_approval_channel(&other_message));
+        let mut other_type = refusal.clone();
+        other_type["type"] = json!("process_start");
+        assert!(!refuses_approval_channel(&other_type));
+        let mut no_message = refusal;
+        no_message.as_object_mut().unwrap().remove("message");
+        assert!(!refuses_approval_channel(&no_message));
+    }
+
+    #[test]
+    fn refusal_matcher_accepts_the_real_chela_frame() {
+        // Verbatim seq-0 stdout of chela 1.49.4 on macOS started with --approval-channel.
+        let real = r#"{"seq":0,"ts":"2026-12-09T10:32:08.461Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--approval-channel refused: it requires Linux (kernel.yama.ptrace_scope >= 1 and prctl(PR_SET_DUMPABLE, 0)); this OS has neither"}"#;
+        assert!(refuses_approval_channel(&startup_json(real).unwrap()));
+    }
+
+    #[test]
+    fn first_frame_shows_only_a_short_code_token() {
+        let frame = |code: Value| json!({"type":"error","code":code,"message":"SECRET"});
+        assert_eq!(first_frame(&frame(json!("usage"))), "error (code=usage)");
+        assert_eq!(
+            first_frame(&frame(json!("provider_auth"))),
+            "error (code=provider_auth)"
+        );
+        for bad in [
+            json!(""),
+            json!("Usage"),
+            json!("a-b"),
+            json!("x".repeat(33)),
+            json!(7),
+        ] {
+            assert_eq!(
+                first_frame(&frame(bad.clone())),
+                r#"Some("error")"#,
+                "{bad}"
+            );
+        }
+        assert_eq!(first_frame(&json!({"type":"nope"})), r#"Some("nope")"#);
+        assert_eq!(first_frame(&json!({})), "None");
+    }
 }

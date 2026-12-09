@@ -17,6 +17,7 @@ chela client for non-technical users: one web UI + Rust bridge + Tauri desktop s
 - **0.4.2 desktop reload recovery (Linux):** after a full reload of the Chat window (the page URL no longer carries the launch token), the desktop shell navigates back to the Chat page once, alternating a fixed non-secret `?doc=2` route so each reload starts a fresh page, and the Chat reconnects; two consecutive reloads were covered by the historical Linux synthetic smoke (debug build, fake chela). Only the Chat page at `/` is restored; other bridge paths and other origins are not. If the navigation fails, the app logs one fixed line and the Chat shows its existing token-missing state. Historical native CI covered Linux; macOS and Windows reload behaviour is unverified.
 - **Desktop shell (Linux preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Bundled installers and the setup/settings UI are tracked in #19. See Desktop below for launch settings and platform checks.
 - **Approvals (passive):** while a turn waits on an approval, the UI shows a generic "waiting in chela" status and cannot approve or deny. Since 0.5.1 the bridge reports the waiting state on attach and on change, so a reconnect recovers it (see 0.5.1 above); an ask seen with no live turn is not shown and logs one fixed warning per connection (tracking #22).
+  On Linux the bridge starts chela with `--approval-channel`. On macOS and Windows chela refuses that flag (chela#1008), so the bridge starts chela without it, logs one fixed warning, and the Activity pane shows a fixed notice on each connection. Without the channel, chela declines every action that needs approval (it never waits). It also lacks the Linux non-dumpable / ptrace hardening: there is **no hardening off Linux, and approvals are auto-declined** (an accepted security trade-off; see #183). A Linux host whose `kernel.yama.ptrace_scope` is 0 still fails to start, with a fixed message; the bridge never retries without the flag.
 - Not yet: streamed partial text (chela currently sends each reply as one text frame).
 
 ## Run locally
@@ -28,6 +29,7 @@ cd ui && pnpm install && pnpm run build          # outputs ui/dist
 cd ../bridge && cargo run -- --model <model id> --ui-dir ../ui/dist --cwd <project dir>
 ```
 The bridge prints `http://127.0.0.1:<port>/#t=<token>`. Open that URL. If you skip the UI build, the bridge still starts but every page is a 404.
+On macOS (and, unverified, Windows) the bridge runs chat without approvals: actions that need approval are declined automatically (see Approvals above).
 `cargo run` runs from `bridge/`, so relative `--cwd`/`--chela`/`--ui-dir` paths resolve from `bridge/`. Pass an absolute `--cwd`.
 
 Bridge flags:

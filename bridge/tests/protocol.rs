@@ -2,7 +2,7 @@
 #![cfg(unix)]
 mod support;
 use serde_json::json;
-use support::{Rig, Ws, ask, err, next, rig, rig_with, send};
+use support::{RECORD, Rig, Ws, ask, err, next, next_any, rig, rig_with, send};
 
 const AUTH: &str = "read -r go; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; cat >> \"$REC\"";
 
@@ -416,4 +416,23 @@ async fn a_child_that_exits_in_time_has_its_status_and_no_request_suffix() {
         "{reason}"
     );
     assert!(!reason.contains("stop requested"), "{reason}");
+}
+
+/// Off Linux each attach gets the fixed approval-channel notice right after `approval_status`;
+/// on Linux nothing sits between `approval_status` and the next reply.
+#[tokio::test]
+async fn attach_notice_matches_the_host() {
+    let rig = rig(RECORD).await;
+    let mut ws = rig.connect().await;
+    assert_eq!(next_any(&mut ws).await["type"], "approval_status");
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(
+        next_any(&mut ws).await,
+        json!({"type":"activity","category":"approval_channel_unavailable"})
+    );
+    #[cfg(target_os = "linux")]
+    {
+        send(&mut ws, r#"{"type":"prompt","text":"  "}"#).await;
+        assert_eq!(next_any(&mut ws).await, err("bad_command"));
+    }
 }

@@ -34,6 +34,7 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
 pub enum ActivityCategory {
     InputNotAccepted,
     UpstreamWarning,
+    ApprovalChannelUnavailable,
 }
 
 /// bridge -> UI events. Closed set.

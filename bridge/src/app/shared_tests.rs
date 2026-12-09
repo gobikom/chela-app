@@ -633,7 +633,8 @@ fn mounted_undispatched_intent_yields_unknown_at_receipt_wait() {
         // or the 20 ms observation tick delivers it is a carrier-level proof (`manager::tests`).
         let (listener, management, token, mut ws) = mounted_create(ui.path()).await;
         let start = tokio::time::Instant::now();
-        // The hang guard is derived from the real deadline, and is not an assertion ceiling.
+        // The hang guard is derived from the real deadline; the ceiling is the `late` assertion
+        // below (the guard stays above 2x so a doubled deadline reports "late", not a hang).
         let result = timeout(RECEIPT_DEADLINE * 3, async {
             loop {
                 match ws.next().await {
@@ -661,6 +662,11 @@ fn mounted_undispatched_intent_yields_unknown_at_receipt_wait() {
             waited + Duration::from_millis(250) >= RECEIPT_DEADLINE,
             "early: {waited:?}"
         );
+        // Not late: the receipt wait elapsed once, not re-armed or doubled (#181). The bound comes
+        // only from the real constant. Its slack is one whole RECEIPT_WAIT (observed ~2001-2002 ms
+        // locally), so only a >2 s scheduler stall could trip it. Timer-exact bounds stay at the
+        // carrier level (`manager::tests::deadline_branch_is_independent_of_observation_tick`).
+        assert!(waited < RECEIPT_DEADLINE * 2, "late: {waited:?}");
         // An answered-unknown intent was never started.
         assert!(management.try_dispatch().is_none());
         listener.shutdown().await;
