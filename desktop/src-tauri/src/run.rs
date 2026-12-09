@@ -98,7 +98,7 @@ const PARTIAL: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL to
 const NO_FILE: &str = "no settings: create config.json in the app config directory (see the README), or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 const NO_DIR: &str = "the app config directory could not be resolved; set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 /// Fixed text when the desktop UI bundle is unusable: no configured value or path is formatted.
-const NO_UI: &str = "the desktop app needs the built UI: set CHELA_APP_UI_DIR to the absolute path of ui/dist (a folder containing a readable index.html), then reopen the app";
+const NO_UI: &str = "the desktop app needs the built UI: reinstall the app, or set CHELA_APP_UI_DIR to the absolute path of ui/dist (a folder containing a readable index.html), then reopen the app";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
@@ -111,17 +111,23 @@ pub fn launch_config(handle: &AppHandle) -> Result<(Config, Vec<String>), String
     launch_config_from(
         |k| std::env::var_os(k),
         || handle.path().app_config_dir().map_err(|_| ()),
+        || bundled_ui_dir(handle),
     )
 }
 
-/// `config_dir` is only called when no core variable is set. Nothing here writes or creates files.
+/// `config_dir` is only called when no core variable is set. `bundled_ui` is only called when
+/// `CHELA_APP_UI_DIR` is unset or empty: the variable always wins. Nothing here writes or creates
+/// files.
 fn launch_config_from(
     get: impl Fn(&str) -> Option<OsString>,
     config_dir: impl FnOnce() -> Result<PathBuf, ()>,
+    bundled_ui: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<(Config, Vec<String>), String> {
     const CORE: [&str; 3] = ["CHELA_APP_CHELA", "CHELA_APP_CWD", "CHELA_APP_MODEL"];
     let var = |k: &str| get(k).filter(|v| !v.is_empty());
-    let ui_dir = var("CHELA_APP_UI_DIR").map(PathBuf::from);
+    let ui_dir = var("CHELA_APP_UI_DIR")
+        .map(PathBuf::from)
+        .or_else(bundled_ui);
     let set = CORE.iter().filter(|k| get(k).is_some()).count();
     if set == CORE.len() && CORE.iter().all(|k| var(k).is_some()) {
         let [chela, cwd, model] = CORE.map(|k| var(k).expect("checked"));
@@ -149,6 +155,43 @@ fn launch_config_from(
         ui_dir,
     };
     Ok((config, settings.models))
+}
+
+/// The built UI shipped inside the running macOS app bundle (`Contents/Resources/ui`), used only
+/// when `CHELA_APP_UI_DIR` is unset. `None` outside a bundled (CLI-built, `custom-protocol`) macOS
+/// build, so `cargo run`/`cargo test` behave exactly as before. The result still goes through
+/// `check_ui`; any failure there is the fixed `NO_UI` text.
+fn bundled_ui_dir(handle: &AppHandle) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") || tauri::is_dev() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let resources = handle.path().resource_dir().ok()?;
+    ui_in_bundle(&exe, &resources)
+}
+
+/// Trust boundary for the bundled UI (plan D2): the executable must sit at `<X>.app/Contents/MacOS/`
+/// (after canonicalizing, so a symlinked launcher resolves to the real bundle), the resolved
+/// resource dir must be that bundle's own `Contents/Resources`, and `ui` must canonicalize to a
+/// folder strictly inside it (a `ui` symlink leading out of the bundle is refused). Anything else
+/// is `None`. Reads metadata only.
+fn ui_in_bundle(exe: &Path, resource_dir: &Path) -> Option<PathBuf> {
+    let exe = exe.canonicalize().ok()?;
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    let is_app = Path::new(app.file_name()?)
+        .extension()
+        .is_some_and(|e| e == "app");
+    if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents" || !is_app {
+        return None;
+    }
+    let resources = contents.join("Resources").canonicalize().ok()?;
+    if !resources.starts_with(app) || resource_dir.canonicalize().ok()? != resources {
+        return None;
+    }
+    let ui = resources.join("ui").canonicalize().ok()?;
+    (ui != resources && ui.starts_with(&resources) && ui.is_dir()).then_some(ui)
 }
 
 /// The app-owned `preferences.json` in the app config folder, next to `config.json` (plan D8),
@@ -1564,6 +1607,9 @@ mod tests {
                 .map(|(_, v)| OsString::from(*v))
         }
     }
+    fn no_bundle() -> Option<PathBuf> {
+        None
+    }
     fn full() -> Vec<(&'static str, &'static str)> {
         vec![
             ("CHELA_APP_CHELA", "c"),
@@ -1599,7 +1645,7 @@ mod tests {
     }
     fn launch_from_dir(dir: &Path) -> Result<(Config, Vec<String>), String> {
         let d = dir.to_path_buf();
-        launch_config_from(env(&[]), move || Ok(d))
+        launch_config_from(env(&[]), move || Ok(d), no_bundle)
     }
     fn json(s: &Settings) -> String {
         serde_json::json!({"executable": s.executable, "working_directory": s.working_directory, "model": s.model}).to_string()
@@ -1610,13 +1656,25 @@ mod tests {
         let called = Cell::new(false);
         let mut pairs = full();
         pairs.push(("CHELA_APP_UI_DIR", "/ui"));
-        let (cfg, models) = launch_config_from(env(&pairs), || {
-            called.set(true);
-            Err(())
-        })
+        let bundle_called = Cell::new(false);
+        let (cfg, models) = launch_config_from(
+            env(&pairs),
+            || {
+                called.set(true);
+                Err(())
+            },
+            || {
+                bundle_called.set(true);
+                Some(PathBuf::from("/bundle"))
+            },
+        )
         .unwrap();
         assert!(models.is_empty());
         assert!(!called.get());
+        assert!(
+            !bundle_called.get(),
+            "CHELA_APP_UI_DIR wins without a bundle lookup"
+        );
         assert_eq!(cfg.model, "m");
         assert_eq!(cfg.ui_dir, Some(PathBuf::from("/ui")));
     }
@@ -1642,10 +1700,14 @@ mod tests {
         ] {
             let called = Cell::new(false);
             let d = d.clone();
-            let got = launch_config_from(env(&pairs), || {
-                called.set(true);
-                Ok(d)
-            });
+            let got = launch_config_from(
+                env(&pairs),
+                || {
+                    called.set(true);
+                    Ok(d)
+                },
+                no_bundle,
+            );
             assert_eq!(got.err().as_deref(), Some(PARTIAL), "{pairs:?}");
             assert!(!called.get(), "{pairs:?}");
         }
@@ -1666,8 +1728,12 @@ mod tests {
         );
         assert_eq!(cfg.ui_dir, None);
         let d = dir.path().to_path_buf();
-        let (cfg, _) =
-            launch_config_from(env(&[("CHELA_APP_UI_DIR", "/ui")]), move || Ok(d)).unwrap();
+        let (cfg, _) = launch_config_from(
+            env(&[("CHELA_APP_UI_DIR", "/ui")]),
+            move || Ok(d),
+            no_bundle,
+        )
+        .unwrap();
         assert_eq!(cfg.ui_dir, Some(PathBuf::from("/ui")));
     }
 
@@ -1713,13 +1779,131 @@ mod tests {
         let (dir, _) = fixture();
         assert_eq!(from_dir(dir.path()).err().as_deref(), Some(NO_FILE));
         assert!(!dir.path().join("config.json").exists());
-        let got = launch_config_from(env(&[]), || Err(()));
+        let got = launch_config_from(env(&[]), || Err(()), no_bundle);
         assert_eq!(got.err().as_deref(), Some(NO_DIR));
-        let got = launch_config_from(env(&[]), || Ok(PathBuf::from("relative")));
+        let got = launch_config_from(env(&[]), || Ok(PathBuf::from("relative")), no_bundle);
         assert_eq!(
             got.err().as_deref(),
             Some("config.json: a path is not supported or the settings location is unusable")
         );
+    }
+
+    #[test]
+    fn the_bundled_ui_is_used_only_when_the_variable_is_unset_or_empty() {
+        let bundle = || Some(PathBuf::from("/bundle/ui"));
+        // Environment source: unset and empty both fall back; a set value wins.
+        let (cfg, _) = launch_config_from(env(&full()), || Err(()), bundle).unwrap();
+        assert_eq!(cfg.ui_dir, Some(PathBuf::from("/bundle/ui")));
+        let mut empty = full();
+        empty.push(("CHELA_APP_UI_DIR", ""));
+        let (cfg, _) = launch_config_from(env(&empty), || Err(()), bundle).unwrap();
+        assert_eq!(cfg.ui_dir, Some(PathBuf::from("/bundle/ui")));
+        let mut set = full();
+        set.push(("CHELA_APP_UI_DIR", "/ui"));
+        let (cfg, _) = launch_config_from(env(&set), || Err(()), bundle).unwrap();
+        assert_eq!(cfg.ui_dir, Some(PathBuf::from("/ui")));
+        // File source: same rule.
+        let (dir, s) = fixture();
+        write(dir.path(), &json(&s));
+        let d = dir.path().to_path_buf();
+        let (cfg, _) = launch_config_from(env(&[]), move || Ok(d), bundle).unwrap();
+        assert_eq!(cfg.ui_dir, Some(PathBuf::from("/bundle/ui")));
+        // No bundle (dev build): unchanged, and the launch check gives the fixed text.
+        let (cfg, _) = launch_config_from(env(&full()), || Err(()), no_bundle).unwrap();
+        assert_eq!(cfg.ui_dir, None);
+        assert_eq!(check_ui(cfg.ui_dir.as_deref()), Err(NO_UI.to_string()));
+    }
+
+    /// A fake `<name>/Contents/{MacOS/chela-app, Resources/ui/index.html}` under a temp dir.
+    fn fake_bundle(root: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let contents = root.join(name).join("Contents");
+        let exe = contents.join("MacOS").join("chela-app");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "").unwrap();
+        let ui = contents.join("Resources").join("ui");
+        fs::create_dir_all(&ui).unwrap();
+        fs::write(ui.join("index.html"), "<!doctype html>").unwrap();
+        (exe, contents.join("Resources"))
+    }
+
+    #[test]
+    fn the_bundled_ui_must_be_inside_the_running_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (exe, res) = fake_bundle(root, "chela-app.app");
+        let ui = ui_in_bundle(&exe, &res).expect("inside the app");
+        assert_eq!(ui, res.join("ui").canonicalize().unwrap());
+        assert_eq!(check_ui(Some(&ui)), Ok(()));
+
+        // Not an .app, or not the MacOS/Contents layout: no fallback.
+        let (exe2, res2) = fake_bundle(root, "plain");
+        assert_eq!(ui_in_bundle(&exe2, &res2), None);
+        let loose = root.join("target").join("release");
+        fs::create_dir_all(loose.join("ui")).unwrap();
+        fs::write(loose.join("chela-app"), "").unwrap();
+        assert_eq!(ui_in_bundle(&loose.join("chela-app"), &loose), None);
+
+        // A resource dir other than the running app's own: no fallback.
+        let (_, other_res) = fake_bundle(root, "other.app");
+        assert_eq!(ui_in_bundle(&exe, &other_res), None);
+        assert_eq!(ui_in_bundle(&exe, root), None);
+        assert_eq!(ui_in_bundle(&exe, &root.join("missing")), None);
+
+        // Missing ui folder: no fallback, so the launch check gives the fixed text.
+        let (exe3, res3) = fake_bundle(root, "noui.app");
+        fs::remove_dir_all(res3.join("ui")).unwrap();
+        assert_eq!(ui_in_bundle(&exe3, &res3), None);
+        // A ui folder without index.html resolves but still fails the launch check.
+        let (exe4, res4) = fake_bundle(root, "noindex.app");
+        fs::remove_file(res4.join("ui").join("index.html")).unwrap();
+        let got = ui_in_bundle(&exe4, &res4);
+        assert!(got.is_some());
+        assert_eq!(check_ui(got.as_deref()), Err(NO_UI.to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_bundle_is_refused() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("index.html"), "x").unwrap();
+
+        // Contents/Resources/ui -> outside.
+        let (exe, res) = fake_bundle(root, "a.app");
+        fs::remove_dir_all(res.join("ui")).unwrap();
+        symlink(&outside, res.join("ui")).unwrap();
+        assert_eq!(ui_in_bundle(&exe, &res), None);
+
+        // Contents/Resources -> outside (which has a ui folder).
+        fs::create_dir(outside.join("ui")).unwrap();
+        let (exe, res) = fake_bundle(root, "b.app");
+        fs::remove_dir_all(&res).unwrap();
+        symlink(&outside, &res).unwrap();
+        assert_eq!(ui_in_bundle(&exe, &res), None);
+
+        // A symlinked launcher resolves to the real bundle and is accepted.
+        let (exe, res) = fake_bundle(root, "c.app");
+        let link = root.join("launcher");
+        symlink(&exe, &link).unwrap();
+        assert_eq!(
+            ui_in_bundle(&link, &res),
+            Some(res.join("ui").canonicalize().unwrap())
+        );
+    }
+
+    #[test]
+    fn a_broken_bundle_gives_the_fixed_text_without_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (exe, res) = fake_bundle(tmp.path(), &format!("{SENTINEL}.app"));
+        fs::remove_file(res.join("ui").join("index.html")).unwrap();
+        let msg = check_ui(ui_in_bundle(&exe, &res).as_deref()).expect_err("no index");
+        assert_eq!(msg, NO_UI);
+        assert!(!msg.contains(SENTINEL) && !msg.contains(&*tmp.path().to_string_lossy()));
+        // The smoke matches this phrase; the bundle case adds the reinstall step.
+        assert!(msg.contains("needs the built UI") && msg.contains("reinstall the app"));
     }
 
     #[test]
