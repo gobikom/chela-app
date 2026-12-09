@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
+import { AppShell, STRIP } from "./layout/AppShell";
 import { LanguageSwitch } from "./layout/LanguageSwitch";
 import { ManagedDeck } from "./layout/ManagedDeck";
+import { Button } from "./ui/Button";
 
 type Props = {
   token: string | null;
@@ -13,15 +15,13 @@ type Manager = ReturnType<typeof connectManager>;
 export function ManagedApp({ token, open }: Props) {
   const { t } = useTranslation();
   return (
-    <div className="flex h-screen flex-col">
-      <header className="flex shrink-0 justify-end border-b border-line bg-panel">
-        <LanguageSwitch />
-      </header>
-      <main className="flex min-h-0 flex-1 flex-col">
-        {token ? <ManagedSession key={token} token={token} open={open} />
-          : <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}
-      </main>
-    </div>
+    <AppShell>
+      {token ? <ManagedSession key={token} token={token} open={open} />
+        : <>
+          <div className={STRIP}><span className="flex-1" /><LanguageSwitch /></div>
+          <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>
+        </>}
+    </AppShell>
   );
 }
 
@@ -37,9 +37,10 @@ function ManagedSession({ token, open }: Props & { token: string }) {
     return () => connected.close();
   }, [token, open]);
 
-  return (
+  const alarm = state.status === "failed" || state.fault !== null || (state.outcome !== null && state.outcome !== "accepted");
+  const notice = (
     <>
-      <p ref={status} role="status" tabIndex={-1}>
+      <p ref={status} role="status" tabIndex={-1} className={`px-3 py-1 text-sm ${alarm ? "text-warn" : "text-muted"}`}>
         {[
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),
@@ -47,12 +48,18 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         ].filter(Boolean).join(" ")}
       </p>
       {state.status === "failed" && (
-        <button type="button" onClick={() => {
-          status.current?.focus();
-          manager?.retry();
-        }}>{t("status.retry")}</button>
+        <div className="px-3 pb-1">
+          <Button variant="ghost" onClick={() => {
+            status.current?.focus();
+            manager?.retry();
+          }}>{t("status.retry")}</Button>
+        </div>
       )}
-      <ManagedDeck
+    </>
+  );
+
+  return (
+    <ManagedDeck
         tasks={state.tasks}
         token={token}
         open={open}
@@ -63,7 +70,8 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         acceptedCloses={state.acceptedCloses}
         create={() => { manager?.create(); }}
         close={(task) => { manager?.closeTask(task); }}
+        end={<LanguageSwitch />}
+        notice={notice}
       />
-    </>
   );
 }

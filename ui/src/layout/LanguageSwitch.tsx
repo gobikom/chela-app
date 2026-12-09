@@ -22,7 +22,7 @@ export function LanguageSwitch() {
           // Storage can be blocked: the switch still works for this session, it just is not remembered.
         }
       }}
-      className="mx-3 my-1 self-center rounded-md border border-control bg-panel px-2 py-1 text-sm"
+      className="rounded-md border border-control bg-raised px-2 py-1 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
     >
       {LANGS.map((l) => (
         <option key={l.code} value={l.code}>

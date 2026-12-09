@@ -34,10 +34,16 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
   const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
+  const user = who === "chat.you";
   return (
-    <MessagePrimitive.Root className="mb-3">
-      <p className="text-xs font-semibold text-muted">{t(who)}</p>
-      <div className="whitespace-pre-wrap rounded-md bg-panel p-3 text-sm">
+    <MessagePrimitive.Root className={user ? "mb-4 flex flex-col items-end" : "mb-4"}>
+      {user ? <p className="sr-only">{t(who)}</p> : (
+        <p className="mb-1 flex items-center gap-1.5 text-xs text-muted">
+          <span aria-hidden="true" className="font-mono text-accent">❯</span>{t(who)}
+        </p>
+      )}
+      <div className={user ? "max-w-[80%] whitespace-pre-wrap rounded-md border border-line bg-raised px-4 py-3 text-sm"
+        : "whitespace-pre-wrap text-sm leading-relaxed"}>
         <MessagePrimitive.Parts />
       </div>
       {failure ? (
@@ -131,7 +137,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     disabled: inputDisabled,
     rows: 1,
     placeholder: t("chat.placeholder"),
-    className: "flex-1 resize-none rounded-md border border-control bg-panel p-2 text-sm placeholder:text-muted",
+    className: "min-h-[3rem] flex-1 resize-none bg-transparent p-1 text-sm placeholder:text-muted focus:outline-none",
   };
 
   return (
@@ -148,7 +154,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           className="flex-1 overflow-y-auto p-4 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
         >
           <ThreadPrimitive.Empty>
-            <p className="text-sm text-muted">{t("chat.empty")}</p>
+            <div className="flex min-h-full flex-col items-center justify-center py-16 text-center">
+              <h2 className="text-2xl font-semibold">{t("chat.empty_title")}</h2>
+              <p className="mt-2 text-sm text-muted">{t("chat.empty")}</p>
+            </div>
           </ThreadPrimitive.Empty>
           <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
           {silent && <Thinking since={turnStartedAt} />}
@@ -178,7 +187,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div aria-live="polite" className="sr-only">
           {announce}
         </div>
-        <ComposerPrimitive.Root className="flex gap-2 border-t border-line p-3">
+        <ComposerPrimitive.Root className="m-3 flex items-end gap-2 rounded-md border border-control bg-raised p-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent">
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
@@ -188,12 +197,19 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {running ? (
             <ThreadPrimitive.If running>
               <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
-                <Button variant="ghost">{t("chat.interrupt")}</Button>
+                <Button variant="ghost" shape="round">
+                  <span className="sr-only">{t("chat.interrupt")}</span>
+                  <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
+                </Button>
               </ComposerPrimitive.Cancel>
             </ThreadPrimitive.If>
           ) : (
             <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
-              <Button>{t("chat.send")}</Button>
+              <Button shape="round">
+                <span className="sr-only">{t("chat.send")}</span>
+                <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
+              </Button>
             </ComposerPrimitive.Send>
           )}
         </ComposerPrimitive.Root>

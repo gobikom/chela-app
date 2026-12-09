@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8");
+const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
 const root = css.match(/:root\s*{([^}]*)}/)![1]!;
 
 function token(name: string): [number, number, number] {
@@ -32,5 +33,23 @@ describe("theme contrast", () => {
   it("meets 3:1 non-text contrast for control borders", () => {
     expect(ratio("control-border", "panel")).toBeGreaterThanOrEqual(3);
     expect(ratio("control-border", "bg")).toBeGreaterThanOrEqual(3);
+  });
+  it("meets WCAG text contrast for body text on every surface", () => {
+    for (const surface of ["bg", "panel", "raised"]) expect(ratio("fg", surface)).toBeGreaterThanOrEqual(4.5);
+    expect(ratio("muted", "raised")).toBeGreaterThanOrEqual(4.5);
+  });
+  it("meets WCAG text contrast for the cyan accent and amber warnings", () => {
+    expect(ratio("accent-fg", "accent")).toBeGreaterThanOrEqual(4.5);
+    for (const surface of ["bg", "panel"]) {
+      expect(ratio("accent", surface)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio("warn", surface)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it("meets 3:1 non-text contrast for control borders on raised surfaces", () => {
+    expect(ratio("control-border", "raised")).toBeGreaterThanOrEqual(3);
+  });
+  it("loads no remote font or CDN and honours reduced motion", () => {
+    expect(css + html).not.toMatch(/https?:\/\//);
+    expect(css).toMatch(/prefers-reduced-motion:\s*reduce/);
   });
 });

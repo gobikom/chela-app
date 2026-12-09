@@ -4,6 +4,7 @@ import { connect, type Client } from "./bridge/client";
 import { TaskOwner } from "./bridge/owner";
 import { createTaskStore, type TaskStore } from "./bridge/store";
 import { Chat } from "./chat/Chat";
+import { AppShell, STRIP } from "./layout/AppShell";
 import { LanguageSwitch } from "./layout/LanguageSwitch";
 import { TaskTabs } from "./layout/TaskTabs";
 import { Workspace } from "./layout/Workspace";
@@ -28,19 +29,19 @@ export function App({ store: given, token, open }: Props) {
 
   return (
     <TaskOwner store={store}>
-      <div className="flex h-screen flex-col">
-        <div className="flex items-end border-b border-line bg-panel">
+      <AppShell>
+        <div className={STRIP}>
           <div className="flex-1">
             <TaskTabs />
           </div>
           <LanguageSwitch />
         </div>
-        <main className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <section className="min-h-0">{client && <Chat client={client} />}
             {missing && <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}</section>
           <Workspace />
-        </main>
-      </div>
+        </div>
+      </AppShell>
     </TaskOwner>
   );
 }

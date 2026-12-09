@@ -606,3 +606,60 @@ it.each([false, true])("shows both coalesced failures and allows later startup t
   expect(within(updates).getByText("A task closed")).toBeVisible();
   expect(updates).not.toHaveTextContent(/could not start|no longer listed/);
 });
+
+function managed() {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  return { sockets, open, management: () => sockets.get("ws://127.0.0.1:44125/manage")! };
+}
+
+it("keeps tab names free of the status dot and marks phases visually only", () => {
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, { ...other, phase: "stopped" }] }));
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map((tab) => tab.textContent)).toEqual(["Task 1", "Task 2"]);
+  expect(tabs[0]).toHaveAccessibleName("Task 1");
+  expect(tabs[1]).toHaveAccessibleName("Task 2");
+  for (const tab of tabs) expect(tab.querySelectorAll('span[aria-hidden="true"]')).toHaveLength(1);
+  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 2: Task stopped");
+});
+
+it("shows the language switch in the strip in every managed state", () => {
+  const { open, management } = managed();
+  const view = render(<ManagedApp token={null} open={open} />);
+  expect(screen.getByRole("combobox", { name: "Language" })).toBeInTheDocument();
+  view.rerender(<ManagedApp token="fixture" open={open} />);
+  expect(screen.getByRole("combobox", { name: "Language" })).toBeInTheDocument();
+  act(() => management().frame({ type: "snapshot", tasks: [initial] }));
+  const select = screen.getByRole("combobox", { name: "Language" });
+  expect(screen.getByRole("main")).toContainElement(select);
+  expect(screen.getByRole("tablist")).not.toContainElement(select);
+});
+
+it("keeps the management status first among status paragraphs and after the strip", () => {
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+  const status = document.querySelector('p[role="status"]')!;
+  expect(status).toHaveTextContent("Task controls connected");
+  expect(screen.getByRole("tablist").compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("emphasises the management status when the manager fails, not while it is ready", () => {
+  const managementStatus = () => document.querySelector("p[role=status]");
+  const failed = render(<ManagedApp token="fixture" open={() => { throw new Error("refused"); }} />);
+  expect(managementStatus()).toHaveClass("text-warn");
+  expect(managementStatus()).not.toHaveClass("text-muted");
+  failed.unmount();
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(managementStatus()).toHaveTextContent("Task controls connected");
+  expect(managementStatus()).toHaveClass("text-muted");
+  expect(managementStatus()).not.toHaveClass("text-warn");
+});

@@ -3,17 +3,30 @@
 @tailwind utilities;
 
 :root {
-  --bg: 40 20% 98%;
-  --panel: 0 0% 100%;
-  --fg: 220 25% 14%;
-  --muted: 220 10% 45%;
-  --line: 220 15% 88%;
-  --control-border: 220 10% 50%;
-  --accent: 172 60% 28%;
-  --accent-fg: 0 0% 100%;
-  --warn: 28 90% 38%;
+  color-scheme: dark;
+  --bg: 0 0% 4.7%; /* #0C0C0C */
+  --panel: 0 0% 8.6%; /* #161616 */
+  --raised: 0 0% 11%; /* #1C1C1C bubble, composer, selected tab */
+  --fg: 0 0% 93%; /* #EDEDED */
+  --muted: 0 0% 62%; /* #9E9E9E */
+  --line: 0 0% 16.5%; /* #2A2A2A decorative borders only */
+  --control-border: 0 0% 44%; /* #707070 control boundaries, 3:1 */
+  --accent: 187.9 85.7% 53.3%; /* #22D3EE chela cyan */
+  --accent-fg: 191 87% 9%; /* #03242B text on cyan */
+  --warn: 38 91% 55%; /* amber */
+  --radius: 10px;
 }
 
 body {
   @apply bg-bg font-sans text-fg antialiased;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
