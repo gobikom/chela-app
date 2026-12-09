@@ -143,3 +143,10 @@ it("one Tab from the rail on Settings reaches the checked Language radio", async
   expect(screen.getByRole("radio", { name: "English" })).toHaveFocus();
   expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
 });
+
+it("keeps the Changed files rail item disabled while the panel section lives in the task pane", () => {
+  render(<AppShell><p>body</p></AppShell>);
+  const item = screen.getByRole("button", { name: "Changed files" });
+  expect(item).toHaveAttribute("aria-disabled", "true");
+  expect(item).toHaveAccessibleDescription("Coming soon");
+});

@@ -124,3 +124,35 @@ it("keeps the task's folder and preset from task_info across a reconnect, and re
   store.getState().apply({ type: "task_info", folder: "/srv", sandbox: null, model: null, provider: "other" });
   expect(store.getState().taskInfo).toEqual({ folder: "/srv", sandbox: null, model: null, provider: "other" });
 });
+
+describe("changed files", () => {
+  const snap = (files: string[], extra: object = {}) =>
+    ({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false, ...extra }) as const;
+
+  it("T7: starts null, is replaced whole by each frame, and survives turns", () => {
+    const s = useStore.getState();
+    expect(s.changes).toBeNull();
+    s.apply(snap(["a.txt", "b.txt"], { more: 2, unlisted: true }));
+    expect(useStore.getState().changes).toEqual({ files: ["a.txt", "b.txt"], more: 2, outside: 0, unshown: 0, unlisted: true });
+    s.apply({ type: "turn_started" });
+    s.apply({ type: "turn_ended", stop_reason: "end_turn" });
+    s.apply({ type: "turn_started" });
+    expect(useStore.getState().changes?.files).toEqual(["a.txt", "b.txt"]);
+    s.apply(snap(["c.txt"], { outside: 1, unshown: 1 }));
+    expect(useStore.getState().changes).toEqual({ files: ["c.txt"], more: 0, outside: 1, unshown: 1, unlisted: false });
+    s.apply(snap([]));
+    expect(useStore.getState().changes).toEqual({ files: [], more: 0, outside: 0, unshown: 0, unlisted: false });
+  });
+
+  it("T7: resets only when the socket changes, like approvalStatus", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    s.apply(snap(["a.txt"]));
+    s.apply({ type: "agent_stopped", reason: "exited" });
+    s.apply({ type: "error", code: "input_rejected" });
+    s.apply({ type: "activity", category: "upstream_warning" });
+    expect(useStore.getState().changes?.files).toEqual(["a.txt"]);
+    s.setConnection("closed");
+    expect(useStore.getState().changes).toBeNull();
+  });
+});

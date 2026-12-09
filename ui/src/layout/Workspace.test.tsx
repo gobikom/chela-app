@@ -15,7 +15,7 @@ afterEach(async () => { await i18n.changeLanguage("en"); });
 
 it("shows only localized, noninteractive activity labels and restores the empty state on reset", async () => {
   render(<Workspace />, { wrapper });
-  const pane = within(screen.getByRole("complementary", { name: "Activity" }));
+  const pane = within(screen.getByRole("complementary", { name: "Task details" }));
   expect(pane.getByText("What chela does will show up here.")).toBeInTheDocument();
   expect(pane.queryAllByRole("listitem")).toHaveLength(0);
 
@@ -34,7 +34,7 @@ it("shows only localized, noninteractive activity labels and restores the empty 
   expect(pane.queryByRole("link")).not.toBeInTheDocument();
 
   await act(async () => { await i18n.changeLanguage("th"); });
-  expect(screen.getByRole("complementary", { name: "กิจกรรม" })).toBeInTheDocument();
+  expect(screen.getByRole("complementary", { name: "รายละเอียดงาน" })).toBeInTheDocument();
   expect(labels()).toEqual(["ไม่ได้รับข้อมูลที่ส่งเข้าไป", "Chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน"]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
 
@@ -45,7 +45,7 @@ it("shows only localized, noninteractive activity labels and restores the empty 
 
 it("keeps a focusable additions-only feed and preserves duplicate item nodes through eviction and locale changes", async () => {
   render(<Workspace />, { wrapper });
-  const aside = screen.getByRole("complementary", { name: "Activity" });
+  const aside = screen.getByRole("complementary", { name: "Task details" });
   expect(aside).toHaveAttribute("tabindex", "0");
   aside.focus();
   expect(aside).toHaveFocus();
@@ -79,7 +79,7 @@ it("keeps a focusable additions-only feed and preserves duplicate item nodes thr
 
 it("shows the fixed sandbox notice in English and Thai without chela's text", async () => {
   render(<Workspace />, { wrapper });
-  const pane = within(screen.getByRole("complementary", { name: "Activity" }));
+  const pane = within(screen.getByRole("complementary", { name: "Task details" }));
   const marker = "secret path inside workspace: /Users/someone/.codex/auth.json";
   act(() => {
     const event = parseEvent(JSON.stringify({ type: "activity", category: "sandbox_unavailable", message: marker }));
@@ -98,7 +98,7 @@ it("shows the fixed sandbox notice in English and Thai without chela's text", as
 
 it("shows the fixed approval-channel notice in English and Thai", async () => {
   render(<Workspace />, { wrapper });
-  const pane = within(screen.getByRole("complementary", { name: "Activity" }));
+  const pane = within(screen.getByRole("complementary", { name: "Task details" }));
   const marker = "SYNTHETIC_TOKEN";
   act(() => {
     const event = parseEvent(JSON.stringify({ type: "activity", category: "approval_channel_unavailable", message: marker }));
