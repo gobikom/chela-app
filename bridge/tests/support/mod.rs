@@ -64,7 +64,7 @@ pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBu
         model: "m1".into(),
         provider: chela_bridge::models::Provider::for_id("m1"),
     };
-    let handle = lifecycle::spawn(wire, info);
+    let handle = lifecycle::spawn(wire, info, Some("/tmp".into()));
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let token = auth::new_token().unwrap();
@@ -110,6 +110,11 @@ impl Rig {
     /// The real driver's approval watch, for tests that move it without a notification.
     pub fn approval(&self) -> &tokio::sync::watch::Sender<bool> {
         &self._handle.approval
+    }
+
+    /// The real driver's changed-files watch (item 5), for lag tests.
+    pub fn changes(&self) -> &tokio::sync::watch::Sender<chela_bridge::changes::ChangedFiles> {
+        &self._handle.changes
     }
 
     /// Connect with the correct Host, Origin and subprotocol except where `over`
@@ -203,13 +208,15 @@ pub async fn next_any(ws: &mut Ws) -> Value {
     }
 }
 
-/// The next UI event, skipping the passive attach frames (`approval_status` and `task_info`,
-/// read-only state with their own tests, and the off-Linux approval-channel notice).
+/// The next UI event, skipping the passive state frames (`approval_status`, `task_info` and
+/// `changed_files`, read-only state with their own tests, and the off-Linux approval-channel
+/// notice).
 pub async fn next(ws: &mut Ws) -> Value {
     let notice = serde_json::json!({"type":"activity","category":"approval_channel_unavailable"});
+    let passive = ["approval_status", "task_info", "changed_files"];
     loop {
         let frame = next_any(ws).await;
-        if frame["type"] != "approval_status" && frame["type"] != "task_info" && frame != notice {
+        if !passive.iter().any(|t| frame["type"] == *t) && frame != notice {
             return frame;
         }
     }

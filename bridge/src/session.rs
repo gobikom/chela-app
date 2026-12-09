@@ -1,7 +1,13 @@
 //! chela event -> UiEvent + session state. Approval rules: B7-B11, B16.
-use crate::protocol::{ActivityCategory, UiEvent};
+use crate::{
+    changes::{ChangeSet, ChangedFiles},
+    protocol::{ActivityCategory, UiEvent},
+};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ReplyError {
@@ -27,6 +33,8 @@ pub struct Session {
     /// #190: this running turn hit chela's run-wide bash denial (policy_block), consumed by its turn_error.
     commands_blocked: bool,
     gone: bool,
+    /// Item 5: files chela's file tools changed. Tracked beside `on_event`, never in its output.
+    changes: ChangeSet,
 }
 
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
@@ -48,6 +56,20 @@ fn shown<'a>(v: &'a Value, display: &str, plain: &str) -> Option<&'a str> {
 }
 
 impl Session {
+    /// A session for a task whose canonical work folder is `root` (text only; never read).
+    /// `Session::default()` has no root: every absolute file-tool path then counts as outside.
+    pub fn with_root(root: PathBuf) -> Self {
+        Self {
+            changes: ChangeSet::new(Some(root)),
+            ..Self::default()
+        }
+    }
+
+    /// The changed-files snapshot (item 5). Read-only; `on_event` keeps it current.
+    pub fn changes(&self) -> &ChangedFiles {
+        self.changes.snapshot()
+    }
+
     pub fn pending_ids(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
     }
@@ -139,6 +161,7 @@ impl Session {
         self.answered.clear();
         self.ended.clear();
         self.auto_denials.clear();
+        self.changes.end_turn();
         self.active = false;
         self.commands_blocked = false;
         self.gone = true;
@@ -166,10 +189,12 @@ impl Session {
             "tool_call" => {
                 self.last_tool = s(v, "id");
                 let (id, name, input) = (s(v, "id"), s(v, "name"), s(v, "input"));
+                self.changes.on_call(&id, &name, &input);
                 out.push(UiEvent::ToolStarted { id, name, input });
             }
             "tool_result" => {
                 let (id, ok, output) = (s(v, "id"), v["is_error"] != true, s(v, "output"));
+                self.changes.on_result(&id, ok);
                 out.push(UiEvent::ToolFinished { id, ok, output });
             }
             "policy_block" => {
@@ -181,6 +206,7 @@ impl Session {
                 let id = v["id"]
                     .as_str()
                     .map_or_else(|| self.last_tool.clone(), str::to_owned);
+                self.changes.on_blocked(&id);
                 // #21/#190: chela's policy reason is diagnostic text (it even suggests turning the
                 // policy off), so only a fixed marker reaches the UI.
                 out.push(UiEvent::ToolFinished {
@@ -211,6 +237,7 @@ impl Session {
             "turn_end" => {
                 // B11: an interrupt can leave an approval pending; no card survives the turn.
                 self.clear_pending("turn ended", &mut out);
+                self.changes.end_turn();
                 self.active = false;
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnEnded {
@@ -258,6 +285,7 @@ impl Session {
                     self.pending.clear();
                     self.end_answers();
                 }
+                self.changes.end_turn();
                 self.active = false;
                 self.commands_blocked = false;
                 out.push(UiEvent::Error { code: s(v, "code") });
@@ -310,5 +338,117 @@ impl Session {
             id,
             code: code.to_owned(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(id: &str, name: &str, path: &str) -> Value {
+        let input = json!({"path": path, "content": "x"}).to_string();
+        json!({"type":"tool_call","id":id,"name":name,"input":input})
+    }
+
+    fn result(id: &str, is_error: bool) -> Value {
+        json!({"type":"tool_result","id":id,"output":"ok","is_error":is_error})
+    }
+
+    fn feed(s: &mut Session, events: &[Value]) -> Vec<UiEvent> {
+        events.iter().flat_map(|e| s.on_event(e)).collect()
+    }
+
+    #[test]
+    fn a_call_without_its_result_never_lists_the_path() {
+        let mut s = Session::with_root("/work".into());
+        feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("1", "write_file", "a.txt"),
+            ],
+        );
+        assert!(s.changes().files.is_empty());
+        feed(
+            &mut s,
+            &[json!({"type":"turn_end","stop_reason":"interrupted"})],
+        );
+        feed(&mut s, &[result("1", false)]);
+        assert!(s.changes().files.is_empty(), "the turn dropped the call");
+        // Same after chela stops.
+        let mut s = Session::with_root("/work".into());
+        feed(&mut s, &[call("1", "edit_file", "a.txt")]);
+        s.stop("could not write to chela");
+        assert!(s.changes().files.is_empty());
+    }
+
+    #[test]
+    fn interleaved_ids_map_to_their_own_calls() {
+        let mut s = Session::with_root("/work".into());
+        feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("x", "write_file", "/work/x.txt"),
+                call("y", "edit_file", "y.txt"),
+                call("z", "write_file", "z.txt"),
+                result("y", false),
+                result("z", true),
+                result("x", false),
+            ],
+        );
+        assert_eq!(s.changes().files, ["x.txt", "y.txt"]);
+        assert!(!s.changes().unlisted);
+    }
+
+    #[test]
+    fn a_policy_block_without_an_id_settles_the_last_call() {
+        let mut s = Session::with_root("/work".into());
+        feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("1", "bash", "ignored"),
+                json!({"type":"policy_block","reason":"blocked by tier"}),
+                call("2", "write_file", "a.txt"),
+                json!({"type":"policy_block","id":"2","reason":"blocked"}),
+                result("2", false),
+            ],
+        );
+        assert!(s.changes().files.is_empty());
+        // The late result has no call left, so it fails closed; the blocked bash alone did not.
+        assert!(s.changes().unlisted);
+        let mut s = Session::with_root("/work".into());
+        feed(
+            &mut s,
+            &[
+                call("1", "bash", "ignored"),
+                json!({"type":"policy_block","reason":"blocked by tier"}),
+            ],
+        );
+        assert!(!s.changes().unlisted);
+    }
+
+    #[test]
+    fn tracking_leaves_the_ui_events_unchanged() {
+        let events = [
+            json!({"type":"turn_start"}),
+            call("1", "write_file", "/work/a.txt"),
+            result("1", false),
+            call("2", "bash", "x"),
+            result("2", true),
+            call("3", "edit_file", "../out.txt"),
+            json!({"type":"policy_block","id":"3","reason":"blocked"}),
+            json!({"type":"turn_end","stop_reason":"done"}),
+        ];
+        let tracked = feed(&mut Session::with_root("/work".into()), &events);
+        let plain = feed(&mut Session::default(), &events);
+        assert_eq!(tracked, plain);
+        assert!(
+            !tracked
+                .iter()
+                .any(|e| matches!(e, UiEvent::ChangedFiles { .. })),
+            "the snapshot is published by the driver, never as an on_event output"
+        );
     }
 }

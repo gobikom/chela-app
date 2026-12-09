@@ -122,6 +122,18 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
+    /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
+    /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most
+    /// 200; `more` counts the rest). `outside` and `unshown` count changes that are never shown
+    /// (outside the folder, or a name that cannot be shown safely). `unlisted`: chela ran a tool
+    /// that may change files without naming them. Sent on attach, on every change and after a lag.
+    ChangedFiles {
+        files: Vec<String>,
+        more: u32,
+        outside: u32,
+        unshown: u32,
+        unlisted: bool,
+    },
     Error {
         code: String,
     },

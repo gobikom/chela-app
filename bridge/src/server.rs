@@ -2,6 +2,7 @@
 use crate::{
     Result,
     auth::Guard,
+    changes::ChangedFiles,
     child_owner::Observer,
     error,
     lifecycle::{Handle, SANDBOX_NOTICE},
@@ -45,6 +46,7 @@ pub(crate) struct Controller {
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
+    changes: watch::Sender<ChangedFiles>,
     /// Whether chela runs with `--approval-channel` (Linux only, chela#1008).
     approval_channel: bool,
     /// The fixed `task_info` frame, sent once per socket on attach.
@@ -64,6 +66,7 @@ impl Controller {
             stopped: handle.stopped.clone(),
             approval: handle.approval.clone(),
             sandbox_unavailable: handle.sandbox_unavailable.clone(),
+            changes: handle.changes.clone(),
             approval_channel: handle.approval_channel,
             info: to_json(&handle.info.event()),
             closing: handle.closing.clone(),
@@ -333,6 +336,11 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
     })
 }
 
+/// The changed-files snapshot as the latest value, read at send time (like [`approval_frame`]).
+fn changes_frame(changes: &mut watch::Receiver<ChangedFiles>) -> String {
+    to_json(&changes.borrow_and_update().event())
+}
+
 async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute) {
     while !route.rejects(controller) {
         tokio::time::sleep(FENCE_POLL).await;
@@ -398,6 +406,7 @@ async fn serve_controller<S, E>(
     E: std::fmt::Display,
 {
     let mut approval = slot.0.approval.subscribe();
+    let mut changes = slot.0.changes.subscribe();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
     // `agent_stopped` is harmless, a missing one is not).
     if !route.managed()
@@ -416,6 +425,14 @@ async fn serve_controller<S, E>(
     // The task's folder and preset never change: once per socket, on attach only.
     if socket
         .send(Message::text(slot.0.info.clone()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    // The changed-files list (item 5): the current snapshot on attach, then on every change.
+    if socket
+        .send(Message::text(changes_frame(&mut changes)))
         .await
         .is_err()
     {
@@ -489,6 +506,10 @@ async fn serve_controller<S, E>(
                 Ok(()) => vec![approval_frame(&mut approval)],
                 Err(_) => break, // the bridge is gone
             },
+            changed = changes.changed() => match changed {
+                Ok(()) => vec![changes_frame(&mut changes)],
+                Err(_) => break, // the bridge is gone
+            },
             event = events.recv() => match event {
                 Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
                 Ok(event) => {
@@ -503,6 +524,7 @@ async fn serve_controller<S, E>(
                         replies.extend(stop_frame(&slot.0));
                     }
                     replies.push(approval_frame(&mut approval));
+                    replies.push(changes_frame(&mut changes));
                     // A lag may have dropped the live sandbox notice: replay it once from the flag.
                     if !sandbox_sent && *slot.0.sandbox_unavailable.borrow() {
                         sandbox_sent = true;

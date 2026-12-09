@@ -1,0 +1,13 @@
+{"type":"turn_start"}
+{"type":"tool_call","id":"a","name":"write_file","input":"{\"path\":\"a.txt\",\"content\":\"x\"}"}
+{"type":"tool_call","id":"b","name":"edit_file","input":"{\"path\":\"b/c.txt\",\"old_string\":\"1\",\"new_string\":\"2\"}"}
+{"type":"tool_call","id":"c","name":"read_files","input":"{\"paths\":[\"a.txt\"]}"}
+{"type":"tool_result","id":"b","output":"ok","is_error":false}
+{"type":"tool_result","id":"c","output":"ok","is_error":false}
+{"type":"tool_result","id":"a","output":"ok","is_error":false}
+{"type":"tool_call","id":"d","name":"write_file","input":"{\"path\":\"never-finished.txt\",\"content\":\"x\"}"}
+{"type":"turn_end","stop_reason":"end_turn"}
+{"type":"turn_start"}
+{"type":"tool_call","id":"e","name":"write_file","input":"{\"path\":\"a.txt\",\"content\":\"z\"}"}
+{"type":"tool_result","id":"e","output":"ok","is_error":false}
+{"type":"turn_end","stop_reason":"end_turn"}
