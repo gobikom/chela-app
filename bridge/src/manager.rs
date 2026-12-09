@@ -11,7 +11,7 @@ use crate::{
     auth::Guard,
     folder::{self, FolderError, TaskStart, WorkFolder},
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
-    wire::{SANDBOX_CHOICE, SandboxPreset},
+    wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset},
 };
 use axum::{
     Router,
@@ -40,6 +40,19 @@ const MAX_WRITE_BUFFER: usize = 16384;
 // Each task has two fixed-width IDs and a fixed phase. The native admission
 // limit is smaller; this is the carrier's independent encoding budget.
 const MAX_SNAPSHOT_TASKS: usize = 32;
+/// Every `rejected` reason the carrier sends. Closed set, mirrored by the UI
+/// (`REJECTED_REASONS` in ui/src/bridge/management.ts) through a shared fixture.
+pub const REJECTED_REASONS: [&str; 9] = [
+    "invalid",
+    "busy",
+    FolderError::Missing.as_code(),
+    FolderError::NotAFolder.as_code(),
+    FolderError::NotAllowed.as_code(),
+    FolderError::Unavailable.as_code(),
+    FolderError::Busy.as_code(),
+    "sandbox_unavailable",
+    "confirm_required",
+];
 /// At most this many recent folders, each at most `folder::MAX_FOLDER` bytes, cross.
 pub const MAX_RECENT_FOLDERS: usize = 5;
 const RECEIPT_WAIT: Duration = Duration::from_secs(2);
@@ -359,6 +372,7 @@ where
             continue;
         }
         if let Some(reason) = rejection.take() {
+            debug_assert!(REJECTED_REASONS.contains(&reason), "{reason}");
             if !send_frame(&mut socket, Event::Rejected { reason }, pending.is_some()).await {
                 return;
             }
@@ -443,8 +457,12 @@ where
                             sandbox,
                         }) => {
                             // Off this task: the carrier keeps serving snapshots and pings.
-                            let check =
-                                folder::resolve_bounded(raw, checks.timeout, checks.resolve);
+                            let check = folder::resolve_bounded(
+                                raw,
+                                sandbox.or(DEFAULT_SANDBOX),
+                                checks.timeout,
+                                checks.resolve,
+                            );
                             checking = Some(Checking {
                                 request,
                                 sandbox,

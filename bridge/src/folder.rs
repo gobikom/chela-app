@@ -3,6 +3,10 @@
 //! desktop apply, `wire::prepare`) can receive an unchecked path (plan PR7 D6).
 //!
 //! Rejections are fixed codes with no payload: no OS error text, errno or path crosses (#21).
+//!
+//! Unless a task is read-only, [`permit`] also refuses the home folder, any folder that
+//! contains it and system locations: chela's own file tools may write anywhere inside the work
+//! folder, so a home work folder would let them change shell profiles, SSH keys or login items.
 
 use crate::wire::SandboxPreset;
 use std::{
@@ -50,6 +54,8 @@ pub enum FolderError {
     NotAFolder,
     NotAllowed,
     Unavailable,
+    /// Too many folder checks are still running (a slow or hung filesystem); try again later.
+    Busy,
 }
 
 impl FolderError {
@@ -59,9 +65,22 @@ impl FolderError {
             Self::NotAFolder => "folder_not_a_folder",
             Self::NotAllowed => "folder_not_allowed",
             Self::Unavailable => "folder_unavailable",
+            Self::Busy => "folder_busy",
         }
     }
+
+    /// Every code, for the contract drift guard.
+    pub const ALL: [Self; 5] = [
+        Self::Missing,
+        Self::NotAFolder,
+        Self::NotAllowed,
+        Self::Unavailable,
+        Self::Busy,
+    ];
 }
+
+/// The launch folder failed [`permit`]. Fixed text: the path is not repeated (#21).
+pub const LAUNCH_FOLDER_REFUSED: &str = "the work folder is your home folder, a folder that contains it, or a system folder; choose a project folder instead";
 
 /// Per-task start options, validated. `None` fields mean the launch folder (`Config.cwd`) and
 /// [`crate::wire::DEFAULT_SANDBOX`]: a missing field never widens access.
@@ -80,21 +99,53 @@ pub fn resolve(raw: &str) -> Result<WorkFolder, FolderError> {
     resolve_in(raw, home().as_deref())
 }
 
-/// [`resolve`] on the blocking pool, bounded by `timeout`, so neither the async runtime nor
-/// the caller can stall on a slow filesystem.
+/// One slot of a check counter ([`CHECKS`] in production), released on drop (also when a
+/// check panics).
+struct CheckSlot(&'static AtomicUsize);
+
+impl CheckSlot {
+    fn take(counter: &'static AtomicUsize) -> Option<Self> {
+        if counter.fetch_add(1, Ordering::AcqRel) >= MAX_CHECKS {
+            counter.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self(counter))
+    }
+}
+
+impl Drop for CheckSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// `check` then [`permit`] for `sandbox` (the preset chela will get), on the blocking pool and
+/// bounded by `timeout`, so neither the async runtime nor the caller can stall on a slow
+/// filesystem.
 pub async fn resolve_bounded(
     raw: String,
+    sandbox: Option<SandboxPreset>,
     timeout: Duration,
     check: fn(&str) -> Result<WorkFolder, FolderError>,
 ) -> Result<WorkFolder, FolderError> {
-    if CHECKS.fetch_add(1, Ordering::AcqRel) >= MAX_CHECKS {
-        CHECKS.fetch_sub(1, Ordering::AcqRel);
-        return Err(FolderError::Unavailable);
-    }
+    bounded(&CHECKS, raw, sandbox, timeout, check).await
+}
+
+async fn bounded(
+    counter: &'static AtomicUsize,
+    raw: String,
+    sandbox: Option<SandboxPreset>,
+    timeout: Duration,
+    check: fn(&str) -> Result<WorkFolder, FolderError>,
+) -> Result<WorkFolder, FolderError> {
+    let Some(slot) = CheckSlot::take(counter) else {
+        return Err(FolderError::Busy);
+    };
     let task = tokio::task::spawn_blocking(move || {
-        let result = check(&raw);
-        CHECKS.fetch_sub(1, Ordering::AcqRel);
-        result
+        let _slot = slot;
+        let folder = check(&raw)?;
+        permit(folder.path(), sandbox)?;
+        Ok(folder)
     });
     match tokio::time::timeout(timeout, task).await {
         Ok(Ok(result)) => result,
@@ -103,11 +154,37 @@ pub async fn resolve_bounded(
     }
 }
 
-/// Text a user could be misled by on screen: control characters and the Unicode bidi
-/// embedding / override / isolate controls.
+/// Unicode general category Cf (format characters: bidi controls, zero-width characters, BOM,
+/// tags, ...), Unicode 16.
+fn format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}'
+        | '\u{0600}'..='\u{0605}'
+        | '\u{061C}'
+        | '\u{06DD}'
+        | '\u{070F}'
+        | '\u{0890}'..='\u{0891}'
+        | '\u{08E2}'
+        | '\u{180E}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{110BD}'
+        | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}'
+        | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0001}'
+        | '\u{E0020}'..='\u{E007F}')
+}
+
+/// Text a user could be misled by on screen: control characters and every Unicode format
+/// character (bidi controls, zero-width characters, BOM, ...).
 fn spoofable(text: &str) -> bool {
-    text.chars()
-        .any(|c| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+    text.chars().any(|c| c.is_control() || format_char(c))
 }
 
 fn expand(raw: &str, home: Option<&Path>) -> Result<PathBuf, FolderError> {
@@ -187,7 +264,12 @@ pub(crate) fn resolve_in(raw: &str, home: Option<&Path>) -> Result<WorkFolder, F
     let Some(text) = canonical.to_str() else {
         return Err(FolderError::NotAllowed);
     };
-    if canonical.parent().is_none() || text.len() > MAX_FOLDER || spoofable(text) {
+    // Again on the canonical form: a Windows junction can resolve to a UNC share.
+    if !absolute_local(&canonical)
+        || canonical.parent().is_none()
+        || text.len() > MAX_FOLDER
+        || spoofable(text)
+    {
         return Err(FolderError::NotAllowed);
     }
     // Also where macOS asks for Files and Folders access, at a predictable moment.
@@ -200,6 +282,104 @@ pub(crate) fn resolve_in(raw: &str, home: Option<&Path>) -> Result<WorkFolder, F
         path: canonical,
         display,
     })
+}
+
+/// Whether a task with `sandbox` (the preset chela will get; `None` = no preset, which does not
+/// confine chela's writes either) may work in the canonical `folder`. Read-only may use any
+/// folder; every other start refuses the home folder, its ancestors and system locations with
+/// `folder_not_allowed`. Blocking (canonicalizes the home folder).
+pub fn permit(folder: &Path, sandbox: Option<SandboxPreset>) -> Result<(), FolderError> {
+    let home = home().and_then(|h| std::fs::canonicalize(h).ok());
+    permit_in(folder, sandbox, home.as_deref())
+}
+
+fn permit_in(
+    folder: &Path,
+    sandbox: Option<SandboxPreset>,
+    home: Option<&Path>,
+) -> Result<(), FolderError> {
+    if sandbox == Some(SandboxPreset::ReadOnly) || !sensitive(folder, home) {
+        Ok(())
+    } else {
+        Err(FolderError::NotAllowed)
+    }
+}
+
+/// System locations refused with everything inside them, and ones refused only as themselves
+/// (they hold ordinary user folders, temp space or mount points). Canonical spellings: on macOS
+/// `/etc` and `/var` resolve into `/private`.
+#[cfg(target_os = "macos")]
+const SYSTEM: (&[&str], &[&str]) = (
+    &[
+        "/System",
+        "/Library",
+        "/Applications",
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/etc",
+        "/private/etc",
+        "/cores",
+        "/dev",
+    ],
+    &[
+        "/private",
+        "/private/var",
+        "/var",
+        "/opt",
+        "/Volumes",
+        "/Users",
+    ],
+);
+#[cfg(all(unix, not(target_os = "macos")))]
+const SYSTEM: (&[&str], &[&str]) = (
+    &[
+        "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/usr", "/etc", "/boot", "/dev",
+        "/proc", "/sys", "/run",
+    ],
+    &["/var", "/opt", "/home", "/root", "/mnt", "/media", "/srv"],
+);
+/// Drive-relative, lower case: `C:\Windows` and `D:\Windows` alike.
+#[cfg(windows)]
+const SYSTEM: (&[&str], &[&str]) = (
+    &[
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+    ],
+    &["users"],
+);
+
+fn sensitive(folder: &Path, home: Option<&Path>) -> bool {
+    if folder.parent().is_none() {
+        return true;
+    }
+    if let Some(home) = home {
+        // The home folder itself and every folder that contains it.
+        if home.starts_with(folder) {
+            return true;
+        }
+        // Login items, preferences and app data live here.
+        if cfg!(target_os = "macos") && folder.starts_with(home.join("Library")) {
+            return true;
+        }
+    }
+    let (subtrees, exact) = SYSTEM;
+    #[cfg(windows)]
+    {
+        let text = unverbatim(&folder.to_string_lossy()).to_lowercase();
+        let rest = text.get(3..).unwrap_or_default(); // after `C:\`
+        subtrees
+            .iter()
+            .any(|s| rest == *s || rest.starts_with(&format!("{s}\\")))
+            || exact.contains(&rest)
+    }
+    #[cfg(not(windows))]
+    {
+        subtrees.iter().any(|s| folder.starts_with(s))
+            || exact.iter().any(|e| folder == Path::new(e))
+    }
 }
 
 /// The display form of a folder the bridge was configured with (the launch folder), which is
@@ -242,9 +422,19 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir_all(home.path().join("a b/c")).unwrap();
         let h = Some(home.path());
+        // `~` resolves, but only a read-only task may then work there (see `permit_*` tests).
         let at_home = resolve_in("~", h).unwrap();
         assert_eq!(at_home.path(), canon(home.path()));
         assert_eq!(at_home.display(), "~");
+        let home_canon = canon(home.path());
+        assert_eq!(
+            permit_in(
+                at_home.path(),
+                Some(SandboxPreset::WorkspaceWrite),
+                Some(&home_canon)
+            ),
+            Err(FolderError::NotAllowed)
+        );
         let nested = resolve_in("~/a b/c", h).unwrap();
         assert_eq!(nested.path(), canon(&home.path().join("a b/c")));
         assert_eq!(nested.display(), "~/a b/c");
@@ -281,6 +471,13 @@ mod tests {
             "/tmp/\u{1b}[31m",
             "/tmp/\u{202E}gpj",
             "/tmp/\u{2066}x",
+            "/tmp/a\u{200B}b",
+            "/tmp/\u{200F}x",
+            "/tmp/\u{061C}x",
+            "/tmp/\u{FEFF}x",
+            "/tmp/\u{00AD}x",
+            "/tmp/\u{E0041}x",
+            "/tmp/\u{0085}x",
             long.as_str(),
         ] {
             assert_eq!(resolve_in(bad, h), Err(FolderError::NotAllowed), "{bad:?}");
@@ -385,6 +582,7 @@ mod tests {
         assert_eq!(FolderError::NotAFolder.as_code(), "folder_not_a_folder");
         assert_eq!(FolderError::NotAllowed.as_code(), "folder_not_allowed");
         assert_eq!(FolderError::Unavailable.as_code(), "folder_unavailable");
+        assert_eq!(FolderError::Busy.as_code(), "folder_busy");
     }
 
     #[test]
@@ -400,6 +598,169 @@ mod tests {
         assert_eq!(display_in(&gone, None), gone.to_string_lossy());
     }
 
+    const WRITE: Option<SandboxPreset> = Some(SandboxPreset::WorkspaceWrite);
+    const FULL: Option<SandboxPreset> = Some(SandboxPreset::DangerFullAccess);
+    const READ: Option<SandboxPreset> = Some(SandboxPreset::ReadOnly);
+
+    #[test]
+    fn permit_refuses_home_and_its_ancestors_unless_read_only() {
+        let home = Path::new("/Users/someone");
+        for refused in ["/Users/someone", "/Users", "/"] {
+            for sandbox in [WRITE, FULL, None] {
+                assert_eq!(
+                    permit_in(Path::new(refused), sandbox, Some(home)),
+                    Err(FolderError::NotAllowed),
+                    "{refused} {sandbox:?}"
+                );
+            }
+            assert_eq!(permit_in(Path::new(refused), READ, Some(home)), Ok(()));
+        }
+        for fine in ["/Users/someone/project", "/Users/someone/Documents/shop"] {
+            for sandbox in [WRITE, FULL, None, READ] {
+                assert_eq!(
+                    permit_in(Path::new(fine), sandbox, Some(home)),
+                    Ok(()),
+                    "{fine}"
+                );
+            }
+        }
+        // A sibling that merely shares a prefix is not an ancestor.
+        assert_eq!(
+            permit_in(Path::new("/Users/some"), WRITE, Some(home)),
+            Ok(())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn permit_refuses_macos_system_locations_unless_read_only() {
+        let home = Path::new("/Users/someone");
+        for refused in [
+            "/System",
+            "/System/Library",
+            "/Library",
+            "/Library/LaunchDaemons",
+            "/Applications",
+            "/Applications/X.app",
+            "/usr",
+            "/usr/local/bin",
+            "/bin",
+            "/sbin",
+            "/private/etc",
+            "/private",
+            "/private/var",
+            "/opt",
+            "/Volumes",
+            "/Users/someone/Library",
+            "/Users/someone/Library/LaunchAgents",
+        ] {
+            assert_eq!(
+                permit_in(Path::new(refused), WRITE, Some(home)),
+                Err(FolderError::NotAllowed),
+                "{refused}"
+            );
+            assert_eq!(
+                permit_in(Path::new(refused), READ, Some(home)),
+                Ok(()),
+                "{refused}"
+            );
+        }
+        // Temp space and mounted volumes stay usable.
+        for fine in [
+            "/private/tmp/x",
+            "/private/var/folders/ab/T/x",
+            "/Volumes/Disk/proj",
+            "/opt/proj",
+        ] {
+            assert_eq!(
+                permit_in(Path::new(fine), WRITE, Some(home)),
+                Ok(()),
+                "{fine}"
+            );
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn permit_refuses_linux_system_locations_unless_read_only() {
+        let home = Path::new("/home/someone");
+        for refused in [
+            "/etc",
+            "/etc/cron.d",
+            "/usr",
+            "/usr/local",
+            "/bin",
+            "/boot",
+            "/proc",
+            "/var",
+            "/opt",
+            "/home",
+            "/root",
+        ] {
+            assert_eq!(
+                permit_in(Path::new(refused), WRITE, Some(home)),
+                Err(FolderError::NotAllowed),
+                "{refused}"
+            );
+            assert_eq!(
+                permit_in(Path::new(refused), READ, Some(home)),
+                Ok(()),
+                "{refused}"
+            );
+        }
+        for fine in ["/tmp/x", "/var/tmp/x", "/home/someone/p", "/mnt/disk/p"] {
+            assert_eq!(
+                permit_in(Path::new(fine), WRITE, Some(home)),
+                Ok(()),
+                "{fine}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_bounded_check_applies_the_folder_policy() {
+        // A real home is needed for `permit`; skip quietly if the environment has none.
+        let Some(real_home) = home().and_then(|h| fs::canonicalize(h).ok()) else {
+            return;
+        };
+        fn as_home(_: &str) -> Result<WorkFolder, FolderError> {
+            let home = fs::canonicalize(home().unwrap()).unwrap();
+            Ok(WorkFolder {
+                display: "~".into(),
+                path: home,
+            })
+        }
+        let refused = resolve_bounded("~".into(), WRITE, CHECK_TIMEOUT, as_home).await;
+        assert_eq!(refused, Err(FolderError::NotAllowed));
+        let read = resolve_bounded("~".into(), READ, CHECK_TIMEOUT, as_home).await;
+        assert_eq!(read.unwrap().path(), real_home);
+    }
+
+    #[tokio::test]
+    async fn a_full_check_pool_is_busy_and_a_panicking_check_frees_its_slot() {
+        // A private counter: the production pool is shared with every other test.
+        static POOL: AtomicUsize = AtomicUsize::new(0);
+        fn boom(_: &str) -> Result<WorkFolder, FolderError> {
+            panic!("synthetic check panic")
+        }
+        // A leaked slot per panic would make the fifth call `folder_busy`.
+        for _ in 0..(MAX_CHECKS * 3) {
+            let r = bounded(&POOL, "/x".into(), WRITE, CHECK_TIMEOUT, boom).await;
+            assert_eq!(r, Err(FolderError::Unavailable));
+        }
+        assert_eq!(POOL.load(Ordering::Acquire), 0);
+        let slots: Vec<_> = (0..MAX_CHECKS)
+            .map(|_| CheckSlot::take(&POOL).unwrap())
+            .collect();
+        assert!(CheckSlot::take(&POOL).is_none());
+        assert_eq!(
+            bounded(&POOL, "/x".into(), WRITE, CHECK_TIMEOUT, boom).await,
+            Err(FolderError::Busy)
+        );
+        drop(slots);
+        assert_eq!(POOL.load(Ordering::Acquire), 0);
+    }
+
     #[tokio::test]
     async fn the_bounded_check_times_out_as_unavailable() {
         fn slow(_: &str) -> Result<WorkFolder, FolderError> {
@@ -407,13 +768,18 @@ mod tests {
             Err(FolderError::Missing)
         }
         let started = std::time::Instant::now();
-        let result = resolve_bounded("/x".into(), Duration::from_millis(50), slow).await;
+        let result = resolve_bounded("/x".into(), READ, Duration::from_millis(50), slow).await;
         assert_eq!(result, Err(FolderError::Unavailable));
         assert!(started.elapsed() < Duration::from_millis(350));
         let dir = tempfile::tempdir().unwrap();
-        let ok = resolve_bounded(dir.path().to_str().unwrap().into(), CHECK_TIMEOUT, resolve)
-            .await
-            .unwrap();
+        let ok = resolve_bounded(
+            dir.path().to_str().unwrap().into(),
+            WRITE,
+            CHECK_TIMEOUT,
+            resolve,
+        )
+        .await
+        .unwrap();
         assert_eq!(ok.path(), canon(dir.path()));
     }
 }

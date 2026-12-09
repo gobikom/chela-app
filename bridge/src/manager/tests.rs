@@ -1206,11 +1206,58 @@ fn management_contract_fixtures_match_the_rust_types() {
         serde_json::to_string(&snapshot).unwrap(),
         fixture("management/snapshot_options.json")
     );
-    let rejected = Event::Rejected {
-        reason: FolderError::Missing.as_code(),
-    };
+    for (reason, name) in [
+        (FolderError::Missing.as_code(), "rejected_folder"),
+        ("confirm_required", "rejected_confirm_required"),
+        ("sandbox_unavailable", "rejected_sandbox_unavailable"),
+    ] {
+        assert!(REJECTED_REASONS.contains(&reason));
+        assert_eq!(
+            serde_json::to_string(&Event::Rejected { reason }).unwrap(),
+            fixture(&format!("management/{name}.json"))
+        );
+    }
+    // The UI reads the same list (drift guard on both sides).
     assert_eq!(
-        serde_json::to_string(&rejected).unwrap(),
-        fixture("management/rejected_folder.json")
+        serde_json::to_string(&REJECTED_REASONS).unwrap(),
+        fixture("management/rejected_reasons.json")
     );
+    for error in FolderError::ALL {
+        assert!(REJECTED_REASONS.contains(&error.as_code()), "{error:?}");
+    }
+}
+
+/// Unless read-only, the home folder is refused on the create path too.
+#[tokio::test]
+async fn a_home_work_folder_needs_read_only() {
+    if std::env::home_dir().is_none() {
+        return;
+    }
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, empty());
+    for fields in [
+        json!({"folder":"~"}),
+        json!({"folder":"~","sandbox":"workspace-write"}),
+        json!({"folder":"~","sandbox":"danger-full-access","confirm_full_access":true}),
+        json!({"folder":"/usr","sandbox":"workspace-write"}),
+    ] {
+        let mut frame = json!({"type":"create","request":ID});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(
+            create_reply(&mut client, &frame).await,
+            json!({"type":"rejected","reason":"folder_not_allowed"}),
+            "{frame}"
+        );
+    }
+    let frame = json!({"type":"create","request":ID,"folder":"~","sandbox":"read-only"});
+    client.input.send(Message::text(frame.to_string())).unwrap();
+    let Command::Create { start, .. } = dispatched_command(&owner).await else {
+        panic!("create expected")
+    };
+    assert_eq!(start.folder.unwrap().display(), "~");
+    owner.close();
 }

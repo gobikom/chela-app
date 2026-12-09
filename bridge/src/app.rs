@@ -21,7 +21,7 @@ use std::{
 };
 use tokio::task::JoinHandle;
 use tower_http::services::ServeDir;
-pub use wire::{SANDBOX_CHOICE, SandboxPreset};
+pub use wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset};
 
 pub struct Config {
     pub chela: PathBuf,
@@ -524,10 +524,19 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
     // The launch folder keeps its argv exactly as configured; it is canonicalized for display only.
     let (cwd, folder) = match &start.folder {
         Some(folder) => (folder.path(), folder.display().to_owned()),
-        None => (
-            config.cwd.as_path(),
-            crate::folder::display_for(&config.cwd),
-        ),
+        None => {
+            // The launch folder obeys the same policy as a chosen one. A folder that cannot be
+            // canonicalized is left to chela, which then fails to start there.
+            if let Ok(canonical) = std::fs::canonicalize(&config.cwd)
+                && crate::folder::permit(&canonical, sandbox).is_err()
+            {
+                return Err(crate::error(crate::folder::LAUNCH_FOLDER_REFUSED).into());
+            }
+            (
+                config.cwd.as_path(),
+                crate::folder::display_for(&config.cwd),
+            )
+        }
     };
     let (owner, handshake) = wire::prepare(
         &config.chela,

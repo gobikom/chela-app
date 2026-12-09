@@ -1173,3 +1173,28 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         ["management socket receive failed: no receipt outstanding"]
     );
 }
+
+/// A launch folder the policy refuses (the home folder, an ancestor such as `/`) fails the start
+/// with the fixed message before anything is spawned.
+#[test]
+fn a_refused_launch_folder_fails_the_start_with_a_fixed_message() {
+    let mut cwds = vec![std::path::PathBuf::from("/")];
+    cwds.extend(std::env::home_dir());
+    for cwd in cwds {
+        let config = Config {
+            cwd: cwd.clone(),
+            ..fixture_config(Path::new("/unused"), "A")
+        };
+        let error = prepare_driver(&config, &TaskStart::default())
+            .err()
+            .expect("refused");
+        assert_eq!(
+            error.to_string(),
+            crate::folder::LAUNCH_FOLDER_REFUSED,
+            "{cwd:?}"
+        );
+        // The CLI path refuses the same way.
+        let error = super::prepare(config).err().expect("refused");
+        assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_REFUSED);
+    }
+}
