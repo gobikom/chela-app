@@ -9,6 +9,7 @@ mod diag;
 mod life;
 mod managed;
 mod nav;
+mod preferences;
 mod quit;
 #[cfg(target_os = "linux")]
 mod quit_notice;

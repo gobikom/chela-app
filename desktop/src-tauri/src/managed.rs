@@ -1,13 +1,16 @@
-use crate::life::{Life, VisiblePhase};
+use crate::{
+    life::{Life, VisiblePhase},
+    preferences::{self, PreferencesStore, Record},
+};
 #[cfg(test)]
 use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        Catalog, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, MAX_RECENT_FOLDERS,
-        Management, ModelId, SANDBOX_CHOICE, Startup, TaskCommand, TaskDriver, TaskPending,
-        TaskPhase, TaskReady, TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown,
-        WorkFolder,
+        Catalog, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
+        MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE, SafetyPreference,
+        Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady, TaskServer,
+        TaskSnapshot, TaskStart, TaskStatus, Teardown, WorkFolder,
     },
 };
 use std::{
@@ -21,12 +24,33 @@ struct Session {
     config: Config,
     owner: Arc<Management>,
     terminal_watch: watch::Sender<()>,
-    /// Folders of accepted creates, most recent first, seeded with the launch folder.
-    /// Session memory only (plan PR7 D2).
-    recent: VecDeque<WorkFolder>,
+    /// Display forms of the folders of accepted creates, most recent first: the launch folder,
+    /// then the saved ones (plan item 3, AC9). Saved with the preferences when there is a store.
+    recent: VecDeque<String>,
     /// The models a new task may choose (plan item 2, D1). Empty: no choice (a legacy `model`
     /// that fails the catalog's id rule). Fixed for the session.
     catalog: Catalog,
+    /// The remembered choices for new tasks (plan item 3). The model is a member of `catalog` and
+    /// never its default (stored as `None`); `sandbox` is `None` where there is no Safety choice.
+    preferences: Preferences,
+    /// `None`: the app config folder is unknown, so nothing can be saved and the snapshot shows
+    /// no preferences (the UI then never sends the command).
+    store: Option<PreferencesStore>,
+}
+
+impl Session {
+    fn record(&self) -> Record {
+        Record {
+            language: self.preferences.language,
+            sandbox: self.preferences.sandbox,
+            model: self
+                .preferences
+                .model
+                .as_ref()
+                .map(|m| m.as_str().to_owned()),
+            recent_folders: self.recent.iter().cloned().collect(),
+        }
+    }
 }
 
 /// Logged once when a legacy default turns model choice off. Fixed text: never the id (#21).
@@ -54,38 +78,139 @@ fn catalog(
     }
 }
 
-/// Moves `folder` to the front, deduplicated by canonical path, keeping at most
-/// [`MAX_RECENT_FOLDERS`].
-fn remember(recent: &mut VecDeque<WorkFolder>, folder: &WorkFolder) {
-    recent.retain(|known| known.path() != folder.path());
-    recent.push_front(folder.clone());
+/// Moves `folder` to the front, deduplicated by display form (the canonical path, home shown as
+/// `~`), keeping at most [`MAX_RECENT_FOLDERS`].
+fn remember(recent: &mut VecDeque<String>, folder: &str) {
+    // A display string the snapshot could not carry is not remembered (the home folder part of
+    // the display string is not checked by `resolve`).
+    if !crate::preferences::recent_ok(folder) {
+        return;
+    }
+    recent.retain(|known| known != folder);
+    recent.push_front(folder.to_owned());
     recent.truncate(MAX_RECENT_FOLDERS);
 }
 
+/// A saved model the catalog offers, or why not. Equal to the default is stored as `None`, so a
+/// later change of the operator's default still applies (plan D4).
+enum Membership {
+    Default,
+    Chosen(ModelId),
+    NotOffered,
+}
+
+fn membership(catalog: &Catalog, model: &str) -> Membership {
+    match catalog.get(model) {
+        None => Membership::NotOffered,
+        Some(id) if catalog.default_model() == Some(id) => Membership::Default,
+        Some(id) => Membership::Chosen(id.clone()),
+    }
+}
+
+/// The loaded record as the session's starting values (plan D2/D4, AC6/AC9). `launch` is the
+/// launch folder's display form when it passed the folder checks; the saved recents follow it,
+/// deduplicated, never probed. A saved model the catalog no longer offers is dropped with
+/// `model_reset`, and the returned flag asks for one write so it cannot come back if the model
+/// is listed again later. Safety is dropped where the host has no Safety choice.
+fn restore(
+    record: Record,
+    catalog: &Catalog,
+    sandbox_choice: bool,
+    launch: Option<String>,
+) -> (Preferences, VecDeque<String>, bool) {
+    let (model, model_reset) = match record.model.as_deref().map(|m| membership(catalog, m)) {
+        None | Some(Membership::Default) => (None, false),
+        Some(Membership::Chosen(id)) => (Some(id), false),
+        Some(Membership::NotOffered) => (None, true),
+    };
+    let mut recent = VecDeque::new();
+    for folder in launch.into_iter().chain(record.recent_folders) {
+        if !recent.contains(&folder) {
+            recent.push_back(folder);
+        }
+    }
+    recent.truncate(MAX_RECENT_FOLDERS);
+    let preferences = Preferences {
+        language: record.language,
+        sandbox: record.sandbox.filter(|_| sandbox_choice),
+        model,
+        model_reset,
+    };
+    (preferences, recent, model_reset)
+}
+
+/// How a `preferences` command ended (plan D7/Q6).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Save {
+    /// In memory and on disk.
+    Written,
+    /// In memory for this session only: the disk write failed.
+    MemoryOnly,
+    /// Nothing changed: the defence-in-depth check refused it, or there is no store.
+    Refused,
+}
+
 #[derive(Default)]
-pub(crate) struct Managed(Mutex<Option<Session>>);
+pub(crate) struct Managed {
+    session: Mutex<Option<Session>>,
+    /// Held from taking a record to its rename, so the file always ends with the latest memory.
+    /// Taken before (never while holding) the session lock; disk I/O never holds the session lock.
+    saving: Mutex<()>,
+}
 
 impl Managed {
     fn session(&self) -> MutexGuard<'_, Option<Session>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes the session's current record, if there is a store. `false`: the write failed (one
+    /// fixed log line) or there is no session or store.
+    fn save(&self) -> bool {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((store, record)) = self
+            .session()
+            .as_ref()
+            .and_then(|session| Some((session.store.clone()?, session.record())))
+        else {
+            return false;
+        };
+        match store.save(&record) {
+            Ok(()) => true,
+            Err(error) => {
+                crate::stop_log::warning(preferences::save_failed(error).into());
+                false
+            }
+        }
     }
 
     /// The listener binds before the application schedules its first child. `models` are the
-    /// extra model ids of `config.json` (none from the environment).
-    pub(crate) fn start(&self, config: Config, models: &[String]) -> chela_bridge::Result<()> {
+    /// extra model ids of `config.json` (none from the environment). `store` is the app-owned
+    /// `preferences.json`; a missing or unusable file gives the defaults and never fails the start.
+    pub(crate) fn start(
+        &self,
+        config: Config,
+        models: &[String],
+        store: Option<PreferencesStore>,
+    ) -> chela_bridge::Result<()> {
         let catalog = catalog(&config, models, |line| {
             crate::stop_log::warning(line.into())
         })?;
         // The launch folder seeds the recents only if it passes the same checks as a chosen one.
         // Checked before the session lock is taken: it touches the filesystem.
-        let mut recent = VecDeque::new();
-        if let Some(folder) = config.cwd.to_str().and_then(|cwd| {
+        let launch = config.cwd.to_str().and_then(|cwd| {
             let folder = chela_bridge::folder::resolve(cwd).ok()?;
             chela_bridge::folder::permit(folder.path(), DEFAULT_SANDBOX).ok()?;
-            Some(folder)
-        }) {
-            recent.push_front(folder);
-        }
+            Some(folder.display().to_owned())
+        });
+        let record = match store.as_ref().map(PreferencesStore::load) {
+            None | Some(Ok(None)) => Record::default(),
+            Some(Ok(Some(record))) => record,
+            Some(Err(error)) => {
+                crate::stop_log::warning(preferences::read_failed(error).into());
+                Record::default()
+            }
+        };
+        let (preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
         let mut session = self.session();
         if session.is_some() {
             return Err(chela_bridge::error("desktop task listener already started").into());
@@ -103,8 +228,84 @@ impl Managed {
             terminal_watch,
             recent,
             catalog,
+            preferences,
+            store,
         });
+        drop(session);
+        if rewrite {
+            // Best effort: a failure is the one fixed line, and the stale id is dropped in memory.
+            self.save();
+        }
         Ok(())
+    }
+
+    /// The launch task's options (plan D6): the remembered Safety (only where there is a Safety
+    /// choice) and model (a catalog member). With nothing remembered this is
+    /// `TaskStart::default()`, so the argv is unchanged. The folder stays the configured one.
+    pub(crate) fn launch_start(&self) -> TaskStart {
+        let session = self.session();
+        let Some(session) = session.as_ref() else {
+            return TaskStart::default();
+        };
+        TaskStart {
+            folder: None,
+            sandbox: session
+                .preferences
+                .sandbox
+                .filter(|_| SANDBOX_CHOICE)
+                .map(Into::into),
+            model: session
+                .preferences
+                .model
+                .as_ref()
+                .and_then(|model| session.catalog.get(model.as_str()))
+                .cloned(),
+        }
+    }
+
+    /// Applies a checked `preferences` command (plan AC7): the carrier's checks again (defence in
+    /// depth), then memory, then the disk. A failed write keeps the new values for this session.
+    /// The caller publishes. Logs are fixed text, never a value.
+    pub(crate) fn set_preferences(
+        &self,
+        language: Option<Language>,
+        sandbox: Option<SafetyPreference>,
+        model: Option<&ModelId>,
+    ) -> Save {
+        {
+            let mut session = self.session();
+            let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
+                return Save::Refused;
+            };
+            if sandbox.is_some() && !SANDBOX_CHOICE {
+                crate::stop_log::warning("chela-app: preferences Safety not offered\n".into());
+                return Save::Refused;
+            }
+            let model = match model.map(|m| membership(&session.catalog, m.as_str())) {
+                None | Some(Membership::Default) => None,
+                Some(Membership::Chosen(id)) => Some(id),
+                Some(Membership::NotOffered) => {
+                    crate::stop_log::warning("chela-app: preferences model not offered\n".into());
+                    return Save::Refused;
+                }
+            };
+            // The "saved model is gone" note stays until the user picks a model (plan D4): a save
+            // that leaves the model at the default (a language or Safety change) keeps it.
+            let model_reset = session.preferences.model_reset
+                && model.is_none()
+                && session.preferences.model.is_none();
+            session.preferences = Preferences {
+                language,
+                sandbox,
+                model,
+                model_reset,
+            };
+        }
+        if self.save() {
+            Save::Written
+        } else {
+            Save::MemoryOnly
+        }
     }
 
     /// Whether this session's catalog offers `model`: `apply` re-checks what the carrier
@@ -124,10 +325,38 @@ impl Managed {
         session.listener.prepare(&session.config, start)
     }
 
-    /// Records the folder of a create whose task became ready; the next `publish` carries it.
+    /// `TaskCommand::Preferences` on the acting thread: apply, publish what memory now holds, and
+    /// map the outcome. A failed disk write is `Denied`, but memory and the snapshot keep the new
+    /// values, so the UI and the desktop agree for this session (plan Q6).
+    pub(crate) fn apply_preferences(
+        &self,
+        life: &Life<Startup, TaskDriver, ChildObservation>,
+        language: Option<Language>,
+        sandbox: Option<SafetyPreference>,
+        model: Option<&ModelId>,
+    ) -> Disposition {
+        let saved = self.set_preferences(language, sandbox, model);
+        if saved != Save::Refused {
+            self.publish(life);
+        }
+        match saved {
+            Save::Written => Disposition::Accepted,
+            Save::MemoryOnly | Save::Refused => Disposition::Denied,
+        }
+    }
+
+    /// Records the folder of a create whose task became ready and saves it (best effort); the
+    /// next `publish` carries it.
     pub(crate) fn note_accepted(&self, folder: &WorkFolder) {
-        if let Some(session) = self.session().as_mut() {
-            remember(&mut session.recent, folder);
+        let changed = self.session().as_mut().is_some_and(|session| {
+            let before = session.recent.clone();
+            remember(&mut session.recent, folder.display());
+            session.store.is_some() && session.recent != before
+        });
+        if changed {
+            // Best effort on purpose: a recent folder is a convenience, so a failed save is only
+            // logged (one fixed line). It stays in memory for this session.
+            let _ = self.save();
         }
     }
 
@@ -237,15 +466,13 @@ impl Managed {
                                 StartupFailures::Two(ids.map(|id| id.value().into()))
                             }
                         },
-                        recent_folders: session
-                            .recent
-                            .iter()
-                            .map(|folder| folder.display().to_owned())
-                            .collect(),
+                        recent_folders: session.recent.iter().cloned().collect(),
                         sandbox_choice: SANDBOX_CHOICE,
                         models: session.catalog.clone(),
-                        // Saving choices comes with the desktop store (item 3b).
-                        preferences: None,
+                        preferences: session.store.as_ref().map(|_| Preferences {
+                            sandbox: session.preferences.sandbox.filter(|_| SANDBOX_CHOICE),
+                            ..session.preferences.clone()
+                        }),
                     });
                 }
             },
@@ -279,25 +506,30 @@ mod recent_tests {
             |i: usize| chela_bridge::folder::resolve(dirs[i].path().to_str().unwrap()).unwrap();
         let mut recent = VecDeque::new();
         for i in 0..3 {
-            remember(&mut recent, &folder(i));
+            remember(&mut recent, folder(i).display());
         }
         // The same folder through another spelling moves to the front, once.
         let again =
             chela_bridge::folder::resolve(&format!("{}/.", dirs[0].path().display())).unwrap();
-        remember(&mut recent, &again);
-        let paths =
-            |r: &VecDeque<WorkFolder>| r.iter().map(|f| f.path().to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            paths(&recent),
-            [folder(0), folder(2), folder(1)].map(|f| f.path().to_owned())
-        );
+        remember(&mut recent, again.display());
+        let shown = |i: usize| folder(i).display().to_owned();
+        assert_eq!(Vec::from(recent.clone()), [shown(0), shown(2), shown(1)]);
         for i in 3..7 {
-            remember(&mut recent, &folder(i));
+            remember(&mut recent, folder(i).display());
         }
         assert_eq!(recent.len(), MAX_RECENT_FOLDERS);
-        assert_eq!(
-            paths(&recent),
-            [6, 5, 4, 3, 0].map(|i| folder(i).path().to_owned())
-        );
+        assert_eq!(Vec::from(recent), [6, 5, 4, 3, 0].map(shown));
+    }
+
+    #[test]
+    fn a_display_string_the_snapshot_could_not_carry_is_not_remembered() {
+        let mut recent = VecDeque::from(["~/a".to_owned()]);
+        for bad in ["~/r\u{202E}tl", "~/z\u{200B}w", "~/n\nx", ""] {
+            remember(&mut recent, bad);
+        }
+        assert_eq!(Vec::from(recent), ["~/a"]);
     }
 }
+
+#[cfg(all(test, unix))]
+mod preference_tests;
