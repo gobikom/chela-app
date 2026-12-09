@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
+import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
 const KEYS: Record<SafetyChoice, { title: string; desc: string }> = {
@@ -28,6 +29,7 @@ export function SafetyChoiceSection() {
   const { t } = useTranslation();
   const mode = useSafetyMode();
   const { preset, setPreset } = useSafetyChoice();
+  const preferences = usePreferences();
   if (mode === "fixed") return <Fixed />;
   if (mode === "unavailable") return <p className={NOTE}>{t("safety.unavailable")}</p>;
   return (
@@ -45,7 +47,10 @@ export function SafetyChoiceSection() {
                 name="safety"
                 value={choice}
                 checked={preset === choice}
-                onChange={() => setPreset(choice)}
+                onChange={() => {
+                  setPreset(choice);
+                  preferences?.change({ sandbox: choice });
+                }}
                 aria-labelledby={ids.title}
                 aria-describedby={ids.desc}
                 className="peer sr-only"

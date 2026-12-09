@@ -4,6 +4,7 @@ import { OwnerContext } from "../bridge/owner";
 import type { Provider, TurnFailureReason } from "../protocol";
 import { useHeadingFocus } from "./AppShell";
 import { modelLabel, useModelChoice } from "./model-choice";
+import { usePreferences } from "./preferences";
 
 const SECTION = "mb-2 mt-8 text-xs font-semibold uppercase tracking-wide text-muted";
 const CARD = "divide-y divide-line rounded-md border border-line bg-panel";
@@ -127,6 +128,7 @@ export function AiServices() {
   const heading = useHeadingFocus();
   const { info, failure } = useVisibleTask();
   const choice = useModelChoice();
+  const preferences = usePreferences();
   const modelValue = (id: string, provider: Provider) =>
     t("ai.model_value", { model: modelLabel(id), service: t(`ai.provider.${provider}`) });
 
@@ -176,7 +178,10 @@ export function AiServices() {
                           name="new-task-model"
                           value={model.id}
                           checked={choice.selected?.id === model.id}
-                          onChange={() => choice.select(model.id)}
+                          onChange={() => {
+                            choice.select(model.id);
+                            preferences?.change({ model: model.id });
+                          }}
                           aria-labelledby={ids.title}
                           className="peer sr-only"
                         />
@@ -196,6 +201,10 @@ export function AiServices() {
               </>
             ) : (
               <p className={NOTE}>{t("ai.model_single")}</p>
+            )}
+            {preferences?.modelGone && <p className={NOTE}>{t("ai.saved_model_gone")}</p>}
+            {preferences && (
+              <p role="status" className="mt-2 text-sm text-warn">{preferences.notSavedModel ? t("settings.not_saved") : ""}</p>
             )}
           </>
         )}
