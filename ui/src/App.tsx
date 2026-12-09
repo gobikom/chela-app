@@ -4,8 +4,7 @@ import { connect, type Client } from "./bridge/client";
 import { TaskOwner } from "./bridge/owner";
 import { createTaskStore, type TaskStore } from "./bridge/store";
 import { Chat } from "./chat/Chat";
-import { AppShell, STRIP } from "./layout/AppShell";
-import { LanguageSwitch } from "./layout/LanguageSwitch";
+import { AppShell, STRIP, TaskView, useSection } from "./layout/AppShell";
 import { TaskTabs } from "./layout/TaskTabs";
 import { Workspace } from "./layout/Workspace";
 
@@ -31,17 +30,26 @@ export function App({ store: given, token, open }: Props) {
     <TaskOwner store={store}>
       <AppShell>
         <div className={STRIP}>
-          <div className="flex-1">
-            <TaskTabs />
-          </div>
-          <LanguageSwitch />
+          <BackToTask />
         </div>
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <TaskView className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <section className="min-h-0">{client && <Chat client={client} />}
             {missing && <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}</section>
           <Workspace />
-        </div>
+        </TaskView>
       </AppShell>
     </TaskOwner>
+  );
+}
+
+/** The task tabs; activating the task tab (not the disabled "New task" one) returns from Settings to the task. */
+function BackToTask() {
+  const { show } = useSection();
+  return (
+    <div className="flex-1" onClick={(event) => {
+      if (event.target instanceof Element && !event.target.closest('[aria-disabled="true"]')) show("tasks");
+    }}>
+      <TaskTabs />
+    </div>
   );
 }

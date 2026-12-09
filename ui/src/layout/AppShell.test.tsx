@@ -2,7 +2,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
-import { AppShell } from "./AppShell";
+import { AppShell, TaskView } from "./AppShell";
 
 const NAMES = ["Tasks", "Skills", "Instructions", "AI services", "Connectors", "Changed files", "Settings"];
 const rail = () => within(screen.getByRole("navigation", { name: "App sections" })).getAllByRole("button");
@@ -20,14 +20,20 @@ it("shows the chela brand in the banner and the body inside main", () => {
   expect(banner.parentElement).toBe(main.parentElement);
 });
 
-it("lists the 7 app sections in order with only Tasks current", () => {
+it("lists the 7 app sections in order with Tasks current and Settings available", () => {
   render(<AppShell><p>body</p></AppShell>);
   const buttons = rail();
   expect(buttons.map((b) => b.textContent)).toEqual(NAMES);
   buttons.forEach((button, i) => expect(button).toHaveAccessibleName(NAMES[i]));
   expect(buttons[0]).toHaveAttribute("aria-current", "page");
   expect(buttons[0]).not.toHaveAttribute("aria-disabled");
-  for (const button of buttons.slice(1)) {
+  const settings = buttons[6]!;
+  expect(settings).not.toHaveAttribute("aria-current");
+  expect(settings).not.toHaveAttribute("aria-disabled");
+  expect(settings).not.toHaveAttribute("aria-describedby");
+  expect(settings).not.toHaveAccessibleDescription("Coming soon");
+  expect(settings).toHaveAttribute("title", "Settings");
+  for (const button of buttons.slice(1, 6)) {
     expect(button).not.toHaveAttribute("aria-current");
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAccessibleDescription("Coming soon");
@@ -87,4 +93,49 @@ it("leaves modified arrow keys to the browser", async () => {
     await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
     expect(screen.getByRole("button", { name: "Tasks" })).toHaveFocus();
   }
+});
+
+const current = () => rail().filter((b) => b.getAttribute("aria-current") === "page");
+
+it.each(["click", "{Enter}", "{ }"])("opens Settings with %s and returns to Tasks without unmounting them", async (how) => {
+  render(<AppShell><TaskView><input aria-label="draft" /></TaskView></AppShell>);
+  const user = userEvent.setup();
+  const tasks = screen.getByRole("button", { name: "Tasks" });
+  const settings = screen.getByRole("button", { name: "Settings" });
+  const draft = screen.getByRole("textbox", { name: "draft" });
+  await user.type(draft, "kept");
+  const activate = async (button: HTMLElement) => {
+    if (how === "click") await user.click(button);
+    else { button.focus(); await user.keyboard(how); }
+  };
+  await activate(settings);
+  expect(current()).toEqual([settings]);
+  expect(settings).toHaveFocus();
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  expect(draft).toBeInTheDocument();
+  expect(draft).not.toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "draft" })).toBeNull();
+  await activate(tasks);
+  expect(current()).toEqual([tasks]);
+  expect(tasks).toHaveFocus();
+  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("textbox", { name: "draft" })).toBe(draft);
+  expect(draft).toBeVisible();
+  expect(draft).toHaveValue("kept");
+});
+
+it("navigates without touching the URL, history or storage", async () => {
+  const before = { href: location.href, length: history.length, storage: localStorage.length };
+  render(<AppShell><TaskView><p>body</p></TaskView></AppShell>);
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect({ href: location.href, length: history.length, storage: localStorage.length }).toEqual(before);
+});
+
+it("one Tab from the rail on Settings reaches the checked Language radio", async () => {
+  render(<AppShell><TaskView><button type="button">hidden task control</button></TaskView></AppShell>);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.tab();
+  expect(screen.getByRole("radio", { name: "English" })).toHaveFocus();
+  expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
 });

@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -9,9 +9,9 @@ import { LanguageSwitch } from "./LanguageSwitch";
 const useStore = createTaskStore();
 
 function stub() {
-  const sockets: { close: ReturnType<typeof vi.fn> }[] = [];
+  const sockets: { close: ReturnType<typeof vi.fn>; onopen?: () => void }[] = [];
   const open = () => {
-    const ws = { close: vi.fn(), send: vi.fn(), readyState: 0 };
+    const ws: { close: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; readyState: number; onopen?: () => void } = { close: vi.fn(), send: vi.fn(), readyState: 0 };
     sockets.push(ws);
     return ws as unknown as WebSocket;
   };
@@ -26,30 +26,33 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("LanguageSwitch", () => {
-  it("is a named native control offering exactly English and Thai by autonym", () => {
+  it("is a group named Language holding exactly English and Thai as native radios, by autonym", () => {
     render(<LanguageSwitch />);
-    const select = screen.getByRole("combobox", { name: "Language" });
-    expect(select.tagName).toBe("SELECT");
-    expect(Array.from((select as HTMLSelectElement).options).map((o) => [o.value, o.text])).toEqual([
-      ["en", "English"],
-      ["th", "ไทย"],
+    const group = screen.getByRole("radiogroup", { name: "Language" });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((r) => [r.tagName, (r as HTMLInputElement).type, (r as HTMLInputElement).value])).toEqual([
+      ["INPUT", "radio", "en"],
+      ["INPUT", "radio", "th"],
     ]);
-    expect(select).toHaveValue("en");
+    expect(radios[0]).toHaveAccessibleName("English");
+    expect(radios[1]).toHaveAccessibleName("ไทย");
+    expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "ไทย" })).not.toBeChecked();
   });
 
   it("switches both ways at once: language, <html lang>, accessible name and the saved choice", async () => {
     render(<LanguageSwitch />);
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    await userEvent.click(screen.getByRole("radio", { name: "ไทย" }));
     expect(i18n.language).toBe("th");
     expect(document.documentElement.lang).toBe("th");
     expect(localStorage.getItem("lang")).toBe("th");
-    const thai = screen.getByRole("combobox", { name: "ภาษา" });
-    expect(thai).toHaveValue("th");
-    await userEvent.selectOptions(thai, "en");
+    const thai = screen.getByRole("radiogroup", { name: "ภาษา" });
+    expect(within(thai).getByRole("radio", { name: "ไทย" })).toBeChecked();
+    await userEvent.click(within(thai).getByRole("radio", { name: "English" }));
     expect(i18n.language).toBe("en");
     expect(document.documentElement.lang).toBe("en");
     expect(localStorage.getItem("lang")).toBe("en");
-    expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
+    expect(within(screen.getByRole("radiogroup", { name: "Language" })).getByRole("radio", { name: "English" })).toBeChecked();
   });
 
   it("still switches in memory when storage throws", async () => {
@@ -57,9 +60,19 @@ describe("LanguageSwitch", () => {
       throw new DOMException("denied", "SecurityError");
     });
     render(<LanguageSwitch />);
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    await userEvent.click(screen.getByRole("radio", { name: "ไทย" }));
     expect(i18n.language).toBe("th");
-    expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
+    expect(within(screen.getByRole("radiogroup", { name: "ภาษา" })).getByRole("radio", { name: "ไทย" })).toBeChecked();
+  });
+
+  it("moves with the arrow keys like any native radio group", async () => {
+    render(<LanguageSwitch />);
+    const user = userEvent.setup();
+    await user.tab();
+    expect(screen.getByRole("radio", { name: "English" })).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("radio", { name: "ไทย" })).toBeChecked();
+    expect(i18n.language).toBe("th");
   });
 
   it("a saved choice is what the next load starts in; no or junk saved value is English", async () => {
@@ -72,18 +85,42 @@ describe("LanguageSwitch", () => {
     }
   });
 
-  it("sits in the app header outside the tablist, and switching keeps the live socket and the conversation", async () => {
+  it("lives in Settings: switching there and back to Tasks keeps the live socket, the conversation and the draft", async () => {
     const { sockets, open } = stub();
+    const user = userEvent.setup();
     render(<App store={useStore} token="tok" open={open as unknown as (u: string, p: string[]) => WebSocket} />);
+    act(() => sockets[0]!.onopen?.());
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("radio", { name: "English" })).toBeNull();
+    const composer = screen.getByRole("textbox", { name: "Message to chela" });
+    await user.type(composer, "half-written draft");
+    expect(composer).toHaveValue("half-written draft");
     act(() => useStore.getState().addUser("kept message"));
-    const select = screen.getByRole("combobox", { name: "Language" });
-    expect(screen.getByRole("tablist")).not.toContainElement(select);
     expect(sockets).toHaveLength(1);
-    await userEvent.selectOptions(select, "th");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "ภาษา" }), "en");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
+    expect(screen.getByText("kept message")).not.toBeVisible();
+    await user.click(screen.getByRole("radio", { name: "ไทย" }));
+    await user.click(screen.getByRole("radio", { name: "English" }));
+    await user.click(screen.getByRole("button", { name: "Tasks" }));
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.close).not.toHaveBeenCalled();
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept message"]);
-    expect(screen.getByText("kept message")).toBeInTheDocument();
+    expect(screen.getByText("kept message")).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Message to chela" })).toBe(composer);
+    expect(composer).toHaveValue("half-written draft");
+  });
+
+  it("returns from Settings to the task when its tab is activated, but not via the disabled New task tab", async () => {
+    const { open } = stub();
+    const user = userEvent.setup();
+    render(<App store={useStore} token="tok" open={open as unknown as (u: string, p: string[]) => WebSocket} />);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("tab", { name: /New task/ }));
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "Task 1" }));
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("textbox", { name: "Message to chela" })).toBeVisible();
   });
 });
