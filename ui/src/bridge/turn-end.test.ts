@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { UiEvent } from "../protocol";
+import { TURN_FAILURE_REASONS, type UiEvent } from "../protocol";
 import { createTaskStore, type State } from "./store";
 
 const useStore = createTaskStore();
@@ -160,6 +160,104 @@ describe("one turn-end path", () => {
     s.fail("send_failed");
     s.addUser("again");
     expect(useStore.getState().error).toBeNull();
+  });
+
+  describe("failed turns (#184)", () => {
+    const fail = (reason: (typeof TURN_FAILURE_REASONS)[number] = "model_unavailable") =>
+      useStore.getState().apply({ type: "turn_failed", reason });
+
+    it.each(TURN_FAILURE_REASONS)("F1 turn_failed %s then turn_ended error labels the turn failed", (reason) => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail(reason);
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      const now = useStore.getState();
+      expect([now.running, now.lastEnd, now.failure]).toEqual([false, "failed", reason]);
+      expect(now.messages.at(-1)).toMatchObject({ incomplete: true, failure: reason });
+    });
+
+    it("F2 turn_failed while not running leaves the turn state alone but shows an upstream_warning Activity entry", () => {
+      useStore.getState().addUser("hi");
+      const before = useStore.getState();
+      fail();
+      const now = useStore.getState();
+      expect({ ...now, activity: before.activity }).toEqual(before);
+      expect(now.activity.map((a) => a.category)).toEqual(["upstream_warning"]);
+    });
+
+    it("F6 turn_failed after a reconnect ended the turn locally is still visible as Activity", () => {
+      const s = useStore.getState();
+      s.setConnection("open");
+      s.apply({ type: "turn_started" });
+      s.setConnection("closed");
+      s.setConnection("open");
+      fail();
+      const now = useStore.getState();
+      expect([now.running, now.failure]).toEqual([false, null]);
+      expect(now.activity.map((a) => a.category)).toEqual(["upstream_warning"]);
+    });
+
+    it("F7 a prompt queued mid-turn does not hide the failure: the turn's reply carries it", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.apply({ type: "text", text: "part" });
+      s.addUser("next", "queued");
+      fail("usage_limit");
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      const msgs = useStore.getState().messages;
+      expect(msgs.map((m) => m.role)).toEqual(["assistant", "user"]);
+      expect(msgs[0]).toMatchObject({ text: "part", incomplete: true, failure: "usage_limit" });
+      expect(msgs[1]?.incomplete).toBeUndefined();
+    });
+
+    it("F8 a prompt queued mid-turn does not hide an interrupted end either", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.addUser("next", "queued");
+      s.apply({ type: "turn_ended", stop_reason: "interrupted" });
+      const msgs = useStore.getState().messages;
+      expect(msgs[0]).toMatchObject({ role: "assistant", incomplete: true });
+      expect(msgs[0]?.failure).toBeUndefined();
+      expect(msgs[1]?.incomplete).toBeUndefined();
+    });
+
+    it("F3 turn_started after a failed turn resets failure and lastEnd", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail();
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      s.apply({ type: "turn_started" });
+      expect([useStore.getState().failure, useStore.getState().lastEnd]).toEqual([null, null]);
+    });
+
+    it("F4 turn_failed then a dropped socket still labels the turn failed", () => {
+      const s = useStore.getState();
+      s.setConnection("open");
+      s.apply({ type: "turn_started" });
+      fail("usage_limit");
+      s.setConnection("closed");
+      expect(useStore.getState().lastEnd).toBe("failed");
+      expect(useStore.getState().messages.at(-1)).toMatchObject({ incomplete: true, failure: "usage_limit" });
+    });
+
+    it("F5 turn_failed then a second turn_started (lost turn_ended) marks the earlier reply failed", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail("sign_in_required");
+      s.apply({ type: "turn_started" });
+      const now = useStore.getState();
+      expect(now.failure).toBeNull();
+      expect(now.running).toBe(true);
+      expect(now.messages.map((m) => m.failure)).toEqual(["sign_in_required", undefined]);
+    });
+
+    it("a recorded failure overrides a clean stop reason", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      fail("unknown");
+      s.apply({ type: "turn_ended", stop_reason: "done" });
+      expect(useStore.getState().lastEnd).toBe("failed");
+    });
   });
 
   it("structure: `running: false` appears only in the initial state and inside endTurn", () => {

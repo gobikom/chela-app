@@ -8,6 +8,9 @@ export type UiCommand =
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 
+export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "unknown"] as const;
+export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
+
 export type UiEvent =
   | { type: "turn_started" }
   | { type: "text"; text: string }
@@ -20,6 +23,7 @@ export type UiEvent =
   | { type: "turn_ended"; stop_reason: string }
   | { type: "agent_stopped"; reason: string }
   | { type: "activity"; category: ActivityCategory }
+  | { type: "turn_failed"; reason: TurnFailureReason }
   | { type: "diagnostic"; message: string }
   | { type: "approval_status"; waiting: boolean }
   | { type: "error"; code: string };
@@ -36,6 +40,7 @@ export const EVENT_TYPES = [
   "turn_ended",
   "agent_stopped",
   "activity",
+  "turn_failed",
   "diagnostic",
   "approval_status",
   "error",
@@ -43,7 +48,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "boolean" | "string|null" | "activity-category";
+type Field = "string" | "boolean" | "string|null" | "activity-category" | "turn-failure-reason";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -58,11 +63,13 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_ended: { stop_reason: "string" },
   agent_stopped: { reason: "string" },
   activity: { category: "activity-category" },
+  turn_failed: { reason: "turn-failure-reason" },
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
   error: { code: "string" },
 };
 
+// The two closed-set fields are projected in classifyEvent before this runs, so they never pass here.
 const fieldOk = (value: unknown, field: Field) =>
   field === "string|null" ? value === null || typeof value === "string" : typeof value === field;
 
@@ -100,6 +107,11 @@ export function classifyEvent(raw: string): Classified {
     if (typeof record.category !== "string") return { kind: "ignored-activity", reason: "malformed-category" };
     const category = ACTIVITY_CATEGORIES.find((allowed) => allowed === record.category);
     return category ? { kind: "known", event: { type, category } } : { kind: "ignored-activity", reason: "unknown-category" };
+  }
+  // A failed turn must still be labelled failed: a missing, odd or newer reason reads as "unknown" (#184).
+  if (type === "turn_failed") {
+    const reason = TURN_FAILURE_REASONS.find((allowed) => allowed === record.reason) ?? "unknown";
+    return { kind: "known", event: { type, reason } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.

@@ -22,7 +22,7 @@ const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus } },
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure } },
 });
 
 const textOf = (message: AppendMessage) =>
@@ -32,6 +32,7 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
   const { t } = useTranslation();
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
+  const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
   const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
   return (
     <MessagePrimitive.Root className="mb-3">
@@ -39,7 +40,12 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
       <div className="whitespace-pre-wrap rounded-md bg-panel p-3 text-sm">
         <MessagePrimitive.Parts />
       </div>
-      {incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+      {failure ? (
+        <>
+          <p className="text-xs text-warn">{t(`chat.failed.${failure}`)}</p>
+          <p className="text-xs text-muted">{t(`chat.failed_hint.${failure}`)}</p>
+        </>
+      ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {promptStatus && <p role="status" className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}
     </MessagePrimitive.Root>
   );
@@ -68,7 +74,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
   const last = messages[messages.length - 1];
   const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
@@ -103,8 +109,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
   const [announce, setAnnounce] = useState("");
   useEffect(() => {
-    setAnnounce(lastEnd === null ? "" : t(lastEnd === "clean" ? "chat.reply_done" : "chat.reply_interrupted"));
-  }, [lastEnd, t]);
+    setAnnounce(lastEnd === null ? "" : lastEnd === "failed" && failure
+      ? t(`chat.failed.${failure}`)
+      : t(lastEnd === "clean" ? "chat.reply_done" : "chat.reply_interrupted"));
+  }, [lastEnd, failure, t]);
 
   const note =
     !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;

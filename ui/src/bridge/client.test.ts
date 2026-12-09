@@ -232,6 +232,24 @@ describe("connect", () => {
     client.close();
   });
 
+  it("stores only the fixed reason of a turn_failed frame and logs none of its extra text (#184, #21)", () => {
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    const { sockets, client } = harness();
+    const marker = "SYNTHETIC_TOKEN /Users/someone https://example.invalid";
+    const receive = (frame: object) => sockets[0]!.onmessage!({ data: JSON.stringify(frame) });
+    sockets[0]!.onopen!();
+    receive({ type: "turn_started" });
+    receive({ type: "turn_failed", reason: "sign_in_required", message: marker, detail: marker });
+    receive({ type: "turn_ended", stop_reason: "error" });
+    const s = useStore.getState();
+    expect(s).toMatchObject({ running: false, lastEnd: "failed", failure: "sign_in_required", activity: [], error: null });
+    expect(JSON.stringify(s)).not.toContain("SYNTHETIC_TOKEN");
+    expect(JSON.stringify(logs.flatMap((log) => log.mock.calls))).not.toContain("SYNTHETIC_TOKEN");
+    client.close();
+  });
+
   it("backs off exponentially up to a cap", () => {
     expect([0, 1, 2, 3, 4, 5, 9].map(backoff)).toEqual([500, 1000, 2000, 4000, 8000, 8000, 8000]);
   });

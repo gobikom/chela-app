@@ -10,6 +10,7 @@ pub mod auth;
 mod child_owner;
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_process;
+pub mod failure;
 pub mod lifecycle;
 pub mod manager;
 pub mod manager_owner;

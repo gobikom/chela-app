@@ -37,6 +37,16 @@ pub enum ActivityCategory {
     ApprovalChannelUnavailable,
 }
 
+/// Why a turn failed, from a closed set. Never carries upstream text, codes or identifiers (#21, #184).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnFailureReason {
+    ModelUnavailable,
+    SignInRequired,
+    UsageLimit,
+    Unknown,
+}
+
 /// bridge -> UI events. Closed set.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -83,6 +93,10 @@ pub enum UiEvent {
     },
     Activity {
         category: ActivityCategory,
+    },
+    /// The running turn failed; sent before its `turn_ended`. Only the fixed reason crosses (#184).
+    TurnFailed {
+        reason: TurnFailureReason,
     },
     Diagnostic {
         message: String,
