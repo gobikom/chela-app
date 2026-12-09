@@ -87,13 +87,13 @@ it("shows the fixed approval-channel notice in English and Thai", async () => {
   });
   const labels = () => pane.getAllByRole("listitem").map((row) => row.textContent);
   expect(labels()).toEqual([
-    "Approval protection is not available on this system. Actions that need approval are declined automatically.",
+    "chela can't ask for your approval on this computer, so it won't do anything that needs it.",
   ]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
   expect(pane.queryByRole("button")).not.toBeInTheDocument();
   expect(pane.queryByRole("link")).not.toBeInTheDocument();
 
   await act(async () => { await i18n.changeLanguage("th"); });
-  expect(labels()).toEqual(["ระบบนี้ไม่มีการป้องกันการอนุมัติ การกระทำที่ต้องขออนุมัติจะถูกปฏิเสธโดยอัตโนมัติ"]);
+  expect(labels()).toEqual(["chela ขออนุมัติจากคุณบนเครื่องนี้ไม่ได้ จึงจะไม่ทำงานที่ต้องได้รับอนุมัติ"]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
 });
