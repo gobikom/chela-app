@@ -67,3 +67,25 @@ it("has one h1 on the Tasks screen (F12)", () => {
   setup();
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
 });
+
+it("CLI: arrows, Home and End rove focus between the task tab and the disabled New task tab (F6)", async () => {
+  const user = userEvent.setup();
+  setup();
+  const [task, soon] = screen.getAllByRole("tab");
+  task!.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(soon).toHaveFocus();
+  await user.keyboard("{ArrowRight}");
+  expect(task).toHaveFocus();
+  await user.keyboard("{ArrowLeft}");
+  expect(soon).toHaveFocus();
+  await user.keyboard("{Home}");
+  expect(task).toHaveFocus();
+  await user.keyboard("{End}");
+  expect(soon).toHaveFocus();
+  // Activating the disabled tab does nothing: the task stays the selected tab.
+  await user.keyboard("{Enter}");
+  expect(task).toHaveAttribute("aria-selected", "true");
+  expect(soon).toHaveAttribute("aria-selected", "false");
+  expect(soon).toHaveAttribute("tabindex", "-1");
+});

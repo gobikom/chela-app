@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useTaskAttention } from "../bridge/attention";
 import { useOwner } from "../bridge/owner";
@@ -22,16 +23,29 @@ export function TaskTabs() {
   // Visible = the task is what is on screen. A connection that is open already means the socket exists.
   const visible = section === "tasks";
   const attention = useTaskAttention(visible, true);
+  const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  // APG roving arrows: focus may land on the disabled "+ New task" tab (it stays out of the Tab order, and does nothing).
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const at = tabs.current.findIndex((tab) => tab === document.activeElement);
+    if (at < 0) return;
+    const last = tabs.current.length - 1;
+    const next = { ArrowRight: at === last ? 0 : at + 1, ArrowLeft: at === 0 ? last : at - 1, Home: 0, End: last }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    tabs.current[next]?.focus();
+  };
   return (
     <>
-    <div role="tablist" aria-label={t("tabs.label")} className="flex gap-1">
-      <button role="tab" id={CLI_TAB} aria-controls={CLI_PANEL} aria-selected="true"
+    <div role="tablist" aria-label={t("tabs.label")} onKeyDown={onKeyDown} className="flex gap-1">
+      <button role="tab" ref={(el) => { tabs.current[0] = el; }} id={CLI_TAB} aria-controls={CLI_PANEL} aria-selected="true"
         className={`${TAB} bg-raised font-semibold text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}>
         <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass(attention, CONNECTION_DOT[connection])}`} />
         <TabLabel text={t("tabs.task")} attention={attention} />
       </button>
       <button
         role="tab"
+        ref={(el) => { tabs.current[1] = el; }}
         aria-selected="false"
         aria-disabled="true"
         tabIndex={-1}

@@ -387,3 +387,16 @@ it("folder bar at narrow widths hides the label visually and shows the basename;
     window.matchMedia = original;
   }
 });
+
+it("lets the folder bar and its Safety label wrap at 720px or narrower, so main has no sideways scroll (F8)", () => {
+  const { open, management, task } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame(snapshot()));
+  act(() => task(first).onopen?.());
+  act(() => task(first).frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write" }));
+  const classes = bar()!.className;
+  expect(classes).toContain("max-[720px]:flex-wrap");
+  expect(classes).toContain("max-[720px]:whitespace-normal");
+  expect(classes).toContain("max-[720px]:max-w-full");
+  expect(screen.getByText("Edits in folder", { exact: false }).className).toContain("max-[720px]:shrink");
+});
