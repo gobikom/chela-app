@@ -116,3 +116,10 @@ it("renders the chip and name in Thai", async () => {
   expect(tab(/^งาน 2,\s*รอคุณอนุญาต$/)).toHaveTextContent("รอคุณอนุญาต");
   expect(updates()).toHaveTextContent("งาน 2 รอคุณอนุญาต");
 });
+
+it("gives the attention chip a roomy line height so Thai marks are not clipped (F13)", () => {
+  const { b, tab } = setup();
+  act(() => b.frame({ type: "approval_status", waiting: true }));
+  const chip = within(tab(/Needs your OK/)).getByText("Needs your OK");
+  expect(chip).toHaveClass("text-xs", "leading-5");
+});

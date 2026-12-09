@@ -282,7 +282,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
                 role="tab"
                 aria-controls={`panel-${task.task}`}
                 aria-selected={selected}
-                className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}
+                className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-raised font-semibold text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted hover:text-fg"}`}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => { setRequested(task.task); show("tasks"); }}
                 onKeyDown={(event) => {

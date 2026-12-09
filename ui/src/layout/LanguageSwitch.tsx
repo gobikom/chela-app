@@ -34,7 +34,7 @@ export function LanguageSwitch() {
             }}
             className="sr-only"
           />
-          {l.name}
+          <span lang={l.code}>{l.name}</span>
         </label>
       ))}
     </div>

@@ -123,4 +123,13 @@ describe("LanguageSwitch", () => {
     expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("textbox", { name: "Message to chela" })).toBeVisible();
   });
+
+  it("marks each option with its own language so a screen reader uses the right voice (F3)", async () => {
+    render(<LanguageSwitch />);
+    expect(screen.getByText("English")).toHaveAttribute("lang", "en");
+    expect(screen.getByText("ไทย")).toHaveAttribute("lang", "th");
+    expect(document.documentElement).toHaveAttribute("lang", "en");
+    await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
+    expect(document.documentElement).toHaveAttribute("lang", "th");
+  });
 });

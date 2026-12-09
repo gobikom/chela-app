@@ -30,7 +30,7 @@ export function TabLabel({ text, attention }: { text: string; attention: Attenti
         {attention && <span className="sr-only">{t("tabs.attention_separator")}</span>}
       </span>
       {attention && (
-        <span className={`rounded-full border px-1.5 text-xs ${CHIP[attention]}`}>{t(`attention.${attention}`)}</span>
+        <span className={`rounded-full border px-1.5 text-xs leading-5 ${CHIP[attention]}`}>{t(`attention.${attention}`)}</span>
       )}
     </>
   );
