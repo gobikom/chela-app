@@ -1,5 +1,5 @@
 use super::{Activated, Life, Stop, TaskAdmission, drain_stops};
-use chela_bridge::app::{ChildObservation, Config, Startup, TaskServer, Teardown};
+use chela_bridge::app::{ChildObservation, Config, Startup, TaskServer, TaskStart, Teardown};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -39,7 +39,10 @@ while IFS= read -r _command; do :; done
     };
     let (server, owner) = TaskServer::bind(ui).unwrap();
     let life = Life::new(Startup::child_observation, ChildObservation::confirmed_gone);
-    let first = life.prepare(|| server.prepare(&config)).unwrap().unwrap();
+    let first = life
+        .prepare(|| server.prepare(&config, TaskStart::default()))
+        .unwrap()
+        .unwrap();
     let first_id = life.initial_id().unwrap();
     let ready = first.ready().await.unwrap();
     assert!(matches!(
@@ -51,8 +54,9 @@ while IFS= read -r _command; do :; done
         Activated::Published
     ));
     assert!(life.revealed());
-    let TaskAdmission::Started(second_id, second) =
-        life.prepare_task(7, || server.prepare(&config)).unwrap()
+    let TaskAdmission::Started(second_id, second) = life
+        .prepare_task(7, || server.prepare(&config, TaskStart::default()))
+        .unwrap()
     else {
         panic!("no second child");
     };
