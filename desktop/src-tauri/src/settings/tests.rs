@@ -13,6 +13,7 @@ fn fixture(root: &Path) -> Settings {
         executable,
         working_directory: root.to_owned(),
         model: "synthetic-model".into(),
+        models: Vec::new(),
     }
 }
 
@@ -224,6 +225,7 @@ fn unsupported_syntax_is_classified_before_any_probe() {
             executable: path.clone(),
             working_directory: path.clone(),
             model: "test".into(),
+            models: Vec::new(),
         };
         assert_eq!(settings.validate(), Err(SettingsError::UnsupportedPath));
         assert!(matches!(
@@ -357,4 +359,73 @@ fn real_persist_failure_does_not_remove_destination() {
     ));
     assert_eq!(fs::read(sentinel).unwrap(), b"untouched");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn optional_models_are_checked_with_the_catalog_rule_and_omitted_when_empty() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let store = SettingsStore::new(path.clone()).unwrap();
+    let mut settings = fixture(dir.path());
+    settings.model = "agent/claude-sonnet-5".into();
+    settings.models = vec!["chatgpt-codex/gpt-6.2".into(), "glm-5.2".into()];
+    assert_eq!(settings.validate(), Ok(()));
+    store.save(&settings).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        json["models"],
+        serde_json::json!(["chatgpt-codex/gpt-6.2", "glm-5.2"])
+    );
+    assert!(store.load().unwrap().is_some_and(|saved| saved == settings));
+    // An empty list is not written: the record keeps its three-field shape.
+    settings.models.clear();
+    store.save(&settings).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(json.get("models").is_none());
+    // Without extras a legacy default (fails the catalog rule, passes the old one) still validates.
+    settings.model = "legacy model".into();
+    assert_eq!(settings.validate(), Ok(()));
+    let seven: Vec<String> = (0..7).map(|i| format!("m{i}")).collect();
+    let eight: Vec<String> = (0..8).map(|i| format!("m{i}")).collect();
+    for (model, models) in [
+        ("legacy model", vec!["glm-5.2".to_owned()]), // extras need a catalog-valid default
+        ("glm-5.2", eight),
+        ("glm-5.2", vec!["-x".to_owned()]),
+        ("glm-5.2", vec!["a b".to_owned()]),
+        ("glm-5.2", vec![String::new()]),
+        ("glm-5.2", vec!["x".repeat(129)]),
+        ("glm-5.2", vec!["a/../b".to_owned()]),
+    ] {
+        settings.model = model.into();
+        settings.models = models.clone();
+        assert_eq!(
+            settings.validate(),
+            Err(SettingsError::InvalidModel),
+            "{models:?}"
+        );
+    }
+    settings.model = "glm-5.2".into();
+    settings.models = seven;
+    assert_eq!(settings.validate(), Ok(()));
+    // Loading refuses a bad list like any bad field; wrong types are refused by the schema.
+    let exe = serde_json::to_string(&settings.executable).unwrap();
+    let cwd = serde_json::to_string(&settings.working_directory).unwrap();
+    for models in [
+        r#"["-x"]"#,
+        r#""glm-5.2""#,
+        "[1]",
+        "null",
+        r#"[["glm-5.2"]]"#,
+    ] {
+        fs::write(
+            &path,
+            format!(r#"{{"executable":{exe},"working_directory":{cwd},"model":"glm-5.2","models":{models}}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            store.load().err(),
+            Some(SettingsError::InvalidRecord),
+            "{models}"
+        );
+    }
 }

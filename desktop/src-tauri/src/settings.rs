@@ -1,5 +1,6 @@
 //! Settings storage. Desktop startup reads it (`load` + `validate`); nothing saves yet.
 
+use chela_bridge::models::Catalog;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -10,7 +11,8 @@ use tempfile::NamedTempFile;
 
 const MAX_BYTES: usize = 64 * 1024;
 
-/// The on-disk record is a JSON object with exactly these three required string fields.
+/// The on-disk record is a JSON object with three required string fields and an optional
+/// `models` array of strings (extra model ids a new task may choose; `model` stays the default).
 /// Record paths are UTF-8; the store's own filesystem path is not part of the record.
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +20,8 @@ pub(crate) struct Settings {
     pub executable: PathBuf,
     pub working_directory: PathBuf,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 
 /// Never retain the record contents, paths, or an OS error's potentially identifying text.
@@ -100,6 +104,12 @@ impl Settings {
             || self.model.chars().count() > 200
             || self.model.chars().any(char::is_control)
         {
+            return Err(SettingsError::InvalidModel);
+        }
+        // Extra models need a default and extras that all pass the catalog's stricter id rule,
+        // at most `MAX_MODELS - 1` of them. Never dropped silently. Without extras, a default
+        // that passes only the rule above still launches, with no model choice (legacy).
+        if !self.models.is_empty() && Catalog::new(&self.model, &self.models).is_err() {
             return Err(SettingsError::InvalidModel);
         }
         Ok(())

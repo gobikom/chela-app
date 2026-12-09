@@ -4,9 +4,10 @@ use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        ChildObservation, Config, DEFAULT_SANDBOX, Disposition, MAX_RECENT_FOLDERS, Management,
-        SANDBOX_CHOICE, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady,
-        TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, WorkFolder,
+        Catalog, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, MAX_RECENT_FOLDERS,
+        Management, ModelId, SANDBOX_CHOICE, Startup, TaskCommand, TaskDriver, TaskPending,
+        TaskPhase, TaskReady, TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown,
+        WorkFolder,
     },
 };
 use std::{
@@ -23,6 +24,19 @@ struct Session {
     /// Folders of accepted creates, most recent first, seeded with the launch folder.
     /// Session memory only (plan PR7 D2).
     recent: VecDeque<WorkFolder>,
+    /// The models a new task may choose (plan item 2, D1). Empty: no choice (a legacy `model`
+    /// that fails the catalog's id rule). Fixed for the session.
+    catalog: Catalog,
+}
+
+/// `config.model` first, then `extras`. Extras that fail are an error (the settings validation
+/// already refused them); without extras a legacy default gives the empty catalog.
+fn catalog(config: &Config, extras: &[String]) -> chela_bridge::Result<Catalog> {
+    match Catalog::new(&config.model, extras) {
+        Ok(catalog) => Ok(catalog),
+        Err(_) if extras.is_empty() => Ok(Catalog::default()),
+        Err(_) => Err(chela_bridge::error("config.json: model is not valid").into()),
+    }
 }
 
 /// Moves `folder` to the front, deduplicated by canonical path, keeping at most
@@ -41,8 +55,10 @@ impl Managed {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The listener binds before the application schedules its first child.
-    pub(crate) fn start(&self, config: Config) -> chela_bridge::Result<()> {
+    /// The listener binds before the application schedules its first child. `models` are the
+    /// extra model ids of `config.json` (none from the environment).
+    pub(crate) fn start(&self, config: Config, models: &[String]) -> chela_bridge::Result<()> {
+        let catalog = catalog(&config, models)?;
         // The launch folder seeds the recents only if it passes the same checks as a chosen one.
         // Checked before the session lock is taken: it touches the filesystem.
         let mut recent = VecDeque::new();
@@ -69,8 +85,17 @@ impl Managed {
             config,
             terminal_watch,
             recent,
+            catalog,
         });
         Ok(())
+    }
+
+    /// Whether this session's catalog offers `model`: `apply` re-checks what the carrier
+    /// checked against the snapshot (defence in depth).
+    pub(crate) fn offers(&self, model: &ModelId) -> bool {
+        self.session()
+            .as_ref()
+            .is_some_and(|session| session.catalog.get(model.as_str()).is_some())
     }
 
     /// `start` was validated by the management carrier; the launch `Config` is never changed.
@@ -201,6 +226,7 @@ impl Managed {
                             .map(|folder| folder.display().to_owned())
                             .collect(),
                         sandbox_choice: SANDBOX_CHOICE,
+                        models: session.catalog.clone(),
                     });
                 }
             },
@@ -219,6 +245,9 @@ impl Managed {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod model_tests;
 
 #[cfg(test)]
 mod recent_tests {

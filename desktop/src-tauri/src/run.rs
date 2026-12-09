@@ -103,7 +103,8 @@ const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 const HOLD_MAX: Duration = Duration::from_secs(60);
 
 /// One complete source per launch: the three core environment values, else `config.json`.
-pub fn launch_config(handle: &AppHandle) -> Result<Config, String> {
+/// The list is `config.json`'s extra `models` (always empty from the environment).
+pub fn launch_config(handle: &AppHandle) -> Result<(Config, Vec<String>), String> {
     launch_config_from(
         |k| std::env::var_os(k),
         || handle.path().app_config_dir().map_err(|_| ()),
@@ -114,20 +115,21 @@ pub fn launch_config(handle: &AppHandle) -> Result<Config, String> {
 fn launch_config_from(
     get: impl Fn(&str) -> Option<OsString>,
     config_dir: impl FnOnce() -> Result<PathBuf, ()>,
-) -> Result<Config, String> {
+) -> Result<(Config, Vec<String>), String> {
     const CORE: [&str; 3] = ["CHELA_APP_CHELA", "CHELA_APP_CWD", "CHELA_APP_MODEL"];
     let var = |k: &str| get(k).filter(|v| !v.is_empty());
     let ui_dir = var("CHELA_APP_UI_DIR").map(PathBuf::from);
     let set = CORE.iter().filter(|k| get(k).is_some()).count();
     if set == CORE.len() && CORE.iter().all(|k| var(k).is_some()) {
         let [chela, cwd, model] = CORE.map(|k| var(k).expect("checked"));
-        return Ok(Config {
+        let config = Config {
             chela: chela.into(),
             cwd: cwd.into(),
             model: model.to_string_lossy().into_owned(),
             port: 0,
             ui_dir,
-        });
+        };
+        return Ok((config, Vec::new()));
     }
     if set > 0 {
         return Err(PARTIAL.into());
@@ -136,13 +138,14 @@ fn launch_config_from(
     let store = SettingsStore::new(dir.join("config.json")).map_err(describe)?;
     let settings = store.load().map_err(describe)?.ok_or(NO_FILE)?;
     settings.validate().map_err(describe)?;
-    Ok(Config {
+    let config = Config {
         chela: settings.executable,
         cwd: settings.working_directory,
         model: settings.model,
         port: 0,
         ui_dir,
-    })
+    };
+    Ok((config, settings.models))
 }
 
 /// Desktop launch only (the bridge/CLI keep their API-only mode): `index.html` under the resolved
@@ -213,8 +216,8 @@ pub fn start(handle: AppHandle) {
 }
 
 fn start_bridge(handle: AppHandle) {
-    let cfg = match launch_config(&handle) {
-        Ok(cfg) => cfg,
+    let (cfg, models) = match launch_config(&handle) {
+        Ok(launch) => launch,
         Err(msg) => return show_error(&handle, &msg),
     };
     // Before `prepare`: an unusable UI bundle must not create a child, port or token.
@@ -224,7 +227,7 @@ fn start_bridge(handle: AppHandle) {
     let pending = match life(&handle).prepare(|| {
         let rt = tauri::async_runtime::handle();
         let _runtime = rt.inner().enter();
-        managed(&handle).start(cfg)?;
+        managed(&handle).start(cfg, &models)?;
         managed(&handle).prepare(TaskStart::default())
     }) {
         Ok(Some(pending)) => pending,
@@ -381,6 +384,13 @@ fn schedule_management(handle: AppHandle) {
 fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
     match command {
         TaskCommand::Create { request, start } => {
+            if let Some(model) = &start.model
+                && !managed(handle).offers(model)
+            {
+                // The code only, never the model id (#21).
+                stop_log::warning("chela-app: task model not offered\n".into());
+                return Disposition::Denied;
+            }
             let prepare = || managed(handle).prepare(start.clone());
             match life(handle).prepare_task(request.value(), prepare) {
                 Ok(TaskAdmission::Started(id, pending)) => {
@@ -1556,6 +1566,7 @@ mod tests {
             executable: exe,
             working_directory: work,
             model: "m1".into(),
+            models: Vec::new(),
         };
         (dir, settings)
     }
@@ -1563,6 +1574,9 @@ mod tests {
         fs::write(dir.join("config.json"), text).unwrap();
     }
     fn from_dir(dir: &Path) -> Result<Config, String> {
+        launch_from_dir(dir).map(|(config, _)| config)
+    }
+    fn launch_from_dir(dir: &Path) -> Result<(Config, Vec<String>), String> {
         let d = dir.to_path_buf();
         launch_config_from(env(&[]), move || Ok(d))
     }
@@ -1575,11 +1589,12 @@ mod tests {
         let called = Cell::new(false);
         let mut pairs = full();
         pairs.push(("CHELA_APP_UI_DIR", "/ui"));
-        let cfg = launch_config_from(env(&pairs), || {
+        let (cfg, models) = launch_config_from(env(&pairs), || {
             called.set(true);
             Err(())
         })
         .unwrap();
+        assert!(models.is_empty());
         assert!(!called.get());
         assert_eq!(cfg.model, "m");
         assert_eq!(cfg.ui_dir, Some(PathBuf::from("/ui")));
@@ -1630,8 +1645,32 @@ mod tests {
         );
         assert_eq!(cfg.ui_dir, None);
         let d = dir.path().to_path_buf();
-        let cfg = launch_config_from(env(&[("CHELA_APP_UI_DIR", "/ui")]), move || Ok(d)).unwrap();
+        let (cfg, _) =
+            launch_config_from(env(&[("CHELA_APP_UI_DIR", "/ui")]), move || Ok(d)).unwrap();
         assert_eq!(cfg.ui_dir, Some(PathBuf::from("/ui")));
+    }
+
+    #[test]
+    fn file_models_reach_the_launch_and_bad_ones_prevent_it_with_fixed_text() {
+        let (dir, s) = fixture();
+        let record = |models: serde_json::Value| {
+            serde_json::json!({"executable": s.executable, "working_directory": s.working_directory,
+                "model": "agent/claude-sonnet-5", "models": models})
+            .to_string()
+        };
+        write(dir.path(), &record(serde_json::json!(["glm-5.2"])));
+        let (cfg, models) = launch_from_dir(dir.path()).unwrap();
+        assert_eq!(cfg.model, "agent/claude-sonnet-5");
+        assert_eq!(models, ["glm-5.2"]);
+        write(dir.path(), &json(&s));
+        assert!(launch_from_dir(dir.path()).unwrap().1.is_empty());
+        write(
+            dir.path(),
+            &record(serde_json::json!([format!("-{SENTINEL}")])),
+        );
+        let err = from_dir(dir.path()).err().expect("must not launch");
+        assert!(err.contains("not a valid settings record"), "{err}");
+        assert!(!err.contains(SENTINEL), "{err}");
     }
 
     #[test]
@@ -1666,6 +1705,7 @@ mod tests {
                         executable: s.executable.clone(),
                         working_directory: s.working_directory.clone(),
                         model: String::new(),
+                        models: Vec::new(),
                     }
                 }),
                 "executable is not a runnable file",
@@ -1675,6 +1715,7 @@ mod tests {
                     executable: s.executable.clone(),
                     working_directory: p.join(SENTINEL),
                     model: "m".into(),
+                    models: Vec::new(),
                 }),
                 "working_directory is not a directory",
             ),
@@ -1683,6 +1724,7 @@ mod tests {
                     executable: p.join("work"),
                     working_directory: s.working_directory.clone(),
                     model: "m".into(),
+                    models: Vec::new(),
                 }),
                 "executable is not a runnable file",
             ),
@@ -1691,6 +1733,7 @@ mod tests {
                     executable: s.executable.clone(),
                     working_directory: s.working_directory.clone(),
                     model: "  ".into(),
+                    models: Vec::new(),
                 }),
                 "not a valid settings record",
             ),
@@ -1763,13 +1806,16 @@ exec sleep 60
         let id = tauri::async_runtime::block_on(async {
             bridge
                 .managed
-                .start(Config {
-                    chela: settings.executable,
-                    cwd: settings.working_directory,
-                    model: settings.model,
-                    port: 0,
-                    ui_dir: Some(dir.path().to_owned()),
-                })
+                .start(
+                    Config {
+                        chela: settings.executable,
+                        cwd: settings.working_directory,
+                        model: settings.model,
+                        port: 0,
+                        ui_dir: Some(dir.path().to_owned()),
+                    },
+                    &[],
+                )
                 .unwrap();
             let pending = bridge
                 .life

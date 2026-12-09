@@ -2,6 +2,7 @@
 //! app run. A caller can only reach 127.0.0.1 (invariant (i) of plan
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
 pub use crate::folder::{TaskStart, WorkFolder};
+pub use crate::models::{Catalog, ModelId, Provider};
 use crate::{
     Result, auth,
     child_owner::{Observer, Owner, State, Terminal},
