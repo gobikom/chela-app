@@ -197,7 +197,7 @@ it("keeps two live clients and drafts independent across selection and closes an
     expect(await panel.findByText("partial B")).toBeInTheDocument();
     expect(await panel.findByText("Reply may be incomplete.")).toBeInTheDocument();
     expect(panel.queryByText(/Connected/)).toBeNull();
-    expect(panel.queryByText(/Waiting for approval/)).toBeNull();
+    expect(panel.queryByText(/waiting for your OK/)).toBeNull();
     expect(screen.getByRole("status", { name: "Task updates" })).toBe(taskUpdates);
     expect(taskUpdates).toHaveTextContent(phase === "closing" ? "Task 2: Stopping task" : "Task 2: Task exit could not be confirmed");
     expect(active().getByRole("textbox")).toHaveValue("draft A");
@@ -845,5 +845,41 @@ it("keeps the model-refusal status region mounted before its text, so it is anno
   view.rerender(deck(false, "model_not_offered"));
   expect(region()).toBe(before);
   expect(before).toHaveTextContent("That model is no longer offered. Pick another one.");
+});
+
+it("answers an approval end to end: Settings, ask on a task, marker, card, Allow, resolution, no new sockets", async () => {
+  const user = userEvent.setup();
+  const { sockets, open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+  for (const socket of sockets.values()) act(() => socket.onopen?.());
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  const count = sockets.size;
+  act(() => {
+    a.frame({ type: "turn_started" });
+    a.frame({ type: "approval_asked", id: "ap1", tool: "bash", action: "mkdir -p 2026-01", reason: "secret-reason" });
+    a.frame({ type: "approval_status", waiting: true });
+  });
+  expect(screen.getByRole("tab", { name: /^Task 1,\s*Needs your OK$/ })).toBeVisible();
+  expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 1 needs your OK.");
+  await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+  const card = screen.getByRole("group", { name: "chela wants to run a command" });
+  expect(card).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/secret-reason|mkdir/);
+  await user.click(within(card).getByRole("button", { name: "Show details" }));
+  expect(within(card).getByText("mkdir -p 2026-01")).toBeVisible();
+  await user.click(within(card).getByRole("button", { name: "Allow" }));
+  expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "approval_reply", id: "ap1", decision: "once" }]);
+  expect(within(card).getByRole("button", { name: "Allow" })).toBeDisabled();
+  act(() => {
+    a.frame({ type: "approval_resolved", id: "ap1", decision: "once", error: null });
+    a.frame({ type: "approval_status", waiting: false });
+  });
+  expect(screen.queryByRole("group", { name: "chela wants to run a command" })).toBeNull();
+  expect(screen.getByText("You allowed it. chela is continuing.")).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Task 1" })).toBeInTheDocument();
+  expect(sockets.size).toBe(count);
+  expect([...sockets.values()].every((socket) => !socket.closed)).toBe(true);
 });
 

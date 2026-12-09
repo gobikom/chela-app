@@ -9,6 +9,20 @@ export type Message = {
   failure?: TurnFailureReason;
 };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
+/** What kind of thing chela asks to do. A closed set derived from the tool id; the tool string itself is never kept. */
+export type ApprovalKind = "command" | "file" | "web" | "connector" | "other";
+export type ApprovalAsk = { id: string; kind: ApprovalKind; action: string };
+export type ApprovalOutcome = "allowed" | "denied" | "closed";
+
+const KINDS: Record<string, ApprovalKind> = {
+  bash: "command", monitor_start: "command",
+  edit_file: "file", write_file: "file", apply_patch: "file",
+  web_fetch: "web",
+};
+export function kindOf(tool: string): ApprovalKind {
+  return Object.hasOwn(KINDS, tool) ? KINDS[tool]! : tool.startsWith("mcp__") ? "connector" : "other";
+}
+
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
 export type State = {
@@ -23,6 +37,14 @@ export type State = {
   failure: TurnFailureReason | null;
   /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. A reconnect forgets them; an older bridge sends no status, so they are its only source. */
   pendingApprovals: string[];
+  /**
+   * The asks the UI can answer, kept in step with `pendingApprovals` (same branch adds, same events remove, a turn
+   * end or start empties them). `action` is chela's display text with secrets masked; `reason` and the tool string
+   * are never kept. Only a live ask carries an id, so a reconnect's status-only wait has no entry here.
+   */
+  asks: ApprovalAsk[];
+  /** How the last SHOWN ask ended (`error !== null` is "closed", the raw text is never read); cleared by `turn_started` and the next ask. */
+  approvalOutcome: ApprovalOutcome | null;
   /**
    * The bridge's last observed approval wait, from its `approval_status` frame on THIS socket; null until that
    * frame arrives (an older bridge never sends it) and again whenever the socket changes. Once set it is the
@@ -86,6 +108,7 @@ function endTurn(s: State, clean: boolean): Partial<State> {
     running: false,
     turnStartedAt: null,
     pendingApprovals: [],
+    asks: [],
     lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
     messages: clean && !failed ? s.messages : markLastAssistant(s.messages, s.failure ?? undefined),
   };
@@ -111,6 +134,8 @@ export function createTaskStore(): TaskStore {
     lastEnd: null,
     failure: null,
     pendingApprovals: [],
+    asks: [],
+    approvalOutcome: null,
     approvalStatus: null,
     changes: null,
     taskInfo: null,
@@ -153,6 +178,8 @@ export function createTaskStore(): TaskStore {
               lastEnd: null,
               failure: null,
               pendingApprovals: [],
+              asks: [],
+              approvalOutcome: null,
               error: null,
               messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
             };
@@ -187,11 +214,28 @@ export function createTaskStore(): TaskStore {
           case "task_info":
             return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors } };
           case "approval_asked":
-            // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
-            return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};
-          case "approval_resolved":
+            // Only a running turn can wait on an approval; the id is kept to match its resolution.
+            return s.running && !s.pendingApprovals.includes(event.id)
+              ? {
+                pendingApprovals: [...s.pendingApprovals, event.id],
+                asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action }],
+                approvalOutcome: null,
+              }
+              : {};
+          case "approval_resolved": {
+            if (!s.pendingApprovals.includes(event.id)) return {};
+            const shown = s.asks.some((ask) => ask.id === event.id);
+            return {
+              pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id),
+              asks: s.asks.filter((ask) => ask.id !== event.id),
+              // `error` is chela's raw ack text: only whether it is there is read.
+              ...(shown && { approvalOutcome: event.error !== null ? "closed" as const : event.decision === "reject" ? "denied" as const : "allowed" as const }),
+            };
+          }
           case "approval_auto_denied":
-            return s.pendingApprovals.includes(event.id) ? { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id) } : {};
+            return s.pendingApprovals.includes(event.id)
+              ? { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id), asks: s.asks.filter((ask) => ask.id !== event.id) }
+              : {};
           default:
             return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
         }

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_LIMIT, createTaskStore } from "./store";
+import { ACTIVITY_LIMIT, createTaskStore, kindOf } from "./store";
 
 const useStore = createTaskStore();
 
@@ -154,5 +154,86 @@ describe("changed files", () => {
     expect(useStore.getState().changes?.files).toEqual(["a.txt"]);
     s.setConnection("closed");
     expect(useStore.getState().changes).toBeNull();
+  });
+});
+
+describe("approval asks", () => {
+  const ask = (id: string, tool = "bash", action = "ls") => ({ type: "approval_asked" as const, id, tool, action, reason: "secret-reason" });
+  const running = () => { useStore.getState().setConnection("open"); useStore.getState().apply({ type: "turn_started" }); };
+
+  it("maps tool ids to a closed set of kinds", () => {
+    expect(["bash", "monitor_start", "edit_file", "write_file", "apply_patch", "web_fetch", "mcp__x__y", "mcp__", "secret-tool", "", "constructor", "__proto__"].map(kindOf))
+      .toEqual(["command", "command", "file", "file", "file", "web", "connector", "connector", "other", "other", "other", "other"]);
+  });
+
+  it("adds an ask only while a turn runs, keeping the kind and action but never the tool or reason", () => {
+    useStore.getState().apply(ask("a"));
+    expect(useStore.getState().asks).toEqual([]);
+    expect(useStore.getState().pendingApprovals).toEqual([]);
+    running();
+    useStore.getState().apply(ask("a", "mcp__srv__do", "do it"));
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply(ask("b", "secret-tool"));
+    const s = useStore.getState();
+    expect(s.asks).toEqual([{ id: "a", kind: "connector", action: "do it" }, { id: "b", kind: "other", action: "ls" }]);
+    expect(s.pendingApprovals).toEqual(["a", "b"]);
+    expect(JSON.stringify(s.asks)).not.toMatch(/secret|srv__do/);
+  });
+
+  it("removes an ask on resolved and records the outcome; auto-denied removes without one", () => {
+    running();
+    for (const id of ["a", "b", "c"]) useStore.getState().apply(ask(id));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "once", error: null });
+    expect(useStore.getState().approvalOutcome).toBe("allowed");
+    useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "reject", error: null });
+    expect(useStore.getState().approvalOutcome).toBe("denied");
+    useStore.getState().apply({ type: "approval_auto_denied", id: "c", code: "blank_action" });
+    const s = useStore.getState();
+    expect(s.asks).toEqual([]);
+    expect(s.pendingApprovals).toEqual([]);
+    expect(s.approvalOutcome).toBe("denied");
+  });
+
+  it("an error on the resolution is 'closed', whatever the decision; its text is not kept", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "once", error: "raw ack text" });
+    expect(useStore.getState().approvalOutcome).toBe("closed");
+    expect(JSON.stringify(useStore.getState())).not.toContain("raw ack text");
+  });
+
+  it("an unknown or already resolved id changes nothing", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "zzz", decision: "reject", error: null });
+    expect(useStore.getState().approvalOutcome).toBeNull();
+    expect(useStore.getState().asks).toHaveLength(1);
+  });
+
+  it("the next ask and turn_started clear the outcome", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: null });
+    useStore.getState().apply(ask("b"));
+    expect(useStore.getState().approvalOutcome).toBeNull();
+    useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "once", error: null });
+    expect(useStore.getState().approvalOutcome).toBe("allowed");
+    useStore.getState().apply({ type: "turn_started" });
+    expect(useStore.getState().approvalOutcome).toBeNull();
+  });
+
+  it.each([
+    ["turn_ended", () => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" })],
+    ["turn_started", () => useStore.getState().apply({ type: "turn_started" })],
+    ["setConnection(closed)", () => useStore.getState().setConnection("closed")],
+    ["agent_stopped", () => useStore.getState().apply({ type: "agent_stopped", reason: "x" })],
+    ["drop", () => useStore.getState().drop("bad")],
+  ])("%s empties asks and pendingApprovals together", (_name, end) => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply(ask("b"));
+    end();
+    expect(useStore.getState().asks).toEqual([]);
+    expect(useStore.getState().pendingApprovals).toEqual([]);
   });
 });

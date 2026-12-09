@@ -19,6 +19,7 @@ import { useModelChoice } from "../layout/model-choice";
 import type { Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
+import { ApprovalCard } from "./ApprovalCard";
 import { Thinking } from "./Thinking";
 
 const convert = (m: Message): ThreadMessageLike => ({
@@ -93,9 +94,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome } = useOwner((s) => s);
   const last = messages[messages.length - 1];
-  const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
+  // A card means chela waits on the user, not that it is thinking; it needs a live, open, interactive task.
+  const cards = interactive && stopped === null && connection === "open" ? asks : [];
+  const silent = cards.length === 0 && running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
   // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
   const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
@@ -137,13 +140,17 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
 
-  // The approval wait is its own status line, independent of `note`: an error or a failed Stop never hides it,
+  // The status-only approval wait (a reconnect lost the ask, so no card) is its own status line, independent of `note`: an error or a failed Stop never hides it,
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
   // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
   // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
   const connected = interactive && stopped === null && connection === "open" && !error;
   // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
   const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
+  // Polite one-shot announcement per ask; focus never moves (the user may be typing).
+  const askId = cards[0]?.id;
+  const [askAnnounce, setAskAnnounce] = useState("");
+  useEffect(() => { setAskAnnounce(askId === undefined ? "" : t("approval.announce")); }, [askId, t]);
   const inputDisabled = !interactive || connection === "terminal";
   const composerProps = {
     disabled: inputDisabled,
@@ -174,12 +181,18 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             </div>
           </ThreadPrimitive.Empty>
           <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+          {cards.map((ask) => <ApprovalCard key={ask.id} ask={ask} client={client} />)}
           {silent && <Thinking since={turnStartedAt} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
-        {waiting && (
+        {waiting && cards.length === 0 && (
           <p role="status" className="px-4 pb-1 text-sm text-muted">
-            {t("status.approval_pending")}
+            {t("approval.lost")}
+          </p>
+        )}
+        {interactive && approvalOutcome !== null && cards.length === 0 && (
+          <p role="status" className="px-4 pb-1 text-sm text-muted">
+            {t(`approval.outcome.${approvalOutcome}`)}
           </p>
         )}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
@@ -199,6 +212,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         )}
         <div aria-live="polite" className="sr-only">
           {announce}
+        </div>
+        <div aria-live="polite" className="sr-only">
+          {askAnnounce}
         </div>
         <ComposerPrimitive.Root className="m-3 flex shrink-0 items-end gap-2 rounded-md border border-control bg-raised p-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent">
           <label htmlFor={composerId} className="sr-only">
