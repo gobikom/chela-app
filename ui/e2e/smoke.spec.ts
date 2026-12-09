@@ -1,0 +1,126 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
+
+// Every WCAG 2.0/2.1 A and AA rule, color-contrast included (it is tagged wcag2aa). The AAA
+// color-contrast-enhanced rule is not part of these tags: the target is AA.
+const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
+
+async function expectAxeClean(page: Page, step: string) {
+  const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  // Guard: contrast must really have been evaluated (not silently skipped) on this screen.
+  expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
+  const report = violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`);
+  expect(report, `axe at: ${step}`).toEqual([]);
+}
+
+async function expectNoHorizontalScroll(page: Page, step: string) {
+  const overflow = await page.getByRole("main").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(overflow, `horizontal scroll on main at: ${step}`).toBeLessThanOrEqual(0);
+}
+
+/** "+" then Start with the keyboard only: Tab until the Start button has focus, press Enter. */
+async function startTaskWithKeyboard(page: Page) {
+  await page.getByRole("button", { name: "New task" }).focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expectAxeClean(page, "new task dialog");
+  for (let i = 0; i < 20; i++) {
+    if (await page.evaluate(() => document.activeElement?.getAttribute("data-task-action") === "create")) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(page.getByRole("button", { name: "Start task" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+}
+
+/** The whole AC7 flow on whichever viewport and motion setting the project gave the page. */
+async function runFlow(page: Page, label: string, { screenshots = false, narrow = false } = {}) {
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.getByText("Task controls connected")).toBeVisible();
+  await expectAxeClean(page, `${label}: managed route, no task`);
+  if (narrow) await expectNoHorizontalScroll(page, `${label}: no task`);
+
+  await startTaskWithKeyboard(page);
+  const composer = page.getByRole("textbox", { name: "Message to chela" });
+  await expect(composer).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  await expect(page.getByText("14 files changed in this task")).toBeVisible();
+  await expectAxeClean(page, `${label}: task started`);
+  if (narrow) await expectNoHorizontalScroll(page, `${label}: task started`);
+
+  await composer.fill("Plan my folder");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText(REPLY)).toBeVisible();
+  // The polite region is sr-only; assert its text, not its visibility.
+  await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
+  expect(bridge.sent).toContainEqual({ type: "managed_prompt", id: 1, text: "Plan my folder" });
+  await expectAxeClean(page, `${label}: reply finished`);
+  if (screenshots) await page.screenshot({ path: "e2e/out/task-en.png" });
+
+  await composer.fill("a draft that must survive");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+  await expectAxeClean(page, `${label}: settings EN`);
+  if (narrow) await expectNoHorizontalScroll(page, `${label}: settings`);
+  if (screenshots) await page.screenshot({ path: "e2e/out/settings-en.png" });
+
+  // The radio is visually hidden; a user clicks its label.
+  await page.getByText("ไทย", { exact: true }).click();
+  await expect(page.getByRole("radio", { name: "ไทย" })).toBeChecked();
+  await expect(page.locator("html")).toHaveAttribute("lang", "th");
+  await expect(page.getByRole("heading", { name: "การตั้งค่า", level: 1 })).toBeVisible();
+  await expectAxeClean(page, `${label}: settings TH`);
+  if (screenshots) await page.screenshot({ path: "e2e/out/settings-th.png" });
+
+  await page.getByRole("button", { name: "งาน", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "ข้อความถึง chela" })).toHaveValue("a draft that must survive");
+  await expectAxeClean(page, `${label}: task TH`);
+  if (narrow) await expectNoHorizontalScroll(page, `${label}: task TH`);
+  if (screenshots) await page.screenshot({ path: "e2e/out/task-th.png" });
+}
+
+test("managed flow: new task, reply, settings, language, back (1280x800)", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await runFlow(page, "1280x800", { screenshots: true });
+});
+
+test("same flow at 640x400 (200% zoom of a 1280x800 window): no horizontal scroll on main", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 400 });
+  await runFlow(page, "640x400", { narrow: true });
+});
+
+test.describe("reduced motion", () => {
+  test.use({ reducedMotion: "reduce" });
+  test("same flow with prefers-reduced-motion: reduce", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(true);
+    await runFlow(page, "reduced motion");
+  });
+});
+
+test("Changed files shows counts only, from a changed_files frame", async ({ page }) => {
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  const section = page.getByRole("region", { name: "Changed files" });
+  // The fixture frame: 2 listed files + 12 more. Paths are never shown (rule #21).
+  await expect(section.getByText("14 files changed in this task")).toBeVisible();
+  await expect(section).not.toContainText("report.docx");
+  bridge.push({ type: "changed_files", files: ["a.md"], more: 0, outside: 0, unshown: 0, unlisted: false });
+  await expect(section.getByText("1 file changed in this task")).toBeVisible();
+  await expectAxeClean(page, "changed files");
+});
+
+test("a stopped task shows the fixed copy and never the bridge's reason", async ({ page }) => {
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  bridge.push({ type: "agent_stopped", reason: "chela exited (exit status: 1)" });
+  const alert = page.getByRole("alert").filter({ hasText: "chela stopped." });
+  await expect(alert).toBeVisible();
+  await expect(page.getByText("chela exited")).toHaveCount(0);
+  await expectAxeClean(page, "task stopped");
+});
