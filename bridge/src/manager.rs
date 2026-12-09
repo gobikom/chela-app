@@ -1,7 +1,8 @@
-//! Unmounted desktop management carrier. It never feeds child controller input.
+//! Desktop management carrier: the authenticated `/manage` WebSocket route. `app::TaskServer::bind`
+//! mounts it on the shared listener. It never feeds child controller input.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub use crate::manager_owner::{Command, Disposition, Owner, Phase, Snapshot, Task, WireId};
 use crate::{
     admission::StartupFailures,
@@ -106,7 +107,8 @@ struct Manager {
     transport: Transport,
 }
 
-/// Builds the authenticated `/manage` router. Callers must opt in to mounting it.
+/// Builds the authenticated `/manage` router. Mounting is the caller's choice; `app::TaskServer::bind`
+/// merges it into the shared listener.
 pub fn router(guard: Arc<Guard>, initial: Snapshot) -> (Router, Owner) {
     let (owner, transport) = manager_owner::channel(initial);
     let route = Router::new()
