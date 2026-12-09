@@ -80,7 +80,7 @@ function Rail({ section, show }: { section: Section; show: (section: Section, op
   };
   return (
     <nav aria-label={t("rail.label")} className="col-start-1 row-start-2 border-e border-line py-2">
-      <div role="toolbar" aria-label={t("rail.label")} aria-orientation="vertical" onKeyDown={onKeyDown}
+      <div role="toolbar" aria-orientation="vertical" onKeyDown={onKeyDown}
         className="flex flex-col items-center gap-1">
         {SECTIONS.map(([key, path], i) => {
           const label = t(`rail.${key}`);

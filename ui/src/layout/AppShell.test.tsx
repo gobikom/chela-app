@@ -83,10 +83,10 @@ it("is localized in Thai", async () => {
   expect(within(nav).getAllByRole("button")[1]).toHaveAccessibleDescription("เร็ว ๆ นี้");
 });
 
-it("names the navigation landmark and the toolbar inside it (aria-toolbar-name, F11)", () => {
+it("names the rail once, on the navigation landmark only", () => {
   render(<AppShell><p>body</p></AppShell>);
   expect(screen.getByRole("navigation", { name: "App sections" })).toBeInTheDocument();
-  expect(screen.getByRole("toolbar", { name: "App sections" })).toBeInTheDocument();
+  expect(screen.getByRole("toolbar")).not.toHaveAccessibleName();
 });
 
 it("leaves modified arrow keys to the browser", async () => {
