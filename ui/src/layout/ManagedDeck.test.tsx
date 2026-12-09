@@ -7,18 +7,7 @@ import { managementEvent } from "../bridge/management";
 import { ManagedDeck } from "./ManagedDeck";
 import { SafetyModeProvider } from "./safety";
 import { ManagedApp } from "../ManagedApp";
-
-class FixtureSocket {
-  readyState = 1;
-  onopen: (() => void) | null = null;
-  onclose: ((event?: { code: number }) => void) | null = null;
-  onmessage: ((message: { data: string }) => void) | null = null;
-  sent: string[] = [];
-  closed = false;
-  send(value: string) { this.sent.push(value); }
-  close() { this.closed = true; this.onclose?.(); }
-  frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
-}
+import { FixtureSocket } from "../test/fixture-socket";
 
 /** "+" opens the start dialog; type a folder and press Start (no recents in these snapshots). */
 async function startTask(user: ReturnType<typeof userEvent.setup>, folder = "~/project") {
@@ -807,4 +796,21 @@ it("still shows a create's model refusal that arrives after the dialog was left 
   expect(screen.queryByRole("dialog")).toBeNull();
   view.rerender(deck(false, "model_not_offered"));
   expect(screen.getByText("That model is no longer offered. Pick another one.")).toBeVisible();
+});
+
+it("marks the selected tab with weight and an accent bar, not only a background (F1)", () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [initial, other] }));
+  act(() => { for (const s of sockets.values()) s.onopen?.(); });
+  const [one, two] = screen.getAllByRole("tab");
+  expect(one).toHaveAttribute("aria-selected", "true");
+  expect(one).toHaveClass("font-semibold", "shadow-[inset_0_-2px_0_hsl(var(--accent))]");
+  expect(two).not.toHaveClass("font-semibold");
+  expect(two!.className).not.toContain("shadow-");
 });

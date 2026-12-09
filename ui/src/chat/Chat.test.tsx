@@ -223,12 +223,31 @@ describe("Chat", () => {
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  describe("Long text", () => {
+    it("wraps long unbroken paths and URLs inside both message bubbles (F14)", () => {
+      useStore.getState().addUser("/Users/someone/" + "very-long-folder-name/".repeat(8));
+      useStore.getState().apply({ type: "text", text: "https://example.com/" + "a".repeat(200) });
+      render(<Chat client={client} />, { wrapper });
+      const wrapped = Array.from(document.querySelectorAll('[class*="overflow-wrap:anywhere"]'));
+      expect(wrapped).toHaveLength(2);
+      expect(wrapped[0]).toHaveTextContent("very-long-folder-name");
+      expect(wrapped[1]).toHaveTextContent("https://example.com/");
+    });
+  });
+
   describe("Connected feedback", () => {
     it("shows Connected only for an open, error-free connection, in English and Thai", async () => {
       render(<Chat client={client} />, { wrapper });
-      expect(screen.getByText("✓ Connected")).toBeInTheDocument();
+      expect(screen.getByText("Connected")).toBeInTheDocument();
       await act(() => i18n.changeLanguage("th"));
-      expect(screen.getByText("✓ เชื่อมต่อแล้ว")).toBeInTheDocument();
+      expect(screen.getByText("เชื่อมต่อแล้ว")).toBeInTheDocument();
+    });
+
+    it("hides the check mark from assistive technology so it is not read as 'check mark Connected' (F5)", () => {
+      render(<Chat client={client} />, { wrapper });
+      const mark = screen.getByText("✓");
+      expect(mark).toHaveAttribute("aria-hidden", "true");
+      expect(mark.parentElement).toHaveTextContent("✓ Connected");
     });
 
     it("never shows while connecting, reconnecting or failed (their own text stays)", () => {
@@ -246,7 +265,7 @@ describe("Chat", () => {
       expect(screen.queryByText(/Connected/)).toBeNull();
       expect(screen.getByRole("status")).toHaveTextContent("That message was not sent.");
       act(() => useStore.getState().addUser("again"));
-      expect(screen.getByText("✓ Connected")).toBeInTheDocument();
+      expect(screen.getByText("Connected")).toBeInTheDocument();
     });
 
     it("never hides or replaces a stopped agent", () => {
@@ -262,7 +281,7 @@ describe("Chat", () => {
         useStore.getState().apply({ type: "turn_started" });
         useStore.getState().apply({ type: "approval_asked", id: "a1", tool: "t", action: "x", reason: "r" });
       });
-      expect(screen.getByText("✓ Connected")).toBeInTheDocument();
+      expect(screen.getByText("Connected")).toBeInTheDocument();
       expect(screen.getByText(/Waiting for approval in chela/)).toBeInTheDocument();
     });
   });

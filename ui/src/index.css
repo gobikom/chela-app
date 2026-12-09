@@ -21,6 +21,11 @@ body {
   @apply bg-bg font-sans text-fg antialiased;
 }
 
+/* Letter-spacing pulls Thai vowels and tone marks away from their consonants (and uppercase does nothing in Thai). */
+:lang(th) .tracking-wide {
+  letter-spacing: normal;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
