@@ -30,7 +30,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count" } as const;
   const shapeOf = (source: string) => {
     const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
@@ -48,7 +48,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0 } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -114,7 +114,8 @@ describe("protocol mirror", () => {
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
     const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
-      "task_info"]; // PR 7b: the folder bar
+      "task_info", // PR 7b: the folder bar
+      "changed_files"]; // item 5, PR 9b: the Changed files section
     const quiet = [...QUIET];
     expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());
     // quiet and deferred events must not change the conversation
@@ -180,6 +181,30 @@ describe("protocol mirror", () => {
       kind: "known",
       event: { type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt" },
     });
+  });
+  it("reads the shared changed_files contract fixture", () => {
+    const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/changed_files.json"), "utf8").trim();
+    expect(classifyEvent(golden)).toEqual({
+      kind: "known",
+      event: { type: "changed_files", files: ["notes/todo.md", "report.docx"], more: 12, outside: 1, unshown: 2, unlisted: true },
+    });
+    // The tracker snapshots shared with bridge/tests/changes.rs read as known frames too.
+    for (const name of ["file_tools", "interleaved", "unlisted"]) {
+      const frame = readFileSync(resolve(process.cwd(), `../contract/fixtures/changes/${name}.expected.json`), "utf8").trim();
+      expect(classifyEvent(frame).kind, name).toBe("known");
+    }
+  });
+  it("checks changed_files counts and paths and projects away other fields", () => {
+    const ok = { type: "changed_files", files: ["a.txt"], more: 0, outside: 3, unshown: 0, unlisted: false };
+    expect(classifyEvent(JSON.stringify({ ...ok, extra: "SYNTHETIC_TOKEN", path: "/Users/someone" })))
+      .toEqual({ kind: "known", event: ok });
+    for (const files of [null, "a.txt", [1], ["a", null], { 0: "a" }]) {
+      expect(classifyEvent(JSON.stringify({ ...ok, files }))).toEqual({ kind: "malformed", cause: "changed_files.files" });
+    }
+    for (const more of [-1, 1.5, "1", null, 2 ** 53]) {
+      expect(classifyEvent(JSON.stringify({ ...ok, more }))).toEqual({ kind: "malformed", cause: "changed_files.more" });
+    }
+    expect(classifyEvent(JSON.stringify({ ...ok, unlisted: "yes" }))).toEqual({ kind: "malformed", cause: "changed_files.unlisted" });
   });
   it("tells an unknown type from a malformed frame", () => {
     expect(classifyEvent('{"type":"future_thing","x":1}')).toEqual({ kind: "unknown-type" });
