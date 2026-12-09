@@ -571,6 +571,25 @@ mod tests {
     }
 
     #[test]
+    fn run_next_releases_the_reservation_and_drops_a_late_deadline() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(5), deadline()).unwrap();
+        assert_eq!(owner.run_next(|_| Disposition::Accepted), Some(true));
+        assert_eq!(lease.take_result(), Some(Disposition::Accepted));
+        lease.submit(create(6), deadline()).unwrap();
+        let outcome = owner.run_next(|_| {
+            // The deadline passes while the action runs.
+            owner.0.lock().unwrap().pending.as_mut().unwrap().deadline = Instant::now();
+            Disposition::Accepted
+        });
+        assert_eq!(outcome, Some(false), "a late result is dropped");
+        assert_eq!(lease.take_result(), Some(Disposition::Unknown));
+        lease.submit(create(7), deadline()).unwrap();
+        assert_eq!(owner.run_next(|_| Disposition::Duplicate), Some(true));
+    }
+
+    #[test]
     fn completion_cutoff_is_strict_and_earned_results_survive_owned_close() {
         for (delta, steps, accepted) in [(false, 1, true), (true, 0, false), (true, 1, false)] {
             let (owner, transport) = channel(Snapshot::default());

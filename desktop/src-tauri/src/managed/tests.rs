@@ -197,3 +197,53 @@ while read -r _; do :; done
     }
     assert!(peer_child.confirmed_gone());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn run_next_applies_without_holding_the_session_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = dir.path().join("assets");
+    fs::create_dir(&assets).unwrap();
+    let managed = std::sync::Arc::new(Managed::default());
+    assert_eq!(managed.run_next(|_| unreachable!("no session")), None);
+    managed
+        .start(Config {
+            chela: dir.path().join("unused"),
+            cwd: dir.path().into(),
+            model: "fixture".into(),
+            port: 0,
+            ui_dir: Some(assets),
+        })
+        .unwrap();
+    let (launch, _) = managed.launch().unwrap();
+    let launch = url::Url::parse(&launch).unwrap();
+    let mut manager = connect(&launch, "/manage").await.unwrap();
+    receive(&mut manager, |v| v["type"] == "snapshot").await;
+    let create = Message::text(r#"{"type":"create","request":"0000000000000009"}"#);
+    manager.send(create).await.unwrap();
+    // The production apply path re-enters `Managed` (prepare, publish); a held
+    // session guard would deadlock the acting thread, so run it off-thread and bound it.
+    let (done, wait) = std::sync::mpsc::channel();
+    let acting = managed.clone();
+    std::thread::spawn(move || {
+        let outcome = loop {
+            if acting.has_queued() == Some(true) {
+                break acting.run_next(|command| {
+                    assert!(
+                        matches!(command, TaskCommand::Create { request } if request.value() == 9)
+                    );
+                    assert_eq!(acting.has_queued(), Some(false), "claimed, not queued");
+                    Disposition::Accepted
+                });
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let _ = done.send(outcome);
+    });
+    let outcome = wait.recv_timeout(LIMIT).expect("run_next deadlocked");
+    assert_eq!(outcome, Some(true));
+    receive(&mut manager, |v| {
+        v["type"] == "result" && v["disposition"] == "accepted"
+    })
+    .await;
+    managed.close_listener();
+}

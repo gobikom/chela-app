@@ -8,13 +8,13 @@ use chela_bridge::{
         TaskPending, TaskPhase, TaskReady, TaskServer, TaskSnapshot, TaskStatus, Teardown,
     },
 };
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 struct Session {
     listener: TaskServer,
     config: Config,
-    owner: Management,
+    owner: Arc<Management>,
     terminal_watch: watch::Sender<()>,
 }
 
@@ -40,7 +40,7 @@ impl Managed {
         let (terminal_watch, _) = watch::channel(());
         *session = Some(Session {
             listener,
-            owner,
+            owner: Arc::new(owner),
             config,
             terminal_watch,
         });
@@ -88,7 +88,10 @@ impl Managed {
 
     /// Claim, apply and complete the next intent on the calling (acting) thread.
     pub(crate) fn run_next(&self, apply: impl FnOnce(&TaskCommand) -> Disposition) -> Option<bool> {
-        self.session().as_ref()?.owner.run_next(apply)
+        // The session guard must not be held while `apply` runs: `apply` re-enters
+        // `Managed` (prepare, publish), and the mutex is not reentrant.
+        let owner = self.session().as_ref()?.owner.clone();
+        owner.run_next(apply)
     }
 
     pub(crate) fn launch(&self) -> Option<(String, u16)> {
