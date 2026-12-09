@@ -356,11 +356,15 @@ fn schedule_management(handle: AppHandle) {
             let app = handle.clone();
             if handle
                 .run_on_main_thread(move || {
-                    // A delayed callback never owns a stale reservation. Claim and
-                    // check the mailbox deadline on the thread doing the action.
-                    if let Some(dispatch) = managed(&app).take_command() {
-                        let result = apply_management(&app, dispatch.command());
-                        let _ = dispatch.complete(result);
+                    // A delayed callback never owns a stale reservation. Claim, check
+                    // the mailbox deadline, apply and complete on the acting thread.
+                    if managed(&app).run_next(|command| apply_management(&app, command))
+                        == Some(false)
+                    {
+                        // The action ran but its lease or deadline was gone first.
+                        stop_log::warning(
+                            "chela-app: task intent finished after its lease ended\n".into(),
+                        );
                     }
                     let _ = finished.send(());
                 })

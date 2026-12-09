@@ -1,19 +1,20 @@
 use crate::life::{Life, VisiblePhase};
+#[cfg(test)]
+use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        ChildObservation, Config, Management, Startup, TaskDriver, TaskPending, TaskPhase,
-        TaskReady, TaskServer, TaskSnapshot, TaskStatus, Teardown,
+        ChildObservation, Config, Disposition, Management, Startup, TaskCommand, TaskDriver,
+        TaskPending, TaskPhase, TaskReady, TaskServer, TaskSnapshot, TaskStatus, Teardown,
     },
-    manager_owner::Dispatch,
 };
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 struct Session {
     listener: TaskServer,
     config: Config,
-    owner: Management,
+    owner: Arc<Management>,
     terminal_watch: watch::Sender<()>,
 }
 
@@ -39,7 +40,7 @@ impl Managed {
         let (terminal_watch, _) = watch::channel(());
         *session = Some(Session {
             listener,
-            owner,
+            owner: Arc::new(owner),
             config,
             terminal_watch,
         });
@@ -78,8 +79,19 @@ impl Managed {
         Some(self.session().as_ref()?.owner.has_queued())
     }
 
+    /// Test-only: holds a reservation across async steps. Production claims through
+    /// `run_next`, which never lets a reservation outlive the acting thread's call.
+    #[cfg(test)]
     pub(crate) fn take_command(&self) -> Option<Dispatch> {
         self.session().as_ref()?.owner.try_dispatch()
+    }
+
+    /// Claim, apply and complete the next intent on the calling (acting) thread.
+    pub(crate) fn run_next(&self, apply: impl FnOnce(&TaskCommand) -> Disposition) -> Option<bool> {
+        // The session guard must not be held while `apply` runs: `apply` re-enters
+        // `Managed` (prepare, publish), and the mutex is not reentrant.
+        let owner = self.session().as_ref()?.owner.clone();
+        owner.run_next(apply)
     }
 
     pub(crate) fn launch(&self) -> Option<(String, u16)> {
