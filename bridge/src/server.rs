@@ -492,6 +492,11 @@ async fn serve_controller<S, E>(
                         replies.extend(stop_frame(&slot.0));
                     }
                     replies.push(approval_frame(&mut approval));
+                    // A lag may have dropped the live sandbox notice: replay it once from the flag.
+                    if !sandbox_sent && *slot.0.sandbox_unavailable.borrow() {
+                        sandbox_sent = true;
+                        replies.push(to_json(&SANDBOX_NOTICE));
+                    }
                     replies
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
