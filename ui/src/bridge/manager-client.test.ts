@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { connectManager } from "./manager-client";
-import type { TaskId } from "./management";
+import { REJECTED_REASONS, type TaskId } from "./management";
 
 class Socket {
   readyState = 1;
@@ -268,12 +268,15 @@ it("sends the folder and Safety level, and gives every folder refusal its own ou
     folder_missing: "folder_missing", folder_not_a_folder: "folder_not_a_folder",
     folder_not_allowed: "folder_not_allowed", folder_unavailable: "folder_unavailable",
     folder_busy: "folder_busy", sandbox_unavailable: "invalid", confirm_required: "invalid", invalid: "invalid", busy: "busy",
+    model_not_offered: "invalid",
   };
+  // Every closed-set reason has a deliberate outcome.
+  expect(Object.keys(expected).sort()).toEqual([...REJECTED_REASONS].sort());
   for (const [reason, outcome] of Object.entries(expected)) {
     socket.frame({ type: "rejected", reason });
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome }));
-    // The two mapped codes stay debuggable; nothing else carries one.
-    const mapped = reason === "sandbox_unavailable" || reason === "confirm_required";
+    // The mapped codes stay debuggable; nothing else carries one.
+    const mapped = reason === "sandbox_unavailable" || reason === "confirm_required" || reason === "model_not_offered";
     expect(update.mock.lastCall?.[0].code).toBe(mapped ? reason : undefined);
     expect(manager.create({ folder: "~/x" })).toBe(true);
     // Without a Safety level (the host offers no choice) no sandbox key is sent.
