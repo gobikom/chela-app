@@ -169,7 +169,7 @@ describe("task start options in the management contract", () => {
     for (const ok of ["agent/claude-sonnet-5", "chatgpt-codex/gpt-6.2", "opus", "a@b:c+d", "gpt-6..2", "x".repeat(128)]) {
       expect(modelIdOk(ok), ok).toBe(true);
     }
-    for (const bad of ["", "x".repeat(129), "-x", "--model", "/abs", "a//b", "a/../b", "..", "a b", "a\u0000b", "a\u202eb", "modèle", "a\\b", 3, null]) {
+    for (const bad of ["", "x".repeat(129), "-x", "--model", "/abs", "@x", "@file.txt", "a//b", "a/../b", "..", "a b", "a\u0000b", "a\u202eb", "modèle", "a\\b", 3, null]) {
       expect(modelIdOk(bad), JSON.stringify(bad)).toBe(false);
     }
   });

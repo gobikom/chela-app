@@ -106,7 +106,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || (type === "task_info" && (f === "sandbox" || f === "provider"));
+        const projected = type === "turn_failed" || (type === "task_info" && (f === "sandbox" || f === "provider" || f === "model"));
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -148,9 +148,15 @@ describe("protocol mirror", () => {
       expect(classifyEvent(JSON.stringify({ type: "task_info", folder, sandbox: "read-only", ...m })))
         .toEqual({ kind: "malformed", cause: "task_info.folder" });
     }
-    for (const model of [undefined, null, 3, ["glm-5.2"]]) {
+    // A model that is missing, not text or fails the bridge's id rule reads as none: never rendered unchecked.
+    for (const model of [undefined, null, 3, ["glm-5.2"], "", "@file", "-x", "/abs", "a b", "a\u202eb", "modèle",
+      "<img src=x>", "SYNTHETIC_TOKEN chela said", "x".repeat(129)]) {
       expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox: null, model, provider: "zai" })))
-        .toEqual({ kind: "malformed", cause: "task_info.model" });
+        .toEqual({ kind: "known", event: { type: "task_info", folder: "/w", sandbox: null, model: null, provider: "zai" } });
+    }
+    for (const model of ["glm-5.2", "agent/claude-sonnet-5", "a@b"]) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox: null, model, provider: "zai" })))
+        .toMatchObject({ kind: "known", event: { model } });
     }
   });
   it("mirrors the Rust providers and projects an unknown provider to other", () => {

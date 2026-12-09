@@ -137,7 +137,8 @@ pub struct TaskInfo {
     pub folder: String,
     /// The preset chela was actually started with.
     pub sandbox: Option<crate::wire::SandboxPreset>,
-    /// The id chela got as `--model`: an offered one, or the launch model.
+    /// The id chela got as `--model` (an offered one, or the launch model), or empty when the
+    /// launch model fails the catalog's id rule ([`crate::models::shown`]).
     pub model: String,
     pub provider: crate::models::Provider,
 }

@@ -28,8 +28,9 @@ pub enum ModelError {
     TooMany,
 }
 
-/// The syntax rule (D2.1): 1..=128 bytes of ASCII `[A-Za-z0-9._:/@+-]`, not starting with `-`
-/// or `/`, no `//` and no `..` segment. Keeps argv and display safe.
+/// The syntax rule (D2.1): 1..=128 bytes of ASCII `[A-Za-z0-9._:/@+-]`, not starting with `-`,
+/// `/` or `@` (no flag, absolute path or `@file`-style argument), no `//` and no `..` segment.
+/// Keeps argv and display safe.
 pub fn check(id: &str) -> Result<(), ModelError> {
     let charset = id
         .bytes()
@@ -37,13 +38,24 @@ pub fn check(id: &str) -> Result<(), ModelError> {
     if id.is_empty()
         || id.len() > MAX_MODEL_BYTES
         || !charset
-        || id.starts_with(['-', '/'])
+        || id.starts_with(['-', '/', '@'])
         || id.contains("//")
         || id.split('/').any(|segment| segment == "..")
     {
         return Err(ModelError::Invalid);
     }
     Ok(())
+}
+
+/// The model as `task_info` reports it: the id when it passes [`check`], else empty. A legacy
+/// launch model (desktop `config.json`/`CHELA_APP_MODEL`, CLI `--model`) is not otherwise checked,
+/// so an unchecked string never reaches the UI (#21); the UI reads empty as no model.
+pub fn shown(id: &str) -> String {
+    if check(id).is_ok() {
+        id.to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// The service a model id routes to. Closed set mirroring chela's `ProviderKind::detect`, plus
@@ -156,6 +168,8 @@ mod tests {
             "-x",
             "--model",
             "/abs",
+            "@x",
+            "@file.txt",
             "a//b",
             "a/../b",
             "..",
@@ -172,6 +186,15 @@ mod tests {
         }
         // A dot run inside a segment is not a `..` segment.
         assert_eq!(check("gpt-6..2"), Ok(()));
+    }
+
+    #[test]
+    fn task_info_shows_only_a_checked_id() {
+        assert_eq!(shown("chatgpt-codex/gpt-6.2"), "chatgpt-codex/gpt-6.2");
+        assert_eq!(shown("m1"), "m1");
+        for bad in ["my secret model", "@file", "-x", "a\u{202e}b", ""] {
+            assert_eq!(shown(bad), "", "{bad:?}");
+        }
     }
 
     #[test]

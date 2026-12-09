@@ -1,13 +1,13 @@
-import { PROVIDERS, type Provider } from "../protocol";
+import { PROVIDERS, modelIdOk, type Provider } from "../protocol";
+
+export { modelIdOk };
 
 const TASK_LIMIT = 2;
 // Room for two tasks, five 1024-byte recent folders after JSON escaping and eight 128-byte models
 // (bridge MAX_WRITE_BUFFER).
 const SNAPSHOT_LIMIT = 16384;
-/** bridge/src/models.rs `MAX_MODELS` and `MAX_MODEL_BYTES`. */
+/** bridge/src/models.rs `MAX_MODELS`. */
 const MODEL_LIMIT = 8;
-const MODEL_BYTES = 128;
-const MODEL_ID = /^[A-Za-z0-9._:@+][A-Za-z0-9._:/@+-]*$/;
 const RECENT_LIMIT = 5;
 const FOLDER_LIMIT = 1024;
 const ID = /^[a-f0-9]{16}$/;
@@ -102,12 +102,6 @@ function recentFolders(value: unknown): string[] | null {
     folders.push(folder);
   }
   return folders;
-}
-
-/** The bridge's model id rule (bridge/src/models.rs `check`). */
-export function modelIdOk(id: unknown): id is string {
-  return typeof id === "string" && id.length > 0 && id.length <= MODEL_BYTES && MODEL_ID.test(id)
-    && !id.includes("//") && !id.split("/").includes("..");
 }
 
 function offeredModels(value: unknown): OfferedModel[] | null {

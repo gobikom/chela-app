@@ -553,7 +553,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
     let info = TaskInfo {
         folder,
         sandbox,
-        model: model.to_owned(),
+        model: crate::models::shown(model),
         provider: crate::models::Provider::for_id(model),
     };
     Ok((
