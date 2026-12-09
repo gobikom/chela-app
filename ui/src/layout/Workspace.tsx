@@ -14,6 +14,8 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   const changes = useOwner((s) => s.changes);
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
   const total = (changes?.files.length ?? 0) + (changes?.more ?? 0);
+  // "Hasn't changed any files" is said only when nothing at all is known to have changed or may have.
+  const nothing = total === 0 && !changes?.outside && !changes?.unshown && !changes?.unlisted;
   return (
     <section aria-labelledby="changes-title">
       <h2 id="changes-title" className="text-sm font-semibold">{t("workspace.changes.title")}</h2>
@@ -23,7 +25,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
         <>
           {/* Announces the count only, never a path. */}
           <p role="status" className="mt-2 text-sm text-muted">
-            {total > 0 ? t("workspace.changes.count", { count: total }) : t("workspace.changes.empty")}
+            {total > 0 ? t("workspace.changes.count", { count: total }) : nothing ? t("workspace.changes.empty") : null}
           </p>
           {showPaths && changes && changes.files.length > 0 && (
             <ul role="list" className="mt-2 space-y-1 font-mono text-xs text-muted">
@@ -34,7 +36,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
           )}
           {changes && (
             <div className="mt-2 space-y-1 text-sm text-muted">
-              {changes.more > 0 && <p>{t("workspace.changes.more", { count: changes.more })}</p>}
+              {showPaths && changes.more > 0 && <p>{t("workspace.changes.more", { count: changes.more })}</p>}
               {changes.unlisted && <p>{t("workspace.changes.unlisted")}</p>}
               {changes.outside > 0 && <p>{t("workspace.changes.outside", { count: changes.outside })}</p>}
               {changes.unshown > 0 && <p>{t("workspace.changes.unshown", { count: changes.unshown })}</p>}

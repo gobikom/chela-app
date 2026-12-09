@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { ACTIVITY_LIMIT, createTaskStore } from "../bridge/store";
 import i18n from "../i18n";
 import { parseEvent } from "../protocol";
-import { Workspace } from "./Workspace";
+import { SHOW_PATHS, Workspace } from "./Workspace";
 import { TaskOwner } from "../bridge/owner";
 
 const useStore = createTaskStore();
@@ -115,4 +115,97 @@ it("shows the fixed approval-channel notice in English and Thai", async () => {
   await act(async () => { await i18n.changeLanguage("th"); });
   expect(labels()).toEqual(["chela ขออนุมัติจากคุณบนเครื่องนี้ไม่ได้ จึงจะไม่ทำงานที่ต้องได้รับอนุมัติ"]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
+});
+
+const frame = (over: Partial<Record<string, unknown>> = {}) => {
+  const event = parseEvent(JSON.stringify({ type: "changed_files", files: [], more: 0, outside: 0, unshown: 0, unlisted: false, ...over }));
+  if (!event) throw new Error("bad frame");
+  act(() => useStore.getState().apply(event));
+};
+const changes = () => within(screen.getByRole("region", { name: "Changed files" }));
+const PATH = "notes/SYNTHETIC_todo.md";
+
+it("shows the empty line before any frame and with an empty snapshot, with no section buttons", () => {
+  render(<Workspace />, { wrapper });
+  expect(changes().getByText("chela hasn't changed any files in this task yet.")).toBeInTheDocument();
+  frame();
+  expect(changes().getByText("chela hasn't changed any files in this task yet.")).toBeInTheDocument();
+  expect(changes().queryByRole("button")).not.toBeInTheDocument();
+  expect(changes().queryByRole("link")).not.toBeInTheDocument();
+});
+
+it("sits above Activity inside the Task details pane", () => {
+  render(<Workspace />, { wrapper });
+  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Changed files", "Activity"]);
+});
+
+it("shows counts and no file paths or more line while SHOW_PATHS is off", () => {
+  expect(SHOW_PATHS).toBe(false);
+  const { container } = render(<Workspace />, { wrapper });
+  frame({ files: [PATH, "a.txt"], more: 3 });
+  expect(changes().getByRole("status")).toHaveTextContent("5 files changed in this task");
+  expect(changes().queryByText(/and 3 more/)).not.toBeInTheDocument();
+  expect(container).not.toHaveTextContent("SYNTHETIC_todo");
+  expect(container).not.toHaveTextContent("a.txt");
+  expect(changes().queryByRole("list")).not.toBeInTheDocument();
+  frame({ files: [PATH] });
+  expect(changes().getByRole("status")).toHaveTextContent("1 file changed in this task");
+});
+
+it("lists paths as ltr text only when showPaths is on", () => {
+  const { container } = render(<Workspace showPaths />, { wrapper });
+  frame({ files: [PATH, "a.txt"] });
+  expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual([PATH, "a.txt"]);
+  expect(container.querySelector("bdi[dir=ltr]")).toHaveTextContent(PATH);
+  expect(changes().getByRole("status")).not.toHaveTextContent("SYNTHETIC");
+  expect(changes().queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("shows the unlisted, outside and unshown lines only when they apply, in English and Thai", async () => {
+  render(<Workspace />, { wrapper });
+  frame({ files: ["a.txt"] });
+  expect(changes().queryByText(/ran commands/)).not.toBeInTheDocument();
+  expect(changes().queryByText(/outside the work folder/)).not.toBeInTheDocument();
+  expect(changes().queryByText(/can't be shown safely/)).not.toBeInTheDocument();
+  frame({ files: ["a.txt"], unlisted: true, outside: 1, unshown: 2 });
+  expect(changes().getByText("chela also ran commands or other tools, which can change files that aren't listed here.")).toBeInTheDocument();
+  expect(changes().getByText("1 change outside the work folder (not shown)")).toBeInTheDocument();
+  expect(changes().getByText("2 file names can't be shown safely")).toBeInTheDocument();
+  await act(async () => { await i18n.changeLanguage("th"); });
+  const th = within(screen.getByRole("region", { name: "ไฟล์ที่เปลี่ยน" }));
+  expect(th.getByRole("status")).toHaveTextContent("งานนี้เปลี่ยนไฟล์ 1 ไฟล์");
+  expect(th.getByText("มีการเปลี่ยน 1 รายการนอกโฟลเดอร์งาน (ไม่แสดง)")).toBeInTheDocument();
+  expect(th.getByText("มีชื่อไฟล์ 2 รายการที่แสดงอย่างปลอดภัยไม่ได้")).toBeInTheDocument();
+  expect(th.getByText(/chela ใช้คำสั่งหรือเครื่องมืออื่นด้วย/)).toBeInTheDocument();
+});
+
+it("shows the fixed line for a Read only task, winning over everything, in English and Thai", async () => {
+  render(<Workspace />, { wrapper });
+  act(() => useStore.getState().apply({ type: "task_info", folder: "~/x", sandbox: "read-only", model: null, provider: "chatgpt" }));
+  frame({ files: ["a.txt"], unlisted: true, outside: 1 });
+  expect(changes().getByText("This task is Read only, so chela can't change files.")).toBeInTheDocument();
+  expect(changes().queryByRole("status")).not.toBeInTheDocument();
+  expect(changes().queryByText(/ran commands/)).not.toBeInTheDocument();
+  await act(async () => { await i18n.changeLanguage("th"); });
+  expect(within(screen.getByRole("region", { name: "ไฟล์ที่เปลี่ยน" })).getByText("งานนี้ตั้งเป็นอ่านอย่างเดียว chela จึงเปลี่ยนไฟล์ไม่ได้")).toBeInTheDocument();
+});
+
+it("says nothing changed only when nothing is known or possible; unlisted alone drops the empty line", () => {
+  render(<Workspace />, { wrapper });
+  const empty = "chela hasn't changed any files in this task yet.";
+  frame({ unlisted: true });
+  expect(changes().queryByText(empty)).not.toBeInTheDocument();
+  expect(changes().getByText(/ran commands/)).toBeInTheDocument();
+  frame({ outside: 1 });
+  expect(changes().queryByText(empty)).not.toBeInTheDocument();
+  frame({ unshown: 1 });
+  expect(changes().queryByText(empty)).not.toBeInTheDocument();
+  frame();
+  expect(changes().getByText(empty)).toBeInTheDocument();
+});
+
+it("shows the more line only with paths", () => {
+  render(<Workspace showPaths />, { wrapper });
+  frame({ files: ["a.txt"], more: 3 });
+  expect(changes().getByText("…and 3 more")).toBeInTheDocument();
 });
