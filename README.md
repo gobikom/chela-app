@@ -56,9 +56,14 @@ Then:
 ```sh
 cd desktop/src-tauri && cargo run
 ```
+
 Tests: `cargo test --locked` (in `desktop/src-tauri`).
 
 On Linux, the app exits with status `2` when it cannot confirm child cleanup during an otherwise successful app shutdown. If a display is available, Quit also shows a warning in Thai or English according to the desktop language. It closes on acknowledgement or after 30 seconds. Select **More time** to extend the warning once, up to a minute total. Closing an individual task keeps its slot occupied until the app observes the child's exit. Status `3` means a startup error was still waiting for the Setup window to accept it at exit. Status `4` signals stderr handle setup failed and `5` signals logger startup failed. An existing nonzero toolkit status takes precedence, followed by child shutdown, Setup delivery, and then logger startup.
+
+### AI models
+
+The **AI services** screen (rail) shows which model the visible task runs and, when `config.json` lists extra `models`, lets you pick the model for **new** tasks (the choice lasts until the page is reloaded; an open task keeps its model, and the New task dialog shows the model it will use). The screen also shows how to sign in to each service: ChatGPT and Grok with `chela login codex` / `chela login grok` in Terminal (ChatGPT also reuses an existing Codex app sign-in), Claude through the Claude Code app. API keys for the other services are set up outside chela app; the app never stores a key. It cannot check sign-in or usage: a service is marked only after a failed turn of the visible task says it needs a sign-in, hit its usage limit or had no such model.
 
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`

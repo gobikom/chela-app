@@ -4,12 +4,13 @@ import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
 import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
-import { TaskOwner } from "../bridge/owner";
-import { createTaskStore } from "../bridge/store";
+import { OwnerContext, TaskOwner } from "../bridge/owner";
+import { createTaskStore, type TaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
 import { STRIP, TaskView, useSection } from "./AppShell";
 import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
+import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode } from "./safety";
 import { Workspace } from "./Workspace";
 
@@ -22,11 +23,17 @@ const PHASE_DOT: Record<TaskPhase, string> = {
   stopped: "bg-warn", unconfirmed: "bg-warn", failed: "bg-warn", failed_unconfirmed: "bg-warn",
 };
 
+/** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
+function VisibleTask({ store, children }: { store: TaskStore | null; children: ReactNode }) {
+  // Always the same element type: swapping it when a task appears would remount every panel (and redial its socket).
+  return <OwnerContext.Provider value={store}>{children}</OwnerContext.Provider>;
+}
+
 function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, token, open, selected, initial, barSlot }: {
+function Panel({ task, token, open, selected, initial, barSlot, onVisible }: {
   task: ManagedTask;
   /** The strip's right-hand slot: the selected task's folder bar is drawn there, whatever section is showing. */
   barSlot: HTMLElement | null;
@@ -34,6 +41,8 @@ function Panel({ task, token, open, selected, initial, barSlot }: {
   open?: Open;
   selected: boolean;
   initial: boolean;
+  /** Reports this task's store while it is the selected one, so AI services can read the visible task. */
+  onVisible: (update: (current: TaskStore | null) => TaskStore | null) => void;
 }) {
   const { t } = useTranslation();
   const [store] = useState(createTaskStore);
@@ -41,6 +50,11 @@ function Panel({ task, token, open, selected, initial, barSlot }: {
   const active = useRef<Client | null>(null);
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
+  useEffect(() => {
+    if (!selected) return;
+    onVisible(() => store);
+    return () => onVisible((current) => (current === store ? null : current));
+  }, [selected, store, onVisible]);
   // Socket identity outlives its Ready phase so Stopped can keep the final frames.
   useLayoutEffect(() => () => {
     active.current?.close();
@@ -116,7 +130,14 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const { show } = useSection();
   const safetyMode = useSafetyMode();
   const { preset } = useSafetyChoice();
+  const modelChoice = useModelChoice();
+  const [visible, setVisible] = useState<TaskStore | null>(null);
   const [dialog, setDialog] = useState(false);
+  // A model refusal that arrives with no dialog open to explain it is shown here instead (until the next dialog).
+  const [modelRefusedClosed, setModelRefusedClosed] = useState(false);
+  const wasInFlight = useRef(false);
+  const dialogOpen = useRef(false);
+  dialogOpen.current = dialog;
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
@@ -128,6 +149,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const [failedNotices, setFailedNotices] = useState<TaskId[]>([]);
   const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
   const deferredRemoval = useRef<ManagedTask | undefined>(undefined);
+  useEffect(() => {
+    if (wasInFlight.current && !inFlight && outcome === "model_not_offered" && !dialogOpen.current) setModelRefusedClosed(true);
+    wasInFlight.current = inFlight;
+  }, [inFlight, outcome]);
+  useEffect(() => { if (dialog) setModelRefusedClosed(false); }, [dialog]);
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
@@ -262,6 +288,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
       </div>
       {/* Notice and live status stay outside TaskView so they remain visible and announced on Settings. */}
       {notice}
+      {modelRefusedClosed && <p role="status" className="px-3 py-1 text-sm text-warn">{t("ai.error.model_not_offered")}</p>}
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
@@ -287,6 +314,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           </div>
         )}
       </div>
+      <VisibleTask store={visible}>
       <TaskView className="flex min-h-0 flex-1 flex-col">
       <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
         tabIndex={-1} className="px-3 text-sm text-muted">
@@ -301,16 +329,23 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           selected={current?.task === task.task}
           initial={task.request === null}
           barSlot={barSlot}
+          onVisible={setVisible}
         />
       ))}
       </TaskView>
+      </VisibleTask>
       {dialog && (
         <NewTaskDialog
           recent={recentFolders}
           inFlight={inFlight}
           outcome={outcome}
-          start={(folder) => create({ folder, ...(safetyMode === "choose" && { sandbox: preset }) }) !== false}
-          openSettings={() => { setDialog(false); show("settings"); }}
+          start={(folder) => create({
+            folder,
+            ...(safetyMode === "choose" && { sandbox: preset }),
+            ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
+          }) !== false}
+          openSettings={() => { setDialog(false); show("settings", { focusHeading: true }); }}
+          openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
           close={(accepted) => {
             // After a cancel the "+" button gets focus back (once the dialog's inert backdrop is gone);
             // after an accepted start the focus recovery above moves it to the new task.

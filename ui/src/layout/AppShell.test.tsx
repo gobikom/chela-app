@@ -20,7 +20,7 @@ it("shows the chela brand in the banner and the body inside main", () => {
   expect(banner.parentElement).toBe(main.parentElement);
 });
 
-it("lists the 7 app sections in order with Tasks current and Settings available", () => {
+it("lists the 7 app sections in order with Tasks current and AI services and Settings available", () => {
   render(<AppShell><p>body</p></AppShell>);
   const buttons = rail();
   expect(buttons.map((b) => b.textContent)).toEqual(NAMES);
@@ -33,7 +33,11 @@ it("lists the 7 app sections in order with Tasks current and Settings available"
   expect(settings).not.toHaveAttribute("aria-describedby");
   expect(settings).not.toHaveAccessibleDescription("Coming soon");
   expect(settings).toHaveAttribute("title", "Settings");
-  for (const button of buttons.slice(1, 6)) {
+  const ai = buttons[3]!;
+  expect(ai).not.toHaveAttribute("aria-disabled");
+  expect(ai).not.toHaveAttribute("aria-current");
+  expect(ai).toHaveAttribute("title", "AI services");
+  for (const button of [buttons[1]!, buttons[2]!, buttons[4]!, buttons[5]!]) {
     expect(button).not.toHaveAttribute("aria-current");
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAccessibleDescription("Coming soon");

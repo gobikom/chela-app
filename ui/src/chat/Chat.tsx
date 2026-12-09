@@ -13,6 +13,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { useOwner, useOwnerStore } from "../bridge/owner";
+import { useSection } from "../layout/AppShell";
+import { useModelChoice } from "../layout/model-choice";
 import type { Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
@@ -33,6 +35,8 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
+  const { show } = useSection();
+  const { canChoose } = useModelChoice();
   const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
   const user = who === "chat.you";
   return (
@@ -49,7 +53,15 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
       {failure ? (
         <>
           <p className="text-xs text-warn">{t(`chat.failed.${failure}`)}</p>
-          <p className="text-xs text-muted">{t(`chat.failed_hint.${failure}`)}</p>
+          <p className="text-xs text-muted">
+            {t(canChoose && (failure === "model_unavailable" || failure === "usage_limit")
+              ? `chat.failed_hint_choice.${failure}` : `chat.failed_hint.${failure}`)}
+          </p>
+          {(failure === "model_unavailable" || failure === "sign_in_required" || failure === "usage_limit") && (
+            <Button variant="ghost" className="mt-1 px-3 py-1 text-xs" onClick={() => show("ai_services", { focusHeading: true })}>
+              {t("chat.open_ai_services")}
+            </Button>
+          )}
         </>
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {promptStatus && <p role="status" className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}

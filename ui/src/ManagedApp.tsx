@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
 import { AppShell, STRIP, TaskView } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
+import { ModelCatalogProvider } from "./layout/model-choice";
 import { SafetyModeProvider } from "./layout/safety";
 import { Button } from "./ui/Button";
 
@@ -11,6 +12,7 @@ type Props = {
   open?: (url: string, protocols: string[]) => WebSocket;
 };
 type Manager = ReturnType<typeof connectManager>;
+const inline = (outcome: string) => outcome.startsWith("folder_") || outcome === "model_not_offered";
 
 export function ManagedApp({ token, open }: Props) {
   const { t } = useTranslation();
@@ -27,7 +29,7 @@ export function ManagedApp({ token, open }: Props) {
 
 function ManagedSession({ token, open }: Props & { token: string }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [], recentFolders: [], sandboxChoice: false });
+  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null });
   const [manager, setManager] = useState<Manager | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
 
@@ -38,15 +40,15 @@ function ManagedSession({ token, open }: Props & { token: string }) {
   }, [token, open]);
 
   const alarm = state.status === "failed" || state.fault !== null
-    || (state.outcome !== null && state.outcome !== "accepted" && !state.outcome.startsWith("folder_"));
+    || (state.outcome !== null && state.outcome !== "accepted" && !inline(state.outcome));
   const notice = (
     <>
       <p ref={status} role="status" tabIndex={-1} className={`px-3 py-1 text-sm ${alarm ? "text-warn" : "text-muted"}`}>
         {[
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),
-          // Folder refusals are explained inline in the New task dialog, so the status line stays out of it.
-          state.outcome && state.outcome !== "accepted" && !state.outcome.startsWith("folder_") && t(`tabs.manager.${state.outcome}`),
+          // Folder and model refusals are explained inline in the New task dialog, so the status line stays out of it.
+          state.outcome && state.outcome !== "accepted" && !inline(state.outcome) && t(`tabs.manager.${state.outcome}`),
         ].filter(Boolean).join(" ")}
       </p>
       {state.status === "failed" && (
@@ -62,6 +64,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
 
   return (
     <SafetyModeProvider mode={state.sandboxChoice ? "choose" : "unavailable"}>
+    <ModelCatalogProvider models={state.models} defaultModel={state.defaultModel}>
     <ManagedDeck
         tasks={state.tasks}
         token={token}
@@ -77,6 +80,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         close={(task) => { manager?.closeTask(task); }}
         notice={notice}
       />
+    </ModelCatalogProvider>
     </SafetyModeProvider>
   );
 }

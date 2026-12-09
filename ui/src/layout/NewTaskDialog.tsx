@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { useTranslation } from "react-i18next";
 import { FOLDER_OUTCOMES, type FolderOutcome, type Outcome } from "../bridge/manager-client";
 import { Button } from "../ui/Button";
+import { modelLabel, useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode } from "./safety";
 
 const TYPED = "typed";
@@ -26,6 +27,7 @@ export function basename(path: string): string {
 }
 const FIELD = "w-full rounded-md border border-control bg-bg px-3 py-2 text-sm text-fg placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
+const MODEL_ERROR = "ai.error.model_not_offered";
 const FOLDER_ERROR: Record<FolderOutcome, string> = {
   folder_missing: "folder.error.missing",
   folder_not_a_folder: "folder.error.not_a_folder",
@@ -38,6 +40,7 @@ const FOLDER_ERROR: Record<FolderOutcome, string> = {
 export function createErrorKey(outcome: Outcome | null): string | null {
   if (outcome === null || outcome === "accepted" || outcome === "duplicate") return null;
   if (outcome === "unknown") return "folder.error.unconfirmed";
+  if (outcome === "model_not_offered") return MODEL_ERROR;
   return (FOLDER_OUTCOMES as readonly string[]).includes(outcome)
     ? FOLDER_ERROR[outcome as FolderOutcome]
     : `tabs.manager.${outcome}`;
@@ -54,15 +57,19 @@ type Props = {
   start: (folder: string) => boolean;
   /** Leave the dialog and open Settings. */
   openSettings: () => void;
+  /** Leave the dialog and open AI services. */
+  openAiServices?: () => void;
   /** Close without starting (Cancel, Esc, backdrop) or after the bridge accepted. */
   close: (accepted: boolean) => void;
 };
 
 /** "+ New task": pick a recent folder or type a path, see the Safety level, start. The bridge validates the path. */
-export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, close }: Props) {
+export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, openAiServices, close }: Props) {
   const { t } = useTranslation();
   const mode = useSafetyMode();
   const { preset } = useSafetyChoice();
+  const modelChoice = useModelChoice();
+  const { reset: resetModel } = modelChoice;
   const id = useId();
   const backdrop = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -72,6 +79,8 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   const [error, setError] = useState<string | null>(null);
   const submitted = useRef(false);
   const errorId = `${id}-error`;
+  const modelError = error === MODEL_ERROR;
+  const changeModel = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     // Focus the first recent folder, or the path field when there is none.
@@ -113,9 +122,16 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
       return;
     }
     setError(key);
+    if (key === MODEL_ERROR) {
+      // The list changed under the choice: fall back to the default, and point at where to pick again.
+      resetModel();
+      // Without a Change button (one model left) the Start button is the next step.
+      (changeModel.current ?? panel.current?.querySelector<HTMLButtonElement>("[data-task-action=create]"))?.focus();
+      return;
+    }
     const checked = panel.current?.querySelector<HTMLInputElement>('input[name="folder"]:checked');
     (selected !== TYPED && checked ? checked : field.current)?.focus();
-  }, [inFlight, outcome, close, selected]);
+  }, [inFlight, outcome, close, selected, resetModel]);
 
   // Closing is refused while the create is waiting: the outcome decides whether the dialog stays.
   function dismiss() {
@@ -176,7 +192,7 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
           <fieldset className="mt-4">
             <legend id={`${id}-legend`} className="text-sm font-semibold">{t("newtask.folder")}</legend>
             <p className="mt-1 text-sm text-muted">{t("newtask.folder_hint")}</p>
-            <div role="radiogroup" aria-labelledby={`${id}-legend`} aria-describedby={error ? errorId : undefined} className="mt-2 flex flex-col gap-1">
+            <div role="radiogroup" aria-labelledby={`${id}-legend`} aria-describedby={error && !modelError ? errorId : undefined} className="mt-2 flex flex-col gap-1">
               {recent.map((folder) => (
                 <label
                   key={folder}
@@ -209,12 +225,12 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
               autoCapitalize="off"
               spellCheck={false}
               placeholder="~/Documents/my-project"
-              aria-invalid={error !== null}
-              aria-describedby={error ? errorId : undefined}
+              aria-invalid={error !== null && !modelError}
+              aria-describedby={error && !modelError ? errorId : undefined}
               onChange={(event) => { setTyped(event.target.value); setSelected(TYPED); setError(null); }}
               className={`mt-1 ${FIELD}`}
             />
-            {error && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(error)}</p>}
+            {error && !modelError && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(error)}</p>}
           </fieldset>
           {mode === "choose" && (
             <p className="mt-4 flex flex-wrap items-center gap-x-2 text-sm text-muted">
@@ -225,6 +241,24 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
               </button>
             </p>
           )}
+          {modelChoice.canChoose && modelChoice.selected && (
+            <>
+              <p className="mt-2 flex flex-wrap items-center gap-x-2 text-sm text-muted">
+                <span title={modelChoice.selected.id}>
+                  {t("newtask.model", {
+                    model: modelLabel(modelChoice.selected.id),
+                    service: t(`ai.provider.${modelChoice.selected.provider}`),
+                  })}
+                </span>
+                <button ref={changeModel} type="button" onClick={openAiServices}
+                  aria-describedby={modelError ? errorId : undefined}
+                  className="rounded-md text-accent underline underline-offset-2 hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                  {t("newtask.change_model")}
+                </button>
+              </p>
+            </>
+          )}
+          {modelError && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(MODEL_ERROR)}</p>}
           <div className="mt-6 flex justify-end gap-2">
             <Button variant="ghost" aria-disabled={inFlight || undefined} className={inFlight ? "cursor-not-allowed opacity-50" : ""} onClick={dismiss}>{t("safety.cancel")}</Button>
             <Button type="submit" data-task-action="create" disabled={inFlight}>{t("newtask.start")}</Button>

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
+import { useHeadingFocus } from "./AppShell";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { SafetyChoiceSection } from "./SafetyChoice";
 
@@ -20,10 +21,11 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 /** Only settings that work today; rows without a backend are left out (issue #185). */
 export function Settings() {
   const { t } = useTranslation();
+  const heading = useHeadingFocus();
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[780px] px-6 py-8">
-        <h1 className="text-xl font-semibold">{t("settings.title")}</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold outline-none">{t("settings.title")}</h1>
         <h2 className={SECTION}>{t("settings.safety")}</h2>
         <SafetyChoiceSection />
         <h2 className={SECTION}>{t("settings.display")}</h2>

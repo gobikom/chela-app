@@ -1,5 +1,7 @@
-import { createContext, useContext, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { AiServices } from "./AiServices";
+import { ModelChoiceProvider } from "./model-choice";
 import { Settings } from "./Settings";
 import { SafetyProvider } from "./safety";
 
@@ -17,24 +19,43 @@ const SECTIONS = [
   ["settings", "M3 5.5h14M3 10h14M3 14.5h14M7 4v3M13 8.5v3M9 13v3"],
 ] as const;
 
-type Section = "tasks" | "settings";
+export type Section = "tasks" | "ai_services" | "settings";
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
-const SectionContext = createContext<{ section: Section; show: (section: Section) => void }>({ section: "tasks", show: () => {} });
+// `focusHeading`: the section was opened by an in-page button (not the rail), so it should move focus to its h1.
+// The rail keeps focus on its own button, so arrowing through it is never interrupted.
+type ShowOptions = { focusHeading?: boolean };
+const SectionContext = createContext<{ section: Section; focusHeading: boolean; show: (section: Section, options?: ShowOptions) => void }>({
+  section: "tasks", focusHeading: false, show: () => {},
+});
 export const useSection = () => useContext(SectionContext);
 
-/** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings takes its place. */
+/** Ref for a section's h1: focuses it on mount when the section was opened by an in-page button. */
+export function useHeadingFocus() {
+  const { focusHeading } = useSection();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focusHeading) heading.current?.focus();
+    // Mount only: a later re-render must not pull focus back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return heading;
+}
+
+/** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings or AI services takes its place. */
 export function TaskView({ className, children }: { className?: string; children: ReactNode }) {
-  const settings = useSection().section === "settings";
+  const { section } = useSection();
+  const away = section !== "tasks";
   return (
     <>
       {/* No display utility while hidden: Tailwind's preflight `[hidden]` rule would lose to it. */}
-      <div hidden={settings} className={settings ? undefined : className}>{children}</div>
-      {settings && <Settings />}
+      <div hidden={away} className={away ? undefined : className}>{children}</div>
+      {section === "settings" && <Settings />}
+      {section === "ai_services" && <AiServices />}
     </>
   );
 }
 
-function Rail({ section, show }: { section: Section; show: (section: Section) => void }) {
+function Rail({ section, show }: { section: Section; show: (section: Section, options?: ShowOptions) => void }) {
   const { t } = useTranslation();
   const [focus, setFocus] = useState(0);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -53,7 +74,7 @@ function Rail({ section, show }: { section: Section; show: (section: Section) =>
         className="flex flex-col items-center gap-1">
         {SECTIONS.map(([key, path], i) => {
           const label = t(`rail.${key}`);
-          const enabled = key === "tasks" || key === "settings";
+          const enabled = key === "tasks" || key === "ai_services" || key === "settings";
           const current = key === section;
           return (
             <button
@@ -86,10 +107,13 @@ function Rail({ section, show }: { section: Section; show: (section: Section) =>
 /** App frame: brand banner, section rail, and `main` (a STRIP supplied by the caller, then a TaskView). Navigation is in-memory only: a reload starts on Tasks. */
 export function AppShell({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-  const [section, show] = useState<Section>("tasks");
+  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean }>({ section: "tasks", focusHeading: false });
+  const { section, focusHeading } = shown;
+  const show = (next: Section, options?: ShowOptions) => setShown({ section: next, focusHeading: options?.focusHeading === true });
   return (
-    <SectionContext.Provider value={{ section, show }}>
+    <SectionContext.Provider value={{ section, focusHeading, show }}>
     <SafetyProvider>
+    <ModelChoiceProvider>
     <div className="grid h-screen grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <header className="relative z-10 col-start-1 row-start-1 flex items-center gap-2 whitespace-nowrap border-b border-line ps-3.5">
         <span aria-hidden="true" className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent font-mono text-sm text-accent-fg">❯</span>
@@ -98,6 +122,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Rail section={section} show={show} />
       <main className="col-start-2 row-span-2 row-start-1 flex min-h-0 flex-col">{children}</main>
     </div>
+    </ModelChoiceProvider>
     </SafetyProvider>
     </SectionContext.Provider>
   );
