@@ -23,7 +23,8 @@ it("has one h1, then Safety, Display and About, and only the two Language radios
     ["H2", "Display"],
     ["H2", "About"],
   ]);
-  const focusable = Array.from(container.querySelectorAll(FOCUSABLE));
+  // The h1 is a programmatic focus target only (tabindex -1), not a tab stop.
+  const focusable = Array.from(container.querySelectorAll(FOCUSABLE)).filter((el) => el.getAttribute("tabindex") !== "-1");
   expect(focusable.map((el) => (el as HTMLInputElement).type)).toEqual(["radio", "radio"]);
   for (const role of ["button", "switch", "combobox", "checkbox", "link", "textbox"]) {
     expect(screen.queryAllByRole(role), role).toHaveLength(0);

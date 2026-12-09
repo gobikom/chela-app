@@ -61,6 +61,8 @@
   "ai.signin.chatgpt_alt": "ถ้าลงชื่อเข้าใช้แอป Codex อยู่แล้ว chela จะใช้บัญชีนั้นได้เลย",
   "ai.signin.claude_code": "ลงชื่อเข้าใช้ผ่านแอป Claude Code บนเครื่องนี้",
   "ai.signin.api_key": "ใช้ API key ที่ตั้งค่าไว้นอก chela app",
+  "ai.signin.api_key_link": "วิธีตั้งค่า API key",
+  "ai.copy_failed": "คัดลอกไม่ได้ เลือกคำสั่งแล้วคัดลอกเอง",
   "ai.copy": "คัดลอก",
   "ai.copied": "คัดลอกแล้ว",
   "ai.status.sign_in_required": "งานนี้: ต้องลงชื่อเข้าใช้",

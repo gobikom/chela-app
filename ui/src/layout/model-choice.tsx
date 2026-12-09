@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { OfferedModel } from "../bridge/management";
 
 /** What the bridge offers a new task (managed mode only; the single-task page has no catalog). */
@@ -12,7 +12,23 @@ const ChoiceContext = createContext<{ choice: string | null; setChoice: (id: str
 /** The models the bridge listed in its last snapshot. Absent (null) outside managed mode. */
 export function ModelCatalogProvider({ models, defaultModel, children }: Catalog & { children: ReactNode }) {
   const value = useMemo(() => ({ models, defaultModel }), [models, defaultModel]);
-  return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>;
+  return (
+    <CatalogContext.Provider value={value}>
+      <StaleChoice />
+      {children}
+    </CatalogContext.Provider>
+  );
+}
+
+/** Drops a choice the catalog no longer offers, so it cannot come back if the model is listed again later. */
+function StaleChoice() {
+  const catalog = useContext(CatalogContext);
+  const { choice, setChoice } = useContext(ChoiceContext);
+  const stale = choice !== null && catalog !== null && !catalog.models.some((m) => m.id === choice);
+  useEffect(() => {
+    if (stale) setChoice(null);
+  }, [stale, setChoice]);
+  return null;
 }
 
 /** Session-only choice for NEW tasks (like Safety). `null` means the default; it resets on reload. */

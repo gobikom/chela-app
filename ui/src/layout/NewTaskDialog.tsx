@@ -125,7 +125,8 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
     if (key === MODEL_ERROR) {
       // The list changed under the choice: fall back to the default, and point at where to pick again.
       resetModel();
-      changeModel.current?.focus();
+      // Without a Change button (one model left) the Start button is the next step.
+      (changeModel.current ?? panel.current?.querySelector<HTMLButtonElement>("[data-task-action=create]"))?.focus();
       return;
     }
     const checked = panel.current?.querySelector<HTMLInputElement>('input[name="folder"]:checked');
@@ -255,9 +256,9 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
                   {t("newtask.change_model")}
                 </button>
               </p>
-              {modelError && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(MODEL_ERROR)}</p>}
             </>
           )}
+          {modelError && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(MODEL_ERROR)}</p>}
           <div className="mt-6 flex justify-end gap-2">
             <Button variant="ghost" aria-disabled={inFlight || undefined} className={inFlight ? "cursor-not-allowed opacity-50" : ""} onClick={dismiss}>{t("safety.cancel")}</Button>
             <Button type="submit" data-task-action="create" disabled={inFlight}>{t("newtask.start")}</Button>

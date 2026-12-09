@@ -58,7 +58,7 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
               ? `chat.failed_hint_choice.${failure}` : `chat.failed_hint.${failure}`)}
           </p>
           {(failure === "model_unavailable" || failure === "sign_in_required" || failure === "usage_limit") && (
-            <Button variant="ghost" className="mt-1 px-3 py-1 text-xs" onClick={() => show("ai_services")}>
+            <Button variant="ghost" className="mt-1 px-3 py-1 text-xs" onClick={() => show("ai_services", { focusHeading: true })}>
               {t("chat.open_ai_services")}
             </Button>
           )}

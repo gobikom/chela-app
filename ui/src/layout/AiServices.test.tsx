@@ -217,3 +217,87 @@ it("no button for commands_blocked or unknown", () => {
   act(() => { m.task(first).frame({ type: "turn_started" }); m.task(first).frame({ type: "turn_failed", reason: "commands_blocked" }); m.task(first).frame({ type: "turn_ended", stop_reason: "error" }); });
   expect(screen.queryByRole("button", { name: "Open AI services" })).toBeNull();
 });
+
+it("renders no This task card when the model is null and the service is unknown", async () => {
+  const { task } = await openScreen(choice, null);
+  act(() => task(first).frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: null }));
+  expect(screen.queryByText("This task")).toBeNull();
+  expect(screen.queryByText("Other service")).toBeNull();
+});
+
+it("API-key services link to the README section", async () => {
+  await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }], default_model: "deepseek-v4" });
+  const link = screen.getByRole("link", { name: "How to set up an API key" });
+  expect(link).toHaveAttribute("href", "https://github.com/gobikom/chela-app#ai-models");
+  expect(link).toHaveAttribute("rel", "noopener noreferrer");
+});
+
+it("service avatars are distinct, short and aria-hidden", async () => {
+  await openScreen({ ...choice, models: [CLAUDE, GPT, GROK] });
+  const avatars = screen.getAllByRole("listitem").map((r) => r.querySelector("span[aria-hidden]")!);
+  expect(avatars.map((a) => a.textContent)).toEqual(["Cl", "G", "X"]);
+  avatars.forEach((a) => expect(a).toHaveAttribute("aria-hidden", "true"));
+});
+
+it("a rejected clipboard write says so politely, selects the command, and Copied still times out", async () => {
+  const { u } = await openScreen({ ...choice, models: [GPT], default_model: GPT.id });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const copy = screen.getByRole("button", { name: "Copy" });
+    await u.click(copy);
+    const live = screen.getByText("Couldn't copy. Select the command and copy it yourself.");
+    expect(live).toHaveAttribute("aria-live", "polite");
+    await u.click(copy);
+    expect(screen.queryByText(/Couldn't copy/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Copied" })).toBeVisible();
+    await u.click(screen.getByRole("button", { name: "Copied" }));
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(screen.getByRole("button", { name: "Copied" })).toBeVisible(); // timer restarted by the second click
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("the Thai copy-failure text exists", () => {
+  expect(i18n.getResource("th", "translation", "ai.copy_failed")).toBe("คัดลอกไม่ได้ เลือกคำสั่งแล้วคัดลอกเอง");
+});
+
+it("Open AI services (failed turn) moves focus to the AI services heading; the rail does not", async () => {
+  const m = managed();
+  render(<ManagedApp token="fixture" open={m.open} />);
+  act(() => m.management().frame(snapshot(choice)));
+  act(() => m.task(first).onopen?.());
+  act(() => m.task(first).frame(info()));
+  act(() => { m.task(first).frame({ type: "turn_started" }); m.task(first).frame({ type: "turn_failed", reason: "model_unavailable" }); m.task(first).frame({ type: "turn_ended", stop_reason: "error" }); });
+  await user().click(screen.getByRole("button", { name: "Open AI services" }));
+  expect(screen.getByRole("heading", { level: 1, name: "AI services" })).toHaveFocus();
+});
+
+it("the rail keeps focus on its own button", async () => {
+  await openScreen();
+  expect(rail("AI services")).toHaveFocus();
+});
+
+it("Change in AI services (New task dialog) moves focus to the AI services heading", async () => {
+  const m = managed();
+  render(<ManagedApp token="fixture" open={m.open} />);
+  act(() => m.management().frame(snapshot(choice)));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(screen.getByRole("button", { name: "Change in AI services" }));
+  expect(screen.getByRole("heading", { level: 1, name: "AI services" })).toHaveFocus();
+});
+
+it("Change in Settings moves focus to the Settings heading", async () => {
+  const m = managed();
+  render(<ManagedApp token="fixture" open={m.open} />);
+  act(() => m.management().frame(snapshot(choice)));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(screen.getByRole("button", { name: "Change in Settings" }));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+});

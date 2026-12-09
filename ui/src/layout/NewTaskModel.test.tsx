@@ -107,3 +107,34 @@ it("is localized in Thai", async () => {
   expect(within(dialog).getByText("โมเดล: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "เปลี่ยนในบริการ AI" })).toBeVisible();
 });
+
+it("model_not_offered with one model left: the alert still shows and focus falls back to Start", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(screen.getByRole("button", { name: "Change in AI services" }));
+  await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(screen.getByRole("button", { name: "Start task" }));
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models: [CLAUDE], default_model: CLAUDE.id,
+  }));
+  act(() => management.frame({ type: "rejected", reason: "model_not_offered" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("That model is no longer offered. Pick another one.");
+  expect(within(dialog).queryByRole("button", { name: "Change in AI services" })).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "Start task" })).toHaveFocus();
+});
+
+it("a stale model choice is dropped when the catalog no longer lists it", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(screen.getByRole("button", { name: "Change in AI services" }));
+  await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  const snap = (models: object[]) => ({ type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models, default_model: CLAUDE.id });
+  act(() => management.frame(snap([CLAUDE])));
+  act(() => management.frame(snap([CLAUDE, GPT])));
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  expect(within(screen.getByRole("dialog")).getByText("Model: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
+});

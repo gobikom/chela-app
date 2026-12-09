@@ -1,7 +1,8 @@
-import { useContext, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { OwnerContext } from "../bridge/owner";
 import type { Provider, TurnFailureReason } from "../protocol";
+import { useHeadingFocus } from "./AppShell";
 import { modelLabel, useModelChoice } from "./model-choice";
 
 const SECTION = "mb-2 mt-8 text-xs font-semibold uppercase tracking-wide text-muted";
@@ -17,14 +18,24 @@ const STATUS: Partial<Record<TurnFailureReason, string>> = {
   model_unavailable: "ai.status.model_unavailable",
 };
 const COPIED_MS = 2000;
+/** Short, distinct avatar text per service (decorative; the name is always next to it). */
+const INITIAL: Record<Provider, string> = {
+  claude_code: "Cl", anthropic: "An", chatgpt: "G", openai: "O", grok: "X", zai: "Z", deepseek: "D", opencode: "Oc", other: "?",
+};
+const API_KEY_DOC = "https://github.com/gobikom/chela-app#ai-models";
 
 function CopyCommand({ command }: { command: string }) {
   const { t } = useTranslation();
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const copied = state === "copied";
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   async function copy(code: HTMLElement | null) {
+    clearTimeout(timer.current);
     try {
       await navigator.clipboard.writeText(command);
     } catch {
+      setState("failed");
       // No clipboard access: select the command so Cmd+C works.
       const selection = window.getSelection();
       if (code && selection) {
@@ -35,8 +46,8 @@ function CopyCommand({ command }: { command: string }) {
       }
       return;
     }
-    setCopied(true);
-    setTimeout(() => setCopied(false), COPIED_MS);
+    setState("copied");
+    timer.current = setTimeout(() => setState("idle"), COPIED_MS);
   }
   const id = `cmd-${command.replace(/\s+/g, "-")}`;
   return (
@@ -50,7 +61,9 @@ function CopyCommand({ command }: { command: string }) {
       >
         {t(copied ? "ai.copied" : "ai.copy")}
       </button>
-      <span className="sr-only" aria-live="polite">{copied ? t("ai.copied") : ""}</span>
+      <span className={state === "failed" ? "w-full text-xs text-warn" : "sr-only"} aria-live="polite">
+        {state === "copied" ? t("ai.copied") : state === "failed" ? t("ai.copy_failed") : ""}
+      </span>
     </span>
   );
 }
@@ -62,7 +75,7 @@ function ServiceRow({ provider, status }: { provider: Provider; status: string |
   return (
     <li className="flex items-start gap-3 px-4 py-3 text-sm">
       <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-raised font-semibold text-muted">
-        {Array.from(name)[0]}
+        {INITIAL[provider]}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -70,7 +83,18 @@ function ServiceRow({ provider, status }: { provider: Provider; status: string |
           {status !== null && <p className="text-warn">{t(status)}</p>}
         </div>
         {command === undefined ? (
-          <p className="text-muted">{t(SIGNIN_NOTE[provider] ?? "ai.signin.api_key")}</p>
+          <p className="text-muted">
+            {t(SIGNIN_NOTE[provider] ?? "ai.signin.api_key")}
+            {SIGNIN_NOTE[provider] === undefined && (
+              <>
+                {" "}
+                <a href={API_KEY_DOC} target="_blank" rel="noopener noreferrer"
+                  className="rounded-md text-accent underline underline-offset-2 hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                  {t("ai.signin.api_key_link")}
+                </a>
+              </>
+            )}
+          </p>
         ) : (
           <>
             <p className="mb-1 text-muted">{t("ai.signin.terminal")}</p>
@@ -100,24 +124,27 @@ function useVisibleTask() {
 /** AI services: which model this task runs, the model for new tasks, and how to sign in. Nothing here is live status. */
 export function AiServices() {
   const { t } = useTranslation();
+  const heading = useHeadingFocus();
   const { info, failure } = useVisibleTask();
   const choice = useModelChoice();
   const modelValue = (id: string, provider: Provider) =>
     t("ai.model_value", { model: modelLabel(id), service: t(`ai.provider.${provider}`) });
 
   // The task's model may be unknown (null): then only its service is shown, or nothing at all.
+  // A null model with no known service ("other": the bridge omitted or sent an unknown one) has nothing to show.
   const taskLine = info === null ? null
     : info.model !== null ? modelValue(info.model, info.provider)
-      : t(`ai.provider.${info.provider}`);
+      : info.provider === "other" ? null
+        : t(`ai.provider.${info.provider}`);
   const providers: Provider[] = choice.models.length > 0
     ? [...new Set(choice.models.map((m) => m.provider))]
-    : info === null ? [] : [info.provider];
+    : info === null || (info.provider === "other" && info.model === null) ? [] : [info.provider];
   const status = failure !== null ? (STATUS[failure] ?? null) : null;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[780px] px-6 py-8">
-        <h1 className="text-xl font-semibold">{t("ai.title")}</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold outline-none">{t("ai.title")}</h1>
         <p className="mt-1 text-sm text-muted">{t("ai.intro")}</p>
 
         {taskLine !== null && (

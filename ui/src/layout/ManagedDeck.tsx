@@ -133,6 +133,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const modelChoice = useModelChoice();
   const [visible, setVisible] = useState<TaskStore | null>(null);
   const [dialog, setDialog] = useState(false);
+  // A model refusal that arrives with no dialog open to explain it is shown here instead (until the next dialog).
+  const [modelRefusedClosed, setModelRefusedClosed] = useState(false);
+  const wasInFlight = useRef(false);
+  const dialogOpen = useRef(false);
+  dialogOpen.current = dialog;
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
@@ -144,6 +149,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const [failedNotices, setFailedNotices] = useState<TaskId[]>([]);
   const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
   const deferredRemoval = useRef<ManagedTask | undefined>(undefined);
+  useEffect(() => {
+    if (wasInFlight.current && !inFlight && outcome === "model_not_offered" && !dialogOpen.current) setModelRefusedClosed(true);
+    wasInFlight.current = inFlight;
+  }, [inFlight, outcome]);
+  useEffect(() => { if (dialog) setModelRefusedClosed(false); }, [dialog]);
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
@@ -278,6 +288,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
       </div>
       {/* Notice and live status stay outside TaskView so they remain visible and announced on Settings. */}
       {notice}
+      {modelRefusedClosed && <p role="status" className="px-3 py-1 text-sm text-warn">{t("ai.error.model_not_offered")}</p>}
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
@@ -333,8 +344,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             ...(safetyMode === "choose" && { sandbox: preset }),
             ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
           }) !== false}
-          openSettings={() => { setDialog(false); show("settings"); }}
-          openAiServices={() => { setDialog(false); show("ai_services"); }}
+          openSettings={() => { setDialog(false); show("settings", { focusHeading: true }); }}
+          openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
           close={(accepted) => {
             // After a cancel the "+" button gets focus back (once the dialog's inert backdrop is gone);
             // after an accepted start the focus recovery above moves it to the new task.

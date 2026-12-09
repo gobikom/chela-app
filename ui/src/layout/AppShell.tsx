@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AiServices } from "./AiServices";
 import { ModelChoiceProvider } from "./model-choice";
@@ -21,8 +21,25 @@ const SECTIONS = [
 
 export type Section = "tasks" | "ai_services" | "settings";
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
-const SectionContext = createContext<{ section: Section; show: (section: Section) => void }>({ section: "tasks", show: () => {} });
+// `focusHeading`: the section was opened by an in-page button (not the rail), so it should move focus to its h1.
+// The rail keeps focus on its own button, so arrowing through it is never interrupted.
+type ShowOptions = { focusHeading?: boolean };
+const SectionContext = createContext<{ section: Section; focusHeading: boolean; show: (section: Section, options?: ShowOptions) => void }>({
+  section: "tasks", focusHeading: false, show: () => {},
+});
 export const useSection = () => useContext(SectionContext);
+
+/** Ref for a section's h1: focuses it on mount when the section was opened by an in-page button. */
+export function useHeadingFocus() {
+  const { focusHeading } = useSection();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (focusHeading) heading.current?.focus();
+    // Mount only: a later re-render must not pull focus back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return heading;
+}
 
 /** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings or AI services takes its place. */
 export function TaskView({ className, children }: { className?: string; children: ReactNode }) {
@@ -38,7 +55,7 @@ export function TaskView({ className, children }: { className?: string; children
   );
 }
 
-function Rail({ section, show }: { section: Section; show: (section: Section) => void }) {
+function Rail({ section, show }: { section: Section; show: (section: Section, options?: ShowOptions) => void }) {
   const { t } = useTranslation();
   const [focus, setFocus] = useState(0);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -90,9 +107,11 @@ function Rail({ section, show }: { section: Section; show: (section: Section) =>
 /** App frame: brand banner, section rail, and `main` (a STRIP supplied by the caller, then a TaskView). Navigation is in-memory only: a reload starts on Tasks. */
 export function AppShell({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-  const [section, show] = useState<Section>("tasks");
+  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean }>({ section: "tasks", focusHeading: false });
+  const { section, focusHeading } = shown;
+  const show = (next: Section, options?: ShowOptions) => setShown({ section: next, focusHeading: options?.focusHeading === true });
   return (
-    <SectionContext.Provider value={{ section, show }}>
+    <SectionContext.Provider value={{ section, focusHeading, show }}>
     <SafetyProvider>
     <ModelChoiceProvider>
     <div className="grid h-screen grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
