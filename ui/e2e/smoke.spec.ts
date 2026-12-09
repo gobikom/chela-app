@@ -136,3 +136,23 @@ test("Skills, Instructions and Connectors screens are read-only and axe-clean", 
     await expectAxeClean(page, `${name} screen`);
   }
 });
+
+test("first-run Welcome: three axe-clean steps, Esc skips and saves once, and it does not come back", async ({ page }) => {
+  const bridge = await installFakeBridge(page, { firstRun: true });
+  await page.goto(MANAGED_ROUTE);
+  const dialog = page.getByRole("dialog", { name: "Welcome to chela" });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Connect an AI service", level: 1 })).toBeFocused();
+  await expectAxeClean(page, "welcome step 1");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "Your work folder", level: 1 })).toBeFocused();
+  await expect(dialog.getByText("~/Downloads")).toBeVisible();
+  await expectAxeClean(page, "welcome step 2");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: "What can chela do?", level: 1 })).toBeFocused();
+  await expectAxeClean(page, "welcome step 3");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "preferences").length).toBe(1);
+  await expect(dialog).toBeHidden();
+});

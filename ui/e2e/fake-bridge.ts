@@ -21,6 +21,12 @@ export type FakeBridge = {
   sent: Record<string, unknown>[];
   /** Pushes a frame to the open task socket. */
   push: (frame: object) => void;
+  /** Commands the UI sent on `/manage`, parsed. */
+  managed: Record<string, unknown>[];
+};
+type Options = {
+  /** Desktop first launch: the snapshot carries `preferences.first_run: true` and the launch task is already open. */
+  firstRun?: boolean;
 };
 
 /**
@@ -28,12 +34,18 @@ export type FakeBridge = {
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page): Promise<FakeBridge> {
-  const bridge: FakeBridge = { sent: [], push: () => {} };
+export async function installFakeBridge(page: Page, { firstRun = false }: Options = {}): Promise<FakeBridge> {
+  const bridge: FakeBridge = { sent: [], push: () => {}, managed: [] };
+  const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
-    ws.send(JSON.stringify({ ...snapshot, tasks: [] }));
+    ws.send(JSON.stringify(firstRun ? { ...snapshot, preferences: preferences(true) } : { ...snapshot, tasks: [] }));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as { type: string; request?: string };
+      bridge.managed.push(command);
+      if (command.type === "preferences" && command.request) {
+        ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
+        ws.send(JSON.stringify({ ...snapshot, preferences: preferences(false) }));
+      }
       if (command.type === "create" && command.request) {
         ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
         ws.send(JSON.stringify({ ...snapshot, tasks: [{ task: TASK, request: command.request, phase: "ready" }] }));

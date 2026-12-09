@@ -24,7 +24,7 @@ const INITIAL: Record<Provider, string> = {
 };
 const API_KEY_DOC = "https://github.com/gobikom/chela-app#ai-models";
 
-function ServiceRow({ provider, status }: { provider: Provider; status: string | null }) {
+export function ServiceRow({ provider, status }: { provider: Provider; status: string | null }) {
   const { t } = useTranslation();
   const choice = useModelChoice();
   const name = t(`ai.provider.${provider}`);
@@ -73,6 +73,13 @@ function ServiceRow({ provider, status }: { provider: Provider; status: string |
   );
 }
 
+/** The services to list: those in the model catalog, else the visible task's own (nothing when it is unknown). */
+export function serviceProviders(models: readonly { provider: Provider }[], info: { provider: Provider; model: string | null } | null): Provider[] {
+  return models.length > 0
+    ? [...new Set(models.map((m) => m.provider))]
+    : info === null || (info.provider === "other" && info.model === null) ? [] : [info.provider];
+}
+
 /** AI services: which model this task runs, the model for new tasks, and how to sign in. Nothing here is live status. */
 export function AiServices() {
   const { t } = useTranslation();
@@ -89,9 +96,7 @@ export function AiServices() {
     : info.model !== null ? modelValue(info.model, info.provider)
       : info.provider === "other" ? null
         : t(`ai.provider.${info.provider}`);
-  const providers: Provider[] = choice.models.length > 0
-    ? [...new Set(choice.models.map((m) => m.provider))]
-    : info === null || (info.provider === "other" && info.model === null) ? [] : [info.provider];
+  const providers = serviceProviders(choice.models, info);
   const status = failure !== null ? (STATUS[failure] ?? null) : null;
 
   return (

@@ -20,9 +20,13 @@ type Api = {
   notSavedModel: boolean;
   /** The saved model is no longer offered and the person has not picked one since. */
   modelGone: boolean;
+  /** This is the first launch (no preferences file yet) and the Welcome overlay has not been dismissed in this session. */
+  firstRun: boolean;
+  /** Close the Welcome overlay for the rest of this session (also after a failed save: it shows again next launch). */
+  markSeen: () => void;
 };
 
-const PreferencesContext = createContext<Api | null>(null);
+export const PreferencesContext = createContext<Api | null>(null);
 
 /** Null outside the desktop app and on a host that cannot save: then nothing is remembered and nothing promises it. */
 export const usePreferences = () => useContext(PreferencesContext);
@@ -59,6 +63,8 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const applied = useRef<string | null>(null);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [modelPicked, setModelPicked] = useState(false);
+  const [seen, setSeen] = useState(false);
+  const markSeen = useCallback(() => setSeen(true), []);
 
   // Fill in from the snapshot, but only when what the host holds changed, and never over a control the person changed.
   const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${mode}` : null;
@@ -148,6 +154,8 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     notSavedSettings: failed.includes("language") || failed.includes("sandbox"),
     notSavedModel: failed.includes("model"),
     modelGone: preferences?.modelReset === true && !modelPicked,
-  }), [hasPreferences, preferences?.modelReset, change, failed, modelPicked]);
+    firstRun: preferences?.firstRun === true && !seen,
+    markSeen,
+  }), [hasPreferences, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

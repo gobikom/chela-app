@@ -14,6 +14,7 @@ import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode } from "./safety";
+import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
@@ -388,6 +389,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
         />
       ))}
       </TaskView>
+      {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
+      <Welcome />
       </VisibleTask>
       {dialog && (
         <NewTaskDialog
