@@ -328,7 +328,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
             {t("tabs.close", { number: index + 1 })}
           </button>
         ))}
-        <div ref={setBarSlot} className="ms-auto flex min-w-[8rem] flex-1 justify-end" />
+        <div ref={setBarSlot} className="ms-auto flex min-w-0 max-[720px]:min-w-[8rem] flex-1 justify-end" />
       </div>
       {/* Notice and live status stay outside TaskView so they remain visible and announced on Settings. */}
       {notice}

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { OwnerContext } from "../bridge/owner";
 import type { Provider, TurnFailureReason } from "../protocol";
@@ -50,7 +50,7 @@ function CopyCommand({ command }: { command: string }) {
     setState("copied");
     timer.current = setTimeout(() => setState("idle"), COPIED_MS);
   }
-  const id = `cmd-${command.replace(/\s+/g, "-")}`;
+  const id = useId();
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <code id={id} className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs text-fg">{command}</code>

@@ -67,7 +67,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       expect(result.passes.map((r) => r.id)).toContain("html-has-lang");
       expect(document.documentElement.lang).toBe(lang);
     });
-    it("the exact soft best-practice set is empty: Tasks has an h1, the rail toolbar is named", async () => {
+    it("no best-practice findings: the soft set is empty (Tasks has an h1)", async () => {
       cli();
       expect((await a11yViolations(document.body)).soft.map((f) => f.id)).toEqual([]);
       cleanup();
@@ -151,6 +151,16 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       const { task } = managed();
       act(() => task(first).frame(info));
       await rail("ai_services");
+      await check();
+    });
+    it("AI services with two API-key providers (unique copy-row ids)", async () => {
+      const keys = { ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }, { id: "glm-5.2", provider: "zai" }], default_model: "deepseek-v4" };
+      const { task } = managed(keys);
+      act(() => task(first).frame(info));
+      await rail("ai_services");
+      const ids = [...document.querySelectorAll("code[id]")].map((el) => el.id);
+      expect(ids).toHaveLength(2);
+      expect(new Set(ids).size).toBe(2);
       await check();
     });
     it("AI services, legacy bridge without models", async () => {
