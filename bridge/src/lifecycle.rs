@@ -146,13 +146,42 @@ pub struct TaskInfo {
 }
 
 impl TaskInfo {
-    pub(crate) fn event(&self) -> UiEvent {
+    pub(crate) fn event(&self, counts: Counts) -> UiEvent {
         UiEvent::TaskInfo {
             folder: self.folder.clone(),
             sandbox: self.sandbox,
             model: self.model.clone(),
             provider: self.provider,
+            skills: counts.skills,
+            connectors: counts.connectors,
         }
+    }
+}
+
+/// How many folder skills and connected MCP servers chela reported in its `process_start`
+/// (item 7, D2). Only [`counts_from_start`] makes one, so no caller can set them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    pub(crate) skills: Option<u16>,
+    pub(crate) connectors: Option<u16>,
+}
+
+/// A shown count is at most this; chela's own number can be larger.
+pub(crate) const MAX_COUNT: u16 = 9999;
+
+/// The [`Counts`] in chela's `process_start`: only `skill_count` and `mcp_server_count`
+/// are read, and only a JSON non-negative integer counts (clamped to [`MAX_COUNT`]). Anything else
+/// (missing, negative, a float, a string) is `None`. No string from `process_start` is kept.
+pub(crate) fn counts_from_start(start: &serde_json::Value) -> Counts {
+    let count = |key: &str| {
+        start
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .map(|n| u16::try_from(n.min(u64::from(MAX_COUNT))).unwrap_or(MAX_COUNT))
+    };
+    Counts {
+        skills: count("skill_count"),
+        connectors: count("mcp_server_count"),
     }
 }
 
@@ -173,6 +202,8 @@ pub struct Handle {
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
     pub(crate) info: TaskInfo,
+    /// Read once from chela's `process_start` in [`spawn`]; never changes for a task.
+    pub(crate) counts: Counts,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
     pub(crate) closing: Arc<AtomicBool>,
@@ -203,6 +234,7 @@ impl Handle {
                 model: "m1".into(),
                 provider: crate::models::Provider::Anthropic,
             },
+            counts: Counts::default(),
             closing: Arc::new(AtomicBool::new(false)),
             task,
             owner: Arc::new(owner),
@@ -264,6 +296,7 @@ impl Handle {
 /// `root` is the canonical work folder chela runs in, used as text only to show changed files
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
+    let counts = counts_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
@@ -296,6 +329,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
         changes,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         info,
+        counts,
         closing,
         task,
         owner,
@@ -584,6 +618,47 @@ pub(crate) mod warnings {
         let out = tracing::subscriber::with_default(registry().with(seen.clone()), f);
         let warned = seen.0.lock().unwrap().clone();
         (out, warned)
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    /// T1 (AC1): only a non-negative JSON integer counts, clamped; anything else is `None`.
+    #[test]
+    fn counts_from_start_reads_only_integers() {
+        let cases = [
+            (json!(3), Some(3)),
+            (json!(0), Some(0)),
+            (json!(9999), Some(9999)),
+            (json!(10000), Some(9999)),
+            (json!(70000), Some(9999)),
+            (json!(u64::MAX), Some(9999)),
+            (json!(-1), None),
+            (json!(1.5), None),
+            (json!(3.0), None),
+            (json!("3"), None),
+            (json!(null), None),
+            (json!(true), None),
+            (json!([3]), None),
+            (json!({"n":3}), None),
+        ];
+        for (value, want) in cases {
+            let start =
+                json!({"type":"process_start","skill_count":value,"mcp_server_count":value});
+            let counts = counts_from_start(&start);
+            assert_eq!((counts.skills, counts.connectors), (want, want), "{value}");
+        }
+        let missing = json!({"type":"process_start","seq":0,"version":"1.49.1"});
+        assert_eq!(counts_from_start(&missing), Counts::default());
+        let split = json!({"skill_count":2,"mcp_server_count":"x"});
+        let want = Counts {
+            skills: Some(2),
+            connectors: None,
+        };
+        assert_eq!(counts_from_start(&split), want);
+        assert_eq!(counts_from_start(&json!([1, 2])), Counts::default());
     }
 }
 
@@ -1058,6 +1133,7 @@ mod tests {
                     model: "m1".into(),
                     provider: crate::models::Provider::Anthropic,
                 },
+                counts: Counts::default(),
                 closing: Arc::new(AtomicBool::new(false)),
                 task,
                 owner: Arc::new(owner),

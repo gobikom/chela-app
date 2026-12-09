@@ -48,7 +48,11 @@ export type UiEvent =
   | { type: "turn_failed"; reason: TurnFailureReason }
   | { type: "diagnostic"; message: string }
   | { type: "approval_status"; waiting: boolean }
-  | { type: "task_info"; folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider }
+  | {
+    type: "task_info"; folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider;
+    /** chela's own counts of folder skills and connected MCP servers (0..MAX_TASK_COUNT), or null: not reported. */
+    skills: number | null; connectors: number | null;
+  }
   | { type: "changed_files"; files: string[]; more: number; outside: number; unshown: number; unlisted: boolean }
   | { type: "error"; code: string };
 
@@ -74,7 +78,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "boolean" | "string|null" | "string[]" | "count" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null" | "provider-id";
+type Field = "string" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null" | "provider-id";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -92,10 +96,19 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_failed: { reason: "turn-failure-reason" },
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
-  task_info: { folder: "string", sandbox: "sandbox-preset|null", model: "string", provider: "provider-id" },
+  task_info: {
+    folder: "string", sandbox: "sandbox-preset|null", model: "string", provider: "provider-id",
+    skills: "count|null", connectors: "count|null",
+  },
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   error: { code: "string" },
 };
+
+/** The largest skill or connector count the bridge sends (bridge/src/lifecycle.rs `MAX_COUNT`). */
+export const MAX_TASK_COUNT = 9999;
+/** A `task_info` count: an integer in 0..MAX_TASK_COUNT, else null (missing, odd or out of contract). */
+const taskCount = (value: unknown): number | null =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TASK_COUNT ? value : null;
 
 // The closed-set fields are projected in classifyEvent before this runs, so they never pass here.
 const fieldOk = (value: unknown, field: Field) => {
@@ -147,14 +160,16 @@ export function classifyEvent(raw: string): Classified {
     return { kind: "known", event: { type, reason } };
   }
   // Read-only task state: the folder must be text; a missing, odd or newer preset reads as none (null), a missing
-  // or odd provider as "other", and a model that fails the bridge's id rule as none (null): an unchecked string
-  // is never rendered.
+  // or odd provider as "other", a model that fails the bridge's id rule as none (null): an unchecked string
+  // is never rendered. A missing or odd skill or connector count reads as null (an older bridge, item 7).
   if (type === "task_info") {
     if (typeof record.folder !== "string") return { kind: "malformed", cause: "task_info.folder" };
     const sandbox = SANDBOX_PRESETS.find((allowed) => allowed === record.sandbox) ?? null;
     const model = modelIdOk(record.model) ? record.model : null;
     const provider = PROVIDERS.find((allowed) => allowed === record.provider && allowed !== "other") ?? "other";
-    return { kind: "known", event: { type, folder: record.folder, sandbox, model, provider } };
+    const skills = taskCount(record.skills);
+    const connectors = taskCount(record.connectors);
+    return { kind: "known", event: { type, folder: record.folder, sandbox, model, provider, skills, connectors } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.

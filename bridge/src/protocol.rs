@@ -116,11 +116,15 @@ pub enum UiEvent {
     /// Read-only state: the work folder (canonical, home shown as `~`), the `--sandbox` preset
     /// (`null`: none was passed), the `--model` id and its service this task's chela was started
     /// with. Sent once per socket on attach, after `approval_status`. Never changes for a task.
+    /// `skills` / `connectors`: chela's own `process_start` counts of folder skills and connected
+    /// MCP servers, at most 9999 (`null`: chela did not report a usable number). Numbers only.
     TaskInfo {
         folder: String,
         sandbox: Option<SandboxPreset>,
         model: String,
         provider: Provider,
+        skills: Option<u16>,
+        connectors: Option<u16>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

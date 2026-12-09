@@ -35,13 +35,16 @@ impl From<SafetyPreference> for SandboxPreset {
 
 /// The host's remembered choices. `None` means the default. `model` is a [`ModelId`], so it can only
 /// come from a [`crate::models::Catalog`]; `model_reset` tells the UI a saved model was dropped
-/// because the catalog no longer offers it (D4).
+/// because the catalog no longer offers it (D4). `first_run` is the host's own flag that it has no
+/// saved preferences yet (item 7, D3); the bridge only carries it to the snapshot, and it is never
+/// part of a `preferences` command.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
     pub language: Option<Language>,
     pub sandbox: Option<SafetyPreference>,
     pub model: Option<ModelId>,
     pub model_reset: bool,
+    pub first_run: bool,
 }
 
 #[cfg(test)]

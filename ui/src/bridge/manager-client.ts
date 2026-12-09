@@ -15,7 +15,7 @@ export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | 
 /** How the last preferences save ended. Kept apart from `outcome`, so a save never drives the task status line. */
 export type PreferenceOutcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered";
 /** What a save sends: the full set every time (replace, not merge); null = back to the default. */
-export type SavedPreferences = Omit<Preferences, "modelReset">;
+export type SavedPreferences = Omit<Preferences, "modelReset" | "firstRun">;
 /**
  * What `savePreferences` did. "sent": on the wire, the result arrives as `preferenceOutcome`. "busy": another command is
  * in flight; nothing was published, queue it and try again after the result. "unsupported": the host cannot save

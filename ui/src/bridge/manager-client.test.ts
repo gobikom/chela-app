@@ -323,7 +323,7 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
   expect(socket.sent).toEqual([]);
   socket.frame(JSON.parse(golden("snapshot_preferences")) as object);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
-    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", modelReset: false },
+    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", modelReset: false, firstRun: false },
   }));
   expect(manager.savePreferences(choice)).toBe("sent");
   const sent = socket.sent[0]!;
@@ -357,7 +357,7 @@ it("keeps preference outcomes apart from the task outcome", () => {
       return socket as unknown as WebSocket;
     },
   });
-  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false } };
+  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false, first_run: false } };
   const first = sockets[0]!;
   first.frame(snapshot);
   const choice = { language: "en", sandbox: null, model: null } as const;
@@ -414,7 +414,7 @@ function savingFixture() {
       return socket as unknown as WebSocket;
     },
   });
-  sockets[0]!.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false } });
+  sockets[0]!.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false, first_run: false } });
   return { manager, sockets, update };
 }
 const CHOICE = { language: "en", sandbox: null, model: null } as const;
@@ -427,7 +427,7 @@ it("reports an offline save as not_sent, after a disconnect and on a closing soc
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, preferenceOutcome: "not_sent" }));
   vi.advanceTimersByTime(1);
   const second = sockets[1]!;
-  second.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false } });
+  second.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false, first_run: false } });
   second.readyState = WebSocket.CLOSING;
   expect(manager.savePreferences(CHOICE)).toBe("offline");
   expect(second.sent).toEqual([]);

@@ -1042,7 +1042,7 @@ fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
         assert_eq!(
             next_frame(&mut task).await,
             json!({"type":"task_info","folder":display,"sandbox":preset.map(|p| p.as_arg()),
-                "model":"B","provider":"anthropic"})
+                "model":"B","provider":"anthropic","skills":null,"connectors":null})
         );
         // The fixture answers with its argv `$7`: chela runs the chosen model, not the launch one.
         prompt(&mut task, "which", "reply-B").await;
@@ -1159,6 +1159,8 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             sandbox: Some(SafetyPreference::WorkspaceWrite),
             model: models.get(&model(7)).cloned(),
             model_reset: true,
+            // `false` is the longer encoding.
+            first_run: false,
         };
         let snapshot = TaskSnapshot {
             tasks,
@@ -1183,7 +1185,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         };
         assert_eq!(
             frame["preferences"],
-            json!({"language":"th","sandbox":sandbox,"model":model(7),"model_reset":true})
+            json!({"language":"th","sandbox":sandbox,"model":model(7),"model_reset":true,"first_run":false})
         );
         // The frame as sent (`frame` re-encodes the parsed JSON, which keeps its escaping).
         let size = frame.to_string().len();

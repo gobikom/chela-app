@@ -148,7 +148,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":"th","sandbox":sandbox,"model":null,"model_reset":true})
+        json!({"language":"th","sandbox":sandbox,"model":null,"model_reset":true,"first_run":false})
     );
     assert_eq!(
         snapshot["recent_folders"],
@@ -234,7 +234,7 @@ async fn a_preferences_command_is_saved_and_published() {
     .await;
     assert_eq!(
         first["preferences"],
-        json!({"language":null,"sandbox":null,"model":null,"model_reset":false})
+        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":false})
     );
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     let command = json!({"type":"preferences","request":"0000000000000009",
@@ -277,7 +277,7 @@ async fn a_preferences_command_is_saved_and_published() {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":"th","sandbox":sandbox,"model":OTHER,"model_reset":false})
+        json!({"language":"th","sandbox":sandbox,"model":OTHER,"model_reset":false,"first_run":false})
     );
     let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
         .unwrap()

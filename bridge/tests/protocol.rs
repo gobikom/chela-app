@@ -429,7 +429,7 @@ async fn attach_notice_matches_the_host() {
     let sandbox = chela_bridge::wire::DEFAULT_SANDBOX.map(|p| p.as_arg());
     assert_eq!(
         next_any(&mut ws).await,
-        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"model":"m1","provider":"anthropic"})
+        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"model":"m1","provider":"anthropic","skills":null,"connectors":null})
     );
     assert_eq!(
         next_any(&mut ws).await,
@@ -447,28 +447,57 @@ async fn attach_notice_matches_the_host() {
     }
 }
 
-/// The golden `task_info` frame shared with the UI tests (plan PR7 D3).
+/// The golden `task_info` frames shared with the UI tests (plan PR7 D3; item 7 AC4): with
+/// chela's counts, and without them (a chela that did not report them: `null`).
 #[test]
-fn task_info_matches_its_contract_fixture() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../contract/fixtures/task/task_info.json");
-    let golden = std::fs::read_to_string(path).unwrap();
+fn task_info_matches_its_contract_fixtures() {
+    let golden = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../contract/fixtures/task")
+            .join(name);
+        std::fs::read_to_string(path).unwrap()
+    };
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
         model: "chatgpt-codex/gpt-6.2".into(),
         provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
+        skills: Some(3),
+        connectors: Some(0),
     };
-    assert_eq!(serde_json::to_string(&event).unwrap(), golden.trim_end());
+    assert_eq!(
+        serde_json::to_string(&event).unwrap(),
+        golden("task_info.json").trim_end()
+    );
     let none = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "/w".into(),
         sandbox: None,
         model: "agent/claude-sonnet-5".into(),
         provider: chela_bridge::models::Provider::for_id("agent/claude-sonnet-5"),
+        skills: None,
+        connectors: None,
     };
     assert_eq!(
+        serde_json::to_string(&none).unwrap(),
+        golden("task_info_legacy.json").trim_end()
+    );
+    assert_eq!(
         serde_json::to_value(&none).unwrap(),
-        json!({"type":"task_info","folder":"/w","sandbox":null,"model":"agent/claude-sonnet-5","provider":"claude_code"})
+        json!({"type":"task_info","folder":"/w","sandbox":null,"model":"agent/claude-sonnet-5","provider":"claude_code","skills":null,"connectors":null})
+    );
+    // The largest count a frame can carry.
+    let max = chela_bridge::protocol::UiEvent::TaskInfo {
+        folder: "/w".into(),
+        sandbox: None,
+        model: String::new(),
+        provider: chela_bridge::models::Provider::for_id("m1"),
+        skills: Some(9999),
+        connectors: Some(9999),
+    };
+    let max = serde_json::to_value(&max).unwrap();
+    assert_eq!(
+        (&max["skills"], &max["connectors"]),
+        (&json!(9999), &json!(9999))
     );
 }
 
@@ -537,10 +566,12 @@ fn preferences_frames_match_their_contract_fixtures() {
         serde_json::from_value(preferences["sandbox"].clone()).unwrap();
     assert_eq!(
         json!({"language":language,"sandbox":sandbox,
-            "model":preferences["model"],"model_reset":preferences["model_reset"]}),
+            "model":preferences["model"],"model_reset":preferences["model_reset"],
+            "first_run":preferences["first_run"]}),
         *preferences
     );
     assert_eq!(preferences["model_reset"], json!(false));
+    assert_eq!(preferences["first_run"], json!(false));
     let result: serde_json::Value =
         serde_json::from_str(&golden("result_preferences.json")).unwrap();
     assert_eq!(

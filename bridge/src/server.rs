@@ -68,7 +68,7 @@ impl Controller {
             sandbox_unavailable: handle.sandbox_unavailable.clone(),
             changes: handle.changes.clone(),
             approval_channel: handle.approval_channel,
-            info: to_json(&handle.info.event()),
+            info: to_json(&handle.info.event(handle.counts)),
             closing: handle.closing.clone(),
             managed_stopping: AtomicBool::new(false),
             managed_active: watch::channel(false).0,

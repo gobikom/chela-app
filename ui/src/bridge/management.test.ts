@@ -186,7 +186,7 @@ describe("task start options in the management contract", () => {
       type: "snapshot", tasks: [], startupFailures: [], recentFolders: ["~/shop"], sandboxChoice: true,
       models: [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }],
       defaultModel: "agent/claude-sonnet-5",
-      preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", modelReset: false },
+      preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", modelReset: false, firstRun: false },
     });
     expect(managementEvent(golden("result_preferences"))).toEqual({
       type: "result", operation: "preferences", id: "00112233aabbccdd", disposition: "accepted",
@@ -196,11 +196,11 @@ describe("task start options in the management contract", () => {
   it("reads preferences only within closed sets, with an offered model or null", () => {
     const models = [{ id: "a", provider: "anthropic" }, { id: "b", provider: "zai" }];
     const base = { type: "snapshot", tasks: [], models, default_model: "a" };
-    const ok = { language: null, sandbox: null, model: null, model_reset: false };
+    const ok = { language: null, sandbox: null, model: null, model_reset: false, first_run: false };
     expect(managementEvent(JSON.stringify({ ...base, preferences: ok })))
-      .toMatchObject({ preferences: { language: null, sandbox: null, model: null, modelReset: false } });
-    expect(managementEvent(JSON.stringify({ ...base, preferences: { language: "en", sandbox: "workspace-write", model: "b", model_reset: true } })))
-      .toMatchObject({ preferences: { language: "en", sandbox: "workspace-write", model: "b", modelReset: true } });
+      .toMatchObject({ preferences: { language: null, sandbox: null, model: null, modelReset: false, firstRun: false } });
+    expect(managementEvent(JSON.stringify({ ...base, preferences: { language: "en", sandbox: "workspace-write", model: "b", model_reset: true, first_run: true } })))
+      .toEqual(expect.objectContaining({ preferences: { language: "en", sandbox: "workspace-write", model: "b", modelReset: true, firstRun: true } }));
     // Without a catalog only the default model (null) can be remembered.
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: ok }))).toMatchObject({ preferences: { model: null } });
     for (const patch of [
@@ -208,10 +208,13 @@ describe("task start options in the management contract", () => {
       { sandbox: "full" }, { sandbox: "read_only" }, { language: "fr" }, { language: "TH" }, { language: 1 },
       { model: "c" }, // not offered
       { model: 3 }, { model_reset: "false" }, { model_reset: null }, { extra: 1 },
+      { first_run: "true" }, { first_run: null }, { first_run: 1 }, // item 7: a boolean only
     ]) {
       expect(managementEvent(JSON.stringify({ ...base, preferences: { ...ok, ...patch } })), JSON.stringify(patch)).toBeNull();
     }
-    for (const preferences of [null, [], "th", {}, { language: null, sandbox: null, model: null }]) {
+    // Exact keys: the item 3 shape without `first_run` (an older bridge) is refused, so 7a ships with this parser.
+    for (const preferences of [null, [], "th", {}, { language: null, sandbox: null, model: null },
+      { language: null, sandbox: null, model: null, model_reset: false }]) {
       expect(managementEvent(JSON.stringify({ ...base, preferences })), JSON.stringify(preferences)).toBeNull();
     }
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: { ...ok, model: "a" } }))).toBeNull();
@@ -228,7 +231,7 @@ describe("task start options in the management contract", () => {
   it("fits the bridge's worst case with preferences under the size limit", () => {
     const recent_folders = Array.from({ length: 5 }, (_, i) => `/${i}${'\\"'.repeat(511)}`.slice(0, 1024));
     const models = Array.from({ length: 8 }, (_, i) => ({ id: `agent/${i}${"x".repeat(128)}`.slice(0, 128), provider: "claude_code" }));
-    const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, model_reset: true };
+    const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, model_reset: true, first_run: false };
     const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences });
     expect(raw.length).toBeLessThanOrEqual(16384);
     expect(managementEvent(raw)).toMatchObject({ preferences: { model: models[7]!.id, modelReset: true } });

@@ -1319,6 +1319,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         sandbox: Some(SafetyPreference::ReadOnly),
         model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
         model_reset: false,
+        first_run: false,
     };
     let entries: Vec<_> = catalog
         .entries()
@@ -1523,7 +1524,8 @@ fn with_preferences() -> Snapshot {
 /// The snapshot frame of [`with_preferences`].
 fn preferences_frame() -> Value {
     let mut frame = models_frame();
-    frame["preferences"] = json!({"language":null,"sandbox":null,"model":null,"model_reset":false});
+    frame["preferences"] =
+        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":false});
     frame
 }
 
@@ -1624,6 +1626,9 @@ async fn preferences_rules_reject_with_fixed_codes_before_any_submit() {
         (true, with(json!({"language":"TH"})), "invalid"),
         (true, with(json!({"language":7})), "invalid"),
         (true, with(json!({"model_reset":true})), "invalid"),
+        // `first_run` is the host's flag, shown in the snapshot only; a command never carries it.
+        (true, with(json!({"first_run":true})), "invalid"),
+        (true, with(json!({"first_run":false})), "invalid"),
         (true, with(json!({"recent_folders":["~/a"]})), "invalid"),
         (true, with(json!({"confirm_full_access":true})), "invalid"),
         (true, with(json!({"folder":"~/a"})), "invalid"),
@@ -1793,6 +1798,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         sandbox: Some(SafetyPreference::WorkspaceWrite),
         model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
         model_reset: false,
+        first_run: false,
     };
     assert!(owner.publish(Snapshot {
         preferences: Some(saved.clone()),
@@ -1802,7 +1808,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
     let mut expected = models_frame();
     expected["sandbox_choice"] = json!(true);
     expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
-        "model":"chatgpt-codex/gpt-6.2","model_reset":false});
+        "model":"chatgpt-codex/gpt-6.2","model_reset":false,"first_run":false});
     assert_eq!(client.next().await, expected);
     // The same model id from a catalog this snapshot does not carry.
     let other = Catalog::new("glm-5.2", &[]).unwrap();
@@ -1815,7 +1821,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         ..with_models()
     }));
     expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
-        "model":null,"model_reset":true});
+        "model":null,"model_reset":true,"first_run":false});
     assert_eq!(client.next().await, expected);
     // A host that offers no Safety choice never shows a saved one.
     assert!(owner.publish(Snapshot {
@@ -1824,7 +1830,19 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
     }));
     let mut expected = models_frame();
     expected["preferences"] = json!({"language":"en","sandbox":null,
-        "model":"chatgpt-codex/gpt-6.2","model_reset":false});
+        "model":"chatgpt-codex/gpt-6.2","model_reset":false,"first_run":false});
+    assert_eq!(client.next().await, expected);
+    // The host's first-run flag is carried as is (item 7, AC3/AC4).
+    assert!(owner.publish(Snapshot {
+        preferences: Some(Preferences {
+            first_run: true,
+            ..Preferences::default()
+        }),
+        ..with_models()
+    }));
+    let mut expected = models_frame();
+    expected["preferences"] =
+        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":true});
     assert_eq!(client.next().await, expected);
     owner.close();
     client.closed().await;

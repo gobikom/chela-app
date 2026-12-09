@@ -135,6 +135,8 @@ fn restore(
         sandbox: record.sandbox.filter(|_| sandbox_choice),
         model,
         model_reset,
+        // Item 7 PR 7b sets this from a missing preferences.json.
+        first_run: false,
     };
     (preferences, recent, model_reset)
 }
@@ -299,6 +301,7 @@ impl Managed {
                 sandbox,
                 model,
                 model_reset,
+                first_run: false,
             };
         }
         if self.save() {

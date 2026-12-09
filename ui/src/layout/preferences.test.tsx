@@ -20,8 +20,10 @@ class FixtureSocket {
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
-type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean };
+type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean; first_run?: boolean };
 const NONE: Prefs = { language: null, sandbox: null, model: null, model_reset: false };
+/** The wire object: `first_run` defaults to false (item 7). */
+const wire = (prefs: Prefs) => ({ first_run: false, ...prefs });
 
 function setup(preferences: Prefs | null = NONE, sandboxChoice = true) {
   let socket: FixtureSocket | undefined;
@@ -30,7 +32,7 @@ function setup(preferences: Prefs | null = NONE, sandboxChoice = true) {
   const management = socket!;
   const snapshot = (next: Prefs | null) => management.frame({
     type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: sandboxChoice,
-    models: [CLAUDE, GPT], default_model: CLAUDE.id, ...(next && { preferences: next }),
+    models: [CLAUDE, GPT], default_model: CLAUDE.id, ...(next && { preferences: wire(next) }),
   });
   act(() => snapshot(preferences));
   return { management, snapshot: (next: Prefs | null) => act(() => snapshot(next)) };
@@ -196,7 +198,7 @@ it("does not send a model the catalog dropped with a later language save", async
   answer(management, "accepted");
   act(() => management.frame({
     type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
-    models: [CLAUDE], default_model: CLAUDE.id, preferences: NONE,
+    models: [CLAUDE], default_model: CLAUDE.id, preferences: wire(NONE),
   }));
   snapshot(NONE);
   await go("Settings");

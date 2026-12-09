@@ -130,6 +130,7 @@ struct PreferencesEntry<'a> {
     sandbox: Option<SafetyPreference>,
     model: Option<&'a str>,
     model_reset: bool,
+    first_run: bool,
 }
 
 impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
@@ -139,6 +140,7 @@ impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
             sandbox: value.sandbox,
             model: value.model.as_ref().map(ModelId::as_str),
             model_reset: value.model_reset,
+            first_run: value.first_run,
         }
     }
 }

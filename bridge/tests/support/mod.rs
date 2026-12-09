@@ -34,12 +34,21 @@ pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
     rig_full(body, write_timeout, None).await
 }
 
+/// The `process_start` line every fake chela prints unless a test picks another.
+pub const PROCESS_START: &str = r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#;
+
 /// Writes an executable fake chela into `dir`; `body` runs after the handshake.
 pub fn fake_chela(dir: &Path, rec: &Path, body: &str) -> PathBuf {
+    fake_chela_with_start(dir, rec, PROCESS_START, body)
+}
+
+/// [`fake_chela`] that prints `start` (one JSON line, no `'`) as its `process_start`.
+pub fn fake_chela_with_start(dir: &Path, rec: &Path, start: &str, body: &str) -> PathBuf {
+    assert!(!start.contains('\'') && !start.contains('\n'));
     let script = format!(
         "#!/bin/sh\nREC='{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
         rec.display(),
-        r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#,
+        start,
         r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,
     );
     let child = dir.join("fake-chela");
