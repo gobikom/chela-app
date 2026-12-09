@@ -170,6 +170,9 @@ fn describe(e: SettingsError) -> String {
             "config.json: working_directory is not a directory"
         }
         SettingsError::InvalidModel => "config.json: model is not valid",
+        SettingsError::InvalidModels => {
+            "config.json: models has an invalid id or more than 7 entries"
+        }
         SettingsError::UnsupportedPath => {
             "config.json: a path is not supported or the settings location is unusable"
         }
@@ -1669,8 +1672,22 @@ mod tests {
             &record(serde_json::json!([format!("-{SENTINEL}")])),
         );
         let err = from_dir(dir.path()).err().expect("must not launch");
-        assert!(err.contains("not a valid settings record"), "{err}");
+        assert_eq!(
+            err,
+            "config.json: models has an invalid id or more than 7 entries"
+        );
         assert!(!err.contains(SENTINEL), "{err}");
+        let eight: Vec<String> = (0..8).map(|i| format!("{SENTINEL}{i}")).collect();
+        write(dir.path(), &record(serde_json::json!(eight)));
+        let err = from_dir(dir.path()).err().expect("must not launch");
+        assert_eq!(
+            err,
+            "config.json: models has an invalid id or more than 7 entries"
+        );
+        // A wrongly typed list is a schema error, not a model error.
+        write(dir.path(), &record(serde_json::json!([1])));
+        let err = from_dir(dir.path()).err().expect("must not launch");
+        assert!(err.contains("not a valid settings record"), "{err}");
     }
 
     #[test]

@@ -391,6 +391,8 @@ fn optional_models_are_checked_with_the_catalog_rule_and_omitted_when_empty() {
         ("legacy model", vec!["glm-5.2".to_owned()]), // extras need a catalog-valid default
         ("glm-5.2", eight),
         ("glm-5.2", vec!["-x".to_owned()]),
+        ("glm-5.2", vec!["@x".to_owned()]),
+        ("@glm-5.2", vec!["glm-5.2".to_owned()]),
         ("glm-5.2", vec!["a b".to_owned()]),
         ("glm-5.2", vec![String::new()]),
         ("glm-5.2", vec!["x".repeat(129)]),
@@ -400,23 +402,43 @@ fn optional_models_are_checked_with_the_catalog_rule_and_omitted_when_empty() {
         settings.models = models.clone();
         assert_eq!(
             settings.validate(),
-            Err(SettingsError::InvalidModel),
+            Err(SettingsError::InvalidModels),
             "{models:?}"
         );
     }
     settings.model = "glm-5.2".into();
     settings.models = seven;
     assert_eq!(settings.validate(), Ok(()));
-    // Loading refuses a bad list like any bad field; wrong types are refused by the schema.
+    // Loading keeps a bad list's own error (AC7); wrong types are refused by the schema.
     let exe = serde_json::to_string(&settings.executable).unwrap();
     let cwd = serde_json::to_string(&settings.working_directory).unwrap();
-    for models in [
-        r#"["-x"]"#,
-        r#""glm-5.2""#,
-        "[1]",
-        "null",
-        r#"[["glm-5.2"]]"#,
-    ] {
+    let nine = format!(
+        "[{}]",
+        (0..8)
+            .map(|i| format!("\"m{i}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for models in [r#"["-x"]"#, r#"["@x"]"#, r#"["a b"]"#, nine.as_str()] {
+        fs::write(
+            &path,
+            format!(r#"{{"executable":{exe},"working_directory":{cwd},"model":"glm-5.2","models":{models}}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            store.load().err(),
+            Some(SettingsError::InvalidModels),
+            "{models}"
+        );
+    }
+    // Other field errors still read as an invalid record while loading.
+    fs::write(
+        &path,
+        format!(r#"{{"executable":{exe},"working_directory":{cwd},"model":"  "}}"#),
+    )
+    .unwrap();
+    assert_eq!(store.load().err(), Some(SettingsError::InvalidRecord));
+    for models in [r#""glm-5.2""#, "[1]", "null", r#"[["glm-5.2"]]"#] {
         fs::write(
             &path,
             format!(r#"{{"executable":{exe},"working_directory":{cwd},"model":"glm-5.2","models":{models}}}"#),

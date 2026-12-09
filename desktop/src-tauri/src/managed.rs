@@ -29,13 +29,28 @@ struct Session {
     catalog: Catalog,
 }
 
+/// Logged once when a legacy default turns model choice off. Fixed text: never the id (#21).
+const LEGACY_MODEL: &str =
+    "chela-app: config.json model is not a catalog id; model choice is off\n";
+
 /// `config.model` first, then `extras`. Extras that fail are an error (the settings validation
-/// already refused them); without extras a legacy default gives the empty catalog.
-fn catalog(config: &Config, extras: &[String]) -> chela_bridge::Result<Catalog> {
+/// already refused them); without extras a legacy default gives the empty catalog and `warn`
+/// receives the fixed `LEGACY_MODEL` line, so the lost choice is never silent (D2.4).
+fn catalog(
+    config: &Config,
+    extras: &[String],
+    warn: impl FnOnce(&'static str),
+) -> chela_bridge::Result<Catalog> {
     match Catalog::new(&config.model, extras) {
         Ok(catalog) => Ok(catalog),
-        Err(_) if extras.is_empty() => Ok(Catalog::default()),
-        Err(_) => Err(chela_bridge::error("config.json: model is not valid").into()),
+        Err(_) if extras.is_empty() => {
+            warn(LEGACY_MODEL);
+            Ok(Catalog::default())
+        }
+        Err(_) => Err(chela_bridge::error(
+            "config.json: models has an invalid id or more than 7 entries",
+        )
+        .into()),
     }
 }
 
@@ -58,7 +73,9 @@ impl Managed {
     /// The listener binds before the application schedules its first child. `models` are the
     /// extra model ids of `config.json` (none from the environment).
     pub(crate) fn start(&self, config: Config, models: &[String]) -> chela_bridge::Result<()> {
-        let catalog = catalog(&config, models)?;
+        let catalog = catalog(&config, models, |line| {
+            crate::stop_log::warning(line.into())
+        })?;
         // The launch folder seeds the recents only if it passes the same checks as a chosen one.
         // Checked before the session lock is taken: it touches the filesystem.
         let mut recent = VecDeque::new();

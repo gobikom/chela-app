@@ -35,6 +35,9 @@ pub(crate) enum SettingsError {
     InvalidExecutable,
     InvalidWorkingDirectory,
     InvalidModel,
+    /// `models` is present and an id (the default included) fails the catalog's id rule, or it
+    /// lists more than `MAX_MODELS - 1` extras. Kept distinct from `InvalidRecord` by `load`.
+    InvalidModels,
     Read(io::ErrorKind),
     Inspect(io::ErrorKind),
     Stage(io::ErrorKind),
@@ -110,7 +113,7 @@ impl Settings {
         // at most `MAX_MODELS - 1` of them. Never dropped silently. Without extras, a default
         // that passes only the rule above still launches, with no model choice (legacy).
         if !self.models.is_empty() && Catalog::new(&self.model, &self.models).is_err() {
-            return Err(SettingsError::InvalidModel);
+            return Err(SettingsError::InvalidModels);
         }
         Ok(())
     }
@@ -179,9 +182,12 @@ impl SettingsStore {
         }
         let record: Settings =
             serde_json::from_slice(&bytes).map_err(|_| SettingsError::InvalidRecord)?;
-        record
-            .check_fields()
-            .map_err(|_| SettingsError::InvalidRecord)?;
+        // A bad model list keeps its own fixed error (plan item 2, AC7); every other field
+        // error reads as an invalid record, as before.
+        record.check_fields().map_err(|err| match err {
+            SettingsError::InvalidModels => err,
+            _ => SettingsError::InvalidRecord,
+        })?;
         Ok(Some(record))
     }
 
