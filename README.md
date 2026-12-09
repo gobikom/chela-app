@@ -17,7 +17,7 @@ chela client for non-technical users: one web UI + Rust bridge + Tauri desktop s
 - **0.4.0 desktop launch settings (Linux):** the desktop shell can read its launch settings from `config.json` in the app config directory when no environment override is set (#72), and it observes the readiness worker outcome (#71). Historical native CI covered Linux. This release does not certify the macOS round-trip, native-dialog exit or Windows runtime acceptance.
 - **0.4.1 desktop UI bundle check (Linux):** the desktop app now checks at launch that `CHELA_APP_UI_DIR` points at a folder with a readable `index.html`. If not, the Setup window shows one fixed message (no path or value) and nothing is started; close the window to exit. Before this fix the Chat opened on an HTTP 404. The check reads file metadata at launch only and does not watch the folder afterwards. The bridge command-line `--ui-dir` is unchanged and stays optional. Historical native CI covered Linux.
 - **0.4.2 desktop reload recovery (Linux):** after a full reload of the Chat window (the page URL no longer carries the launch token), the desktop shell navigates back to the Chat page once, alternating a fixed non-secret `?doc=2` route so each reload starts a fresh page, and the Chat reconnects; two consecutive reloads were covered by the historical Linux synthetic smoke (debug build, fake chela). Only the Chat page at `/` is restored; other bridge paths and other origins are not. If the navigation fails, the app logs one fixed line and the Chat shows its existing token-missing state. Historical native CI covered Linux; macOS and Windows reload behaviour is unverified.
-- **Desktop shell (Linux preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build only. Bundled installers and the setup/settings UI are tracked in #19. See Desktop below for launch settings and platform checks.
+- **Desktop shell (Linux preview):** Tauri v2 app that embeds the bridge and opens the UI. Dev build, plus a locally built unsigned Apple-silicon `.dmg` (see [Install on macOS](#install-on-macos-unsigned-preview)). Signed installers and the setup/settings UI are tracked in #19. See Desktop below for launch settings and platform checks.
 - **Approvals (passive):** while a turn waits on an approval, the UI shows a generic "waiting in chela" status and cannot approve or deny. Since 0.5.1 the bridge reports the waiting state on attach and on change, so a reconnect recovers it (see 0.5.1 above); an ask seen with no live turn is not shown and logs one fixed warning per connection (tracking #22).
   On Linux the bridge starts chela with `--approval-channel`. On macOS and Windows chela refuses that flag (chela#1008), so the bridge starts chela without it, logs one fixed warning, and the Activity pane shows a fixed notice on each connection. Without the channel, chela declines every action that needs approval (it never waits). It also lacks the Linux non-dumpable / ptrace hardening: there is **no hardening off Linux, and approvals are auto-declined** (an accepted security trade-off; see #183). A Linux host whose `kernel.yama.ptrace_scope` is 0 still fails to start, with a fixed message; the bridge never retries without the flag. On macOS commands confined to the project folder run without approval (see Run locally).
 - Not yet: streamed partial text (chela currently sends each reply as one text frame).
@@ -51,7 +51,7 @@ Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindic
 
 - **Environment (wins when set):** `CHELA_APP_CHELA=<path to chela>`, `CHELA_APP_CWD=<absolute project dir>` and `CHELA_APP_MODEL=<model id>`. Set all three, or none. A partial or empty set is shown as a setup error and is never mixed with the file.
 - **`config.json` (when none of the three is set):** read from the app config directory, which comes from the app identifier `digital.goko.chela-app`. On Linux that is `$XDG_CONFIG_HOME/digital.goko.chela-app/config.json`, or `~/.config/digital.goko.chela-app/config.json` when `XDG_CONFIG_HOME` is unset. It is a JSON object with three required string fields: `executable` (absolute path to an executable `chela`), `working_directory` (absolute path to an existing directory; the **default** work folder: the first task starts there and New task offers it as a recent folder) and `model`, plus an optional `models` array of up to 7 extra model ids that a new task may use instead of `model` (for example `"models": ["chatgpt-codex/gpt-6.2"]`). With `models`, every id (and `model`) must be 1–128 characters of `A-Z a-z 0-9 . _ : / @ + -`, not starting with `-`, `/` or `@`; an invalid list stops the launch. A wrong but well-formed id is only noticed when that task's first turn fails. An older app version refuses a `config.json` that has `models`. A missing, unreadable, malformed or invalid file stops the launch with a short setup error that names no paths or contents. If chela then fails to start, the bridge's own start error is shown as before and can include the executable path. The app never creates or writes the file. The paths for macOS and Windows come from the same Tauri lookup but have not been run.
-- `CHELA_APP_UI_DIR=<absolute path to ui/dist>` is separate from the three core settings and required for the desktop app with either source, after building the UI (`pnpm build` in `ui/`). If it is unset, or the folder has no readable regular `index.html`, the Setup window shows a fixed message and the app starts nothing. The check runs once at launch.
+- `CHELA_APP_UI_DIR=<absolute path to ui/dist>` is separate from the three core settings and required for a dev build with either source, after building the UI (`pnpm build` in `ui/`). When it is set it always wins. When it is unset, only an installed macOS app (see [Install on macOS](#install-on-macos-unsigned-preview)) uses the UI bundled inside it (`Contents/Resources/ui` of the running `.app`, nothing outside it); a dev build has no such fallback. If there is no UI folder, or it has no readable regular `index.html`, the Setup window shows a fixed message and the app starts nothing. The check runs once at launch.
 
 Then:
 ```sh
@@ -61,6 +61,29 @@ cd desktop/src-tauri && cargo run
 Tests: `cargo test --locked` (in `desktop/src-tauri`).
 
 On Linux, the app exits with status `2` when it cannot confirm child cleanup during an otherwise successful app shutdown. If a display is available, Quit also shows a warning in Thai or English according to the desktop language. It closes on acknowledgement or after 30 seconds. Select **More time** to extend the warning once, up to a minute total. Closing an individual task keeps its slot occupied until the app observes the child's exit. Status `3` means a startup error was still waiting for the Setup window to accept it at exit. Status `4` signals stderr handle setup failed and `5` signals logger startup failed. An existing nonzero toolkit status takes precedence, followed by child shutdown, Setup delivery, and then logger startup.
+
+### Install on macOS (unsigned preview)
+An **unsigned**, **Apple-silicon-only** `.dmg` you build yourself on a Mac. It carries only an ad-hoc signature (no Apple developer certificate) and is not notarized, nothing is published, and Windows and Linux installers are not provided.
+
+1. Build it (needs Rust, Node and Xcode command-line tools; the script fetches pnpm 10.34.3 and the Tauri CLI 2.13.0 with `npx`):
+   ```sh
+   scripts/build-dmg.sh
+   ```
+   It builds `ui/dist`, bundles it inside the app, and prints the path and SHA-256 of `desktop/src-tauri/target/release/bundle/dmg/chela-app_<version>_aarch64.dmg`.
+2. Open the `.dmg` and drag **chela-app** to **Applications**.
+3. First open: macOS blocks an unsigned app. Open it once, then go to **System Settings → Privacy & Security** and choose **Open Anyway** for chela-app (macOS 15 and later no longer offer right-click → Open for this). Do not turn off Gatekeeper.
+4. Create the settings file. An app opened from Finder does not get your shell `PATH`, so give chela's full path (find it with `which chela` in Terminal). Create `~/Library/Application Support/digital.goko.chela-app/config.json`:
+   ```json
+   {
+     "executable": "/Users/you/.local/bin/chela",
+     "working_directory": "/Users/you/Projects/my-project",
+     "model": "chatgpt-codex/gpt-6.2"
+   }
+   ```
+   The fields are the ones described under Desktop above (`models` is optional). The app never writes this file. Without it the Setup window says that settings are missing.
+5. Open chela-app again. `preferences.json` (remembered language, Safety, model and recent folders) is saved in the same folder.
+
+To uninstall, quit the app, delete `/Applications/chela-app.app`, and delete `~/Library/Application Support/digital.goko.chela-app/` if you also want to remove `config.json` and `preferences.json`.
 
 ### AI models
 
