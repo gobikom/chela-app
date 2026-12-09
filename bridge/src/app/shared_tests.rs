@@ -856,7 +856,14 @@ fn mounted_nonreading_peer_released_by_write_deadline() {
             loop {
                 match connect_manage(port, &token).await {
                     Ok(ws) => return ws,
-                    Err(err) => last_refusal = Some(refusal(Err(err))),
+                    Err(err) => {
+                        let status = refusal(Err(err));
+                        assert_eq!(
+                            status, 409,
+                            "refused for a reason other than the held permit"
+                        );
+                        last_refusal = Some(status);
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -877,6 +884,8 @@ fn mounted_nonreading_peer_released_by_write_deadline() {
             stalled.stalled_polls.load(Ordering::SeqCst) > 0,
             "the stalled write was never attempted"
         );
+        let mut second = second;
+        receive(&mut second, json!({"type":"snapshot","tasks":[]})).await;
         drop(second);
         stalled.open();
         drop(first);
@@ -884,12 +893,15 @@ fn mounted_nonreading_peer_released_by_write_deadline() {
         listener.shutdown().await;
         token
     });
-    assert!(
+    assert_eq!(
         warned
             .iter()
-            .any(|w| w.contains("socket write deadline elapsed")),
+            .filter(|w| w.contains("socket write deadline elapsed"))
+            .count(),
+        1,
         "{warned:?}"
     );
+    assert_eq!(warned.len(), 1, "unexpected extra warnings: {warned:?}");
     mounted_warned_clean(&warned, &token);
 }
 
@@ -903,8 +915,8 @@ fn mounted_idle_reading_peer_stays_connected() {
         receive(&mut ws, json!({"type":"snapshot","tasks":[]})).await;
         assert_eq!(ping_pong(&mut ws).await, [7]);
         let writes = gate(&gates, 0).writes.load(Ordering::SeqCst);
-        // No state change for well over an observation tick, while this peer keeps reading.
-        let idle = OBSERVE_INTERVAL * 10;
+        // No state change for longer than either session deadline, while this peer keeps reading.
+        let idle = WRITE_DEADLINE.max(RECEIPT_DEADLINE) + OBSERVE_INTERVAL * 5;
         let quiet = timeout(idle, async {
             match ws.next().await {
                 None => panic!("disconnected while idle"),
@@ -927,5 +939,5 @@ fn mounted_idle_reading_peer_stays_connected() {
         token
     });
     assert!(warned.is_empty(), "{warned:?}");
-    mounted_warned_clean(&warned, &token);
+    let _ = token;
 }
