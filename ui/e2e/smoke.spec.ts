@@ -124,3 +124,15 @@ test("a stopped task shows the fixed copy and never the bridge's reason", async 
   await expect(page.getByText("chela exited")).toHaveCount(0);
   await expectAxeClean(page, "task stopped");
 });
+
+test("Skills, Instructions and Connectors screens are read-only and axe-clean", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  for (const name of ["Skills", "Instructions", "Connectors"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+    await expect(page.locator('[role="switch"], textarea:visible')).toHaveCount(0);
+    await expectAxeClean(page, `${name} screen`);
+  }
+});

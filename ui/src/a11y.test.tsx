@@ -163,6 +163,20 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       expect(new Set(ids).size).toBe(2);
       await check();
     });
+    it.each(["skills", "instructions", "connectors"])("%s screen with counts", async (key) => {
+      const { task } = managed();
+      act(() => task(first).frame({ ...info, skills: 3, connectors: 2 }));
+      await rail(key);
+      await check();
+    });
+    it("Skills and Connectors screens when counts are not reported", async () => {
+      const { task } = managed();
+      act(() => task(first).frame({ ...info, skills: null, connectors: null }));
+      await rail("skills");
+      await check();
+      await rail("connectors");
+      await check();
+    });
     it("AI services, legacy bridge without models", async () => {
       const { task } = managed({});
       act(() => task(first).frame(info));

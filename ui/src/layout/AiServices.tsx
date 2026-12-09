@@ -1,7 +1,7 @@
-import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { OwnerContext } from "../bridge/owner";
+import { useVisibleTask } from "../bridge/visible-task";
 import type { Provider, TurnFailureReason } from "../protocol";
+import { CopyCommand } from "../ui/CopyCommand";
 import { useHeadingFocus } from "./AppShell";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { usePreferences } from "./preferences";
@@ -18,56 +18,11 @@ const STATUS: Partial<Record<TurnFailureReason, string>> = {
   usage_limit: "ai.status.usage_limit",
   model_unavailable: "ai.status.model_unavailable",
 };
-const COPIED_MS = 2000;
 /** Short, distinct avatar text per service (decorative; the name is always next to it). */
 const INITIAL: Record<Provider, string> = {
   claude_code: "Cl", anthropic: "An", chatgpt: "G", openai: "O", grok: "X", zai: "Z", deepseek: "D", opencode: "Oc", other: "?",
 };
 const API_KEY_DOC = "https://github.com/gobikom/chela-app#ai-models";
-
-function CopyCommand({ command }: { command: string }) {
-  const { t } = useTranslation();
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const copied = state === "copied";
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  async function copy(code: HTMLElement | null) {
-    clearTimeout(timer.current);
-    try {
-      await navigator.clipboard.writeText(command);
-    } catch {
-      setState("failed");
-      // No clipboard access: select the command so Cmd+C works.
-      const selection = window.getSelection();
-      if (code && selection) {
-        const range = document.createRange();
-        range.selectNodeContents(code);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      return;
-    }
-    setState("copied");
-    timer.current = setTimeout(() => setState("idle"), COPIED_MS);
-  }
-  const id = useId();
-  return (
-    <span className="inline-flex flex-wrap items-center gap-2">
-      <code id={id} className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs text-fg">{command}</code>
-      <button
-        type="button"
-        aria-describedby={id}
-        onClick={(event) => void copy(event.currentTarget.parentElement?.querySelector("code") ?? null)}
-        className="rounded-md border border-control bg-raised px-2 py-1 text-xs font-semibold text-fg motion-safe:transition-colors hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-      >
-        {t(copied ? "ai.copied" : "ai.copy")}
-      </button>
-      <span className={state === "failed" ? "w-full text-xs text-warn" : "sr-only"} aria-live="polite">
-        {state === "copied" ? t("ai.copied") : state === "failed" ? t("ai.copy_failed") : ""}
-      </span>
-    </span>
-  );
-}
 
 function ServiceRow({ provider, status }: { provider: Provider; status: string | null }) {
   const { t } = useTranslation();
@@ -116,20 +71,6 @@ function ServiceRow({ provider, status }: { provider: Provider; status: string |
       </div>
     </li>
   );
-}
-
-const never = () => () => {};
-
-/**
- * The visible task's facts, read without requiring an owner: the managed deck has none while no task is open.
- * Both reads return values the store keeps stable between changes.
- */
-function useVisibleTask() {
-  const store = useContext(OwnerContext);
-  const subscribe = store ? store.subscribe : never;
-  const info = useSyncExternalStore(subscribe, () => store?.getState().taskInfo ?? null, () => null);
-  const failure = useSyncExternalStore(subscribe, () => store?.getState().failure ?? null, () => null);
-  return { info, failure };
 }
 
 /** AI services: which model this task runs, the model for new tasks, and how to sign in. Nothing here is live status. */
