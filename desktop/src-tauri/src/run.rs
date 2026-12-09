@@ -623,6 +623,14 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     // Paired Started/Finished provenance of this Chat window (see `nav::Doc`); the lock is never
     // held across a navigation.
     let doc = Mutex::new(nav::Doc::None);
+    // The one IPC grant the chat page gets (native folder picker), before its window exists.
+    if handle
+        .add_capability(crate::picker::capability(port))
+        .is_err()
+    {
+        // Not fatal: the page feature-detects IPC and keeps the typed path.
+        stop_log::warning("chela-app: the folder picker is unavailable\n".into());
+    }
     let built = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch))
         .title("chela-app")
         .visible(false)

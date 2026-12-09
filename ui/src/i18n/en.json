@@ -36,6 +36,7 @@
   "newtask.folder": "Work folder",
   "newtask.folder_hint": "chela works with the files in this folder.",
   "newtask.type": "Or type a folder path",
+  "newtask.choose": "Choose a folder…",
   "newtask.safety": "Safety: {{level}}",
   "newtask.change_safety": "Change in Settings",
   "newtask.start": "Start task",

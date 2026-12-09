@@ -9,6 +9,7 @@ mod diag;
 mod life;
 mod managed;
 mod nav;
+mod picker;
 mod preferences;
 mod quit;
 #[cfg(target_os = "linux")]
@@ -45,6 +46,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.manage(quit_notice.clone());
     let builder = builder
+        .plugin(tauri_plugin_dialog::init())
         .manage(run::Diag(init_err))
         .manage(bridge)
         .manage(setup.clone())
@@ -77,7 +79,12 @@ pub fn run() {
             Ok(())
         });
     #[cfg(debug_assertions)]
-    let builder = builder.invoke_handler(tauri::generate_handler![run::smoke_rendered]);
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        run::smoke_rendered,
+        picker::pick_folder
+    ]);
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(tauri::generate_handler![picker::pick_folder]);
     let built = builder.build(tauri::generate_context!());
     let app = match built {
         Ok(app) => app,

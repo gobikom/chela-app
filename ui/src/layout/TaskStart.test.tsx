@@ -1,9 +1,10 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { App } from "../App";
+import { tabStops as tabStopsOf } from "./NewTaskDialog";
 import { ManagedApp } from "../ManagedApp";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -45,6 +46,7 @@ const user = () => userEvent.setup();
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
+afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
 
 it("shows the selected task's folder and level in the top bar, even on Settings, and nothing before task_info", async () => {
   const { open, management, task } = managed();
@@ -399,4 +401,44 @@ it("lets the folder bar and its Safety label wrap at 720px or narrower, so main 
   expect(classes).toContain("max-[720px]:whitespace-normal");
   expect(classes).toContain("max-[720px]:max-w-full");
   expect(screen.getByText("Edits in folder", { exact: false }).className).toContain("max-[720px]:shrink");
+});
+
+const stubIpc = (invoke: () => Promise<unknown>) => {
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+};
+
+it("shows no picker button without desktop IPC", async () => {
+  const { dialog } = await openDialog();
+  expect(within(dialog).queryByRole("button", { name: "Choose a folder…" })).toBeNull();
+});
+
+it("the picker button fills the typed field, selects it, and sits in the focus trap", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop"));
+  const { u, dialog } = await openDialog();
+  const choose = within(dialog).getByRole("button", { name: "Choose a folder…" });
+  const field = within(dialog).getByRole("textbox");
+  expect(tabStopsOf(dialog)).toContain(choose);
+  await u.click(choose);
+  expect(field).toHaveValue("/Users/a/shop");
+  expect(field).toHaveFocus();
+  const typedRadio = within(dialog).getAllByRole("radio").filter((r) => (r as HTMLInputElement).checked);
+  expect(typedRadio).toHaveLength(0);
+});
+
+it("a cancelled picker changes nothing", async () => {
+  stubIpc(() => Promise.resolve(null));
+  const { u, dialog } = await openDialog();
+  const field = within(dialog).getByRole("textbox");
+  await u.type(field, "~/x");
+  await u.click(within(dialog).getByRole("button", { name: "Choose a folder…" }));
+  expect(field).toHaveValue("~/x");
+  expect(within(dialog).getByRole("radio", { name: recents[0]! })).not.toBeChecked();
+});
+
+it("the picker label is translated to Thai", async () => {
+  stubIpc(() => Promise.resolve(null));
+  const { dialog } = await openDialog();
+  await act(async () => { await i18n.changeLanguage("th"); });
+  expect(within(dialog).getByRole("button", { name: th["newtask.choose"] })).toBeVisible();
+  expect(en["newtask.choose"]).toBe("Choose a folder…");
 });

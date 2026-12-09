@@ -1,6 +1,6 @@
 {
   "identifier": "setup",
-  "description": "IPC for the bundled setup window only. The chat window loads a remote origin and gets none.",
+  "description": "IPC for the bundled setup window only. The chat window gets one runtime capability (picker::capability) and nothing from here.",
   "windows": ["setup"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "allow-smoke-rendered"]
 }

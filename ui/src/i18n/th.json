@@ -36,6 +36,7 @@
   "newtask.folder": "โฟลเดอร์งาน",
   "newtask.folder_hint": "chela จะทำงานกับไฟล์ในโฟลเดอร์นี้",
   "newtask.type": "หรือพิมพ์ที่อยู่โฟลเดอร์",
+  "newtask.choose": "เลือกโฟลเดอร์…",
   "newtask.safety": "ความปลอดภัย: {{level}}",
   "newtask.change_safety": "เปลี่ยนในการตั้งค่า",
   "newtask.start": "เริ่มงาน",
