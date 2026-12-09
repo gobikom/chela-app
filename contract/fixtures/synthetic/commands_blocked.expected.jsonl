@@ -1,0 +1,12 @@
+{"type":"turn_started"}
+{"type":"tool_started","id":"call_18553f636250481d9274d3d027fc8f60","name":"bash","input":"{\"command\":\"date\",\"dangerouslyDisableSandbox\":false,\"description\":\"Print the current date and time\",\"run_in_background\":false,\"timeout\":1000}"}
+{"type":"diagnostic","message":"unhandled chela event: \"policy_evaluated\""}
+{"type":"tool_finished","id":"call_18553f636250481d9274d3d027fc8f60","ok":false,"output":"credentials are present on disk (6 path(s) tracked) and chela's own filesystem confinement is not active; the `bash` capability is denied for the rest of this run (chela#24). Pass --policy allow-all to opt out explicitly."}
+{"type":"turn_failed","reason":"commands_blocked"}
+{"type":"turn_ended","stop_reason":"error"}
+{"type":"turn_started"}
+{"type":"text","text":"4"}
+{"type":"turn_ended","stop_reason":"assistant_stopped"}
+{"type":"turn_started"}
+{"type":"turn_failed","reason":"commands_blocked"}
+{"type":"turn_ended","stop_reason":"error"}

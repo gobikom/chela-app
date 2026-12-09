@@ -260,3 +260,81 @@ fn turn_error_while_idle_is_activity_only() {
         }]
     );
 }
+
+// #190: chela's run-wide bash denial (policy_block id) -> commands_blocked.
+const BASH_POLICY: &str = "headless.bash-capability";
+
+fn failed_with(s: &mut Session, message: &str) -> Vec<UiEvent> {
+    s.on_event(&json!({"type":"error","code":"turn_error","fatal":false,"message":message}))
+}
+
+fn reason(reason: TurnFailureReason) -> [UiEvent; 1] {
+    [UiEvent::TurnFailed { reason }]
+}
+
+#[test]
+fn bash_capability_policy_block_then_turn_error_is_commands_blocked() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    s.on_event(&json!({"type":"policy_block","policy_id":BASH_POLICY,"reason":"x"}));
+    let failed = failed_with(&mut s, "reworded");
+    assert_eq!(failed, reason(TurnFailureReason::CommandsBlocked));
+    let ended = s.on_event(&json!({"type":"turn_end","stop_reason":"error"}));
+    assert_eq!(kinds(&ended), ["turn_ended"]);
+}
+
+#[test]
+fn non_terminal_policy_block_does_not_mark_commands_blocked() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    s.on_event(
+        &json!({"type":"policy_block","policy_id":"headless.confinement-override","reason":"x"}),
+    );
+    let failed = failed_with(&mut s, "codex returned 401 Unauthorized: x");
+    assert_eq!(failed, reason(TurnFailureReason::SignInRequired));
+}
+
+#[test]
+fn commands_blocked_flag_never_outlives_its_turn() {
+    // (a) blocked turn ends without turn_error; the next turn's 429 keeps its own class.
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    s.on_event(&json!({"type":"policy_block","policy_id":BASH_POLICY,"reason":"x"}));
+    s.on_event(&json!({"type":"turn_end","stop_reason":"assistant_stopped"}));
+    s.on_event(&json!({"type":"turn_start"}));
+    let failed = failed_with(&mut s, "zai returned 429 Too Many Requests: x");
+    assert_eq!(failed, reason(TurnFailureReason::UsageLimit));
+    // (b) a policy_block while idle never marks the next turn.
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"policy_block","policy_id":BASH_POLICY,"reason":"x"}));
+    s.on_event(&json!({"type":"turn_start"}));
+    assert_eq!(
+        failed_with(&mut s, "http error"),
+        reason(TurnFailureReason::Unknown)
+    );
+}
+
+#[test]
+fn policy_block_with_missing_or_non_string_id_is_ignored() {
+    for block in [
+        json!({"type":"policy_block","reason":"x"}),
+        json!({"type":"policy_block","policy_id":5,"reason":"x"}),
+        json!({"type":"policy_block","policy_id":null,"reason":"x"}),
+    ] {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&block);
+        assert_eq!(
+            failed_with(&mut s, "http error"),
+            reason(TurnFailureReason::Unknown)
+        );
+    }
+}
+
+#[test]
+fn one_shot_policy_capability_denied_frame_keeps_the_fatal_path() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    let ev = s.on_event(&json!({"type":"error","code":"policy_capability_denied","fatal":true,"message":"the `bash` capability is denied"}));
+    assert_eq!(kinds(&ev), ["error", "turn_ended"]);
+}

@@ -4,3 +4,5 @@ Synthetic chela stream-json fixtures (one chela event per line) with the
 synthetic — re-record from a real chela run
 
 turn_failure.jsonl — line 3 is a verbatim real chela 1.49.4 capture (codex model_not_found); the other lines are synthetic.
+
+commands_blocked.jsonl — turns 1–2 are a verbatim real chela 1.49.4 macOS session capture (headless bash-capability denial, then a chat-only turn); turn 3 is synthetic (the unmeasured-context variant with no policy_block).

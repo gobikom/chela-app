@@ -508,6 +508,8 @@ describe("Chat", () => {
         "ต้องเข้าสู่ระบบอีกครั้ง", "เข้าสู่ระบบบัญชี AI ของคุณ แล้วส่งข้อความอีกครั้ง"],
       usage_limit: ["You've reached your plan's usage limit for now.", "Wait a while and try again, or restart chela with a different model.",
         "ใช้งานครบโควตาของแพ็กเกจแล้วในตอนนี้", "รอสักพักแล้วลองใหม่ หรือเปิด chela ใหม่โดยเลือกโมเดลอื่น"],
+      commands_blocked: ["chela can't run commands on this computer, so it stopped this reply.", "You can still ask questions, get code explained, or have chela read files in your project folder.",
+        "chela รันคำสั่งบนเครื่องนี้ไม่ได้ จึงหยุดคำตอบนี้", "คุณยังถามคำถาม ให้อธิบายโค้ด หรือให้ chela อ่านไฟล์ในโฟลเดอร์โปรเจกต์ได้"],
       unknown: ["Something went wrong, so chela stopped this reply.", "Try sending your message again. If it keeps happening, restart chela.",
         "เกิดข้อผิดพลาด chela จึงหยุดคำตอบนี้", "ลองส่งข้อความอีกครั้ง ถ้ายังเกิดซ้ำ ให้เปิด chela ใหม่"],
     } as const;

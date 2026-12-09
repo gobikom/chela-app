@@ -1,12 +1,24 @@
 //! chela `turn_error` message -> fixed `TurnFailureReason` (#184). chela 1.49.x puts no class on the
 //! wire (session_mode.rs `finish_turn`), so this reads the message, structure first:
+//! 0. a `policy_block` for the bash capability seen in the same turn (`classify_turn`, #190)
 //! 1. the provider JSON body chela embeds after "returned <status>…: " -> `error.code`
 //! 2. the HTTP status chela prints after " returned "
-//! 3. a few fixed chela phrases.
+//! 3. a few fixed chela phrases (including the bash-capability denial wording, #190).
 //!
 //! The message is never stored, logged or returned.
 use crate::protocol::TurnFailureReason;
 use serde_json::Value;
+
+/// chela's `policy_id` for the run-wide `bash` denial (chela-policy `HeadlessPolicy`, chela#24).
+pub const BASH_CAPABILITY_POLICY: &str = "headless.bash-capability";
+
+/// Structured first: a `policy_block` for the bash capability seen in this turn decides (#190).
+pub fn classify_turn(blocked_policy: Option<&str>, message: &str) -> TurnFailureReason {
+    if blocked_policy == Some(BASH_CAPABILITY_POLICY) {
+        return TurnFailureReason::CommandsBlocked;
+    }
+    classify(message)
+}
 
 pub fn classify(message: &str) -> TurnFailureReason {
     use TurnFailureReason::*;
@@ -26,7 +38,11 @@ pub fn classify(message: &str) -> TurnFailureReason {
         _ => {}
     }
     let lower = message.to_ascii_lowercase();
-    if lower.starts_with("auth error:")
+    // chela-policy's fixed DenyTerminal wording (fallback when no policy_block was seen).
+    if lower.contains("the `bash` capability is denied") || lower.contains("headless denies `bash`")
+    {
+        CommandsBlocked
+    } else if lower.starts_with("auth error:")
         || lower.contains("chela login")
         || lower.contains("codex login")
     {
@@ -72,6 +88,9 @@ mod tests {
     use TurnFailureReason::*;
 
     const REAL: &str = r#"codex returned 400 Bad Request: {"detail":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.","error":{"type":"invalid_request_error","code":"model_not_found","message":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.","subreason":"model_not_in_accessible_catalog"}}"#;
+
+    const BASH_DENIED: &str = "credentials are present on disk (6 path(s) tracked) and chela's own filesystem confinement is not active; the `bash` capability is denied for the rest of this run (chela#24). Pass --policy allow-all to opt out explicitly.";
+    const UNMEASURED: &str = "policy context was never measured for this run (has_credentials and confinement are unknown, not confirmed absent); headless denies `bash` rather than guess at an unmeasured fact. Pass --policy allow-all to run without this engine.";
 
     fn all(inputs: &[&str], expected: TurnFailureReason) {
         for input in inputs {
@@ -129,6 +148,31 @@ mod tests {
                 "paid call refused: budget",
             ],
             Unknown,
+        );
+    }
+
+    #[test]
+    fn classifies_commands_blocked_from_message() {
+        // Steps 1-2 cannot pre-empt it: the policy text has no `{` and no ` returned `.
+        assert!(!BASH_DENIED.contains('{') && !BASH_DENIED.contains(" returned "));
+        all(&[BASH_DENIED, UNMEASURED], CommandsBlocked);
+    }
+
+    #[test]
+    fn classify_turn_prefers_the_policy_block() {
+        let auth = "codex returned 401 Unauthorized: x";
+        assert_eq!(
+            classify_turn(Some(BASH_CAPABILITY_POLICY), auth),
+            CommandsBlocked
+        );
+        assert_eq!(
+            classify_turn(Some(BASH_CAPABILITY_POLICY), ""),
+            CommandsBlocked
+        );
+        assert_eq!(classify_turn(None, BASH_DENIED), CommandsBlocked);
+        assert_eq!(
+            classify_turn(Some("headless.credential-path"), auth),
+            SignInRequired
         );
     }
 
@@ -191,12 +235,17 @@ mod tests {
                 "usage_limit",
             ),
             (format!("http error: {leak}"), "unknown"),
+            (format!("{BASH_DENIED} {leak}"), "commands_blocked"),
         ] {
             let frame = serde_json::to_string(&UiEvent::TurnFailed {
                 reason: classify(&message),
             })
             .unwrap();
             assert!(markers.iter().all(|m| !frame.contains(m)), "{frame}");
+            assert!(
+                !frame.contains("allow-all") && !frame.contains("chela#24"),
+                "{frame}"
+            );
             assert_eq!(
                 frame,
                 format!(r#"{{"type":"turn_failed","reason":"{snake}"}}"#)
