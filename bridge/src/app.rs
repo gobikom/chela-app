@@ -51,11 +51,24 @@ impl TaskPending {
 impl TaskServer {
     /// Binds and authenticates before any task can spawn. Call with a Tokio runtime entered.
     pub fn bind(ui_dir: PathBuf) -> Result<(Self, Management)> {
+        Self::bind_with(ui_dir, |listener| listener)
+    }
+
+    /// `bind` with the accepted transport wrapped by `wrap`. Production passes the identity;
+    /// tests pass a stream that can stall writes on the real mounted listener (#171 S2).
+    fn bind_with<L>(
+        ui_dir: PathBuf,
+        wrap: impl FnOnce(tokio::net::TcpListener) -> L,
+    ) -> Result<(Self, Management)>
+    where
+        L: axum::serve::Listener,
+        L::Addr: std::fmt::Debug,
+    {
         let listener = server::bind("127.0.0.1", 0)?;
         let port = listener.local_addr()?.port();
         let token = auth::new_token()?;
         let url = format!("http://127.0.0.1:{port}/?tasks=1#t={token}");
-        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let listener = wrap(tokio::net::TcpListener::from_std(listener)?);
         let routes = Arc::new(server::task_routes::Routes::default());
         let guard = Arc::new(auth::Guard::new(token, port));
         let (management_router, owner) = manager::router(guard.clone(), TaskSnapshot::default());
@@ -293,7 +306,11 @@ impl Serving {
         Self(Some(task))
     }
 
-    fn spawn(listener: tokio::net::TcpListener, app: axum::Router) -> Self {
+    fn spawn<L>(listener: L, app: axum::Router) -> Self
+    where
+        L: axum::serve::Listener,
+        L::Addr: std::fmt::Debug,
+    {
         let task = tokio::spawn(async move {
             #[cfg(all(target_os = "linux", debug_assertions))]
             if std::env::var_os("CHELA_APP_SMOKE_SERVER_ERROR").is_some() {
