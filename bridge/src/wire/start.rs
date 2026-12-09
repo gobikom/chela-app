@@ -30,14 +30,16 @@ pub const APPROVAL_CHANNEL: bool = cfg!(target_os = "linux");
 const APPROVAL_CHANNEL_OFF: &str = "approval channel unavailable on this OS: chela runs without it and declines actions that need approval";
 pub const APPROVAL_CHANNEL_REFUSED: &str = "chela refused its approval channel on this host; it needs Linux with kernel.yama.ptrace_scope set to at least 1";
 
-/// chela's operator sandbox presets (`chela --sandbox <preset>`, chela 1.47+).
-/// The later Settings slice chooses one; today only [`DEFAULT_SANDBOX`] is used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// chela's operator sandbox presets (`chela --sandbox <preset>`, chela 1.47+). A new task may
+/// choose one (`/manage` create); otherwise [`DEFAULT_SANDBOX`] is used. The wire spelling is
+/// chela's own (`as_arg`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SandboxPreset {
     ReadOnly,
     WorkspaceWrite,
-    /// No confinement. Never a default and never offered without an explicit confirm step
-    /// (the Settings slice adds it): commands could then write anywhere on the computer.
+    /// No confinement. Never a default, and the bridge refuses it without an explicit
+    /// `confirm_full_access`: commands could then write anywhere on the computer.
     DangerFullAccess,
 }
 
@@ -61,6 +63,8 @@ pub const DEFAULT_SANDBOX: Option<SandboxPreset> = if cfg!(target_os = "macos") 
 } else {
     None
 };
+/// Whether a task may choose its preset: only where the bridge passes one at all.
+pub const SANDBOX_CHOICE: bool = DEFAULT_SANDBOX.is_some();
 pub const SANDBOX_REFUSED: &str =
     "chela refused its sandbox setting on this computer; update chela to 1.49.2 or later";
 
@@ -103,7 +107,7 @@ pub async fn start_with(
     model: &str,
     write_timeout: Duration,
 ) -> Result<Wire> {
-    let (owner, handshake) = prepare(executable, cwd, model, write_timeout)?;
+    let (owner, handshake) = prepare(executable, cwd, model, DEFAULT_SANDBOX, write_timeout)?;
     match handshake.run().await {
         Ok((events, start, input)) => Ok(Wire {
             owner,
@@ -134,15 +138,18 @@ pub(crate) struct Handshake {
 
 /// Synchronous and runtime-free: spawns chela on its owner OS thread and returns the only
 /// stop-capable `Owner` before anything is awaited.
+/// `sandbox` is passed as given (`None`: no `--sandbox` flag); callers pick
+/// [`DEFAULT_SANDBOX`] when the task chose nothing.
 pub(crate) fn prepare(
     executable: &Path,
     cwd: &Path,
     model: &str,
+    sandbox: Option<SandboxPreset>,
     write_timeout: Duration,
 ) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
-    let cmd = chela_command(executable, cwd, model, DEFAULT_SANDBOX, APPROVAL_CHANNEL);
+    let cmd = chela_command(executable, cwd, model, sandbox, APPROVAL_CHANNEL);
     // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
     let pending = child_process::start(cmd, Policy::default())?;
     let handshake = Handshake {
@@ -402,6 +409,78 @@ mod tests {
             DEFAULT_SANDBOX,
             cfg!(target_os = "macos").then_some(SandboxPreset::WorkspaceWrite)
         );
+        assert_eq!(SANDBOX_CHOICE, cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn sandbox_preset_serde_spellings_are_the_argv_spellings() {
+        for preset in [
+            SandboxPreset::ReadOnly,
+            SandboxPreset::WorkspaceWrite,
+            SandboxPreset::DangerFullAccess,
+        ] {
+            let wire = serde_json::to_value(preset).unwrap();
+            assert_eq!(wire, json!(preset.as_arg()));
+            assert_eq!(
+                serde_json::from_value::<SandboxPreset>(wire).unwrap(),
+                preset
+            );
+        }
+        for bad in [
+            json!("workspace_write"),
+            json!("WorkspaceWrite"),
+            json!("full"),
+            json!(""),
+            json!(null),
+            json!(1),
+        ] {
+            assert!(
+                serde_json::from_value::<SandboxPreset>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    /// The preset given to `prepare` reaches chela's argv; the cwd stays last (AC5). Uses a
+    /// fake chela that records its argv, so no real chela is needed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prepare_passes_the_chosen_preset_and_cwd_to_chela() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        let out = dir.path().join("argv");
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
+                out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        for sandbox in [
+            Some(SandboxPreset::ReadOnly),
+            Some(SandboxPreset::DangerFullAccess),
+            None,
+        ] {
+            let _ = std::fs::remove_file(&out);
+            let (owner, _handshake) =
+                prepare(&exe, &work, "m", sandbox, Duration::from_secs(1)).unwrap();
+            let teardown = lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await;
+            drop(teardown);
+            let argv = std::fs::read_to_string(&out).unwrap();
+            let args: Vec<&str> = argv.lines().collect();
+            assert_eq!(args[6], "m");
+            assert_eq!(args.last().copied(), work.to_str());
+            let flag = args.iter().position(|a| *a == "--sandbox");
+            match sandbox {
+                Some(p) => assert_eq!(args[flag.unwrap() + 1], p.as_arg()),
+                None => assert_eq!(flag, None),
+            }
+        }
     }
 
     #[test]

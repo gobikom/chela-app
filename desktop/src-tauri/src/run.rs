@@ -18,7 +18,7 @@ use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{
         ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver, TaskPending,
-        TaskReady, Teardown,
+        TaskReady, TaskStart, Teardown, WorkFolder,
     },
 };
 use std::{
@@ -225,7 +225,7 @@ fn start_bridge(handle: AppHandle) {
         let rt = tauri::async_runtime::handle();
         let _runtime = rt.inner().enter();
         managed(&handle).start(cfg)?;
-        managed(&handle).prepare()
+        managed(&handle).prepare(TaskStart::default())
     }) {
         Ok(Some(pending)) => pending,
         Ok(None) => return, // an end came first: nothing was spawned
@@ -380,12 +380,13 @@ fn schedule_management(handle: AppHandle) {
 
 fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
     match command {
-        TaskCommand::Create { request } => {
-            match life(handle).prepare_task(request.value(), || managed(handle).prepare()) {
+        TaskCommand::Create { request, start } => {
+            let prepare = || managed(handle).prepare(start.clone());
+            match life(handle).prepare_task(request.value(), prepare) {
                 Ok(TaskAdmission::Started(id, pending)) => {
                     observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));
-                    await_task(handle.clone(), id, pending);
+                    await_task(handle.clone(), id, pending, start.folder.clone());
                     Disposition::Accepted
                 }
                 Ok(TaskAdmission::Duplicate) => Disposition::Duplicate,
@@ -440,7 +441,8 @@ fn observe_task_terminal(handle: &AppHandle, id: TaskId) {
     });
 }
 
-fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {
+/// `folder` (a chosen work folder) joins the recent folders once the task is ready.
+fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending, folder: Option<WorkFolder>) {
     let worker = tauri::async_runtime::spawn(async move {
         pending.ready().await.map_err(|error| error.to_string())
     });
@@ -448,7 +450,7 @@ fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {
         let ready = observe(worker).await;
         let app = handle.clone();
         if handle
-            .run_on_main_thread(move || on_task_ready(&app, id, ready))
+            .run_on_main_thread(move || on_task_ready(&app, id, ready, folder))
             .is_err()
         {
             stop_log::warning("chela-app: task readiness reached a closed application\n".into());
@@ -456,7 +458,12 @@ fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {
     });
 }
 
-fn on_task_ready(handle: &AppHandle, id: TaskId, ready: Result<TaskReady, String>) {
+fn on_task_ready(
+    handle: &AppHandle,
+    id: TaskId,
+    ready: Result<TaskReady, String>,
+    folder: Option<WorkFolder>,
+) {
     let Ok(ready) = ready else {
         if let Some(stop) = life(handle).fail_task(id) {
             request_task_stop(&stop);
@@ -471,7 +478,12 @@ fn on_task_ready(handle: &AppHandle, id: TaskId, ready: Result<TaskReady, String
         life(handle).activate_task(id, |startup| managed(handle).attach(id, startup, ready))
     };
     match activated {
-        Activated::Published => managed(handle).publish(life(handle)),
+        Activated::Published => {
+            if let Some(folder) = &folder {
+                managed(handle).note_accepted(folder);
+            }
+            managed(handle).publish(life(handle))
+        }
         Activated::Refused(startup, _) => {
             startup.request_stop();
             managed(handle).publish(life(handle));
@@ -1761,7 +1773,7 @@ exec sleep 60
                 .unwrap();
             let pending = bridge
                 .life
-                .prepare(|| bridge.managed.prepare())
+                .prepare(|| bridge.managed.prepare(TaskStart::default()))
                 .unwrap()
                 .unwrap()
                 .ready()
@@ -1785,7 +1797,7 @@ exec sleep 60
         tauri::async_runtime::block_on(async {
             let TaskAdmission::Started(id, pending) = bridge
                 .life
-                .prepare_task(10, || bridge.managed.prepare())
+                .prepare_task(10, || bridge.managed.prepare(TaskStart::default()))
                 .unwrap()
             else {
                 panic!("second fixture was not admitted");

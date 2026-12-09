@@ -130,6 +130,24 @@ pub(crate) const SANDBOX_NOTICE: UiEvent = UiEvent::Activity {
     category: crate::protocol::ActivityCategory::SandboxUnavailable,
 };
 
+/// What a task's controller sockets are told on attach (`UiEvent::TaskInfo`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskInfo {
+    /// Display form only (home as `~`); never used to spawn anything.
+    pub folder: String,
+    /// The preset chela was actually started with.
+    pub sandbox: Option<crate::wire::SandboxPreset>,
+}
+
+impl TaskInfo {
+    pub(crate) fn event(&self) -> UiEvent {
+        UiEvent::TaskInfo {
+            folder: self.folder.clone(),
+            sandbox: self.sandbox,
+        }
+    }
+}
+
 pub struct Handle {
     pub commands: mpsc::Sender<UiCommand>,
     pub events: broadcast::Sender<UiEvent>,
@@ -143,6 +161,7 @@ pub struct Handle {
     pub sandbox_unavailable: watch::Sender<bool>,
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
+    pub(crate) info: TaskInfo,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
     pub(crate) closing: Arc<AtomicBool>,
@@ -166,6 +185,10 @@ impl Handle {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             approval_channel: true,
+            info: TaskInfo {
+                folder: "/w".into(),
+                sandbox: None,
+            },
             closing: Arc::new(AtomicBool::new(false)),
             task,
             owner: Arc::new(owner),
@@ -224,7 +247,7 @@ impl Handle {
     }
 }
 
-pub fn spawn(wire: Wire) -> Handle {
+pub fn spawn(wire: Wire, info: TaskInfo) -> Handle {
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
@@ -252,6 +275,7 @@ pub fn spawn(wire: Wire) -> Handle {
         approval,
         sandbox_unavailable,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
+        info,
         closing,
         task,
         owner,
@@ -985,6 +1009,10 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 approval_channel: true,
+                info: TaskInfo {
+                    folder: "/w".into(),
+                    sandbox: None,
+                },
                 closing: Arc::new(AtomicBool::new(false)),
                 task,
                 owner: Arc::new(owner),

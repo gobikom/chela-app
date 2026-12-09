@@ -418,13 +418,18 @@ async fn a_child_that_exits_in_time_has_its_status_and_no_request_suffix() {
     assert!(!reason.contains("stop requested"), "{reason}");
 }
 
-/// Off Linux each attach gets the fixed approval-channel notice right after `approval_status`;
-/// on Linux nothing sits between `approval_status` and the next reply.
+/// Each attach gets `approval_status`, then `task_info`. Off Linux the fixed approval-channel
+/// notice follows; on Linux nothing sits between `task_info` and the next reply.
 #[tokio::test]
 async fn attach_notice_matches_the_host() {
     let rig = rig(RECORD).await;
     let mut ws = rig.connect().await;
     assert_eq!(next_any(&mut ws).await["type"], "approval_status");
+    let sandbox = chela_bridge::wire::DEFAULT_SANDBOX.map(|p| p.as_arg());
+    assert_eq!(
+        next_any(&mut ws).await,
+        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox})
+    );
     #[cfg(not(target_os = "linux"))]
     assert_eq!(
         next_any(&mut ws).await,
@@ -435,4 +440,25 @@ async fn attach_notice_matches_the_host() {
         send(&mut ws, r#"{"type":"prompt","text":"  "}"#).await;
         assert_eq!(next_any(&mut ws).await, err("bad_command"));
     }
+}
+
+/// The golden `task_info` frame shared with the UI tests (plan PR7 D3).
+#[test]
+fn task_info_matches_its_contract_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../contract/fixtures/task/task_info.json");
+    let golden = std::fs::read_to_string(path).unwrap();
+    let event = chela_bridge::protocol::UiEvent::TaskInfo {
+        folder: "~/Downloads".into(),
+        sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+    };
+    assert_eq!(serde_json::to_string(&event).unwrap(), golden.trim_end());
+    let none = chela_bridge::protocol::UiEvent::TaskInfo {
+        folder: "/w".into(),
+        sandbox: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&none).unwrap(),
+        json!({"type":"task_info","folder":"/w","sandbox":null})
+    );
 }

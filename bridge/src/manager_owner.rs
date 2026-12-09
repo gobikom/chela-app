@@ -2,7 +2,9 @@
 //! consumer callbacks: cross-boundary operations are synchronous state changes.
 
 use crate::admission::StartupFailures;
+use crate::folder::TaskStart;
 pub use crate::manager_receipt::Disposition;
+use crate::wire::SandboxPreset;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
     sync::{Arc, Mutex},
@@ -40,10 +42,30 @@ impl<'de> Deserialize<'de> for WireId {
     }
 }
 
+/// A `/manage` command as the UI sent it: closed set, unknown fields refused, folder text
+/// unchecked. The carrier turns it into a [`Command`] only after validation (plan PR7 D3).
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WireCommand {
+    Create {
+        request: WireId,
+        #[serde(default)]
+        folder: Option<String>,
+        #[serde(default)]
+        sandbox: Option<SandboxPreset>,
+        #[serde(default)]
+        confirm_full_access: Option<bool>,
+    },
+    Close {
+        task: WireId,
+    },
+}
+
+/// A validated command. It cannot be deserialized: a [`TaskStart`] folder only comes from
+/// `folder::resolve`.
+#[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    Create { request: WireId },
+    Create { request: WireId, start: TaskStart },
     Close { task: WireId },
 }
 
@@ -70,6 +92,10 @@ pub struct Task {
 pub struct Snapshot {
     pub tasks: Vec<Task>,
     pub failed: StartupFailures<WireId>,
+    /// Display forms of recently used work folders, most recent first (at most 5).
+    pub recent_folders: Vec<String>,
+    /// Whether a new task may choose its sandbox preset on this host.
+    pub sandbox_choice: bool,
 }
 
 pub struct View {
@@ -371,7 +397,19 @@ mod tests {
     use std::time::Duration;
 
     fn create(id: u64) -> Command {
-        Command::Create { request: id.into() }
+        Command::Create {
+            request: id.into(),
+            start: TaskStart::default(),
+        }
+    }
+
+    fn wire_create(id: u64) -> WireCommand {
+        WireCommand::Create {
+            request: id.into(),
+            folder: None,
+            sandbox: None,
+            confirm_full_access: None,
+        }
     }
 
     fn deadline() -> Instant {
@@ -383,12 +421,14 @@ mod tests {
         for id in [0, u64::MAX] {
             let wire = serde_json::to_string(&WireId::from(id)).unwrap();
             let decode = |kind, field| {
-                serde_json::from_str::<Command>(&format!(r#"{{"type":"{kind}","{field}":{wire}}}"#))
+                serde_json::from_str::<WireCommand>(&format!(
+                    r#"{{"type":"{kind}","{field}":{wire}}}"#
+                ))
             };
-            assert_eq!(decode("create", "request").unwrap(), create(id));
+            assert_eq!(decode("create", "request").unwrap(), wire_create(id));
             assert_eq!(
                 decode("close", "task").unwrap(),
-                Command::Close { task: id.into() }
+                WireCommand::Close { task: id.into() }
             );
             assert_eq!(serde_json::from_str::<WireId>(&wire).unwrap().value(), id);
             assert!(decode("close", "request").is_err());
@@ -402,11 +442,39 @@ mod tests {
             assert!(serde_json::from_str::<WireId>(malformed).is_err());
         }
         assert!(
-            serde_json::from_str::<Command>(
+            serde_json::from_str::<WireCommand>(
                 r#"{"type":"create","request":"0000000000000000","extra":0}"#
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn create_options_are_optional_typed_and_closed() {
+        let decode = |json: &str| serde_json::from_str::<WireCommand>(json);
+        assert_eq!(
+            decode(
+                r#"{"type":"create","request":"0000000000000001","folder":"~/a","sandbox":"danger-full-access","confirm_full_access":true}"#
+            )
+            .unwrap(),
+            WireCommand::Create {
+                request: 1.into(),
+                folder: Some("~/a".into()),
+                sandbox: Some(SandboxPreset::DangerFullAccess),
+                confirm_full_access: Some(true),
+            }
+        );
+        for bad in [
+            r#"{"type":"create","request":"0000000000000001","sandbox":"full"}"#,
+            r#"{"type":"create","request":"0000000000000001","sandbox":"workspace_write"}"#,
+            r#"{"type":"create","request":"0000000000000001","folder":7}"#,
+            r#"{"type":"create","request":"0000000000000001","folder":["/a"]}"#,
+            r#"{"type":"create","request":"0000000000000001","confirm_full_access":"yes"}"#,
+            r#"{"type":"create","request":"0000000000000001","cwd":"/a"}"#,
+            r#"{"type":"close","task":"0000000000000001","folder":"/a"}"#,
+        ] {
+            assert!(decode(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

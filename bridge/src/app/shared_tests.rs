@@ -39,7 +39,7 @@ fn fixture_pid(dir: &Path) -> u32 {
 
 async fn child(dir: &Path, label: &str, guard: auth::Guard) -> (Driver, axum::Router, u32) {
     let config = fixture_config(dir, label);
-    let (startup, pending) = prepare_driver(&config).unwrap();
+    let (startup, pending) = prepare_driver(&config, &TaskStart::default()).unwrap();
     let ready = pending.ready().await.unwrap();
     startup.check_ready(&ready).unwrap();
     let handle = startup.into_handle(ready);
@@ -160,7 +160,9 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     std::fs::create_dir(&ui).unwrap();
     let (server, _management) = TaskServer::bind(ui).unwrap();
     let token = server.url().rsplit_once("#t=").unwrap().1;
-    let (startup, pending) = server.prepare(&fixture_config(dir.path(), "exit")).unwrap();
+    let (startup, pending) = server
+        .prepare(&fixture_config(dir.path(), "exit"), TaskStart::default())
+        .unwrap();
     let child = startup.child_observation();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let driver = server.attach(1, false, startup, ready).unwrap();
@@ -262,7 +264,7 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
 
     let peer_dir = tempfile::tempdir_in(dir.path()).unwrap();
     let (startup, pending) = server
-        .prepare(&fixture_config(peer_dir.path(), "B"))
+        .prepare(&fixture_config(peer_dir.path(), "B"), TaskStart::default())
         .unwrap();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let peer = server.attach(2, false, startup, ready).unwrap();
@@ -366,7 +368,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     let port = listener.port();
     let token = listener.url().split_once("#t=").unwrap().1.to_owned();
     let (startup, pending) = listener
-        .prepare(&fixture_config(a_dir.path(), "A"))
+        .prepare(&fixture_config(a_dir.path(), "A"), TaskStart::default())
         .unwrap();
     let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
     let a = listener.attach(7, true, startup, ready).unwrap();
@@ -390,7 +392,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         .await
         .unwrap()
         .unwrap();
-    receive(&mut manager, json!({"type":"snapshot","tasks":[]})).await;
+    receive(&mut manager, empty_snapshot()).await;
     manager
         .send(Message::text(
             r#"{"type":"create","request":"0000000000000987"}"#,
@@ -407,12 +409,13 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     })
     .await
     .unwrap();
-    let TaskCommand::Create { request } = intent.command() else {
+    let TaskCommand::Create { request, start } = intent.command() else {
         panic!("create intent expected")
     };
     assert_eq!(request.value(), 0x987);
+    assert_eq!(start, &TaskStart::default());
     let (startup, pending) = listener
-        .prepare(&fixture_config(b_dir.path(), "B"))
+        .prepare(&fixture_config(b_dir.path(), "B"), start.clone())
         .unwrap();
     let request = request.clone();
     assert!(intent.complete(Disposition::Accepted));
@@ -449,8 +452,10 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
             phase: TaskPhase::Closing,
         }],
         failed: crate::admission::StartupFailures::One(1.into()),
+        recent_folders: vec!["~/b".into()],
+        sandbox_choice: true,
     }));
-    receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001"})).await;
+    receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true})).await;
     timeout(
         LIMIT,
         manager.send(Message::text(
@@ -491,6 +496,26 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
 // Timer-exact proofs (paused time, held flushes) stay at the carrier level in `manager::tests`;
 // here only ordering and observable end-state are asserted.
 const MOUNT_ID: &str = "0000000000000987";
+
+/// The first snapshot of a freshly bound `TaskServer`.
+fn empty_snapshot() -> Value {
+    json!({"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":wire::SANDBOX_CHOICE})
+}
+
+/// The next text frame, parsed.
+async fn next_frame(ws: &mut Socket) -> Value {
+    timeout(LIMIT, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+                Some(Ok(_)) => {}
+                other => panic!("socket ended before a frame: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("a frame within the deadline")
+}
 
 async fn connect_manage(port: u16, token: &str) -> Result<Socket> {
     connect_path(port, token, "/manage").await
@@ -554,7 +579,7 @@ async fn mounted_create(ui: &Path) -> (TaskServer, Management, String, Socket) {
     let (listener, management) = TaskServer::bind(ui.to_owned()).unwrap();
     let token = listener.url().split_once("#t=").unwrap().1.to_owned();
     let mut ws = connect_manage(listener.port(), &token).await.unwrap();
-    receive(&mut ws, json!({"type":"snapshot","tasks":[]})).await;
+    receive(&mut ws, empty_snapshot()).await;
     ws.send(Message::text(
         json!({"type":"create","request":MOUNT_ID}).to_string(),
     ))
@@ -683,7 +708,7 @@ fn mounted_peer_close_releases_permit() {
         let token = listener.url().split_once("#t=").unwrap().1.to_owned();
         let port = listener.port();
         let mut first = connect_manage(port, &token).await.unwrap();
-        receive(&mut first, json!({"type":"snapshot","tasks":[]})).await;
+        receive(&mut first, empty_snapshot()).await;
         // The lease is the permit: a second upgrade is refused (409 Conflict) while the first
         // is live. Any other failure (timeout, bad handshake, refused connect) panics here.
         assert_eq!(refusal(connect_manage(port, &token).await), 409);
@@ -849,11 +874,14 @@ fn mounted_nonreading_peer_released_by_write_deadline() {
         let (listener, management, token, gates) = gated(ui.path());
         let port = listener.port();
         let mut first = connect_manage(port, &token).await.unwrap();
-        receive(&mut first, json!({"type":"snapshot","tasks":[]})).await;
+        receive(&mut first, empty_snapshot()).await;
         // The peer stops reading: every further server write to it pends.
         let stalled = gate(&gates, 0);
         stalled.stall();
-        assert!(management.publish(Snapshot::default()));
+        assert!(management.publish(Snapshot {
+            sandbox_choice: wire::SANDBOX_CHOICE,
+            ..Snapshot::default()
+        }));
         let start = tokio::time::Instant::now();
         // The stalled session holds the permit: refused with 409, not by timeout or handshake.
         assert_eq!(refusal(connect_manage(port, &token).await), 409);
@@ -891,7 +919,7 @@ fn mounted_nonreading_peer_released_by_write_deadline() {
             "the stalled write was never attempted"
         );
         let mut second = second;
-        receive(&mut second, json!({"type":"snapshot","tasks":[]})).await;
+        receive(&mut second, empty_snapshot()).await;
         drop(second);
         stalled.open();
         drop(first);
@@ -918,7 +946,7 @@ fn mounted_idle_reading_peer_stays_connected() {
         let (listener, management, token, gates) = gated(ui.path());
         let port = listener.port();
         let mut ws = connect_manage(port, &token).await.unwrap();
-        receive(&mut ws, json!({"type":"snapshot","tasks":[]})).await;
+        receive(&mut ws, empty_snapshot()).await;
         assert_eq!(ping_pong(&mut ws).await, [7]);
         let writes = gate(&gates, 0).writes.load(Ordering::SeqCst);
         // No state change for longer than either session deadline, while this peer keeps reading.
@@ -946,4 +974,227 @@ fn mounted_idle_reading_peer_stays_connected() {
     });
     assert!(warned.is_empty(), "{warned:?}");
     let _ = token;
+}
+
+/// A create naming a folder through a symlink reaches the native owner as the canonical
+/// target; chela is spawned there (`--cwd` last) and the task socket's `task_info` shows the
+/// target, never the link (AC5, AC6, AC8).
+#[test]
+fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let launch = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("proj");
+        std::os::unix::fs::symlink(target.path(), &link).unwrap();
+        let canonical = std::fs::canonicalize(target.path()).unwrap();
+        let (listener, management) = TaskServer::bind(ui.path().to_owned()).unwrap();
+        let token = listener.url().split_once("#t=").unwrap().1.to_owned();
+        let port = listener.port();
+        let mut ws = connect_manage(port, &token).await.unwrap();
+        receive(&mut ws, empty_snapshot()).await;
+        let mut create =
+            json!({"type":"create","request":MOUNT_ID,"folder":link.to_str().unwrap()});
+        if wire::SANDBOX_CHOICE {
+            create["sandbox"] = json!("read-only");
+        }
+        ws.send(Message::text(create.to_string())).await.unwrap();
+        let intent = dispatched(&management).await;
+        let TaskCommand::Create { request, start } = intent.command() else {
+            panic!("create intent expected")
+        };
+        assert_eq!(request.value(), 0x987);
+        let folder = start.folder.as_ref().expect("a validated folder");
+        assert_eq!(folder.path(), canonical);
+        let preset = wire::SANDBOX_CHOICE.then_some(SandboxPreset::ReadOnly);
+        assert_eq!(start.sandbox, preset);
+        let (startup, pending) = listener
+            .prepare(&fixture_config(launch.path(), "B"), start.clone())
+            .unwrap();
+        assert!(intent.complete(Disposition::Accepted));
+        receive(
+            &mut ws,
+            json!({"type":"result","operation":"create","id":MOUNT_ID,"disposition":"accepted"}),
+        )
+        .await;
+        let ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+        let driver = listener.attach(2, false, startup, ready).unwrap();
+        // The fixture writes its pid into its cwd: the target, not the launch folder.
+        assert!(target.path().join("pid").exists());
+        assert!(!launch.path().join("pid").exists());
+        let mut task = connect(port, &token, "task/0000000000000002")
+            .await
+            .unwrap();
+        assert_eq!(next_frame(&mut task).await["type"], "approval_status");
+        let display = crate::folder::display_for(&canonical);
+        assert_eq!(display, canonical.to_str().unwrap()); // tempdirs sit outside home
+        assert_eq!(
+            next_frame(&mut task).await,
+            json!({"type":"task_info","folder":display,"sandbox":preset.map(|p| p.as_arg())})
+        );
+        assert_reaped(fixture_pid(target.path()), driver.stop().await);
+        drop(ws);
+        management.close();
+        listener.shutdown().await;
+        token
+    });
+    mounted_warned_clean(&warned, &token);
+}
+
+/// A rejected folder never reaches the native owner, and the socket keeps serving (AC4).
+#[test]
+fn mounted_bad_folders_and_unconfirmed_full_access_are_refused_with_fixed_codes() {
+    let (token, warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f.txt");
+        std::fs::write(&file, "x").unwrap();
+        let (listener, management) = TaskServer::bind(ui.path().to_owned()).unwrap();
+        let token = listener.url().split_once("#t=").unwrap().1.to_owned();
+        let mut ws = connect_manage(listener.port(), &token).await.unwrap();
+        receive(&mut ws, empty_snapshot()).await;
+        let missing = dir.path().join("nope");
+        let mut cases = vec![
+            (
+                json!({"folder": missing.to_str().unwrap()}),
+                "folder_missing",
+            ),
+            (
+                json!({"folder": file.to_str().unwrap()}),
+                "folder_not_a_folder",
+            ),
+            (json!({"folder": "/"}), "folder_not_allowed"),
+            (json!({"folder": "relative"}), "folder_not_allowed"),
+            (
+                json!({"sandbox": "workspace-write", "confirm_full_access": true}),
+                "invalid",
+            ),
+            (json!({"sandbox": "nope"}), "invalid"),
+        ];
+        if wire::SANDBOX_CHOICE {
+            cases.push((json!({"sandbox": "danger-full-access"}), "confirm_required"));
+            cases.push((
+                json!({"sandbox": "danger-full-access", "confirm_full_access": false}),
+                "confirm_required",
+            ));
+        } else {
+            cases.push((json!({"sandbox": "read-only"}), "sandbox_unavailable"));
+        }
+        for (fields, reason) in cases {
+            let mut create = json!({"type":"create","request":MOUNT_ID});
+            create
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            ws.send(Message::text(create.to_string())).await.unwrap();
+            assert_eq!(
+                next_frame(&mut ws).await,
+                json!({"type":"rejected","reason":reason}),
+                "{create}"
+            );
+            assert!(management.try_dispatch().is_none(), "{create}");
+        }
+        drop(ws);
+        management.close();
+        listener.shutdown().await;
+        token
+    });
+    assert!(warned.is_empty(), "{warned:?}");
+    mounted_warned_clean(&warned, &token);
+}
+
+/// The worst-case snapshot (two tasks, five 1024-byte folders made of characters JSON must
+/// escape) is written through the real socket, and a near-limit command is read while one
+/// over `MAX_MESSAGE` is refused (AC9, AC10).
+#[test]
+fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
+    let ((), warned) = real_time(|| async {
+        let ui = tempfile::tempdir().unwrap();
+        let (listener, management) = TaskServer::bind(ui.path().to_owned()).unwrap();
+        let token = listener.url().split_once("#t=").unwrap().1.to_owned();
+        let mut ws = connect_manage(listener.port(), &token).await.unwrap();
+        receive(&mut ws, empty_snapshot()).await;
+        let worst: Vec<String> = (0..crate::manager::MAX_RECENT_FOLDERS)
+            .map(|i| {
+                format!("/{i}{}", "\\\"".repeat(511))
+                    .chars()
+                    .take(1024)
+                    .collect()
+            })
+            .collect();
+        assert!(worst.iter().all(|f| f.len() == 1024));
+        let tasks: Vec<TaskStatus> = [1u64, 2]
+            .map(|n| TaskStatus {
+                task: u64::MAX.into(),
+                request: Some(n.into()),
+                phase: TaskPhase::FailedUnconfirmed,
+            })
+            .into();
+        let snapshot = TaskSnapshot {
+            tasks,
+            failed: crate::admission::StartupFailures::Two([u64::MAX.into(), 3.into()]),
+            recent_folders: worst.clone(),
+            sandbox_choice: true,
+        };
+        assert!(management.publish(snapshot));
+        let frame = next_frame(&mut ws).await;
+        assert_eq!(frame["recent_folders"], json!(worst));
+        assert!(
+            frame.to_string().len() > 10_000,
+            "the frame really is large"
+        );
+        // 4000 bytes: read and answered (the folder text is over its own limit).
+        let pad = 4000
+            - json!({"type":"create","request":MOUNT_ID,"folder":""})
+                .to_string()
+                .len();
+        let near = json!({"type":"create","request":MOUNT_ID,"folder":"a".repeat(pad)}).to_string();
+        assert_eq!(near.len(), 4000);
+        ws.send(Message::text(near)).await.unwrap();
+        assert_eq!(
+            next_frame(&mut ws).await,
+            json!({"type":"rejected","reason":"folder_not_allowed"})
+        );
+        // 4097 bytes: the transport refuses the frame and the session ends.
+        let over =
+            json!({"type":"create","request":MOUNT_ID,"folder":"a".repeat(pad + 97)}).to_string();
+        assert_eq!(over.len(), 4097);
+        let _ = ws.send(Message::text(over)).await;
+        let frames = drain_frames(&mut ws).await;
+        assert!(frames.iter().all(|f| f["type"] != "rejected"), "{frames:?}");
+        assert!(management.try_dispatch().is_none());
+        management.close();
+        listener.shutdown().await;
+    });
+    // Only the oversize read is reported, as a fixed line.
+    assert_eq!(
+        warned,
+        ["management socket receive failed: no receipt outstanding"]
+    );
+}
+
+/// A launch folder the policy refuses (the home folder, an ancestor such as `/`) fails the start
+/// with the fixed message before anything is spawned.
+#[test]
+fn a_refused_launch_folder_fails_the_start_with_a_fixed_message() {
+    let mut cwds = vec![std::path::PathBuf::from("/")];
+    cwds.extend(std::env::home_dir());
+    for cwd in cwds {
+        let config = Config {
+            cwd: cwd.clone(),
+            ..fixture_config(Path::new("/unused"), "A")
+        };
+        let error = prepare_driver(&config, &TaskStart::default())
+            .err()
+            .expect("refused");
+        assert_eq!(
+            error.to_string(),
+            crate::folder::LAUNCH_FOLDER_REFUSED,
+            "{cwd:?}"
+        );
+        // The CLI path refuses the same way.
+        let error = super::prepare(config).err().expect("refused");
+        assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_REFUSED);
+    }
 }

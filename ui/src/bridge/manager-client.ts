@@ -1,5 +1,5 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
-import { managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type TaskId } from "./management";
+import { managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type RejectedReason, type TaskId } from "./management";
 
 type Result = Extract<ManagementEvent, { type: "result" }>;
 export type ManagementState = {
@@ -24,6 +24,14 @@ const RESPONSE_WAIT_MS = 6000;
 
 function newRequest(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * This client never sends a folder or a preset yet (PR 7b), so the start-option codes can only follow
+ * a bug: they read as the existing "invalid" outcome until 7b gives them their own messages.
+ */
+function outcomeOf(reason: RejectedReason): "busy" | "invalid" {
+  return reason === "busy" ? "busy" : "invalid";
 }
 
 function matches(command: Command, result: Result): boolean {
@@ -122,7 +130,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
           ? [...(state.acceptedCloses ?? []).filter((task) => task !== closed), closed].slice(-2)
           : state.acceptedCloses;
         publish({ inFlight: false, pendingClose: undefined, acceptedCloses,
-          outcome: event.type === "result" ? event.disposition : event.reason });
+          outcome: event.type === "result" ? event.disposition : outcomeOf(event.reason) });
       }
     };
     socket.onclose = () => disconnected(socket);

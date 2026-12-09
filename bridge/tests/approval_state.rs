@@ -560,6 +560,8 @@ async fn lagged_controller_resync(waiting: bool) {
             frame["type"], "approval_status",
             "unexpected status: {frame}"
         );
+        // task_info is an attach-only frame: a lag never repeats it (AC8).
+        assert_ne!(frame["type"], "task_info", "repeated task_info: {frame}");
         if frame == json!({"type":"thinking","text":"lag-barrier-ack"}) {
             break;
         }

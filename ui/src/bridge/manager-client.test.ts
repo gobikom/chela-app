@@ -233,3 +233,32 @@ it("only authoritative snapshots retire a task after Close", () => {
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ tasks: [a!] }));
   manager.close();
 });
+
+it("reads a start-option rejection as the existing invalid outcome and frees the slot", () => {
+  const sockets: Socket[] = [];
+  const update = vi.fn();
+  const manager = connectManager({
+    token: "fixture",
+    update,
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  const socket = sockets[0]!;
+  // A snapshot from this bridge carries the new keys; the client still reaches ready.
+  socket.frame({ type: "snapshot", tasks: [], recent_folders: ["~/a"], sandbox_choice: true });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready", fault: null }));
+  // Today's create sends no start options (PR 7b adds them).
+  expect(manager.create()).toBe(true);
+  expect(Object.keys(JSON.parse(socket.sent[0]!)).sort()).toEqual(["request", "type"]);
+  for (const reason of ["folder_missing", "sandbox_unavailable", "confirm_required"]) {
+    socket.frame({ type: "rejected", reason });
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome: "invalid" }));
+    expect(manager.create()).toBe(true);
+  }
+  socket.frame({ type: "rejected", reason: "busy" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome: "busy" }));
+  manager.close();
+});

@@ -1,3 +1,4 @@
+use crate::wire::SandboxPreset;
 use serde::{Deserialize, Serialize};
 
 /// Longest accepted prompt text (B5).
@@ -111,6 +112,13 @@ pub enum UiEvent {
     /// no id, action, reason or hash, and answers nothing; chela alone decides and expires.
     ApprovalStatus {
         waiting: bool,
+    },
+    /// Read-only state: the work folder (canonical, home shown as `~`) and the `--sandbox` preset
+    /// this task's chela was started with (`null`: none was passed). Sent once per socket on
+    /// attach, after `approval_status`. Never changes for a task.
+    TaskInfo {
+        folder: String,
+        sandbox: Option<SandboxPreset>,
     },
     Error {
         code: String,
