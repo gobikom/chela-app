@@ -515,7 +515,9 @@ where
             let preferences = view.snapshot.preferences.as_ref();
             if view.snapshot.tasks.len() > MAX_SNAPSHOT_TASKS
                 || recent.len() > MAX_RECENT_FOLDERS
-                || recent.iter().any(|f| f.len() > folder::MAX_FOLDER)
+                || recent
+                    .iter()
+                    .any(|f| f.len() > folder::MAX_FOLDER || folder::spoofable(f))
                 || catalog.len() > MAX_MODELS
             {
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());

@@ -185,8 +185,9 @@ fn format_char(c: char) -> bool {
 }
 
 /// Text a user could be misled by on screen: control characters and every Unicode format
-/// character (bidi controls, zero-width characters, BOM, ...).
-fn spoofable(text: &str) -> bool {
+/// character (bidi controls, zero-width characters, BOM, ...). The desktop host applies the same
+/// rule to saved recent folders, and the snapshot check to every recent it sends.
+pub fn spoofable(text: &str) -> bool {
     text.chars().any(|c| c.is_control() || format_char(c))
 }
 

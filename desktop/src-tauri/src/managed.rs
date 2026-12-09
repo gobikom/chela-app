@@ -81,6 +81,11 @@ fn catalog(
 /// Moves `folder` to the front, deduplicated by display form (the canonical path, home shown as
 /// `~`), keeping at most [`MAX_RECENT_FOLDERS`].
 fn remember(recent: &mut VecDeque<String>, folder: &str) {
+    // A display string the snapshot could not carry is not remembered (the home folder part of
+    // the display string is not checked by `resolve`).
+    if !crate::preferences::recent_ok(folder) {
+        return;
+    }
     recent.retain(|known| known != folder);
     recent.push_front(folder.to_owned());
     recent.truncate(MAX_RECENT_FOLDERS);
@@ -505,6 +510,15 @@ mod recent_tests {
         }
         assert_eq!(recent.len(), MAX_RECENT_FOLDERS);
         assert_eq!(Vec::from(recent), [6, 5, 4, 3, 0].map(shown));
+    }
+
+    #[test]
+    fn a_display_string_the_snapshot_could_not_carry_is_not_remembered() {
+        let mut recent = VecDeque::from(["~/a".to_owned()]);
+        for bad in ["~/r\u{202E}tl", "~/z\u{200B}w", "~/n\nx", ""] {
+            remember(&mut recent, bad);
+        }
+        assert_eq!(Vec::from(recent), ["~/a"]);
     }
 }
 

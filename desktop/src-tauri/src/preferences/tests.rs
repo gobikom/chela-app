@@ -118,7 +118,7 @@ fn full_access_is_never_loaded() {
 fn recents_keep_at_most_five_valid_distinct_display_strings() {
     let long = "~/".to_owned() + &"a".repeat(MAX_FOLDER - 1);
     let bytes = json!({"recent_folders": [
-        "~/a", "", "~/b\nx", 3, "~/a", long, "~/b", "~/c", "~/d", "~/e", "~/f", "~/g"
+        "~/a", "", "~/b\nx", "~/r\u{202E}tl", "~/z\u{200B}w", 3, "~/a", long, "~/b", "~/c", "~/d", "~/e", "~/f", "~/g"
     ]})
     .to_string();
     assert_eq!(

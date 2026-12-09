@@ -8,7 +8,7 @@
 
 use chela_bridge::{
     app::{Language, MAX_RECENT_FOLDERS, SafetyPreference},
-    folder::MAX_FOLDER,
+    folder::{self, MAX_FOLDER},
     models,
 };
 use serde::Serialize;
@@ -71,9 +71,9 @@ pub(crate) enum SaveError {
 }
 
 /// A recent folder as the snapshot may carry it: not empty, within the bridge's folder limit, no
-/// control characters. Syntax only: the folder is never probed (no privacy prompts at launch).
-fn recent_ok(folder: &str) -> bool {
-    !folder.is_empty() && folder.len() <= MAX_FOLDER && !folder.chars().any(char::is_control)
+/// control or Unicode format characters (the UI refuses a snapshot carrying one). Syntax only: the folder is never probed (no privacy prompts at launch).
+pub(crate) fn recent_ok(folder: &str) -> bool {
+    !folder.is_empty() && folder.len() <= MAX_FOLDER && !folder::spoofable(folder)
 }
 
 /// Checks every field on its own. Unknown keys and `version` are ignored (forward compatible).
