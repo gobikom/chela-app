@@ -655,17 +655,10 @@ async fn a_refused_save_keeps_the_first_run() {
 async fn a_failed_write_ends_the_first_run_for_this_session_only() {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
-    fs::create_dir_all(&prefs).unwrap();
-    fs::set_permissions(&prefs, fs::Permissions::from_mode(0o500)).unwrap();
-    // A user that ignores permissions (root) can write anyway: nothing to test then.
-    let probe = prefs.join("probe");
-    if fs::write(&probe, b"x").is_ok() {
-        let _ = fs::remove_file(&probe);
-        fs::set_permissions(&prefs, fs::Permissions::from_mode(0o700)).unwrap();
-        return;
-    }
     let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
     assert_eq!(shown["first_run"], true);
+    // A file in place of the config folder: every save fails, even as root.
+    fs::write(&prefs, b"").unwrap();
     let life = life();
     assert_eq!(
         managed.apply_preferences(&life, Some(Language::Th), None, None),
@@ -677,11 +670,39 @@ async fn a_failed_write_ends_the_first_run_for_this_session_only() {
     .await;
     assert_eq!(snapshot["preferences"]["first_run"], false);
     managed.close_listener();
-    assert!(!prefs.join(FILE_NAME).exists());
+    assert!(prefs.is_file());
+    fs::remove_file(&prefs).unwrap();
     let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
     assert_eq!(shown["first_run"], true);
     managed.close_listener();
-    fs::set_permissions(&prefs, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Item 7 D3: a recent-folder save whose write fails keeps the first run (the file is still
+/// missing). Root-safe: a file in place of the config folder fails every save.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_recent_folder_write_keeps_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], true);
+    fs::write(&prefs, b"").unwrap();
+    let chosen = dir.path().join("chosen");
+    fs::create_dir(&chosen).unwrap();
+    let folder = chela_bridge::folder::resolve(chosen.to_str().unwrap()).unwrap();
+    managed.note_accepted(&folder);
+    managed.publish(&life());
+    // The folder is remembered in memory, so this snapshot is the one after `note_accepted`.
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot"
+            && v["recent_folders"]
+                .as_array()
+                .is_some_and(|r| r.first() == Some(&json!(folder.display())))
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["first_run"], true);
+    assert!(prefs.is_file(), "the blocker is untouched");
+    assert!(!prefs.join(FILE_NAME).exists());
+    managed.close_listener();
 }
 
 /// Item 7 D3: a recent-folder save that creates the file also ends the first run, and the next

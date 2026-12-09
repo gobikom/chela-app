@@ -207,6 +207,7 @@ impl Managed {
         let loaded = store.as_ref().map(PreferencesStore::load);
         // First run (plan item 7, D3): only a missing file. A present file, even one that is
         // unreadable or corrupt, means this is not a first launch, so the app never nags.
+        // An unreadable config folder (a load `Err`) counts as not-first-run too (D3 "never nag").
         let first_run = matches!(loaded, Some(Ok(None)));
         let record = match loaded {
             None | Some(Ok(None)) => Record::default(),
