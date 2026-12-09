@@ -1,15 +1,16 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in EN and TH. color-contrast is not
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import i18n from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
 import { createTaskStore } from "./bridge/store";
 import { FixtureSocket } from "./test/fixture-socket";
-import { expectNoA11yViolations } from "./test/axe";
+import axe from "axe-core";
+import { a11yViolations, expectNoA11yViolations } from "./test/axe";
 import { TURN_FAILURE_REASONS } from "./protocol";
 
 const first = "0000000000000001";
@@ -56,6 +57,23 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
   beforeEach(async () => {
     localStorage.clear();
     await i18n.changeLanguage(lang);
+  });
+
+  describe("page level", () => {
+    it("<html> has a valid lang after changeLanguage (html-has-lang runs on documentElement, not body)", async () => {
+      cli();
+      const result = await axe.run(document.documentElement, { runOnly: { type: "rule", values: ["html-has-lang", "html-lang-valid"] } });
+      expect(result.violations).toEqual([]);
+      expect(result.passes.map((r) => r.id)).toContain("html-has-lang");
+      expect(document.documentElement.lang).toBe(lang);
+    });
+    it("the exact soft best-practice set is empty: Tasks has an h1, the rail toolbar is named", async () => {
+      cli();
+      expect((await a11yViolations(document.body)).soft.map((f) => f.id)).toEqual([]);
+      cleanup();
+      managed(choice, [initial, other]);
+      expect((await a11yViolations(document.body)).soft.map((f) => f.id)).toEqual([]);
+    });
   });
 
   describe("CLI page", () => {

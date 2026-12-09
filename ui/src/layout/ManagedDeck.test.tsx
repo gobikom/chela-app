@@ -472,7 +472,7 @@ it("does not redial a naturally stopped task while management delivery is pendin
       vi.advanceTimersByTime(1_000);
     });
     expect(open).toHaveBeenCalledTimes(3);
-    expect(screen.getByRole("alert")).toHaveTextContent("child exited");
+    expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
   } finally {
     vi.useRealTimers();
   }
@@ -525,7 +525,7 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   }));
   const updates = screen.getByRole("status", { name: "Task updates" });
   expect(within(updates).getByText("Switch to another task or quit Chela App.")).toBeVisible();
-  expect(screen.getByRole("alert")).toHaveTextContent("exit status unavailable");
+  expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
   expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
   expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Close Task 2" })).toBeEnabled();
@@ -669,13 +669,13 @@ it("keeps the task tabs visible on Settings and returns to the activated task wi
   expect(composer).not.toBeVisible();
   expect(screen.getByRole("status", { name: "Task updates" })).toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "Task 2" }));
-  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
   expect(screen.getByRole("tabpanel", { name: "Task 2" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   screen.getByRole("tab", { name: "Task 1" }).focus();
   await user.keyboard("{ArrowRight}{ArrowLeft}");
-  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
   expect(screen.getByRole("tabpanel", { name: "Task 1" })).toBeVisible();
   expect(composer).toHaveValue("draft one");
   expect([...sockets.values()]).toEqual(live);
@@ -711,7 +711,7 @@ it.each(["create", "close"])("%s from Settings returns to Tasks with focus on a 
   if (action === "create") await startTask(user);
   else await user.click(screen.getByRole("button", { name: "Close Task 1" }));
   if (action === "create") act(() => management().frame({ type: "result", operation: "create", id: JSON.parse(management().sent[0]!).request, disposition: "accepted" }));
-  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
   expect(document.activeElement).not.toBe(document.body);
   expect(document.activeElement).toBeVisible();
@@ -813,4 +813,27 @@ it("marks the selected tab with weight and an accent bar, not only a background 
   expect(one).toHaveClass("font-semibold", "shadow-[inset_0_-2px_0_hsl(var(--accent))]");
   expect(two).not.toHaveClass("font-semibold");
   expect(two!.className).not.toContain("shadow-");
+});
+
+it("keeps the model-refusal status region mounted before its text, so it is announced (F7)", async () => {
+  const event = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial] }));
+  if (!event || event.type !== "snapshot") throw new Error("valid fixture");
+  const props = {
+    token: "fixture", connected: true, startupFailures: [], tasks: event.tasks, create: vi.fn(() => true), close: vi.fn(),
+    open: () => new FixtureSocket() as unknown as WebSocket,
+  };
+  const deck = (inFlight: boolean, outcome?: "model_not_offered") => (
+    <SafetyModeProvider mode="choose"><ManagedDeck {...props} inFlight={inFlight} outcome={outcome} /></SafetyModeProvider>
+  );
+  const view = render(deck(false));
+  const region = () => screen.getAllByRole("status").find((el) => el.tagName === "P")!;
+  const before = region();
+  expect(before).toHaveTextContent("");
+  const user = userEvent.setup();
+  await startTask(user);
+  view.rerender(deck(true));
+  await user.click(screen.getByRole("button", { name: "Change in Settings" }));
+  view.rerender(deck(false, "model_not_offered"));
+  expect(region()).toBe(before);
+  expect(before).toHaveTextContent("That model is no longer offered. Pick another one.");
 });

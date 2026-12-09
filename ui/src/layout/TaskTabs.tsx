@@ -9,6 +9,9 @@ import { useSection } from "./AppShell";
 const CONNECTION_DOT: Record<Connection, string> = {
   open: "bg-accent", connecting: "bg-muted", closed: "bg-muted", failed: "bg-warn", terminal: "bg-warn",
 };
+/** The CLI page has one task: its tab and the tabpanel (App.tsx) point at each other. */
+export const CLI_TAB = "tab-cli";
+export const CLI_PANEL = "panel-cli";
 const TAB = "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm";
 
 /** One task per launch (decision Q5): the second tab is a visible, disabled promise. */
@@ -21,8 +24,8 @@ export function TaskTabs() {
   const attention = useTaskAttention(visible, true);
   return (
     <>
-    <div role="tablist" className="flex gap-1">
-      <button role="tab" aria-selected="true"
+    <div role="tablist" aria-label={t("tabs.label")} className="flex gap-1">
+      <button role="tab" id={CLI_TAB} aria-controls={CLI_PANEL} aria-selected="true"
         className={`${TAB} bg-raised font-semibold text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}>
         <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass(attention, CONNECTION_DOT[connection])}`} />
         <TabLabel text={t("tabs.task")} attention={attention} />
@@ -31,6 +34,7 @@ export function TaskTabs() {
         role="tab"
         aria-selected="false"
         aria-disabled="true"
+        tabIndex={-1}
         title={t("tabs.soon")}
         className={`${TAB} cursor-not-allowed text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}
       >

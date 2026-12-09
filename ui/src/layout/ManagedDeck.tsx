@@ -111,7 +111,7 @@ function Panel({ task, token, open, selected, initial, barSlot, onVisible, onAtt
           interactive={ready && client !== null} onAttention={onAttention} />
         {selected && barSlot && createPortal(<FolderBar />, barSlot)}
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
           <section className="min-h-0">
             <Chat
               client={ready ? (client ?? offline) : offline}
@@ -328,11 +328,14 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
             {t("tabs.close", { number: index + 1 })}
           </button>
         ))}
-        <div ref={setBarSlot} className="ms-auto flex min-w-0 flex-1 justify-end" />
+        <div ref={setBarSlot} className="ms-auto flex min-w-[8rem] flex-1 justify-end" />
       </div>
       {/* Notice and live status stay outside TaskView so they remain visible and announced on Settings. */}
       {notice}
-      {modelRefusedClosed && <p role="status" className="px-3 py-1 text-sm text-warn">{t("ai.error.model_not_offered")}</p>}
+      {/* Always mounted: a region that appears already filled is often not announced. */}
+      <p role="status" className={modelRefusedClosed ? "px-3 py-1 text-sm text-warn" : "sr-only"}>
+        {modelRefusedClosed ? t("ai.error.model_not_offered") : ""}
+      </p>
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>

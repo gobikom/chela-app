@@ -83,10 +83,10 @@ it("is localized in Thai", async () => {
   expect(within(nav).getAllByRole("button")[1]).toHaveAccessibleDescription("เร็ว ๆ นี้");
 });
 
-it("names the rail once, on the navigation landmark only", () => {
+it("names the navigation landmark and the toolbar inside it (aria-toolbar-name, F11)", () => {
   render(<AppShell><p>body</p></AppShell>);
   expect(screen.getByRole("navigation", { name: "App sections" })).toBeInTheDocument();
-  expect(screen.getByRole("toolbar")).not.toHaveAccessibleName();
+  expect(screen.getByRole("toolbar", { name: "App sections" })).toBeInTheDocument();
 });
 
 it("leaves modified arrow keys to the browser", async () => {
@@ -122,7 +122,7 @@ it.each(["click", "{Enter}", "{ }"])("opens Settings with %s and returns to Task
   await activate(tasks);
   expect(current()).toEqual([tasks]);
   expect(tasks).toHaveFocus();
-  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "draft" })).toBe(draft);
   expect(draft).toBeVisible();
   expect(draft).toHaveValue("kept");

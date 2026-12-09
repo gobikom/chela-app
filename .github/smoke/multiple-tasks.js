@@ -68,7 +68,7 @@ void (async () => {
       // C has no earlier turn whose completion could satisfy the tail proof.
       await until(() => updates?.textContent.includes("Task stopped") && !input() &&
         panel()?.querySelector('[aria-live="polite"]')?.textContent === "Reply finished." &&
-        panel()?.querySelector('[role="alert"]')?.textContent.includes("Agent stopped"));
+        panel()?.querySelector('[role="alert"]')?.textContent.includes("chela stopped."));
       if (!history()?.includes("natural tail reply")) throw new Error("tail lost");
       (await until(() => closeFor(c) && !closeFor(c).disabled && closeFor(c))).click();
       await until(() => tabs().length === 1 && tabs()[0].id === b);

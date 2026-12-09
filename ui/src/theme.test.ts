@@ -79,6 +79,16 @@ describe("theme contrast", () => {
     // The tab background alone is not a cue (1.15:1): the bar and the weight must carry the state.
     expect(ratio("raised", "bg")).toBeLessThan(3);
   });
+  it("keeps decorative chip borders and the disabled rail item as measured (AC3)", () => {
+    // Decorative: the chip carries a text label, so its border is not the only cue (warn/40 and accent/40 over raised).
+    for (const tint of ["warn", "accent"]) {
+      const border = contrast(over(tint, 0.4, "raised"), rgb(token("raised")));
+      expect(border, `${tint}/40 border vs raised`).toBeGreaterThanOrEqual(2.4);
+    }
+    // Disabled rail item: muted at opacity 60 over bg. Inactive controls are exempt from 1.4.3, but it must stay readable.
+    const disabled = contrast(over("muted", 0.6, "bg"), rgb(token("bg")));
+    expect(disabled).toBeGreaterThanOrEqual(3);
+  });
   it("keeps the focus ring (accent) at 3:1 on every surface", () => {
     for (const surface of SURFACES) expect(ratio("accent", surface)).toBeGreaterThanOrEqual(3);
   });
