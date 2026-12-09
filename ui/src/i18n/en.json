@@ -229,5 +229,17 @@
   "connectors.setup": "Connectors are set up in chela's settings file. To see them, in Terminal run:",
   "connectors.memory_title": "Long-term memory",
   "connectors.memory": "chela can use a connector as long-term memory. It's set up in the same settings file.",
-  "connectors.cant_manage": "chela app can't list or turn on connectors yet."
+  "connectors.cant_manage": "chela app can't list or turn on connectors yet.",
+  "welcome.label": "Welcome to chela",
+  "welcome.step": "Step {{n}} of 3",
+  "welcome.ai_title": "Connect an AI service",
+  "welcome.ai_sub": "Use an account you already have, or an API key.",
+  "welcome.folder_title": "Your work folder",
+  "welcome.folder_sub": "chela can only see and change files inside this folder. You can pick another one when you start a new task.",
+  "welcome.safety_title": "What can chela do?",
+  "welcome.safety_sub": "You can change this anytime in Settings.",
+  "welcome.continue": "Continue",
+  "welcome.back": "Back",
+  "welcome.start": "Get started",
+  "welcome.skip": "Skip"
 }

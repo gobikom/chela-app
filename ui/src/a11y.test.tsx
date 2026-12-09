@@ -177,6 +177,21 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await rail("connectors");
       await check();
     });
+    it.each([
+      ["with Safety choice", choice],
+      ["Safety unavailable", { ...choice, sandbox_choice: false }],
+    ] as const)("first-run Welcome, every step (%s)", async (_name, extra) => {
+      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
+      const { task } = managed({ ...extra, preferences });
+      act(() => task(first).frame(info));
+      const u = userEvent.setup();
+      expect(screen.getByRole("dialog")).toBeVisible();
+      await check();
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      await check();
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      await check();
+    });
     it("AI services, legacy bridge without models", async () => {
       const { task } = managed({});
       act(() => task(first).frame(info));

@@ -229,5 +229,17 @@
   "connectors.setup": "ตัวเชื่อมต่อตั้งค่าในไฟล์ตั้งค่าของ chela หากต้องการดู ให้รันคำสั่งนี้ใน Terminal",
   "connectors.memory_title": "ความจำระยะยาว",
   "connectors.memory": "chela ใช้ตัวเชื่อมต่อเป็นความจำระยะยาวได้ โดยตั้งค่าในไฟล์เดียวกัน",
-  "connectors.cant_manage": "chela app ยังแสดงรายการหรือเปิดใช้ตัวเชื่อมต่อไม่ได้"
+  "connectors.cant_manage": "chela app ยังแสดงรายการหรือเปิดใช้ตัวเชื่อมต่อไม่ได้",
+  "welcome.label": "ยินดีต้อนรับสู่ chela",
+  "welcome.step": "ขั้นที่ {{n}} จาก 3",
+  "welcome.ai_title": "เชื่อมต่อบริการ AI",
+  "welcome.ai_sub": "ใช้บัญชีที่คุณมีอยู่แล้ว หรือใช้ API key",
+  "welcome.folder_title": "โฟลเดอร์งานของคุณ",
+  "welcome.folder_sub": "chela เห็นและเปลี่ยนไฟล์ได้เฉพาะในโฟลเดอร์นี้ เลือกโฟลเดอร์อื่นได้ตอนเริ่มงานใหม่",
+  "welcome.safety_title": "chela ทำอะไรได้บ้าง",
+  "welcome.safety_sub": "เปลี่ยนได้ทุกเมื่อในการตั้งค่า",
+  "welcome.continue": "ต่อไป",
+  "welcome.back": "ย้อนกลับ",
+  "welcome.start": "เริ่มใช้งาน",
+  "welcome.skip": "ข้าม"
 }
