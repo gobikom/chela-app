@@ -1,0 +1,25 @@
+{"type":"turn_start"}
+{"type":"tool_call","id":"t1","name":"write_file","input":"{\"path\":\"notes/todo.md\",\"content\":\"x\"}"}
+{"type":"tool_result","id":"t1","output":"ok","is_error":false}
+{"type":"tool_call","id":"t2","name":"edit_file","input":"{\"path\":\"/work/report.docx\",\"old_string\":\"a\",\"new_string\":\"b\"}"}
+{"type":"tool_result","id":"t2","output":"ok","is_error":false}
+{"type":"tool_call","id":"t3","name":"write_file","input":"{\"path\":\"./notes/../notes/todo.md\",\"content\":\"y\"}"}
+{"type":"tool_result","id":"t3","output":"ok","is_error":false}
+{"type":"tool_call","id":"t4","name":"write_file","input":"{\"path\":\"failed.txt\",\"content\":\"x\"}"}
+{"type":"tool_result","id":"t4","output":"failed","is_error":true}
+{"type":"tool_call","id":"t5","name":"edit_file","input":"{\"path\":\"blocked.txt\",\"old_string\":\"a\",\"new_string\":\"b\"}"}
+{"type":"policy_block","id":"t5","policy_id":"fixture","reason":"synthetic block"}
+{"type":"tool_result","id":"t5","output":"blocked","is_error":true}
+{"type":"tool_call","id":"t6","name":"read_file","input":"{\"path\":\"secret.txt\"}"}
+{"type":"tool_result","id":"t6","output":"ok","is_error":false}
+{"type":"tool_call","id":"t7","name":"write_file","input":"{\"path\":\"/etc/hosts\",\"content\":\"x\"}"}
+{"type":"tool_result","id":"t7","output":"ok","is_error":false}
+{"type":"tool_call","id":"t8","name":"write_file","input":"{\"path\":\"../work-other/x.txt\",\"content\":\"x\"}"}
+{"type":"tool_result","id":"t8","output":"ok","is_error":false}
+{"type":"tool_call","id":"t9","name":"write_file","input":"{\"path\":\"invoice\\u202etxt.exe\",\"content\":\"x\"}"}
+{"type":"tool_result","id":"t9","output":"ok","is_error":false}
+{"type":"tool_call","id":"t10","name":"write_file","input":"{not json"}
+{"type":"tool_result","id":"t10","output":"ok","is_error":false}
+{"type":"tool_call","id":"t11","name":"edit_file","input":"{\"old_string\":\"a\",\"new_string\":\"b\"}"}
+{"type":"tool_result","id":"t11","output":"ok","is_error":false}
+{"type":"turn_end","stop_reason":"end_turn"}

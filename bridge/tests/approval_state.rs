@@ -534,6 +534,14 @@ async fn lagged_controller_resync(waiting: bool) {
         json!({"type":"approval_status","waiting":waiting}),
         "events_lost must be immediately followed by the fresh snapshot"
     );
+    // The changed-files snapshot is resent with it (item 5): this fixture changes no files.
+    let files = tokio::time::timeout_at(deadline, next_any(&mut ws))
+        .await
+        .expect("missing changed-files lag snapshot");
+    assert_eq!(
+        files,
+        json!({"type":"changed_files","files":[],"more":0,"outside":0,"unshown":0,"unlisted":false})
+    );
 
     // Drain a retained event before letting the child publish the barrier, so the
     // barrier itself cannot overflow the full ring and trigger a second resync.

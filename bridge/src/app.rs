@@ -524,19 +524,26 @@ pub fn prepare(config: Config) -> Result<(Startup, Pending)> {
 fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, PendingDriver)> {
     let sandbox = start.sandbox.or(wire::DEFAULT_SANDBOX);
     // The launch folder keeps its argv exactly as configured; it is canonicalized for display only.
-    let (cwd, folder) = match &start.folder {
-        Some(folder) => (folder.path(), folder.display().to_owned()),
+    // `root`: the canonical folder, kept as text so changed files show relative to it (item 5).
+    let (cwd, folder, root) = match &start.folder {
+        Some(folder) => (
+            folder.path(),
+            folder.display().to_owned(),
+            Some(folder.path().to_owned()),
+        ),
         None => {
             // The launch folder obeys the same policy as a chosen one. A folder that cannot be
             // canonicalized is left to chela, which then fails to start there.
-            if let Ok(canonical) = std::fs::canonicalize(&config.cwd)
-                && crate::folder::permit(&canonical, sandbox).is_err()
+            let canonical = std::fs::canonicalize(&config.cwd).ok();
+            if let Some(canonical) = &canonical
+                && crate::folder::permit(canonical, sandbox).is_err()
             {
                 return Err(crate::error(crate::folder::LAUNCH_FOLDER_REFUSED).into());
             }
             (
                 config.cwd.as_path(),
                 crate::folder::display_for(&config.cwd),
+                canonical,
             )
         }
     };
@@ -562,6 +569,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
             owner,
             attempt,
             info,
+            root,
         },
         pending,
     ))
@@ -575,6 +583,8 @@ pub struct Startup {
     owner: Owner,
     attempt: Arc<()>,
     info: TaskInfo,
+    /// The canonical work folder (text only), for the changed-files list.
+    root: Option<PathBuf>,
 }
 
 impl fmt::Debug for Startup {
@@ -667,6 +677,7 @@ impl Startup {
                 input: ready.input,
             },
             self.info,
+            self.root,
         )
     }
 }

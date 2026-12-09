@@ -1,0 +1,15 @@
+{"type":"turn_start"}
+{"type":"tool_call","id":"t1","name":"glob_search","input":"{\"pattern\":\"*.md\"}"}
+{"type":"tool_result","id":"t1","output":"ok","is_error":false}
+{"type":"tool_call","id":"t2","name":"grep_search","input":"{\"pattern\":\"x\"}"}
+{"type":"tool_result","id":"t2","output":"failed","is_error":true}
+{"type":"tool_call","id":"t3","name":"bash","input":"{\"command\":\"touch made-by-bash.txt\"}"}
+{"type":"policy_block","id":"t3","policy_id":"fixture","reason":"synthetic block"}
+{"type":"tool_result","id":"t3","output":"blocked","is_error":true}
+{"type":"tool_call","id":"t4","name":"write_file","input":"{\"path\":\"a.txt\",\"content\":\"x\"}"}
+{"type":"tool_result","id":"t4","output":"ok","is_error":false}
+{"type":"turn_end","stop_reason":"end_turn"}
+{"type":"turn_start"}
+{"type":"tool_call","id":"t5","name":"mcp__fixture__tool","input":"{\"path\":\"b.txt\"}"}
+{"type":"tool_result","id":"t5","output":"failed","is_error":true}
+{"type":"turn_end","stop_reason":"end_turn"}

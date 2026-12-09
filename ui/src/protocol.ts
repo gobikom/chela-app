@@ -49,6 +49,7 @@ export type UiEvent =
   | { type: "diagnostic"; message: string }
   | { type: "approval_status"; waiting: boolean }
   | { type: "task_info"; folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider }
+  | { type: "changed_files"; files: string[]; more: number; outside: number; unshown: number; unlisted: boolean }
   | { type: "error"; code: string };
 
 export const EVENT_TYPES = [
@@ -67,12 +68,13 @@ export const EVENT_TYPES = [
   "diagnostic",
   "approval_status",
   "task_info",
+  "changed_files",
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "boolean" | "string|null" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null" | "provider-id";
+type Field = "string" | "boolean" | "string|null" | "string[]" | "count" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null" | "provider-id";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -91,12 +93,18 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
   task_info: { folder: "string", sandbox: "sandbox-preset|null", model: "string", provider: "provider-id" },
+  changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   error: { code: "string" },
 };
 
 // The closed-set fields are projected in classifyEvent before this runs, so they never pass here.
-const fieldOk = (value: unknown, field: Field) =>
-  field === "string|null" ? value === null || typeof value === "string" : typeof value === field;
+const fieldOk = (value: unknown, field: Field) => {
+  if (field === "string|null") return value === null || typeof value === "string";
+  if (field === "string[]") return Array.isArray(value) && value.every((item) => typeof item === "string");
+  // A Rust `u32`: a non-negative integer.
+  if (field === "count") return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  return typeof value === field;
+};
 
 /**
  * How a text frame reads. `unknown-type` is a well-formed object with a string `type` this UI does not
@@ -151,7 +159,13 @@ export function classifyEvent(raw: string): Classified {
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.
   const bad = Object.entries(shape).find(([key, field]) => !fieldOk(record[key], field));
-  return bad ? { kind: "malformed", cause: `${type}.${bad[0]}` } : { kind: "known", event: value as UiEvent };
+  if (bad) return { kind: "malformed", cause: `${type}.${bad[0]}` };
+  // Read-only task state (item 5): project to the fixed fields, so nothing else rides along.
+  if (type === "changed_files") {
+    const { files, more, outside, unshown, unlisted } = record as Extract<UiEvent, { type: "changed_files" }>;
+    return { kind: "known", event: { type, files: [...files], more, outside, unshown, unlisted } };
+  }
+  return { kind: "known", event: value as UiEvent };
 }
 
 /** The known event, or null for anything else. */

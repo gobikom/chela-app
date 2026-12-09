@@ -6,6 +6,7 @@
 //! owner thread observed the exit. A caller deadline (`TimedOut`) and a bounded reap that
 //! saw no exit (`Unconfirmed`, chela may still be running) stay distinct and visible.
 use crate::{
+    changes::ChangedFiles,
     child_owner::{Observer, Owner, Terminal},
     protocol::{UiCommand, UiEvent},
     session::{AUTO_DENY_PREFIX, ReplyError, Session},
@@ -15,6 +16,7 @@ use serde_json::json;
 use std::{
     fmt,
     future::Future,
+    path::PathBuf,
     process::ExitStatus,
     sync::{
         Arc, Weak,
@@ -165,6 +167,9 @@ pub struct Handle {
     /// `true` once chela reported it cannot confine commands to the project folder. Never
     /// reset; late joiners read it so the notice reaches every controller socket once.
     pub sandbox_unavailable: watch::Sender<bool>,
+    /// The files chela's file tools changed in this task (item 5; see `Session::changes`). A
+    /// read-only mirror for controller sockets; kept after chela is gone.
+    pub changes: watch::Sender<ChangedFiles>,
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
     pub(crate) info: TaskInfo,
@@ -190,6 +195,7 @@ impl Handle {
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
+            changes: watch::channel(ChangedFiles::default()).0,
             approval_channel: true,
             info: TaskInfo {
                 folder: "/w".into(),
@@ -255,12 +261,15 @@ impl Handle {
     }
 }
 
-pub fn spawn(wire: Wire, info: TaskInfo) -> Handle {
+/// `root` is the canonical work folder chela runs in, used as text only to show changed files
+/// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
+pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
     let (approval, _) = watch::channel(false);
     let (sandbox_unavailable, _) = watch::channel(false);
+    let (changes, _) = watch::channel(ChangedFiles::default());
     let closing = Arc::new(AtomicBool::new(false));
     let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
@@ -274,6 +283,8 @@ pub fn spawn(wire: Wire, info: TaskInfo) -> Handle {
             stopped: stopped.clone(),
             approval: approval.clone(),
             sandbox_unavailable: sandbox_unavailable.clone(),
+            changes: changes.clone(),
+            root,
         },
     ));
     Handle {
@@ -282,6 +293,7 @@ pub fn spawn(wire: Wire, info: TaskInfo) -> Handle {
         stopped,
         approval,
         sandbox_unavailable,
+        changes,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         info,
         closing,
@@ -296,6 +308,9 @@ struct Shared {
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
+    changes: watch::Sender<ChangedFiles>,
+    /// The task's canonical work folder, for `Session::with_root`.
+    root: Option<PathBuf>,
 }
 
 /// Aborts the wrapped task when dropped, so aborting the supervisor also kills chela.
@@ -364,7 +379,11 @@ async fn drive(
             }
         }
     }));
-    let (mut session, mut stopped, mut n) = (Session::default(), false, 0u64);
+    let session = match state.root.clone() {
+        Some(root) => Session::with_root(root),
+        None => Session::default(),
+    };
+    let (mut session, mut stopped, mut n) = (session, false, 0u64);
     let (mut reader_done, mut write_failed) = (false, false);
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = &event {
@@ -383,6 +402,15 @@ async fn drive(
             let changed = *current != waiting;
             *current = waiting;
             changed
+        });
+        let files = session.changes();
+        state.changes.send_if_modified(|current| {
+            if current == files {
+                return false;
+            }
+            current.clone_from(files);
+            tracing::debug!(files = files.files.len(), "changed files updated"); // a count, never a path
+            true
         });
     };
     let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
@@ -625,6 +653,8 @@ mod tests {
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: flag.clone(),
+            changes: watch::channel(ChangedFiles::default()).0,
+            root: None,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -657,6 +687,8 @@ mod tests {
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
+                changes: watch::channel(ChangedFiles::default()).0,
+                root: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -734,6 +766,8 @@ mod tests {
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
+                changes: watch::channel(ChangedFiles::default()).0,
+                root: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -1016,6 +1050,7 @@ mod tests {
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
+                changes: watch::channel(ChangedFiles::default()).0,
                 approval_channel: true,
                 info: TaskInfo {
                     folder: "/w".into(),

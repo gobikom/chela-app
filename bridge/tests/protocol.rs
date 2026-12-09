@@ -418,8 +418,9 @@ async fn a_child_that_exits_in_time_has_its_status_and_no_request_suffix() {
     assert!(!reason.contains("stop requested"), "{reason}");
 }
 
-/// Each attach gets `approval_status`, then `task_info`. Off Linux the fixed approval-channel
-/// notice follows; on Linux nothing sits between `task_info` and the next reply.
+/// Each attach gets `approval_status`, then `task_info`, then `changed_files`. Off Linux the fixed
+/// approval-channel notice follows; on Linux nothing sits between `changed_files` and the next
+/// reply.
 #[tokio::test]
 async fn attach_notice_matches_the_host() {
     let rig = rig(RECORD).await;
@@ -429,6 +430,10 @@ async fn attach_notice_matches_the_host() {
     assert_eq!(
         next_any(&mut ws).await,
         json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"model":"m1","provider":"anthropic"})
+    );
+    assert_eq!(
+        next_any(&mut ws).await,
+        json!({"type":"changed_files","files":[],"more":0,"outside":0,"unshown":0,"unlisted":false})
     );
     #[cfg(not(target_os = "linux"))]
     assert_eq!(
@@ -464,6 +469,29 @@ fn task_info_matches_its_contract_fixture() {
     assert_eq!(
         serde_json::to_value(&none).unwrap(),
         json!({"type":"task_info","folder":"/w","sandbox":null,"model":"agent/claude-sonnet-5","provider":"claude_code"})
+    );
+}
+
+/// The golden `changed_files` frame shared with the UI tests (item 5, D3), and its serde shape.
+#[test]
+fn changed_files_matches_its_contract_fixture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../contract/fixtures/task/changed_files.json");
+    let golden = std::fs::read_to_string(path).unwrap();
+    let snapshot = chela_bridge::changes::ChangedFiles {
+        files: vec!["notes/todo.md".into(), "report.docx".into()],
+        more: 12,
+        outside: 1,
+        unshown: 2,
+        unlisted: true,
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot.event()).unwrap(),
+        golden.trim_end()
+    );
+    assert_eq!(
+        serde_json::to_value(chela_bridge::changes::ChangedFiles::default().event()).unwrap(),
+        json!({"type":"changed_files","files":[],"more":0,"outside":0,"unshown":0,"unlisted":false})
     );
 }
 
