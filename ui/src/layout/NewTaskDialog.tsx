@@ -159,7 +159,8 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
 
   return (
     <div ref={backdrop} className="fixed inset-0 z-20 grid place-items-center bg-black/60 p-4" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) dismiss();
+      // preventDefault: otherwise the browser moves focus to <body> on mousedown, after "+" already took it back.
+      if (event.target === event.currentTarget) { event.preventDefault(); dismiss(); }
     }}>
       <div
         ref={panel}

@@ -308,7 +308,8 @@ it("ignores Esc, backdrop and Cancel while the create is in flight, then closes 
 
 it("Cancel and backdrop close when idle; focus lands on + and never on the page when + is disabled", async () => {
   const { u, management, dialog } = await openDialog();
-  fireEvent.mouseDown(dialog.parentElement as HTMLElement);
+  // false = default prevented, so a real browser does not move focus to <body> after the dialog closes.
+  expect(fireEvent.mouseDown(dialog.parentElement as HTMLElement)).toBe(false);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: "New task" })).toHaveFocus();
   await u.click(screen.getByRole("button", { name: "New task" }));
