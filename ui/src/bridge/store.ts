@@ -43,10 +43,13 @@ export type State = {
   apply: (event: UiEvent, now?: number) => void;
 };
 
+/** Mark the running turn's reply: the latest assistant message, even when a prompt queued mid-turn follows it. */
 function markLastAssistant(messages: Message[], failure?: TurnFailureReason): Message[] {
-  const last = messages[messages.length - 1];
-  if (!last || last.role !== "assistant") return messages;
-  return [...messages.slice(0, -1), { ...last, incomplete: true, ...(failure && { failure }) }];
+  const marker = { incomplete: true, ...(failure && { failure }) };
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "assistant") return messages.map((m, j) => (j === i ? { ...m, ...marker } : m));
+  }
+  return [...messages, { id: `failed-${messages.length}`, role: "assistant", text: "", ...marker }];
 }
 
 /**
@@ -146,7 +149,10 @@ export function createTaskStore(): TaskStore {
           case "turn_ended":
             return endTurn(s, CLEAN.has(event.stop_reason));
           case "turn_failed":
-            return s.running ? { failure: event.reason } : {};
+            // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
+            return s.running
+              ? { failure: event.reason }
+              : { activity: [...s.activity, { id: ++activityId, category: "upstream_warning" as const }].slice(-ACTIVITY_LIMIT) };
           case "agent_stopped":
             return { ...endTurn(s, false), stopped: event.reason };
           case "error":

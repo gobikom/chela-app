@@ -176,11 +176,49 @@ describe("one turn-end path", () => {
       expect(now.messages.at(-1)).toMatchObject({ incomplete: true, failure: reason });
     });
 
-    it("F2 turn_failed while not running changes nothing", () => {
+    it("F2 turn_failed while not running leaves the turn state alone but shows an upstream_warning Activity entry", () => {
       useStore.getState().addUser("hi");
       const before = useStore.getState();
       fail();
-      expect(useStore.getState()).toEqual(before);
+      const now = useStore.getState();
+      expect({ ...now, activity: before.activity }).toEqual(before);
+      expect(now.activity.map((a) => a.category)).toEqual(["upstream_warning"]);
+    });
+
+    it("F6 turn_failed after a reconnect ended the turn locally is still visible as Activity", () => {
+      const s = useStore.getState();
+      s.setConnection("open");
+      s.apply({ type: "turn_started" });
+      s.setConnection("closed");
+      s.setConnection("open");
+      fail();
+      const now = useStore.getState();
+      expect([now.running, now.failure]).toEqual([false, null]);
+      expect(now.activity.map((a) => a.category)).toEqual(["upstream_warning"]);
+    });
+
+    it("F7 a prompt queued mid-turn does not hide the failure: the turn's reply carries it", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.apply({ type: "text", text: "part" });
+      s.addUser("next", "queued");
+      fail("usage_limit");
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      const msgs = useStore.getState().messages;
+      expect(msgs.map((m) => m.role)).toEqual(["assistant", "user"]);
+      expect(msgs[0]).toMatchObject({ text: "part", incomplete: true, failure: "usage_limit" });
+      expect(msgs[1]?.incomplete).toBeUndefined();
+    });
+
+    it("F8 a prompt queued mid-turn does not hide an interrupted end either", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.addUser("next", "queued");
+      s.apply({ type: "turn_ended", stop_reason: "interrupted" });
+      const msgs = useStore.getState().messages;
+      expect(msgs[0]).toMatchObject({ role: "assistant", incomplete: true });
+      expect(msgs[0]?.failure).toBeUndefined();
+      expect(msgs[1]?.incomplete).toBeUndefined();
     });
 
     it("F3 turn_started after a failed turn resets failure and lastEnd", () => {

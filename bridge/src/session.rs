@@ -207,9 +207,9 @@ impl Session {
             }),
             // #184: a failed turn gets one fixed reason; the message itself never leaves the bridge.
             "error" if v["fatal"] == false && v["code"] == "turn_error" && self.active => {
-                out.push(UiEvent::TurnFailed {
-                    reason: crate::failure::classify(v["message"].as_str().unwrap_or_default()),
-                });
+                let reason = crate::failure::classify(v["message"].as_str().unwrap_or_default());
+                tracing::info!(reason = ?reason, "turn failed"); // the enum only, never the message
+                out.push(UiEvent::TurnFailed { reason });
             }
             "error" if v["fatal"] == false => {
                 out.push(UiEvent::Activity {
