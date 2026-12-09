@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { managementEvent, managementSocket, taskSocket } from "./management";
+import { REJECTED_REASONS, managementEvent, managementSocket, taskSocket } from "./management";
 
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const next = { task: "0000000000000002", request: "001122aabbccddee", phase: "starting" };
@@ -78,6 +78,12 @@ describe("task start options in the management contract", () => {
       recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true,
     });
     expect(managementEvent(golden("rejected_folder"))).toEqual({ type: "rejected", reason: "folder_missing" });
+    expect(managementEvent(golden("rejected_confirm_required"))).toEqual({ type: "rejected", reason: "confirm_required" });
+    expect(managementEvent(golden("rejected_sandbox_unavailable"))).toEqual({ type: "rejected", reason: "sandbox_unavailable" });
+  });
+
+  it("knows exactly the bridge's rejection reasons (shared list, drift guard)", () => {
+    expect([...REJECTED_REASONS]).toEqual(JSON.parse(golden("rejected_reasons")));
   });
 
   it("accepts a snapshot with or without the new keys, alongside a startup failure", () => {
@@ -92,7 +98,8 @@ describe("task start options in the management contract", () => {
   it("rejects malformed recent folders or choice flags", () => {
     const base = { type: "snapshot", tasks: [] };
     for (const recent_folders of [
-      ["1", "2", "3", "4", "5", "6"], [3], [""], ["x".repeat(1025)], ["/a\nb"], ["/‮gpj"], "~/a", null, {},
+      ["1", "2", "3", "4", "5", "6"], [3], [""], ["x".repeat(1025)], ["/a\nb"], ["/\u202egpj"], ["/a\u200bb"],
+      ["/\u061cx"], ["/\ufeffx"], ["/\u{e0041}x"], ["/\u0085x"], "~/a", null, {},
     ]) {
       expect(managementEvent(JSON.stringify({ ...base, recent_folders })), JSON.stringify(recent_folders)).toBeNull();
     }
@@ -113,8 +120,7 @@ describe("task start options in the management contract", () => {
   });
 
   it("knows every rejection reason and no other", () => {
-    for (const reason of ["folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable",
-      "sandbox_unavailable", "confirm_required", "invalid", "busy"]) {
+    for (const reason of REJECTED_REASONS) {
       expect(managementEvent(JSON.stringify({ type: "rejected", reason }))).toEqual({ type: "rejected", reason });
     }
     for (const reason of ["folder_gone", "ENOENT", "", null]) {

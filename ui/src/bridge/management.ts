@@ -17,7 +17,7 @@ export type ManagedTask = {
 /** Why the bridge refused a command before submitting it. Closed set (bridge/src/manager.rs). */
 export const REJECTED_REASONS = [
   "invalid", "busy", "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable",
-  "sandbox_unavailable", "confirm_required",
+  "folder_busy", "sandbox_unavailable", "confirm_required",
 ] as const;
 export type RejectedReason = (typeof REJECTED_REASONS)[number];
 export type ManagementEvent =
@@ -69,12 +69,14 @@ function failureIds(value: unknown): TaskId[] | null {
 }
 
 // Display text only: bounded, and no control or bidi characters (the bridge rejects those too).
+// Control characters and every Unicode format character (Cf: bidi controls, zero-width, BOM, tags).
+const FORMAT = /\p{Cf}/u;
 function spoofable(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
-    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) return true;
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
   }
-  return false;
+  return FORMAT.test(text);
 }
 
 function recentFolders(value: unknown): string[] | null {
