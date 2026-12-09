@@ -344,6 +344,79 @@ async fn stop_closes_a_held_controller_socket_and_frees_the_port() {
     std::net::TcpListener::bind(("127.0.0.1", port)).expect("port rebinds after stop");
 }
 
+/// The `task_info` a controller gets on attach through `app::start` (the staged start the CLI
+/// and the desktop both take), for a fake chela whose `process_start` is `start`.
+async fn task_info_for(start: &str) -> serde_json::Value {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = {
+        let _guard = SPAWN.lock().await;
+        let rec = dir.path().join("rec");
+        support::fake_chela_with_start(dir.path(), &rec, start, "cat > /dev/null")
+    };
+    let running = app::start(config(chela, dir.path())).await.unwrap();
+    let (port, token) = (running.port(), token_of(&running));
+    let mut request = format!("ws://127.0.0.1:{port}/ws")
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    let origin = format!("http://127.0.0.1:{port}");
+    headers.insert("origin", origin.parse().unwrap());
+    let protocol = format!("chela.v1.{token}");
+    headers.insert("sec-websocket-protocol", protocol.parse().unwrap());
+    let (mut ws, _) = connect_async(request).await.unwrap();
+    assert_eq!(support::next_any(&mut ws).await["type"], "approval_status");
+    let info = support::next_any(&mut ws).await;
+    assert_eq!(info["type"], "task_info");
+    running.shutdown().await;
+    info
+}
+
+/// Item 7 T3 (AC1): the counts come from chela's own `process_start`, integers only and
+/// clamped; no other `process_start` field crosses.
+#[tokio::test]
+async fn task_info_carries_chela_s_skill_and_connector_counts() {
+    use serde_json::json;
+    let counted = task_info_for(concat!(
+        r#"{"type":"process_start","seq":0,"version":"1.49.1","skill_count":3,"#,
+        r#""mcp_server_count":70000,"cwd":"/private-cwd","model":"x/leak"}"#
+    ))
+    .await;
+    assert_eq!(
+        (&counted["skills"], &counted["connectors"]),
+        (&json!(3), &json!(9999))
+    );
+    let keys: Vec<&str> = counted
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys.len(),
+        7,
+        "type, folder, sandbox, model, provider, skills, connectors: {counted}"
+    );
+    let text = counted.to_string();
+    assert!(
+        !text.contains("private-cwd") && !text.contains("x/leak"),
+        "{text}"
+    );
+    let bad = task_info_for(concat!(
+        r#"{"type":"process_start","seq":0,"version":"1.49.1","skill_count":"3","#,
+        r#""mcp_server_count":-1}"#
+    ))
+    .await;
+    assert_eq!(
+        (&bad["skills"], &bad["connectors"]),
+        (&json!(null), &json!(null))
+    );
+    let missing = task_info_for(support::PROCESS_START).await;
+    assert_eq!(
+        (&missing["skills"], &missing["connectors"]),
+        (&json!(null), &json!(null))
+    );
+}
+
 // ---- Staged start (C2a): `prepare` -> `Pending::ready` -> `Startup::activate`. ----
 
 /// A bind failure returns before anything is spawned.

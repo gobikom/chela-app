@@ -43,6 +43,8 @@ export type Preferences = {
   model: string | null;
   /** A saved model was dropped because it is no longer offered. */
   modelReset: boolean;
+  /** The host has no saved preferences yet (item 7): set by the desktop, never sent back. */
+  firstRun: boolean;
 };
 export type ManagementOperation = "create" | "close" | "preferences";
 export type ManagementEvent =
@@ -137,14 +139,15 @@ function offeredModels(value: unknown): OfferedModel[] | null {
 
 function preferencesOf(value: unknown, models: OfferedModel[]): Preferences | null {
   const input = record(value);
-  if (!input || Object.keys(input).length !== 4) return null;
+  if (!input || Object.keys(input).length !== 5) return null;
   const language = input.language === null ? null : PREFERENCE_LANGUAGES.find((allowed) => allowed === input.language);
   const sandbox = input.sandbox === null ? null : SAFETY_PREFERENCES.find((allowed) => allowed === input.sandbox);
   const model = input.model === null ? null : models.find((offered) => offered.id === input.model)?.id;
-  if (language === undefined || sandbox === undefined || model === undefined || typeof input.model_reset !== "boolean") {
+  if (language === undefined || sandbox === undefined || model === undefined || typeof input.model_reset !== "boolean"
+    || typeof input.first_run !== "boolean") {
     return null;
   }
-  return { language, sandbox, model, modelReset: input.model_reset };
+  return { language, sandbox, model, modelReset: input.model_reset, firstRun: input.first_run };
 }
 
 export function managementEvent(raw: string): ManagementEvent | null {

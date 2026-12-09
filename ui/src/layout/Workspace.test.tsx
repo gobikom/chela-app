@@ -181,7 +181,7 @@ it("shows the unlisted, outside and unshown lines only when they apply, in Engli
 
 it("shows the fixed line for a Read only task, winning over everything, in English and Thai", async () => {
   render(<Workspace />, { wrapper });
-  act(() => useStore.getState().apply({ type: "task_info", folder: "~/x", sandbox: "read-only", model: null, provider: "chatgpt" }));
+  act(() => useStore.getState().apply({ type: "task_info", folder: "~/x", sandbox: "read-only", model: null, provider: "chatgpt", skills: null, connectors: null }));
   frame({ files: ["a.txt"], unlisted: true, outside: 1 });
   expect(changes().getByText("This task is Read only, so chela can't change files.")).toBeInTheDocument();
   expect(changes().queryByRole("status")).not.toBeInTheDocument();
