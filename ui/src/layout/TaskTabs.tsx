@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useTaskAttention } from "../bridge/attention";
 import { useOwner } from "../bridge/owner";
 import type { Connection } from "../bridge/store";
-import { AttentionChip, dotClass, tabName } from "./AttentionChip";
+import { TabLabel, dotClass } from "./AttentionChip";
 import { useSection } from "./AppShell";
 
 // Tab dot colour only; the connection is also announced as text by the chat status line.
@@ -22,11 +22,10 @@ export function TaskTabs() {
   return (
     <>
     <div role="tablist" className="flex gap-1">
-      <button role="tab" aria-selected="true" aria-label={tabName(t, 1, attention)}
+      <button role="tab" aria-selected="true"
         className={`${TAB} bg-raised font-semibold text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}>
         <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass(attention, CONNECTION_DOT[connection])}`} />
-        {t("tabs.task")}
-        {attention && <AttentionChip attention={attention} />}
+        <TabLabel text={t("tabs.task")} attention={attention} />
       </button>
       <button
         role="tab"

@@ -9,7 +9,7 @@ import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type TaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
 import { STRIP, TaskView, useSection } from "./AppShell";
-import { AttentionChip, dotClass, tabName } from "./AttentionChip";
+import { TabLabel, dotClass } from "./AttentionChip";
 import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
@@ -272,7 +272,6 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
                 role="tab"
                 aria-controls={`panel-${task.task}`}
                 aria-selected={selected}
-                aria-label={tabName(t, index + 1, marked)}
                 className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => { setRequested(task.task); show("tasks"); }}
@@ -292,8 +291,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
                 }}
               >
                 <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass(marked, PHASE_DOT[task.phase])}`} />
-                {t("tabs.named", { number: index + 1 })}
-                {marked && <AttentionChip attention={marked} />}
+                <TabLabel text={t("tabs.named", { number: index + 1 })} attention={marked} />
               </button>
             );
           })}

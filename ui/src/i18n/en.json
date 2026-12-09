@@ -91,7 +91,7 @@
   "tabs.unlisted_other": "{{count}} tasks are no longer listed",
   "tabs.named": "Task {{number}}",
   "tabs.close": "Close Task {{number}}",
-  "tabs.named_attention": "Task {{number}}, {{state}}",
+  "tabs.attention_separator": ",",
   "attention.approval": "Needs your OK",
   "attention.problem": "Needs a look",
   "attention.reply": "New reply",

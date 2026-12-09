@@ -25,14 +25,14 @@ it("CLI: marks the task tab while Settings is shown, announces through a sibling
   expect(screen.getByRole("tab", { name: "Task 1" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   apply(store, { type: "approval_status", waiting: true });
-  const tab = screen.getByRole("tab", { name: "Task 1, Needs your OK" });
+  const tab = screen.getByRole("tab", { name: /^Task 1,\s*Needs your OK$/ });
   expect(tab).toHaveTextContent("Needs your OK");
   const status = screen.getByText("Task 1 needs your OK.").closest('[role="status"]')!;
   expect(tablist.contains(status)).toBe(false);
   expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
   await user.click(tab);
   expect(screen.queryByText("Task 1 needs your OK.")).toBeNull();
-  expect(screen.getByRole("tab", { name: "Task 1, Needs your OK" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /^Task 1,\s*Needs your OK$/ })).toBeInTheDocument();
 });
 
 it("CLI: a reply finished behind Settings is 'New reply' and clears on return", async () => {
@@ -40,8 +40,8 @@ it("CLI: a reply finished behind Settings is 'New reply' and clears on return", 
   const store = setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   apply(store, { type: "turn_started" }, { type: "turn_ended", stop_reason: "done" });
-  expect(screen.getByRole("tab", { name: "Task 1, New reply" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /^Task 1,\s*New reply$/ })).toBeInTheDocument();
   expect(screen.getByText("Task 1 has a new reply.")).toBeInTheDocument();
-  await user.click(screen.getByRole("tab", { name: "Task 1, New reply" }));
+  await user.click(screen.getByRole("tab", { name: /^Task 1,\s*New reply$/ }));
   expect(screen.getByRole("tab", { name: "Task 1" })).toBeInTheDocument();
 });

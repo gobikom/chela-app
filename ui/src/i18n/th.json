@@ -91,7 +91,7 @@
   "tabs.unlisted_other": "งาน {{count}} รายการไม่อยู่ในรายการแล้ว",
   "tabs.named": "งาน {{number}}",
   "tabs.close": "ปิดงาน {{number}}",
-  "tabs.named_attention": "งาน {{number}}, {{state}}",
+  "tabs.attention_separator": ",",
   "attention.approval": "รอคุณอนุญาต",
   "attention.problem": "ควรเข้าไปดู",
   "attention.reply": "มีคำตอบใหม่",
