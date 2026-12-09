@@ -194,7 +194,8 @@ impl Session {
             }
             "tool_result" => {
                 let (id, ok, output) = (s(v, "id"), v["is_error"] != true, s(v, "output"));
-                self.changes.on_result(&id, ok);
+                // Tracking is stricter than the UI's `ok`: only an explicit `false` lists a write.
+                self.changes.on_result(&id, v["is_error"].as_bool());
                 out.push(UiEvent::ToolFinished { id, ok, output });
             }
             "policy_block" => {
@@ -373,6 +374,7 @@ mod tests {
             &mut s,
             &[json!({"type":"turn_end","stop_reason":"interrupted"})],
         );
+        assert!(s.changes().unlisted, "the interrupted write may have run");
         feed(&mut s, &[result("1", false)]);
         assert!(s.changes().files.is_empty(), "the turn dropped the call");
         // Same after chela stops.
@@ -380,6 +382,7 @@ mod tests {
         feed(&mut s, &[call("1", "edit_file", "a.txt")]);
         s.stop("could not write to chela");
         assert!(s.changes().files.is_empty());
+        assert!(s.changes().unlisted, "dropped at stop");
     }
 
     #[test]
@@ -416,8 +419,8 @@ mod tests {
             ],
         );
         assert!(s.changes().files.is_empty());
-        // The late result has no call left, so it fails closed; the blocked bash alone did not.
-        assert!(s.changes().unlisted);
+        // Both blocked calls never ran; the write's paired result is ignored.
+        assert!(!s.changes().unlisted);
         let mut s = Session::with_root("/work".into());
         feed(
             &mut s,
@@ -427,6 +430,43 @@ mod tests {
             ],
         );
         assert!(!s.changes().unlisted);
+    }
+
+    #[test]
+    fn a_result_without_is_error_lists_nothing_and_fails_closed() {
+        let mut s = Session::with_root("/work".into());
+        let out = feed(
+            &mut s,
+            &[
+                call("1", "write_file", "a.txt"),
+                json!({"type":"tool_result","id":"1","output":"ok"}),
+                call("2", "write_file", "b.txt"),
+                json!({"type":"tool_result","id":"2","output":"ok","is_error":"false"}),
+            ],
+        );
+        assert!(s.changes().files.is_empty());
+        assert!(s.changes().unlisted);
+        // The UI mapping is unchanged: a missing flag still reads as ok there.
+        assert!(
+            matches!(&out[1], UiEvent::ToolFinished { ok: true, .. }),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_blocked_bash_with_its_error_result_does_not_set_unlisted() {
+        let mut s = Session::with_root("/work".into());
+        feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("1", "bash", "ignored"),
+                json!({"type":"policy_block","id":"1","policy_id":"fixture","reason":"blocked"}),
+                json!({"type":"tool_result","id":"1","output":"blocked","is_error":true}),
+                json!({"type":"turn_end","stop_reason":"done"}),
+            ],
+        );
+        assert_eq!(*s.changes(), ChangedFiles::default());
     }
 
     #[test]
