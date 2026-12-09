@@ -71,7 +71,7 @@ function failureIds(value: unknown): TaskId[] | null {
 // Display text only: bounded, and no control or bidi characters (the bridge rejects those too).
 // Control characters and every Unicode format character (Cf: bidi controls, zero-width, BOM, tags).
 const FORMAT = /\p{Cf}/u;
-function spoofable(text: string): boolean {
+export function spoofable(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;

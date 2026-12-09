@@ -133,6 +133,14 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
     else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
     else empty.current?.focus();
   }
+  // After the dialog closes without starting: "+" when it is usable, else the nearest focusable spot. Never the page.
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (dialog || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (newTask.current && !newTask.current.disabled) newTask.current.focus();
+    else focusCurrent();
+  });
   useLayoutEffect(() => {
     const previous = lastFocus.current;
     if (previous && (!previous.isConnected || previous.matches(":disabled") || (current && previous === empty.current)) &&
@@ -304,10 +312,10 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           start={(folder) => create({ folder, ...(safetyMode === "choose" && { sandbox: preset }) }) !== false}
           openSettings={() => { setDialog(false); show("settings"); }}
           close={(accepted) => {
+            // After a cancel the "+" button gets focus back (once the dialog's inert backdrop is gone);
+            // after an accepted start the focus recovery above moves it to the new task.
+            restoreFocus.current = !accepted;
             setDialog(false);
-            // After a cancel the "+" button gets focus back; after an accepted start the focus recovery
-            // above moves it to the new task, since the dialog's focused element is gone.
-            if (!accepted) newTask.current?.focus();
           }}
         />
       )}

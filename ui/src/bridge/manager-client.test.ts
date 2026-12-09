@@ -272,6 +272,9 @@ it("sends the folder and Safety level, and gives every folder refusal its own ou
   for (const [reason, outcome] of Object.entries(expected)) {
     socket.frame({ type: "rejected", reason });
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome }));
+    // The two mapped codes stay debuggable; nothing else carries one.
+    const mapped = reason === "sandbox_unavailable" || reason === "confirm_required";
+    expect(update.mock.lastCall?.[0].code).toBe(mapped ? reason : undefined);
     expect(manager.create({ folder: "~/x" })).toBe(true);
     // Without a Safety level (the host offers no choice) no sandbox key is sent.
     expect(Object.keys(JSON.parse(socket.sent.at(-1)!)).sort()).toEqual(["folder", "request", "type"]);

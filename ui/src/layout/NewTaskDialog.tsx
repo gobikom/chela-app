@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { FOLDER_OUTCOMES, type FolderOutcome, type Outcome } from "../bridge/manager-client";
 import { Button } from "../ui/Button";
@@ -6,6 +6,24 @@ import { useSafetyChoice, useSafetyMode } from "./safety";
 
 const TYPED = "typed";
 const FOCUSABLE = 'input:not(:disabled), button:not(:disabled), [href], [tabindex]:not([tabindex="-1"])';
+
+/** What Tab can really reach: browsers visit one radio per group (the checked one, else the first). */
+export function tabStops(root: HTMLElement): HTMLElement[] {
+  const stops = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
+  const radios = (name: string) =>
+    stops.filter((o): o is HTMLInputElement => o instanceof HTMLInputElement && o.type === "radio" && o.name === name);
+  return stops.filter((el) => {
+    if (!(el instanceof HTMLInputElement) || el.type !== "radio" || el.name === "") return true;
+    const group = radios(el.name);
+    return el === (group.find((o) => o.checked) ?? group[0]);
+  });
+}
+
+/** The last path segment ("~/Documents/shop" gives "shop"); the whole text when there is none. */
+export function basename(path: string): string {
+  const parts = path.split(/[\\/]/).filter((part) => part !== "");
+  return parts[parts.length - 1] ?? path;
+}
 const FIELD = "w-full rounded-md border border-control bg-bg px-3 py-2 text-sm text-fg placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 const FOLDER_ERROR: Record<FolderOutcome, string> = {
@@ -19,6 +37,7 @@ const FOLDER_ERROR: Record<FolderOutcome, string> = {
 /** The i18n key of an error for a finished create, or null when it went through (or is not an error). */
 export function createErrorKey(outcome: Outcome | null): string | null {
   if (outcome === null || outcome === "accepted" || outcome === "duplicate") return null;
+  if (outcome === "unknown") return "folder.error.unconfirmed";
   return (FOLDER_OUTCOMES as readonly string[]).includes(outcome)
     ? FOLDER_ERROR[outcome as FolderOutcome]
     : `tabs.manager.${outcome}`;
@@ -45,6 +64,7 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   const mode = useSafetyMode();
   const { preset } = useSafetyChoice();
   const id = useId();
+  const backdrop = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<string>(recent[0] ?? TYPED);
@@ -59,6 +79,30 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
     (first ?? field.current)?.focus();
   }, []);
 
+  // Make everything behind the dialog inert (no focus, no clicks, hidden from assistive tech), and undo on close.
+  // Layout effect: the cleanup must run before the opener tries to take focus back.
+  useLayoutEffect(() => {
+    const marked: Element[] = [];
+    for (let node: Element | null = backdrop.current; node && node !== document.body; node = node.parentElement) {
+      for (const sibling of Array.from(node.parentElement?.children ?? [])) {
+        if (sibling !== node && !sibling.hasAttribute("inert")) {
+          sibling.setAttribute("inert", "");
+          marked.push(sibling);
+        }
+      }
+    }
+    return () => marked.forEach((el) => el.removeAttribute("inert"));
+  }, []);
+
+  // A disabled Start that held focus must not drop it to the page: keep it inside the dialog while waiting.
+  useEffect(() => {
+    if (!inFlight) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || (active instanceof HTMLButtonElement && active.disabled)) {
+      panel.current?.focus();
+    }
+  }, [inFlight]);
+
   // The bridge's answer to the create this dialog sent: close on accepted, else show why and stay.
   useEffect(() => {
     if (inFlight || !submitted.current) return;
@@ -69,8 +113,14 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
       return;
     }
     setError(key);
-    field.current?.focus();
-  }, [inFlight, outcome, close]);
+    const checked = panel.current?.querySelector<HTMLInputElement>('input[name="folder"]:checked');
+    (selected !== TYPED && checked ? checked : field.current)?.focus();
+  }, [inFlight, outcome, close, selected]);
+
+  // Closing is refused while the create is waiting: the outcome decides whether the dialog stays.
+  function dismiss() {
+    if (!inFlight) close(false);
+  }
 
   function submit() {
     const folder = selected === TYPED ? typed.trim() : selected;
@@ -90,11 +140,11 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   function onKeyDown(event: KeyboardEvent) {
     if (event.key === "Escape") {
       event.stopPropagation();
-      close(false);
+      dismiss();
       return;
     }
     if (event.key !== "Tab") return;
-    const items = Array.from(panel.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+    const items = panel.current ? tabStops(panel.current) : [];
     const first = items[0];
     const last = items[items.length - 1];
     if (!first || !last) return;
@@ -108,23 +158,24 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   }
 
   return (
-    <div className="fixed inset-0 z-20 grid place-items-center bg-black/60 p-4" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) close(false);
+    <div ref={backdrop} className="fixed inset-0 z-20 grid place-items-center bg-black/60 p-4" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) dismiss();
     }}>
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}
+        tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="w-full max-w-[520px] rounded-md border border-line bg-panel p-6 shadow-xl"
+        className="w-full outline-none max-w-[520px] rounded-md border border-line bg-panel p-6 shadow-xl"
       >
         <form onSubmit={(event) => { event.preventDefault(); submit(); }}>
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("newtask.title")}</h2>
           <fieldset className="mt-4">
-            <legend className="text-sm font-semibold">{t("newtask.folder")}</legend>
+            <legend id={`${id}-legend`} className="text-sm font-semibold">{t("newtask.folder")}</legend>
             <p className="mt-1 text-sm text-muted">{t("newtask.folder_hint")}</p>
-            <div className="mt-2 flex flex-col gap-1">
+            <div role="radiogroup" aria-labelledby={`${id}-legend`} aria-describedby={error ? errorId : undefined} className="mt-2 flex flex-col gap-1">
               {recent.map((folder) => (
                 <label
                   key={folder}
@@ -134,12 +185,16 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
                     type="radio"
                     name="folder"
                     value={folder}
+                    aria-label={folder}
                     checked={selected === folder}
                     onChange={() => { setSelected(folder); setError(null); }}
                     className="peer sr-only"
                   />
                   <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
-                  <span className="min-w-0 truncate" title={folder}>{folder}</span>
+                  <span className="min-w-0 flex-1" title={folder}>
+                    <span className="block truncate font-semibold">{basename(folder)}</span>
+                    <span className="block truncate text-xs text-muted">{folder}</span>
+                  </span>
                 </label>
               ))}
             </div>
@@ -170,7 +225,7 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
             </p>
           )}
           <div className="mt-6 flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => close(false)}>{t("safety.cancel")}</Button>
+            <Button variant="ghost" aria-disabled={inFlight || undefined} className={inFlight ? "cursor-not-allowed opacity-50" : ""} onClick={dismiss}>{t("safety.cancel")}</Button>
             <Button type="submit" data-task-action="create" disabled={inFlight}>{t("newtask.start")}</Button>
           </div>
         </form>

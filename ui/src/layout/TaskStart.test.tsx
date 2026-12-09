@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
@@ -256,4 +256,133 @@ it("keeps the two catalogues in step for the keys this feature uses", () => {
   const wanted = (catalogue: Record<string, string>) => Object.keys(catalogue).filter((key) => /^(safety|folder|newtask)\./.test(key) || key.startsWith("settings.safety")).sort();
   expect(wanted(th)).toEqual(wanted(en));
   expect(Object.keys(en).filter((key) => /^safety\.(full_access|confirm_)|^newtask\.home_hint$/.test(key))).toEqual([]);
+});
+
+const recents = ["~/Downloads", "~/Documents/shop"];
+async function openDialog(extra: object = {}) {
+  const { open, management, task } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame(snapshot({ sandbox_choice: true, recent_folders: recents, ...extra })));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  return { u, management, task, dialog: screen.getByRole("dialog") };
+}
+
+it("Tab trap uses the real tab stops: with the second recent selected, Shift+Tab from it wraps to Start", async () => {
+  const { u, dialog } = await openDialog();
+  await u.keyboard("{ArrowDown}");
+  const second = within(dialog).getByRole("radio", { name: "~/Documents/shop" });
+  expect(second).toBeChecked();
+  expect(second).toHaveFocus();
+  await u.tab({ shift: true });
+  expect(within(dialog).getByRole("button", { name: "Start task" })).toHaveFocus();
+  await u.tab();
+  expect(second).toHaveFocus();
+});
+
+it("makes the background inert while the dialog is open, and restores it after", async () => {
+  const { u, dialog } = await openDialog();
+  const plus = screen.getByRole("button", { name: "New task" });
+  expect(plus.closest("[inert]")).not.toBeNull();
+  expect(dialog.closest("[inert]")).toBeNull();
+  await u.keyboard("{Escape}");
+  expect(document.querySelector("[inert]")).toBeNull();
+  expect(plus).toHaveFocus();
+});
+
+it("ignores Esc, backdrop and Cancel while the create is in flight, then closes on accepted", async () => {
+  const { u, management, dialog } = await openDialog();
+  await u.click(within(dialog).getByRole("button", { name: "Start task" }));
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+  expect(cancel).toHaveAttribute("aria-disabled", "true");
+  await u.keyboard("{Escape}");
+  await u.click(cancel);
+  fireEvent.mouseDown(dialog.parentElement as HTMLElement);
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  const sent = JSON.parse(management().sent[0]!) as { request: string };
+  act(() => management().frame({ type: "result", operation: "create", id: sent.request, disposition: "accepted" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+it("Cancel and backdrop close when idle; focus lands on + and never on the page when + is disabled", async () => {
+  const { u, management, dialog } = await openDialog();
+  fireEvent.mouseDown(dialog.parentElement as HTMLElement);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: "New task" })).toHaveFocus();
+  await u.click(screen.getByRole("button", { name: "New task" }));
+  // The control link drops while the dialog is open: "+" is disabled when Cancel closes it.
+  act(() => management().onclose?.());
+  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  await u.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement).toHaveAttribute("role", "tab");
+});
+
+it("an unconfirmed outcome shows its own message (EN and TH) and Start stays available", async () => {
+  const { u, management, dialog } = await openDialog();
+  await u.click(within(dialog).getByRole("button", { name: "Start task" }));
+  act(() => management().onclose?.());
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(
+    "chela app couldn't confirm that the new task started. Check the task list before you try again.");
+  expect(within(dialog).getByRole("button", { name: "Start task" })).toBeEnabled();
+  expect(en["folder.error.unconfirmed"]).toBe("chela app couldn't confirm that the new task started. Check the task list before you try again.");
+  expect(th["folder.error.unconfirmed"]).toBe("chela app ยืนยันไม่ได้ว่าเริ่มงานใหม่แล้วหรือยัง ตรวจดูรายการงานก่อนลองอีกครั้ง");
+});
+
+it("after a bridge folder error with a recent selected, focus goes to the checked radio and the group points at the error", async () => {
+  const { u, management, dialog } = await openDialog();
+  await u.click(within(dialog).getByRole("button", { name: "Start task" }));
+  act(() => management().frame({ type: "rejected", reason: "folder_missing" }));
+  const radio = within(dialog).getByRole("radio", { name: "~/Downloads" });
+  expect(radio).toHaveFocus();
+  const group = within(dialog).getByRole("radiogroup");
+  expect(group).toHaveAccessibleDescription("This folder doesn't exist. Check the path and try again.");
+});
+
+it("recent rows show the basename in bold over the muted full path; the radio keeps the full path as its name", async () => {
+  const { dialog } = await openDialog();
+  const radio = within(dialog).getByRole("radio", { name: "~/Documents/shop" });
+  const row = radio.closest("label") as HTMLElement;
+  expect(within(row).getByText("shop")).toHaveClass("font-semibold", "truncate");
+  expect(within(row).getByText("~/Documents/shop")).toHaveClass("text-muted", "text-xs", "truncate");
+  expect(row.querySelector("[title]")).toHaveAttribute("title", "~/Documents/shop");
+});
+
+function folderBar(folder: string) {
+  const { open, management, task } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame(snapshot()));
+  act(() => task(first).onopen?.());
+  act(() => task(first).frame({ type: "task_info", folder, sandbox: "workspace-write" }));
+}
+
+it("folder bar wraps the path in an LTR bdi and does not draw a spoofable path", () => {
+  folderBar("~/Downloads");
+  expect(bar()?.querySelector("bdi")).toHaveAttribute("dir", "ltr");
+  expect(bar()?.querySelector("bdi")).toHaveTextContent("~/Downloads");
+  document.body.innerHTML = "";
+  folderBar("~/evil\u202Efdp.exe");
+  expect(bar()).not.toHaveTextContent("evil");
+  expect(bar()?.querySelector("bdi")).toBeNull();
+  expect(bar()).not.toHaveAttribute("title");
+  expect(bar()).toHaveTextContent("Edits in folder");
+});
+
+it("folder bar at narrow widths hides the label visually and shows the basename; the title keeps the full path", () => {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  try {
+    folderBar("~/Documents/shop");
+    expect(screen.getByText("Folder:")).toHaveClass("sr-only");
+    expect(bar()?.querySelector("bdi")).toHaveTextContent(/^shop$/);
+    expect(bar()?.querySelector("bdi")?.parentElement).toHaveClass("truncate");
+    expect(bar()).toHaveAttribute("title", "~/Documents/shop");
+  } finally {
+    window.matchMedia = original;
+  }
 });

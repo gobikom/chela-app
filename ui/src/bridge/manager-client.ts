@@ -14,6 +14,8 @@ export type ManagementState = {
   status: "connecting" | "ready" | "closed" | "failed";
   inFlight: boolean;
   outcome: Outcome | null;
+  /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable`. For debugging only; never shown. */
+  code?: RejectedReason;
   fault: "protocol" | null;
   startupFailures: TaskId[];
   /** Recently used work folders in display form, most recent first; [] until the first snapshot. */
@@ -148,8 +150,9 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         const acceptedCloses = closed
           ? [...(state.acceptedCloses ?? []).filter((task) => task !== closed), closed].slice(-2)
           : state.acceptedCloses;
-        publish({ inFlight: false, pendingClose: undefined, acceptedCloses,
-          outcome: event.type === "result" ? event.disposition : outcomeOf(event.reason) });
+        const outcome = event.type === "result" ? event.disposition : outcomeOf(event.reason);
+        publish({ inFlight: false, pendingClose: undefined, acceptedCloses, outcome,
+          code: event.type === "rejected" && outcome === "invalid" && event.reason !== "invalid" ? event.reason : undefined });
       }
     };
     socket.onclose = () => disconnected(socket);
@@ -170,7 +173,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     }
     pending = command;
     awaitResponse(socket);
-    publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null });
+    publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
     return true;
   }
 
