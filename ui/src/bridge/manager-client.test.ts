@@ -296,3 +296,174 @@ it("sends the folder and Safety level, and gives every folder refusal its own ou
   }
   manager.close();
 });
+
+it("saves preferences exactly as the shared golden frame, only on a host that shows them", () => {
+  const sockets: Socket[] = [];
+  const update = vi.fn();
+  const manager = connectManager({
+    token: "fixture",
+    update,
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  const socket = sockets[0]!;
+  const golden = (name: string) =>
+    readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
+  const choice = { language: "th", sandbox: "read-only", model: null } as const;
+  // Before any snapshot (offline), and on a host without preferences (unsupported), nothing is sent.
+  expect(manager.savePreferences(choice)).toBe("offline");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "connecting", preferenceOutcome: "not_sent" }));
+  socket.frame({ type: "snapshot", tasks: [] });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: null }));
+  expect(manager.savePreferences(choice)).toBe("unsupported");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: null, preferenceOutcome: "not_sent" }));
+  expect(socket.sent).toEqual([]);
+  socket.frame(JSON.parse(golden("snapshot_preferences")) as object);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", modelReset: false },
+  }));
+  expect(manager.savePreferences(choice)).toBe("sent");
+  const sent = socket.sent[0]!;
+  const request = (JSON.parse(sent) as { request: string }).request;
+  expect(request).toMatch(/^[0-9a-f]{16}$/);
+  // Byte for byte, key order included, apart from the random request id.
+  expect(sent).toBe(golden("preferences_command").replace("00112233aabbccdd", request));
+  // One command at a time: neither another save nor a create goes out while the save is in flight.
+  // The save is `saving`, never `inFlight`, so it cannot read as a create result.
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, saving: true, preferenceOutcome: null }));
+  const calls = update.mock.calls.length;
+  expect(manager.savePreferences(choice)).toBe("busy");
+  // Busy publishes nothing: the caller queues the latest save (D7).
+  expect(update).toHaveBeenCalledTimes(calls);
+  expect(manager.create()).toBe(false);
+  expect(socket.sent).toHaveLength(1);
+  manager.close();
+});
+
+it("keeps preference outcomes apart from the task outcome", () => {
+  vi.useFakeTimers();
+  const sockets: Socket[] = [];
+  const update = vi.fn();
+  const manager = connectManager({
+    token: "fixture",
+    update,
+    delay: () => 1,
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false } };
+  const first = sockets[0]!;
+  first.frame(snapshot);
+  const choice = { language: "en", sandbox: null, model: null } as const;
+  // A task outcome stays put while saves come and go.
+  expect(manager.create()).toBe(true);
+  first.frame({ type: "rejected", reason: "busy" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "busy" }));
+  expect(manager.savePreferences(choice)).toBe("sent");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, inFlight: false, outcome: "busy", preferenceOutcome: null }));
+  const request = (JSON.parse(first.sent.at(-1)!) as { request: string }).request;
+  // A create receipt with the same id does not answer a save.
+  first.frame({ type: "result", operation: "create", id: request, disposition: "accepted" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true }));
+  first.frame({ type: "result", operation: "preferences", id: request, disposition: "denied" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, outcome: "busy", preferenceOutcome: "denied" }));
+  const expected: Record<string, string> = {
+    busy: "busy", invalid: "invalid", model_not_offered: "model_not_offered", sandbox_unavailable: "invalid",
+    confirm_required: "invalid", folder_missing: "invalid",
+  };
+  for (const [reason, preferenceOutcome] of Object.entries(expected)) {
+    expect(manager.savePreferences(choice)).toBe("sent");
+    first.frame({ type: "rejected", reason });
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, outcome: "busy", preferenceOutcome }));
+    expect(update.mock.lastCall?.[0].code).toBeUndefined();
+  }
+  // A save cut off by a disconnect is unknown; the task outcome is untouched and nothing is replayed.
+  expect(manager.savePreferences(choice)).toBe("sent");
+  first.close();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, outcome: "busy", preferenceOutcome: "unknown" }));
+  vi.advanceTimersByTime(5);
+  const second = sockets[1]!;
+  second.frame(snapshot);
+  expect(second.sent).toEqual([]);
+  // A task result never clears the last preference outcome.
+  expect(manager.create()).toBe(true);
+  const create = (JSON.parse(second.sent[0]!) as { request: string }).request;
+  second.frame({ type: "result", operation: "create", id: create, disposition: "accepted" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "accepted", preferenceOutcome: "unknown" }));
+  manager.close();
+});
+
+/** A ready manager on a host that can save, with fake timers. */
+function savingFixture() {
+  vi.useFakeTimers();
+  const sockets: Socket[] = [];
+  const update = vi.fn();
+  const manager = connectManager({
+    token: "fixture",
+    update,
+    delay: () => 1,
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  sockets[0]!.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false } });
+  return { manager, sockets, update };
+}
+const CHOICE = { language: "en", sandbox: null, model: null } as const;
+
+it("reports an offline save as not_sent, after a disconnect and on a closing socket", () => {
+  const { manager, sockets, update } = savingFixture();
+  const first = sockets[0]!;
+  first.close();
+  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, preferenceOutcome: "not_sent" }));
+  vi.advanceTimersByTime(1);
+  const second = sockets[1]!;
+  second.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false } });
+  second.readyState = WebSocket.CLOSING;
+  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(second.sent).toEqual([]);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, outcome: null, preferenceOutcome: "not_sent" }));
+  manager.close();
+  // After close nothing is published at all.
+  const calls = update.mock.calls.length;
+  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(update).toHaveBeenCalledTimes(calls);
+});
+
+it("reports a save the socket throws on as unknown, and leaves the task outcome alone", () => {
+  const { manager, sockets, update } = savingFixture();
+  const first = sockets[0]!;
+  first.send = () => { throw new Error("send failed"); };
+  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(first.closes).toBe(1);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    status: "closed", inFlight: false, saving: false, outcome: null, preferenceOutcome: "unknown",
+  }));
+  manager.close();
+});
+
+it("reports a save with no response as unknown, and leaves the task outcome alone", () => {
+  const { manager, sockets, update } = savingFixture();
+  const first = sockets[0]!;
+  expect(manager.create()).toBe(true);
+  first.frame({ type: "rejected", reason: "model_not_offered" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "model_not_offered" }));
+  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  vi.advanceTimersByTime(5999);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true }));
+  vi.advanceTimersByTime(1);
+  expect(first.closes).toBe(1);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    status: "closed", inFlight: false, saving: false, outcome: "model_not_offered", preferenceOutcome: "unknown",
+  }));
+  manager.close();
+});

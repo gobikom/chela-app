@@ -1,0 +1,121 @@
+//! The choices a desktop host remembers for new tasks (plan item 3, D2/D3): UI language, Safety and
+//! model. The bridge never stores them; it only checks a `/manage` `preferences` command against
+//! these closed sets and shows the host's current values in the snapshot.
+
+use crate::models::ModelId;
+use crate::wire::SandboxPreset;
+use serde::{Deserialize, Serialize};
+
+/// The UI languages. Closed set: anything else is refused by serde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    En,
+    Th,
+}
+
+/// A remembered Safety level. There is deliberately no Full access variant: a saved value can only
+/// be the default or something stricter, so `"danger-full-access"` never deserializes and can
+/// never be remembered or reach a launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SafetyPreference {
+    ReadOnly,
+    WorkspaceWrite,
+}
+
+impl From<SafetyPreference> for SandboxPreset {
+    fn from(value: SafetyPreference) -> Self {
+        match value {
+            SafetyPreference::ReadOnly => Self::ReadOnly,
+            SafetyPreference::WorkspaceWrite => Self::WorkspaceWrite,
+        }
+    }
+}
+
+/// The host's remembered choices. `None` means the default. `model` is a [`ModelId`], so it can only
+/// come from a [`crate::models::Catalog`]; `model_reset` tells the UI a saved model was dropped
+/// because the catalog no longer offers it (D4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preferences {
+    pub language: Option<Language>,
+    pub sandbox: Option<SafetyPreference>,
+    pub model: Option<ModelId>,
+    pub model_reset: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn languages_are_a_closed_set() {
+        for (json, value) in [
+            (r#""en""#, Some(Language::En)),
+            (r#""th""#, Some(Language::Th)),
+            ("null", None),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Option<Language>>(json).unwrap(),
+                value
+            );
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+        }
+        for bad in [r#""fr""#, r#""EN""#, r#""""#, "1", "true", r#"["th"]"#] {
+            assert!(
+                serde_json::from_str::<Option<Language>>(bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_safety_preference_is_never_full_access() {
+        for (json, value) in [
+            (r#""read-only""#, Some(SafetyPreference::ReadOnly)),
+            (
+                r#""workspace-write""#,
+                Some(SafetyPreference::WorkspaceWrite),
+            ),
+            ("null", None),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Option<SafetyPreference>>(json).unwrap(),
+                value
+            );
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+        }
+        for bad in [
+            r#""danger-full-access""#,
+            r#""DangerFullAccess""#,
+            r#""full""#,
+            r#""read_only""#,
+            r#""ReadOnly""#,
+            r#""""#,
+            "0",
+        ] {
+            assert!(
+                serde_json::from_str::<Option<SafetyPreference>>(bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_safety_preference_maps_to_the_same_chela_preset() {
+        for (preference, preset) in [
+            (SafetyPreference::ReadOnly, SandboxPreset::ReadOnly),
+            (
+                SafetyPreference::WorkspaceWrite,
+                SandboxPreset::WorkspaceWrite,
+            ),
+        ] {
+            assert_eq!(SandboxPreset::from(preference), preset);
+            // One wire spelling on both types.
+            assert_eq!(
+                serde_json::to_string(&preference).unwrap(),
+                format!("\"{}\"", preset.as_arg())
+            );
+        }
+    }
+}

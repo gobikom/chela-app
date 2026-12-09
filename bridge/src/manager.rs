@@ -12,6 +12,7 @@ use crate::{
     folder::{self, FolderError, TaskStart, WorkFolder},
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
     models::{self, Catalog, MAX_MODELS, ModelId, Provider},
+    preferences::{Language, Preferences, SafetyPreference},
     wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset},
 };
 use axum::{
@@ -38,7 +39,8 @@ use tokio::time::{self, MissedTickBehavior};
 const MAX_MESSAGE: usize = 4096;
 // Tungstenite refuses a frame larger than this, so the snapshot budget below must fit it.
 // Worst case: 32 tasks, 5 recent folders of `folder::MAX_FOLDER` bytes (escaping can double
-// them) and `MAX_MODELS` ids of `models::MAX_MODEL_BYTES` (their charset needs no escaping).
+// them), `MAX_MODELS` ids of `models::MAX_MODEL_BYTES` (their charset needs no escaping) and the
+// preferences object with one more such id.
 const MAX_WRITE_BUFFER: usize = 16384;
 // Each task has two fixed-width IDs and a fixed phase. The native admission
 // limit is smaller; this is the carrier's independent encoding budget.
@@ -71,6 +73,7 @@ const OWNER_CLOSED: &str = "owner_closed";
 enum Operation {
     Create,
     Close,
+    Preferences,
 }
 
 struct Pending {
@@ -84,6 +87,7 @@ impl Pending {
         let (operation, id) = match command {
             Command::Create { request, .. } => (Operation::Create, request),
             Command::Close { task } => (Operation::Close, task),
+            Command::Preferences { request, .. } => (Operation::Preferences, request),
         };
         Self {
             operation,
@@ -119,6 +123,50 @@ struct ModelEntry<'a> {
     provider: Provider,
 }
 
+/// The snapshot's `preferences` object. The model is one of the snapshot's `models`.
+#[derive(Serialize)]
+struct PreferencesEntry<'a> {
+    language: Option<Language>,
+    sandbox: Option<SafetyPreference>,
+    model: Option<&'a str>,
+    model_reset: bool,
+}
+
+impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
+    fn from(value: &'a Preferences) -> Self {
+        Self {
+            language: value.language,
+            sandbox: value.sandbox,
+            model: value.model.as_ref().map(ModelId::as_str),
+            model_reset: value.model_reset,
+        }
+    }
+}
+
+/// The snapshot's preferences as the UI may see them. The UI refuses a remembered model it is
+/// not offered, so such a model is shown as the default with `model_reset` set (plan D4), and a
+/// Safety choice is never shown where it cannot be saved (`sandbox_unavailable`). The dropped id
+/// is never logged (#21).
+fn project_preferences<'a>(
+    preferences: &'a Preferences,
+    catalog: &Catalog,
+    sandbox_choice: bool,
+) -> PreferencesEntry<'a> {
+    let mut entry = PreferencesEntry::from(preferences);
+    if entry
+        .model
+        .is_some_and(|model| catalog.get(model).is_none())
+    {
+        tracing::warn!("management snapshot preferences model not offered: shown as the default");
+        entry.model = None;
+        entry.model_reset = true;
+    }
+    if !sandbox_choice {
+        entry.sandbox = None;
+    }
+    entry
+}
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event<'a> {
@@ -131,6 +179,9 @@ enum Event<'a> {
         models: Vec<ModelEntry<'a>>,
         /// `None` (null) exactly when `models` is empty.
         default_model: Option<&'a str>,
+        /// Absent when the host cannot save choices, so such a host's frame is unchanged.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preferences: Option<PreferencesEntry<'a>>,
     },
     Rejected {
         reason: &'static str,
@@ -203,10 +254,32 @@ fn resolve_model(raw: Option<String>, catalog: &Catalog) -> Result<Option<ModelI
 fn check(
     command: WireCommand,
     sandbox_choice: bool,
-    catalog: &Catalog,
+    snapshot: &Snapshot,
 ) -> Result<Checked, &'static str> {
+    let catalog = &snapshot.models;
     let (request, folder, sandbox, confirm, model) = match command {
         WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
+        WireCommand::Preferences {
+            request,
+            language,
+            sandbox,
+            model,
+        } => {
+            // A host that shows no preferences cannot save them.
+            if snapshot.preferences.is_none() {
+                return Err("invalid");
+            }
+            if sandbox.is_some() && !sandbox_choice {
+                return Err("sandbox_unavailable");
+            }
+            let model = resolve_model(model, catalog)?;
+            return Ok(Checked::Ready(Command::Preferences {
+                request,
+                language,
+                sandbox,
+                model,
+            }));
+        }
         WireCommand::Create {
             request,
             folder,
@@ -439,6 +512,7 @@ where
         {
             let recent = &view.snapshot.recent_folders;
             let catalog = &view.snapshot.models;
+            let preferences = view.snapshot.preferences.as_ref();
             if view.snapshot.tasks.len() > MAX_SNAPSHOT_TASKS
                 || recent.len() > MAX_RECENT_FOLDERS
                 || recent.iter().any(|f| f.len() > folder::MAX_FOLDER)
@@ -447,6 +521,13 @@ where
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());
                 return;
             }
+            let preferences = preferences.map(|p| {
+                project_preferences(
+                    p,
+                    catalog,
+                    checks.sandbox_choice && view.snapshot.sandbox_choice,
+                )
+            });
             let event = Event::Snapshot {
                 tasks: &view.snapshot.tasks,
                 failed: match &view.snapshot.failed {
@@ -464,6 +545,7 @@ where
                     })
                     .collect(),
                 default_model: catalog.default_model().map(ModelId::as_str),
+                preferences,
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {
                 return;
@@ -500,7 +582,7 @@ where
                 match serde_json::from_str::<WireCommand>(text.as_str()) {
                     Ok(_) if pending.is_some() || checking.is_some() => "busy",
                     Ok(command) => {
-                        match check(command, checks.sandbox_choice, &view.snapshot.models) {
+                        match check(command, checks.sandbox_choice, &view.snapshot) {
                             Ok(Checked::Ready(command)) => {
                                 match admit(&mut lease, &mut pending, command) {
                                     Some(reason) => reason,

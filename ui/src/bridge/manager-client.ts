@@ -1,6 +1,9 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
-import { managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type OfferedModel, type RejectedReason, type TaskId } from "./management";
+import {
+  managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
+  type TaskId,
+} from "./management";
 
 type Result = Extract<ManagementEvent, { type: "result" }>;
 /** Folder refusals keep their own code so each one can show its own message (`folder.error.*`). */
@@ -9,10 +12,23 @@ export const FOLDER_OUTCOMES = [
 ] as const;
 export type FolderOutcome = (typeof FOLDER_OUTCOMES)[number];
 export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered" | FolderOutcome;
+/** How the last preferences save ended. Kept apart from `outcome`, so a save never drives the task status line. */
+export type PreferenceOutcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered";
+/** What a save sends: the full set every time (replace, not merge); null = back to the default. */
+export type SavedPreferences = Omit<Preferences, "modelReset">;
+/**
+ * What `savePreferences` did. "sent": on the wire, the result arrives as `preferenceOutcome`. "busy": another command is
+ * in flight; nothing was published, queue it and try again after the result. "unsupported": the host cannot save
+ * (no `preferences` in the snapshot). "offline": no ready socket, or the socket failed while sending.
+ */
+export type SaveResult = "sent" | "busy" | "unsupported" | "offline";
 export type ManagementState = {
   tasks: ManagedTask[];
   status: "connecting" | "ready" | "closed" | "failed";
+  /** A create or close is waiting for its result. */
   inFlight: boolean;
+  /** A preferences save is waiting for its result. Kept apart from `inFlight`, so a save never reads as a create result. */
+  saving: boolean;
   outcome: Outcome | null;
   /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable`. For debugging only; never shown. */
   code?: RejectedReason;
@@ -26,13 +42,20 @@ export type ManagementState = {
   models: OfferedModel[];
   /** The id of `models[0]`; null exactly when `models` is empty. */
   defaultModel: string | null;
+  /** The host's remembered choices; null or absent when the host cannot save them. */
+  preferences?: Preferences | null;
+  /** The last preferences save's outcome; null while one is in flight or before any. */
+  preferenceOutcome?: PreferenceOutcome | null;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
-type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome">;
+type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "preferenceOutcome">;
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
 export type CreateOptions = { folder: string; sandbox?: SandboxPreset; model?: string };
-type Command = { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string } | { type: "close"; task: TaskId };
+type Command =
+  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string }
+  | { type: "close"; task: TaskId }
+  | ({ type: "preferences"; request: string } & SavedPreferences);
 type Options = {
   token: string;
   update: (state: ManagementState) => void;
@@ -55,15 +78,19 @@ function outcomeOf(reason: RejectedReason): Exclude<Outcome, Result["disposition
   return reason === "confirm_required" || reason === "sandbox_unavailable" ? "invalid" : reason;
 }
 
+function preferenceOutcomeOf(reason: RejectedReason): PreferenceOutcome {
+  return reason === "busy" || reason === "model_not_offered" ? reason : "invalid";
+}
+
 function matches(command: Command, result: Result): boolean {
   return command.type === result.operation
-    && result.id === (command.type === "create" ? command.request : command.task);
+    && result.id === (command.type === "close" ? command.task : command.request);
 }
 
 export function connectManager({ token, update, open = (url, protocols) => new WebSocket(url, protocols), delay = backoff }: Options) {
   const target = managementSocket();
   let state: ManagementState = {
-    tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [],
+    tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [],
     recentFolders: [], sandboxChoice: false, models: [], defaultModel: null,
   };
   let pending: Command | null = null;
@@ -84,13 +111,15 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     ws = null;
     clearTimeout(stable);
     clearTimeout(response);
-    const outcome = pending ? "unknown" : state.outcome;
+    const saving = pending?.type === "preferences";
+    const outcome = pending && !saving ? "unknown" : state.outcome;
+    const preferenceOutcome = saving ? "unknown" : state.preferenceOutcome;
     pending = null;
     if (attempts >= MAX_ATTEMPTS) {
-      publish({ status: "failed", inFlight: false, pendingClose: undefined, outcome, ...failure });
+      publish({ status: "failed", inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
       return;
     }
-    publish({ status: "closed", inFlight: false, pendingClose: undefined, outcome, ...failure });
+    publish({ status: "closed", inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
     if (ended) return;
     redial = setTimeout(dial, delay(attempts++));
   }
@@ -145,7 +174,14 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
-          models: event.models, defaultModel: event.defaultModel,
+          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences,
+        });
+      } else if (pending?.type === "preferences" && (event.type === "rejected" || matches(pending, event))) {
+        clearTimeout(response);
+        pending = null;
+        publish({
+          saving: false,
+          preferenceOutcome: event.type === "result" ? event.disposition : preferenceOutcomeOf(event.reason),
         });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);
@@ -163,23 +199,44 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     socket.onclose = () => disconnected(socket);
   }
 
-  function send(command: Command) {
+  function transmit(command: Command): SaveResult {
     const socket = ws;
-    if (ended || state.status !== "ready" || pending || !socket) return false;
+    if (ended || state.status !== "ready" || !socket) return "offline";
+    if (pending) return "busy";
+    const saving = command.type === "preferences";
     if (socket.readyState !== WebSocket.OPEN) {
-      retire(socket, { outcome: "not_sent" });
-      return false;
+      retire(socket, saving ? { preferenceOutcome: "not_sent" } : { outcome: "not_sent" });
+      return "offline";
     }
     try {
       socket.send(JSON.stringify(command));
     } catch {
-      retire(socket, { outcome: "unknown" });
-      return false;
+      retire(socket, saving ? { preferenceOutcome: "unknown" } : { outcome: "unknown" });
+      return "offline";
     }
     pending = command;
     awaitResponse(socket);
-    publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
-    return true;
+    if (saving) {
+      publish({ saving: true, preferenceOutcome: null });
+    } else {
+      publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
+    }
+    return "sent";
+  }
+
+  const send = (command: Command) => transmit(command) === "sent";
+
+  function savePreferences({ language, sandbox, model }: SavedPreferences): SaveResult {
+    if (ended) return "offline";
+    if (state.status !== "ready" || !ws) {
+      publish({ preferenceOutcome: "not_sent" });
+      return "offline";
+    }
+    if (!state.preferences) {
+      publish({ preferenceOutcome: "not_sent" });
+      return "unsupported";
+    }
+    return transmit({ type: "preferences", request: newRequest(), language, sandbox, model });
   }
 
   dial();
@@ -193,6 +250,8 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       }),
     }),
     closeTask: (task: TaskId) => send({ type: "close", task }),
+    /** Sends the full set. Anything but "sent" means nothing went out; see {@link SaveResult}. */
+    savePreferences,
     retry: () => {
       if (ended || state.status !== "failed") return;
       attempts = 0;

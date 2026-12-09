@@ -4,7 +4,8 @@
 use crate::admission::StartupFailures;
 use crate::folder::TaskStart;
 pub use crate::manager_receipt::Disposition;
-use crate::models::Catalog;
+use crate::models::{Catalog, ModelId};
+use crate::preferences::{Language, Preferences, SafetyPreference};
 use crate::wire::SandboxPreset;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
@@ -63,14 +64,47 @@ pub enum WireCommand {
     Close {
         task: WireId,
     },
+    /// Replace the host's remembered choices (plan item 3, D3). Every key is required and nullable
+    /// (null = back to the default); the full set is always sent, so a retry is safe.
+    Preferences {
+        request: WireId,
+        #[serde(deserialize_with = "required")]
+        language: Option<Language>,
+        /// No Full access variant: `"danger-full-access"` fails here.
+        #[serde(deserialize_with = "required")]
+        sandbox: Option<SafetyPreference>,
+        /// A model id; the carrier accepts it only if the snapshot's catalog offers it.
+        #[serde(deserialize_with = "required")]
+        model: Option<String>,
+    },
+}
+
+/// A nullable key that must still be present: serde otherwise reads a missing `Option` as `None`.
+fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(input)
 }
 
 /// A validated command. It cannot be deserialized: a [`TaskStart`] folder only comes from
 /// `folder::resolve`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
-    Create { request: WireId, start: TaskStart },
-    Close { task: WireId },
+    Create {
+        request: WireId,
+        start: TaskStart,
+    },
+    Close {
+        task: WireId,
+    },
+    /// Checked against closed sets, the host's Safety gate and the snapshot's catalog. Only sent when
+    /// the host shows `Snapshot::preferences`.
+    Preferences {
+        request: WireId,
+        language: Option<Language>,
+        sandbox: Option<SafetyPreference>,
+        model: Option<ModelId>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -102,6 +136,10 @@ pub struct Snapshot {
     pub sandbox_choice: bool,
     /// The models a new task may choose, default first. Empty: no choice (CLI, legacy config).
     pub models: Catalog,
+    /// The host's remembered choices. `None`: the host cannot save them (CLI, or a desktop app that
+    /// does not support it yet), the key is left out of the frame and a `preferences` command is
+    /// `invalid`. A `Some` model must be one of `models`.
+    pub preferences: Option<Preferences>,
 }
 
 pub struct View {
@@ -493,6 +531,45 @@ mod tests {
             r#"{"type":"create","request":"0000000000000001","confirm_full_access":"yes"}"#,
             r#"{"type":"create","request":"0000000000000001","cwd":"/a"}"#,
             r#"{"type":"close","task":"0000000000000001","folder":"/a"}"#,
+        ] {
+            assert!(decode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn preferences_keys_are_required_nullable_and_closed() {
+        let decode = |json: &str| serde_json::from_str::<WireCommand>(json);
+        assert_eq!(
+            decode(r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null,"model":null}"#)
+                .unwrap(),
+            WireCommand::Preferences {
+                request: 1.into(),
+                language: None,
+                sandbox: None,
+                model: None,
+            }
+        );
+        assert_eq!(
+            decode(r#"{"type":"preferences","request":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2"}"#)
+                .unwrap(),
+            WireCommand::Preferences {
+                request: 1.into(),
+                language: Some(Language::En),
+                sandbox: Some(SafetyPreference::WorkspaceWrite),
+                model: Some("glm-5.2".into()),
+            }
+        );
+        for bad in [
+            // Full access is not a remembered Safety level.
+            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":"danger-full-access","model":null}"#,
+            // Every key must be present, even as null.
+            r#"{"type":"preferences","request":"0000000000000001","sandbox":null,"model":null}"#,
+            r#"{"type":"preferences","request":"0000000000000001","language":null,"model":null}"#,
+            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null}"#,
+            r#"{"type":"preferences","language":null,"sandbox":null,"model":null}"#,
+            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null,"model":null,"model_reset":false}"#,
+            r#"{"type":"preferences","request":"0000000000000001","language":"fr","sandbox":null,"model":null}"#,
+            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null,"model":7}"#,
         ] {
             assert!(decode(bad).is_err(), "{bad}");
         }

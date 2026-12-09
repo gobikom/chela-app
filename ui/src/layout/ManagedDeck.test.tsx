@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { managementEvent } from "../bridge/management";
 import { ManagedDeck } from "./ManagedDeck";
+import { SafetyModeProvider } from "./safety";
 import { ManagedApp } from "../ManagedApp";
 
 class FixtureSocket {
@@ -753,4 +754,57 @@ it("emphasises the management status when the manager fails, not while it is rea
   expect(managementStatus()).toHaveTextContent("Task controls connected");
   expect(managementStatus()).toHaveClass("text-muted");
   expect(managementStatus()).not.toHaveClass("text-warn");
+});
+
+it("never re-shows a dismissed model refusal when a preferences save or another command completes", async () => {
+  const event = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial] }));
+  if (!event || event.type !== "snapshot") throw new Error("valid fixture");
+  const create = vi.fn(() => true);
+  const props = {
+    token: "fixture", connected: true, startupFailures: [], tasks: event.tasks, create, close: vi.fn(),
+    open: () => new FixtureSocket() as unknown as WebSocket,
+  };
+  const view = render(<ManagedDeck {...props} inFlight={false} />);
+  const user = userEvent.setup();
+  await startTask(user);
+  expect(create).toHaveBeenCalledTimes(1);
+  view.rerender(<ManagedDeck {...props} inFlight />);
+  // The create is refused while the dialog is open: the dialog explains it, then the user cancels.
+  view.rerender(<ManagedDeck {...props} inFlight={false} outcome="model_not_offered" />);
+  const refusal = "That model is no longer offered. Pick another one.";
+  expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent(refusal);
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(refusal)).toBeNull();
+  // A save keeps New task and Close disabled while it waits, and its result raises nothing.
+  view.rerender(<ManagedDeck {...props} inFlight={false} saving outcome="model_not_offered" />);
+  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
+  view.rerender(<ManagedDeck {...props} inFlight={false} saving={false} outcome="model_not_offered" />);
+  expect(screen.queryByText(refusal)).toBeNull();
+  expect(screen.getByRole("button", { name: "New task" })).toBeEnabled();
+  // Nor does any later command this deck did not send as a create.
+  view.rerender(<ManagedDeck {...props} inFlight outcome="model_not_offered" />);
+  view.rerender(<ManagedDeck {...props} inFlight={false} outcome="model_not_offered" />);
+  expect(screen.queryByText(refusal)).toBeNull();
+});
+
+it("still shows a create's model refusal that arrives after the dialog was left for Settings", async () => {
+  const event = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial] }));
+  if (!event || event.type !== "snapshot") throw new Error("valid fixture");
+  const props = {
+    token: "fixture", connected: true, startupFailures: [], tasks: event.tasks, create: vi.fn(() => true), close: vi.fn(),
+    open: () => new FixtureSocket() as unknown as WebSocket,
+  };
+  const deck = (inFlight: boolean, outcome?: "model_not_offered") => (
+    <SafetyModeProvider mode="choose"><ManagedDeck {...props} inFlight={inFlight} outcome={outcome} /></SafetyModeProvider>
+  );
+  const view = render(deck(false));
+  const user = userEvent.setup();
+  await startTask(user);
+  view.rerender(deck(true));
+  await user.click(screen.getByRole("button", { name: "Change in Settings" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  view.rerender(deck(false, "model_not_offered"));
+  expect(screen.getByText("That model is no longer offered. Pick another one.")).toBeVisible();
 });

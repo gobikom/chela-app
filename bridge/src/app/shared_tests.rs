@@ -455,6 +455,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         recent_folders: vec!["~/b".into()],
         sandbox_choice: true,
         models: crate::models::Catalog::new("glm-5.2", &[]).unwrap(),
+        preferences: None,
     }));
     receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true,"models":[{"id":"glm-5.2","provider":"zai"}],"default_model":"glm-5.2"})).await;
     timeout(
@@ -1152,12 +1153,20 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         let extras: Vec<String> = (1..crate::models::MAX_MODELS).map(model).collect();
         let models = crate::models::Catalog::new(&model(0), &extras).unwrap();
         assert_eq!(models.len(), crate::models::MAX_MODELS);
+        // The longest preferences object: a remembered model of `MAX_MODEL_BYTES` and every key set.
+        let preferences = Preferences {
+            language: Some(Language::Th),
+            sandbox: Some(SafetyPreference::WorkspaceWrite),
+            model: models.get(&model(7)).cloned(),
+            model_reset: true,
+        };
         let snapshot = TaskSnapshot {
             tasks,
             failed: crate::admission::StartupFailures::Two([u64::MAX.into(), 3.into()]),
             recent_folders: worst.clone(),
             sandbox_choice: true,
             models,
+            preferences: Some(preferences),
         };
         assert!(management.publish(snapshot));
         let frame = next_frame(&mut ws).await;
@@ -1166,10 +1175,20 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         assert_eq!(frame["models"].as_array().unwrap().len(), 8);
         assert_eq!(frame["models"][7]["provider"], "claude_code");
         assert_eq!(frame["default_model"], json!(model(0)));
-        assert!(
-            frame.to_string().len() > 10_000,
-            "the frame really is large"
+        // The carrier shows a saved Safety choice only where this host offers one (macOS today).
+        let sandbox = if crate::wire::SANDBOX_CHOICE {
+            json!("workspace-write")
+        } else {
+            json!(null)
+        };
+        assert_eq!(
+            frame["preferences"],
+            json!({"language":"th","sandbox":sandbox,"model":model(7),"model_reset":true})
         );
+        // The frame as sent (`frame` re-encodes the parsed JSON, which keeps its escaping).
+        let size = frame.to_string().len();
+        assert!(size > 10_000, "the frame really is large");
+        assert!(size <= 16_384, "the frame fits MAX_WRITE_BUFFER: {size}");
         // 4000 bytes: read and answered (the folder text is over its own limit).
         let pad = 4000
             - json!({"type":"create","request":MOUNT_ID,"folder":""})

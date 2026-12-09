@@ -133,7 +133,10 @@ type Props = {
   token: string;
   open?: Open;
   connected: boolean;
+  /** A create or close is waiting for its result. */
   inFlight: boolean;
+  /** A preferences save is waiting for its result; it never counts as a create result. */
+  saving?: boolean;
   startupFailures: TaskId[];
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
@@ -147,7 +150,7 @@ type Props = {
   notice?: ReactNode;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [] }: Props) {
+export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [] }: Props) {
   const { t } = useTranslation();
   const { section, show } = useSection();
   const safetyMode = useSafetyMode();
@@ -158,6 +161,10 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   // A model refusal that arrives with no dialog open to explain it is shown here instead (until the next dialog).
   const [modelRefusedClosed, setModelRefusedClosed] = useState(false);
   const wasInFlight = useRef(false);
+  // Set when this deck sent a create, so only that create's result can raise the refusal notice.
+  const createSent = useRef(false);
+  // New task and Close wait for any command, a preferences save included (one command at a time).
+  const busy = inFlight || saving;
   const dialogOpen = useRef(false);
   dialogOpen.current = dialog;
   // Per-task attention, reported by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
@@ -183,7 +190,10 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
   const deferredRemoval = useRef<ManagedTask | undefined>(undefined);
   useEffect(() => {
-    if (wasInFlight.current && !inFlight && outcome === "model_not_offered" && !dialogOpen.current) setModelRefusedClosed(true);
+    if (wasInFlight.current && !inFlight) {
+      if (createSent.current && outcome === "model_not_offered" && !dialogOpen.current) setModelRefusedClosed(true);
+      createSent.current = false;
+    }
     wasInFlight.current = inFlight;
   }, [inFlight, outcome]);
   useEffect(() => { if (dialog) setModelRefusedClosed(false); }, [dialog]);
@@ -298,7 +308,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
         </div>
         <button ref={newTask} data-task-action="new" type="button" title={t("tabs.new")}
           className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-          disabled={!connected || inFlight || tasks.length >= 2} onClick={() => {
+          disabled={!connected || busy || tasks.length >= 2} onClick={() => {
             // Leave Settings first so the task view is what the dialog opens over.
             flushSync(() => show("tasks"));
             setDialog(true);
@@ -312,7 +322,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             data-task-action="close"
             type="button"
             className="rounded-md px-2 py-1 text-xs text-muted hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
+            disabled={!connected || busy || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
             onClick={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           >
             {t("tabs.close", { number: index + 1 })}
@@ -381,11 +391,15 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           recent={recentFolders}
           inFlight={inFlight}
           outcome={outcome}
-          start={(folder) => create({
-            folder,
-            ...(safetyMode === "choose" && { sandbox: preset }),
-            ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
-          }) !== false}
+          start={(folder) => {
+            const sent = create({
+              folder,
+              ...(safetyMode === "choose" && { sandbox: preset }),
+              ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
+            }) !== false;
+            if (sent) createSent.current = true;
+            return sent;
+          }}
           openSettings={() => { setDialog(false); show("settings", { focusHeading: true }); }}
           openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
           close={(accepted) => {

@@ -3,6 +3,7 @@
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
 pub use crate::folder::{TaskStart, WorkFolder};
 pub use crate::models::{Catalog, ModelId, Provider};
+pub use crate::preferences::{Language, Preferences, SafetyPreference};
 use crate::{
     Result, auth,
     child_owner::{Observer, Owner, State, Terminal},
