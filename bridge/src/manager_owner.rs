@@ -193,14 +193,15 @@ impl Transport {
 }
 
 impl Owner {
-    /// A scheduling hint. The native callback must still use `try_dispatch` at execution.
+    /// A scheduling hint. The native callback must still claim at execution, via `run_next`.
     pub fn has_queued(&self) -> bool {
         let mut state = self.0.lock().unwrap();
         state.expire(Instant::now());
         !state.closed && state.dispatched.is_none() && state.queued.is_some()
     }
 
-    /// Call at the native dispatch boundary, not from a cancelable observation.
+    /// Low-level claim for callers that must hold the reservation across steps; prefer
+    /// `run_next`. Call at the native dispatch boundary, not from a cancelable observation.
     pub fn try_dispatch(&self) -> Option<Dispatch> {
         let mut state = self.0.lock().unwrap();
         if state.closed || state.dispatched.is_some() {
@@ -214,6 +215,18 @@ impl Owner {
             ticket,
             command,
         })
+    }
+
+    /// Claim, apply and complete the next intent on the calling thread, so the
+    /// reservation is never held across a thread hop. `None`: nothing was
+    /// claimed (no lease, cancelled, deadline passed, closed, or one already
+    /// dispatched) and `apply` did not run. `Some(true)`: the disposition was
+    /// delivered; `Some(false)`: the lease or deadline was gone first and the
+    /// result is dropped (never replayed to a later lease).
+    pub fn run_next(&self, apply: impl FnOnce(&Command) -> Disposition) -> Option<bool> {
+        let dispatch = self.try_dispatch()?;
+        let result = apply(dispatch.command());
+        Some(dispatch.complete(result))
     }
 
     pub fn publish(&self, snapshot: Snapshot) -> bool {
@@ -482,6 +495,79 @@ mod tests {
         lease.submit(create(4), by).unwrap();
         drop(lease);
         assert!(owner.try_dispatch().is_none());
+    }
+
+    #[test]
+    fn run_next_skips_disconnected_intent() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(1), deadline()).unwrap();
+        drop(lease);
+        let mut applied = false;
+        assert_eq!(
+            owner.run_next(|_| {
+                applied = true;
+                Disposition::Accepted
+            }),
+            None
+        );
+        assert!(!applied, "a disconnected intent must never start");
+    }
+
+    #[test]
+    fn run_next_skips_expired_intent() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(2), deadline()).unwrap();
+        // Force elapsed state without depending on wall-clock scheduling.
+        owner.0.lock().unwrap().pending.as_mut().unwrap().deadline = Instant::now();
+        let mut applied = false;
+        assert_eq!(
+            owner.run_next(|_| {
+                applied = true;
+                Disposition::Accepted
+            }),
+            None
+        );
+        assert!(!applied, "an expired intent must never start");
+        assert_eq!(lease.take_result(), Some(Disposition::Unknown));
+    }
+
+    #[test]
+    fn run_next_completion_after_disconnect_is_dropped() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = Some(transport.connect().unwrap());
+        lease
+            .as_mut()
+            .unwrap()
+            .submit(create(3), deadline())
+            .unwrap();
+        let mut runs = 0;
+        let outcome = owner.run_next(|command| {
+            runs += 1;
+            assert_eq!(command, &create(3));
+            drop(lease.take()); // the lease disconnects during the apply
+            Disposition::Accepted
+        });
+        assert_eq!(outcome, Some(false), "result for a gone lease is dropped");
+        assert_eq!(runs, 1, "the action ran exactly once");
+        let mut next = transport.connect().unwrap();
+        assert_eq!(next.observe().1, Receipt::Idle, "no replay to a new lease");
+        assert_eq!(next.take_result(), None);
+        assert_eq!(
+            owner.run_next(|_| unreachable!("nothing left to claim")),
+            None
+        );
+    }
+
+    #[test]
+    fn run_next_delivers_live_intent_once() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(4), deadline()).unwrap();
+        assert_eq!(owner.run_next(|_| Disposition::Accepted), Some(true));
+        assert_eq!(owner.run_next(|_| unreachable!("already claimed")), None);
+        assert_eq!(lease.take_result(), Some(Disposition::Accepted));
     }
 
     #[test]

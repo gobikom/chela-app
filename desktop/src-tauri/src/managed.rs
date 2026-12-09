@@ -1,11 +1,12 @@
 use crate::life::{Life, VisiblePhase};
+#[cfg(test)]
+use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        ChildObservation, Config, Management, Startup, TaskDriver, TaskPending, TaskPhase,
-        TaskReady, TaskServer, TaskSnapshot, TaskStatus, Teardown,
+        ChildObservation, Config, Disposition, Management, Startup, TaskCommand, TaskDriver,
+        TaskPending, TaskPhase, TaskReady, TaskServer, TaskSnapshot, TaskStatus, Teardown,
     },
-    manager_owner::Dispatch,
 };
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
@@ -78,8 +79,16 @@ impl Managed {
         Some(self.session().as_ref()?.owner.has_queued())
     }
 
+    /// Test-only: holds a reservation across async steps. Production claims through
+    /// `run_next`, which never lets a reservation outlive the acting thread's call.
+    #[cfg(test)]
     pub(crate) fn take_command(&self) -> Option<Dispatch> {
         self.session().as_ref()?.owner.try_dispatch()
+    }
+
+    /// Claim, apply and complete the next intent on the calling (acting) thread.
+    pub(crate) fn run_next(&self, apply: impl FnOnce(&TaskCommand) -> Disposition) -> Option<bool> {
+        self.session().as_ref()?.owner.run_next(apply)
     }
 
     pub(crate) fn launch(&self) -> Option<(String, u16)> {
