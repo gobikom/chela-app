@@ -72,3 +72,9 @@ it("renders fully in Thai", async () => {
   expect(row("เวอร์ชัน").lastChild).toHaveTextContent(/^chela app /);
   expect(screen.getByText("การตั้งค่าอื่น ๆ จะมีเพิ่มเร็ว ๆ นี้")).toBeInTheDocument();
 });
+
+it("outside managed mode (single-task page) promises nothing is remembered and shows no save status", () => {
+  render(<Settings />);
+  expect(document.body).not.toHaveTextContent("remembers these choices");
+  expect(screen.queryByRole("status")).toBeNull();
+});

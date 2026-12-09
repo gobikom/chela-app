@@ -1,0 +1,153 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import type { PreferenceLanguage, Preferences } from "../bridge/management";
+import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/manager-client";
+import { useModelChoice } from "./model-choice";
+import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+
+type Control = "language" | "sandbox" | "model";
+/** What a control just changed to. A model is its id; the default model is sent as null. */
+type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string };
+
+type Api = {
+  /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
+  available: boolean;
+  /** Tell the host about a change the person just made. Saves the full set, one at a time. */
+  change: (change: Change) => void;
+  /** The last save of a Language or Safety change failed (it still works until the app closes). */
+  notSavedSettings: boolean;
+  /** The last save of a model change failed. */
+  notSavedModel: boolean;
+  /** The saved model is no longer offered and the person has not picked one since. */
+  modelGone: boolean;
+};
+
+const PreferencesContext = createContext<Api | null>(null);
+
+/** Null outside the desktop app and on a host that cannot save: then nothing is remembered and nothing promises it. */
+export const usePreferences = () => useContext(PreferencesContext);
+
+type Props = {
+  /** The host's remembered choices from the last snapshot; null or absent when it cannot save. */
+  preferences: Preferences | null | undefined;
+  /** A create or close is waiting for its result. */
+  inFlight: boolean;
+  /** A preferences save is waiting for its result. */
+  saving: boolean;
+  /** How the last save ended; null while one is in flight or before any. */
+  outcome: PreferenceOutcome | null | undefined;
+  save: (preferences: SavedPreferences) => SaveResult;
+  children: ReactNode;
+};
+
+/**
+ * Connects the Language, Safety and model choices to the host's `preferences.json` (managed mode only).
+ * The snapshot is the source of truth, except for a control the person changed on this page: that one keeps its
+ * local value. Shows nothing itself; a failed save reaches the Settings and AI services pages through the Api.
+ */
+export function PreferencesProvider({ preferences, inFlight, saving, outcome, save, children }: Props) {
+  const { i18n } = useTranslation();
+  const mode = useSafetyMode();
+  const { setPreset } = useSafetyChoice();
+  const { select, reset, defaultModel, models } = useModelChoice();
+  const touched = useRef(new Set<Control>());
+  const values = useRef<{ language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string | null }>({});
+  const latest = useRef({ preferences, mode, save, defaultModel });
+  latest.current = { preferences, mode, save, defaultModel };
+  const queued = useRef<Set<Control> | null>(null);
+  const sent = useRef<Set<Control> | null>(null);
+  const applied = useRef<string | null>(null);
+  const [failed, setFailed] = useState<readonly Control[]>([]);
+  const [modelPicked, setModelPicked] = useState(false);
+
+  // Fill in from the snapshot, but only when what the host holds changed, and never over a control the person changed.
+  const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${mode}` : null;
+  useEffect(() => {
+    if (!preferences || signature === applied.current) return;
+    applied.current = signature;
+    if (!touched.current.has("language") && preferences.language) {
+      void i18n.changeLanguage(preferences.language).catch((error: unknown) => console.warn("language change failed", error));
+      try {
+        localStorage.setItem("lang", preferences.language); // in-session cache only
+      } catch {
+        // Storage can be blocked: the language still applies.
+      }
+    }
+    // Safety is only used when the host lets a new task choose it.
+    if (!touched.current.has("sandbox") && mode === "choose") setPreset(preferences.sandbox ?? DEFAULT_SAFETY);
+    if (!touched.current.has("model")) {
+      if (preferences.model) select(preferences.model);
+      else reset();
+    }
+  }, [preferences, signature, mode, i18n, setPreset, select, reset]);
+
+  // The catalog dropped a model the person picked (the model choice resets itself): forget it here too, so a later
+  // language or Safety save does not send a dropped id.
+  const picked = values.current.model;
+  useEffect(() => {
+    if (touched.current.has("model") && picked && !models.some((m) => m.id === picked)) {
+      touched.current.delete("model");
+      values.current.model = undefined;
+      setModelPicked(false);
+    }
+  }, [models, picked]);
+
+  const flush = useCallback(() => {
+    const controls = queued.current;
+    const { preferences: held, mode: safetyMode, save: send } = latest.current;
+    if (!controls || !held) return;
+    const result = send({
+      language: touched.current.has("language") ? values.current.language ?? null : held.language,
+      sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
+      model: touched.current.has("model") ? values.current.model ?? null : held.model,
+    });
+    if (result === "busy") return; // another command is pending: try again when it ends
+    queued.current = null;
+    if (result === "sent") sent.current = controls;
+    else setFailed((all) => [...new Set([...all, ...controls])]);
+  }, []);
+
+  // How the last save ended: an accepted full save clears every failure; any other ending marks the controls it carried.
+  useEffect(() => {
+    const controls = sent.current;
+    if (saving || !controls || outcome === null || outcome === undefined) return;
+    sent.current = null;
+    setFailed((all) => (outcome === "accepted" ? [] : [...new Set([...all, ...controls])]));
+  }, [saving, outcome]);
+  // Send what waited behind a create, close or earlier save (latest wins).
+  const hasPreferences = preferences !== null && preferences !== undefined;
+  useEffect(() => { flush(); }, [saving, inFlight, hasPreferences, flush]);
+
+  const change = useCallback((next: Change) => {
+    // Before the first snapshot with preferences the touch and value are still recorded: the snapshot must not
+    // override them, and one save goes out when the preferences arrive.
+    const controls = queued.current ?? new Set<Control>();
+    if (next.language !== undefined) {
+      touched.current.add("language");
+      controls.add("language");
+      values.current.language = next.language;
+    }
+    if (next.sandbox !== undefined) {
+      touched.current.add("sandbox");
+      controls.add("sandbox");
+      values.current.sandbox = next.sandbox;
+    }
+    if (next.model !== undefined) {
+      touched.current.add("model");
+      controls.add("model");
+      values.current.model = next.model === latest.current.defaultModel ? null : next.model;
+      setModelPicked(true);
+    }
+    queued.current = controls;
+    flush();
+  }, [flush]);
+
+  const value = useMemo<Api>(() => ({
+    available: hasPreferences,
+    change,
+    notSavedSettings: failed.includes("language") || failed.includes("sandbox"),
+    notSavedModel: failed.includes("model"),
+    modelGone: preferences?.modelReset === true && !modelPicked,
+  }), [hasPreferences, preferences?.modelReset, change, failed, modelPicked]);
+  return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
+}

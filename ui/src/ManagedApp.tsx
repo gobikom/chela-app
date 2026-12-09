@@ -4,6 +4,7 @@ import { connectManager, type ManagementState } from "./bridge/manager-client";
 import { AppShell, STRIP, TaskView } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
 import { ModelCatalogProvider } from "./layout/model-choice";
+import { PreferencesProvider } from "./layout/preferences";
 import { SafetyModeProvider } from "./layout/safety";
 import { Button } from "./ui/Button";
 
@@ -65,6 +66,13 @@ function ManagedSession({ token, open }: Props & { token: string }) {
   return (
     <SafetyModeProvider mode={state.sandboxChoice ? "choose" : "unavailable"}>
     <ModelCatalogProvider models={state.models} defaultModel={state.defaultModel}>
+    <PreferencesProvider
+      preferences={state.preferences}
+      inFlight={state.inFlight}
+      saving={state.saving}
+      outcome={state.preferenceOutcome}
+      save={(preferences) => manager?.savePreferences(preferences) ?? "offline"}
+    >
     <ManagedDeck
         tasks={state.tasks}
         token={token}
@@ -81,6 +89,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         close={(task) => { manager?.closeTask(task); }}
         notice={notice}
       />
+    </PreferencesProvider>
     </ModelCatalogProvider>
     </SafetyModeProvider>
   );
