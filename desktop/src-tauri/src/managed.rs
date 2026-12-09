@@ -135,7 +135,7 @@ fn restore(
         sandbox: record.sandbox.filter(|_| sandbox_choice),
         model,
         model_reset,
-        // Item 7 PR 7b sets this from a missing preferences.json.
+        // `start` sets it from the file's absence; a loaded record means the file exists.
         first_run: false,
     };
     (preferences, recent, model_reset)
@@ -204,7 +204,11 @@ impl Managed {
             chela_bridge::folder::permit(folder.path(), DEFAULT_SANDBOX).ok()?;
             Some(folder.display().to_owned())
         });
-        let record = match store.as_ref().map(PreferencesStore::load) {
+        let loaded = store.as_ref().map(PreferencesStore::load);
+        // First run (plan item 7, D3): only a missing file. A present file, even one that is
+        // unreadable or corrupt, means this is not a first launch, so the app never nags.
+        let first_run = matches!(loaded, Some(Ok(None)));
+        let record = match loaded {
             None | Some(Ok(None)) => Record::default(),
             Some(Ok(Some(record))) => record,
             Some(Err(error)) => {
@@ -212,7 +216,8 @@ impl Managed {
                 Record::default()
             }
         };
-        let (preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
+        let (mut preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
+        preferences.first_run = first_run;
         let mut session = self.session();
         if session.is_some() {
             return Err(chela_bridge::error("desktop task listener already started").into());
@@ -267,7 +272,11 @@ impl Managed {
 
     /// Applies a checked `preferences` command (plan AC7): the carrier's checks again (defence in
     /// depth), then memory, then the disk. A failed write keeps the new values for this session.
-    /// The caller publishes. Logs are fixed text, never a value.
+    /// The caller publishes. Logs are fixed text, never a value. Always writes, even when the
+    /// values are unchanged: the first-run overlay's "Get started" / "Skip" send the current
+    /// values to create the file (plan item 7, D3). Any save that passes the checks ends the first
+    /// run for this session, even one whose write fails (memory keeps what the user chose, plan
+    /// Q6); the file is still missing then, so the next launch asks again.
     pub(crate) fn set_preferences(
         &self,
         language: Option<Language>,
@@ -349,17 +358,22 @@ impl Managed {
     }
 
     /// Records the folder of a create whose task became ready and saves it (best effort); the
-    /// next `publish` carries it.
+    /// next `publish` carries it. A write that succeeds also ends the first run (plan item 7, D3):
+    /// the file now exists, so the next launch would not be a first run either, and the snapshot
+    /// says the same now. A failed write leaves it, since the file is still missing.
     pub(crate) fn note_accepted(&self, folder: &WorkFolder) {
         let changed = self.session().as_mut().is_some_and(|session| {
             let before = session.recent.clone();
             remember(&mut session.recent, folder.display());
             session.store.is_some() && session.recent != before
         });
-        if changed {
-            // Best effort on purpose: a recent folder is a convenience, so a failed save is only
-            // logged (one fixed line). It stays in memory for this session.
-            let _ = self.save();
+        // Best effort on purpose: a recent folder is a convenience, so a failed save is only
+        // logged (one fixed line). It stays in memory for this session.
+        if changed
+            && self.save()
+            && let Some(session) = self.session().as_mut()
+        {
+            session.preferences.first_run = false;
         }
     }
 
