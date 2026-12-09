@@ -137,6 +137,10 @@ pub struct TaskInfo {
     pub folder: String,
     /// The preset chela was actually started with.
     pub sandbox: Option<crate::wire::SandboxPreset>,
+    /// The id chela got as `--model` (an offered one, or the launch model), or empty when the
+    /// launch model fails the catalog's id rule ([`crate::models::shown`]).
+    pub model: String,
+    pub provider: crate::models::Provider,
 }
 
 impl TaskInfo {
@@ -144,6 +148,8 @@ impl TaskInfo {
         UiEvent::TaskInfo {
             folder: self.folder.clone(),
             sandbox: self.sandbox,
+            model: self.model.clone(),
+            provider: self.provider,
         }
     }
 }
@@ -188,6 +194,8 @@ impl Handle {
             info: TaskInfo {
                 folder: "/w".into(),
                 sandbox: None,
+                model: "m1".into(),
+                provider: crate::models::Provider::Anthropic,
             },
             closing: Arc::new(AtomicBool::new(false)),
             task,
@@ -1012,6 +1020,8 @@ mod tests {
                 info: TaskInfo {
                     folder: "/w".into(),
                     sandbox: None,
+                    model: "m1".into(),
+                    provider: crate::models::Provider::Anthropic,
                 },
                 closing: Arc::new(AtomicBool::new(false)),
                 task,

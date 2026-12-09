@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, SANDBOX_PRESETS, SHAPE, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, PROVIDERS, SANDBOX_PRESETS, SHAPE, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -30,7 +30,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", "Option<SandboxPreset>": "sandbox-preset|null" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id" } as const;
   const shapeOf = (source: string) => {
     const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
@@ -48,7 +48,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "sandbox-preset|null": "workspace-write" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt" } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -106,7 +106,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || (type === "task_info" && f === "sandbox");
+        const projected = type === "turn_failed" || (type === "task_info" && (f === "sandbox" || f === "provider" || f === "model"));
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -134,23 +134,52 @@ describe("protocol mirror", () => {
     const presets = [...(rustStart.split("pub enum SandboxPreset {")[1]?.split(/\n}\n/)[0] ?? "").matchAll(/^ {4}([A-Z]\w*),/gm)]
       .map((m) => m[1]!.replace(/(?<!^)([A-Z])/g, "-$1").toLowerCase());
     expect([...SANDBOX_PRESETS].sort()).toEqual(presets.sort());
+    const m = { model: "glm-5.2", provider: "zai" } as const;
     for (const sandbox of SANDBOX_PRESETS) {
-      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "~/a", sandbox, extra: "SYNTHETIC_TOKEN" })))
-        .toEqual({ kind: "known", event: { type: "task_info", folder: "~/a", sandbox } });
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "~/a", sandbox, ...m, extra: "SYNTHETIC_TOKEN" })))
+        .toEqual({ kind: "known", event: { type: "task_info", folder: "~/a", sandbox, ...m } });
     }
     // No preset, or one this UI does not know (a newer bridge), reads as none: never a malformed frame.
     for (const sandbox of [null, undefined, "full", "__proto__", 3, { x: 1 }]) {
-      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox })))
-        .toEqual({ kind: "known", event: { type: "task_info", folder: "/w", sandbox: null } });
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox, ...m })))
+        .toEqual({ kind: "known", event: { type: "task_info", folder: "/w", sandbox: null, ...m } });
     }
     for (const folder of [undefined, null, 3, ["/w"]]) {
-      expect(classifyEvent(JSON.stringify({ type: "task_info", folder, sandbox: "read-only" })))
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder, sandbox: "read-only", ...m })))
         .toEqual({ kind: "malformed", cause: "task_info.folder" });
+    }
+    // A model that is missing, not text or fails the bridge's id rule reads as none: never rendered unchecked.
+    for (const model of [undefined, null, 3, ["glm-5.2"], "", "@file", "-x", "/abs", "a b", "a\u202eb", "modèle",
+      "<img src=x>", "SYNTHETIC_TOKEN chela said", "x".repeat(129)]) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox: null, model, provider: "zai" })))
+        .toEqual({ kind: "known", event: { type: "task_info", folder: "/w", sandbox: null, model: null, provider: "zai" } });
+    }
+    for (const model of ["glm-5.2", "agent/claude-sonnet-5", "a@b"]) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox: null, model, provider: "zai" })))
+        .toMatchObject({ kind: "known", event: { model } });
+    }
+  });
+  it("mirrors the Rust providers and projects an unknown provider to other", () => {
+    const models = readFileSync(resolve(process.cwd(), "../bridge/src/models.rs"), "utf8");
+    const rustProviders = [...(models.split("pub enum Provider {")[1]?.split(/\n}\n/)[0] ?? "").matchAll(/^ {4}([A-Z]\w*),/gm)]
+      .map((match) => snake(match[1]!));
+    expect(rustProviders.length).toBeGreaterThan(0);
+    expect(PROVIDERS.filter((p) => p !== "other").sort()).toEqual(rustProviders.sort());
+    for (const provider of rustProviders) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox: null, model: "x", provider })))
+        .toMatchObject({ event: { provider } });
+    }
+    for (const provider of [undefined, null, 3, "other", "__proto__", "future_service", { x: 1 }]) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox: null, model: "x", provider })))
+        .toEqual({ kind: "known", event: { type: "task_info", folder: "/w", sandbox: null, model: "x", provider: "other" } });
     }
   });
   it("reads the shared task_info contract fixture", () => {
     const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info.json"), "utf8").trim();
-    expect(classifyEvent(golden)).toEqual({ kind: "known", event: { type: "task_info", folder: "~/Downloads", sandbox: "workspace-write" } });
+    expect(classifyEvent(golden)).toEqual({
+      kind: "known",
+      event: { type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt" },
+    });
   });
   it("tells an unknown type from a malformed frame", () => {
     expect(classifyEvent('{"type":"future_thing","x":1}')).toEqual({ kind: "unknown-type" });

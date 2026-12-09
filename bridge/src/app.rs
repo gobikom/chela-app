@@ -2,6 +2,7 @@
 //! app run. A caller can only reach 127.0.0.1 (invariant (i) of plan
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
 pub use crate::folder::{TaskStart, WorkFolder};
+pub use crate::models::{Catalog, ModelId, Provider};
 use crate::{
     Result, auth,
     child_owner::{Observer, Owner, State, Terminal},
@@ -538,19 +539,23 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
             )
         }
     };
-    let (owner, handshake) = wire::prepare(
-        &config.chela,
-        cwd,
-        &config.model,
-        sandbox,
-        wire::WRITE_TIMEOUT,
-    )?;
+    let model = start
+        .model
+        .as_ref()
+        .map_or(config.model.as_str(), crate::models::ModelId::as_str);
+    let (owner, handshake) =
+        wire::prepare(&config.chela, cwd, model, sandbox, wire::WRITE_TIMEOUT)?;
     let attempt = Arc::new(());
     let pending = PendingDriver {
         attempt: attempt.clone(),
         handshake,
     };
-    let info = TaskInfo { folder, sandbox };
+    let info = TaskInfo {
+        folder,
+        sandbox,
+        model: crate::models::shown(model),
+        provider: crate::models::Provider::for_id(model),
+    };
     Ok((
         Startup {
             owner,

@@ -13,7 +13,8 @@ tauri-build = { version = "2", features = [] }
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Socket tests: the Linux task tests and the cross-platform model tests (managed/model_tests.rs).
+[target.'cfg(unix)'.dev-dependencies]
 futures-util = "0.3"
 tokio-tungstenite = "0.29"
 

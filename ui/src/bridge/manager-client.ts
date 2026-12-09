@@ -14,7 +14,7 @@ export type ManagementState = {
   status: "connecting" | "ready" | "closed" | "failed";
   inFlight: boolean;
   outcome: Outcome | null;
-  /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable`. For debugging only; never shown. */
+  /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable` / `model_not_offered`. For debugging only; never shown. */
   code?: RejectedReason;
   fault: "protocol" | null;
   startupFailures: TaskId[];
@@ -42,13 +42,13 @@ function newRequest(): string {
 }
 
 /**
- * Each folder refusal keeps its own code. `confirm_required` and `sandbox_unavailable` need a
- * bridge/UI mismatch (this UI never asks for full access and omits `sandbox` when it is unavailable),
- * so they read as the generic "invalid" outcome.
+ * Each folder refusal keeps its own code. `confirm_required`, `sandbox_unavailable` and `model_not_offered`
+ * need a bridge/UI mismatch (this UI never asks for full access, omits `sandbox` when it is unavailable and
+ * does not send `model` yet), so they read as the generic "invalid" outcome.
  */
 function outcomeOf(reason: RejectedReason): Exclude<Outcome, Result["disposition"] | "not_sent"> {
   if (reason === "busy" || reason === "invalid") return reason;
-  return reason === "confirm_required" || reason === "sandbox_unavailable" ? "invalid" : reason;
+  return reason === "confirm_required" || reason === "sandbox_unavailable" || reason === "model_not_offered" ? "invalid" : reason;
 }
 
 function matches(command: Command, result: Result): boolean {

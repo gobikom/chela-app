@@ -82,12 +82,15 @@ impl FolderError {
 /// The launch folder failed [`permit`]. Fixed text: the path is not repeated (#21).
 pub const LAUNCH_FOLDER_REFUSED: &str = "the work folder is your home folder, a folder that contains it, or a system folder; choose a project folder instead";
 
-/// Per-task start options, validated. `None` fields mean the launch folder (`Config.cwd`) and
-/// [`crate::wire::DEFAULT_SANDBOX`]: a missing field never widens access.
+/// Per-task start options, validated. `None` fields mean the launch folder (`Config.cwd`),
+/// [`crate::wire::DEFAULT_SANDBOX`] and the launch model (`Config.model`): a missing field never
+/// widens access or picks another model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskStart {
     pub folder: Option<WorkFolder>,
     pub sandbox: Option<SandboxPreset>,
+    /// An offered model ([`crate::models::Catalog::get`]); never free text.
+    pub model: Option<crate::models::ModelId>,
 }
 
 fn home() -> Option<PathBuf> {

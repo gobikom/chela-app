@@ -1,0 +1,287 @@
+//! The model catalog: the operator-curated model ids a new task may choose (plan item 2, D2).
+//! chela has no catalog of its own, so the list comes from the desktop config; the bridge passes
+//! an id to chela as `--model` only if it is in this catalog.
+
+use serde::Serialize;
+
+/// At most this many models, the default included.
+pub const MAX_MODELS: usize = 8;
+/// Longest accepted model id, in bytes.
+pub const MAX_MODEL_BYTES: usize = 128;
+
+/// A model id that passed [`check`] and, for a chosen one, catalog membership. No
+/// `Deserialize`: only [`Catalog`] builds one, so a [`crate::folder::TaskStart`] can only hold
+/// an offered id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelId(String);
+
+impl ModelId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Why a model id or list was refused. Fixed, no payload: the id itself is never repeated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelError {
+    Invalid,
+    TooMany,
+}
+
+/// The syntax rule (D2.1): 1..=128 bytes of ASCII `[A-Za-z0-9._:/@+-]`, not starting with `-`,
+/// `/` or `@` (no flag, absolute path or `@file`-style argument), no `//` and no `..` segment.
+/// Keeps argv and display safe.
+pub fn check(id: &str) -> Result<(), ModelError> {
+    let charset = id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b));
+    if id.is_empty()
+        || id.len() > MAX_MODEL_BYTES
+        || !charset
+        || id.starts_with(['-', '/', '@'])
+        || id.contains("//")
+        || id.split('/').any(|segment| segment == "..")
+    {
+        return Err(ModelError::Invalid);
+    }
+    Ok(())
+}
+
+/// The model as `task_info` reports it: the id when it passes [`check`], else empty. A legacy
+/// launch model (desktop `config.json`/`CHELA_APP_MODEL`, CLI `--model`) is not otherwise checked,
+/// so an unchecked string never reaches the UI (#21); the UI reads empty as no model.
+pub fn shown(id: &str) -> String {
+    if check(id).is_ok() {
+        id.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// The service a model id routes to. Closed set mirroring chela's `ProviderKind::detect`, plus
+/// chela's `agent/` route (Claude Code). chela's own fallback is Anthropic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    ClaudeCode,
+    Opencode,
+    Grok,
+    Chatgpt,
+    Openai,
+    Zai,
+    Deepseek,
+    Anthropic,
+}
+
+impl Provider {
+    /// Prefix table in chela's order (most specific first).
+    pub fn for_id(id: &str) -> Self {
+        const OPENAI: [&str; 4] = ["gpt-", "o1-", "o3-", "o4-"];
+        if id.starts_with("agent/") {
+            Self::ClaudeCode
+        } else if id.starts_with("opencode/") {
+            Self::Opencode
+        } else if id.starts_with("grok-sub/") {
+            Self::Grok
+        } else if id.starts_with("chatgpt-codex/") {
+            Self::Chatgpt
+        } else if OPENAI.iter().any(|prefix| id.starts_with(prefix)) {
+            Self::Openai
+        } else if id.starts_with("glm-") {
+            Self::Zai
+        } else if id.starts_with("deepseek-") {
+            Self::Deepseek
+        } else {
+            Self::Anthropic
+        }
+    }
+}
+
+/// The offered models: the default first, then the extras in config order, deduplicated, at
+/// most [`MAX_MODELS`]. `Catalog::default()` is empty: no model choice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalog {
+    ids: Vec<ModelId>,
+}
+
+impl Catalog {
+    /// Every id must pass [`check`]; more than `MAX_MODELS - 1` extras is refused before
+    /// deduplication, so nothing is ever dropped silently except exact repeats.
+    pub fn new(default: &str, extras: &[String]) -> Result<Self, ModelError> {
+        if extras.len() >= MAX_MODELS {
+            return Err(ModelError::TooMany);
+        }
+        let mut ids: Vec<ModelId> = Vec::with_capacity(extras.len() + 1);
+        for id in std::iter::once(default).chain(extras.iter().map(String::as_str)) {
+            check(id)?;
+            if !ids.iter().any(|known| known.0 == id) {
+                ids.push(ModelId(id.to_owned()));
+            }
+        }
+        Ok(Self { ids })
+    }
+
+    /// The offered id equal to `id`, if any.
+    pub fn get(&self, id: &str) -> Option<&ModelId> {
+        self.ids.iter().find(|known| known.0 == id)
+    }
+
+    /// The default model; `None` only for the empty catalog.
+    pub fn default_model(&self) -> Option<&ModelId> {
+        self.ids.first()
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&ModelId, Provider)> {
+        self.ids.iter().map(|id| (id, Provider::for_id(&id.0)))
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syntax_accepts_route_ids_and_refuses_unsafe_ones() {
+        for ok in [
+            "agent/claude-sonnet-5",
+            "chatgpt-codex/gpt-6.2",
+            "chatgpt-codex/gpt-6.2-sol",
+            "opus",
+            "grok-sub/grok-4.7",
+            "opencode/glm-5.2",
+            "model@v1:latest+x",
+            &"a".repeat(MAX_MODEL_BYTES),
+        ] {
+            assert_eq!(check(ok), Ok(()), "{ok}");
+        }
+        for bad in [
+            "",
+            &"a".repeat(MAX_MODEL_BYTES + 1),
+            "-x",
+            "--model",
+            "/abs",
+            "@x",
+            "@file.txt",
+            "a//b",
+            "a/../b",
+            "..",
+            "a/..",
+            "a b",
+            "a\0b",
+            "a\nb",
+            "a\u{202e}b",
+            "modèle",
+            "a\\b",
+            "a\"b",
+        ] {
+            assert_eq!(check(bad), Err(ModelError::Invalid), "{bad:?}");
+        }
+        // A dot run inside a segment is not a `..` segment.
+        assert_eq!(check("gpt-6..2"), Ok(()));
+    }
+
+    #[test]
+    fn task_info_shows_only_a_checked_id() {
+        assert_eq!(shown("chatgpt-codex/gpt-6.2"), "chatgpt-codex/gpt-6.2");
+        assert_eq!(shown("m1"), "m1");
+        for bad in ["my secret model", "@file", "-x", "a\u{202e}b", ""] {
+            assert_eq!(shown(bad), "", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn catalog_keeps_default_first_dedups_and_bounds() {
+        let extras = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let catalog = Catalog::new(
+            "agent/claude-sonnet-5",
+            &extras(&[
+                "chatgpt-codex/gpt-6.2",
+                "agent/claude-sonnet-5",
+                "chatgpt-codex/gpt-6.2",
+                "glm-5.2",
+            ]),
+        )
+        .unwrap();
+        let ids: Vec<_> = catalog.entries().map(|(id, p)| (id.as_str(), p)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("agent/claude-sonnet-5", Provider::ClaudeCode),
+                ("chatgpt-codex/gpt-6.2", Provider::Chatgpt),
+                ("glm-5.2", Provider::Zai),
+            ]
+        );
+        assert_eq!(
+            catalog.default_model().map(ModelId::as_str),
+            Some("agent/claude-sonnet-5")
+        );
+        assert_eq!(catalog.get("glm-5.2").map(ModelId::as_str), Some("glm-5.2"));
+        assert_eq!(catalog.get("glm-5"), None);
+        assert_eq!(catalog.get("GLM-5.2"), None);
+
+        let seven: Vec<String> = (0..MAX_MODELS - 1).map(|i| format!("m{i}")).collect();
+        assert_eq!(Catalog::new("d", &seven).unwrap().len(), MAX_MODELS);
+        let eight: Vec<String> = (0..MAX_MODELS).map(|i| format!("m{i}")).collect();
+        assert_eq!(Catalog::new("d", &eight), Err(ModelError::TooMany));
+        assert_eq!(
+            Catalog::new("d", &extras(&["ok", "-bad"])),
+            Err(ModelError::Invalid)
+        );
+        assert_eq!(Catalog::new("bad model", &[]), Err(ModelError::Invalid));
+        assert!(Catalog::default().is_empty());
+        assert_eq!(Catalog::default().default_model(), None);
+    }
+
+    /// Copied from chela `ProviderKind::detect` tests (crates/chela-providers/src/provider.rs)
+    /// so drift is visible; `agent/` is chela's Claude Code route, handled before `detect`.
+    #[test]
+    fn provider_table_mirrors_chela_detect() {
+        use Provider::*;
+        for (id, provider) in [
+            ("claude-sonnet-5", Anthropic),
+            ("claude-opus-4-6", Anthropic),
+            ("claude-haiku-4-5", Anthropic),
+            ("claude-opus-5", Anthropic),
+            ("opus", Anthropic),
+            ("sonnet", Anthropic),
+            ("haiku", Anthropic),
+            ("unknown-model", Anthropic),
+            ("grok-4.7", Anthropic),
+            ("gpt-5.5", Openai),
+            ("gpt-5.4-mini", Openai),
+            ("o1-preview", Openai),
+            ("o3-mini", Openai),
+            ("o4-mini", Openai),
+            ("glm-5.2", Zai),
+            ("glm-4.6", Zai),
+            ("chatgpt-codex/gpt-5.5", Chatgpt),
+            ("chatgpt-codex/gpt-5.5-codex", Chatgpt),
+            ("chatgpt-codex/", Chatgpt),
+            ("grok-sub/grok-4.7", Grok),
+            ("grok-sub/", Grok),
+            ("grok-sub/gpt-5.5", Grok),
+            ("deepseek-flash", Deepseek),
+            ("deepseek-v4-pro", Deepseek),
+            ("deepseek-v4-flash", Deepseek),
+            ("opencode/deepseek-v4.1-flash", Opencode),
+            ("opencode/glm-5.2", Opencode),
+            ("opencode/gpt-5.5", Opencode),
+            ("agent/claude-sonnet-5", ClaudeCode),
+        ] {
+            assert_eq!(Provider::for_id(id), provider, "{id}");
+        }
+        let json = |p| serde_json::to_value(p).unwrap();
+        assert_eq!(json(ClaudeCode), "claude_code");
+        assert_eq!(json(Chatgpt), "chatgpt");
+        assert_eq!(json(Zai), "zai");
+        assert_eq!(json(Opencode), "opencode");
+    }
+}

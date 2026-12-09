@@ -16,6 +16,7 @@ pub mod lifecycle;
 pub mod manager;
 pub mod manager_owner;
 pub mod manager_receipt;
+pub mod models;
 pub mod protocol;
 pub mod server;
 pub mod session;

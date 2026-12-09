@@ -15,6 +15,24 @@ export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 export const SANDBOX_PRESETS = ["read-only", "workspace-write", "danger-full-access"] as const;
 export type SandboxPreset = (typeof SANDBOX_PRESETS)[number];
 
+/**
+ * The service a model routes to (bridge/src/models.rs `Provider`), plus `other`: what this UI reads for a
+ * missing or newer provider. The bridge never sends `other`.
+ */
+export const PROVIDERS = ["claude_code", "opencode", "grok", "chatgpt", "openai", "zai", "deepseek", "anthropic", "other"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+/** bridge/src/models.rs `MAX_MODEL_BYTES`. */
+const MODEL_BYTES = 128;
+/** ASCII only; no leading `-`, `/` or `@` (flag, absolute path, `@file`). */
+const MODEL_ID = /^[A-Za-z0-9._:+][A-Za-z0-9._:/@+-]*$/;
+
+/** The bridge's model id rule (bridge/src/models.rs `check`). */
+export function modelIdOk(id: unknown): id is string {
+  return typeof id === "string" && id.length > 0 && id.length <= MODEL_BYTES && MODEL_ID.test(id)
+    && !id.includes("//") && !id.split("/").includes("..");
+}
+
 export type UiEvent =
   | { type: "turn_started" }
   | { type: "text"; text: string }
@@ -30,7 +48,7 @@ export type UiEvent =
   | { type: "turn_failed"; reason: TurnFailureReason }
   | { type: "diagnostic"; message: string }
   | { type: "approval_status"; waiting: boolean }
-  | { type: "task_info"; folder: string; sandbox: SandboxPreset | null }
+  | { type: "task_info"; folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider }
   | { type: "error"; code: string };
 
 export const EVENT_TYPES = [
@@ -54,7 +72,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "boolean" | "string|null" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null";
+type Field = "string" | "boolean" | "string|null" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null" | "provider-id";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -72,7 +90,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_failed: { reason: "turn-failure-reason" },
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
-  task_info: { folder: "string", sandbox: "sandbox-preset|null" },
+  task_info: { folder: "string", sandbox: "sandbox-preset|null", model: "string", provider: "provider-id" },
   error: { code: "string" },
 };
 
@@ -120,11 +138,15 @@ export function classifyEvent(raw: string): Classified {
     const reason = TURN_FAILURE_REASONS.find((allowed) => allowed === record.reason) ?? "unknown";
     return { kind: "known", event: { type, reason } };
   }
-  // Read-only task state: the folder must be text; a missing, odd or newer preset reads as none (null).
+  // Read-only task state: the folder must be text; a missing, odd or newer preset reads as none (null), a missing
+  // or odd provider as "other", and a model that fails the bridge's id rule as none (null): an unchecked string
+  // is never rendered.
   if (type === "task_info") {
     if (typeof record.folder !== "string") return { kind: "malformed", cause: "task_info.folder" };
     const sandbox = SANDBOX_PRESETS.find((allowed) => allowed === record.sandbox) ?? null;
-    return { kind: "known", event: { type, folder: record.folder, sandbox } };
+    const model = modelIdOk(record.model) ? record.model : null;
+    const provider = PROVIDERS.find((allowed) => allowed === record.provider && allowed !== "other") ?? "other";
+    return { kind: "known", event: { type, folder: record.folder, sandbox, model, provider } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.

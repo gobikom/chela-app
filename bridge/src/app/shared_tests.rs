@@ -454,8 +454,9 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         failed: crate::admission::StartupFailures::One(1.into()),
         recent_folders: vec!["~/b".into()],
         sandbox_choice: true,
+        models: crate::models::Catalog::new("glm-5.2", &[]).unwrap(),
     }));
-    receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true})).await;
+    receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true,"models":[{"id":"glm-5.2","provider":"zai"}],"default_model":"glm-5.2"})).await;
     timeout(
         LIMIT,
         manager.send(Message::text(
@@ -499,7 +500,7 @@ const MOUNT_ID: &str = "0000000000000987";
 
 /// The first snapshot of a freshly bound `TaskServer`.
 fn empty_snapshot() -> Value {
-    json!({"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":wire::SANDBOX_CHOICE})
+    json!({"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":wire::SANDBOX_CHOICE,"models":[],"default_model":null})
 }
 
 /// The next text frame, parsed.
@@ -994,8 +995,15 @@ fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
         let port = listener.port();
         let mut ws = connect_manage(port, &token).await.unwrap();
         receive(&mut ws, empty_snapshot()).await;
-        let mut create =
-            json!({"type":"create","request":MOUNT_ID,"folder":link.to_str().unwrap()});
+        // The launch model is `A`; the create chooses the offered `B` (plan item 2, AC4).
+        assert!(management.publish(TaskSnapshot {
+            sandbox_choice: wire::SANDBOX_CHOICE,
+            models: crate::models::Catalog::new("A", &["B".to_owned()]).unwrap(),
+            ..TaskSnapshot::default()
+        }));
+        assert_eq!(next_frame(&mut ws).await["default_model"], "A");
+        let mut create = json!({"type":"create","request":MOUNT_ID,
+            "folder":link.to_str().unwrap(),"model":"B"});
         if wire::SANDBOX_CHOICE {
             create["sandbox"] = json!("read-only");
         }
@@ -1009,8 +1017,9 @@ fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
         assert_eq!(folder.path(), canonical);
         let preset = wire::SANDBOX_CHOICE.then_some(SandboxPreset::ReadOnly);
         assert_eq!(start.sandbox, preset);
+        assert_eq!(start.model.as_ref().map(|m| m.as_str()), Some("B"));
         let (startup, pending) = listener
-            .prepare(&fixture_config(launch.path(), "B"), start.clone())
+            .prepare(&fixture_config(launch.path(), "A"), start.clone())
             .unwrap();
         assert!(intent.complete(Disposition::Accepted));
         receive(
@@ -1031,8 +1040,11 @@ fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
         assert_eq!(display, canonical.to_str().unwrap()); // tempdirs sit outside home
         assert_eq!(
             next_frame(&mut task).await,
-            json!({"type":"task_info","folder":display,"sandbox":preset.map(|p| p.as_arg())})
+            json!({"type":"task_info","folder":display,"sandbox":preset.map(|p| p.as_arg()),
+                "model":"B","provider":"anthropic"})
         );
+        // The fixture answers with its argv `$7`: chela runs the chosen model, not the launch one.
+        prompt(&mut task, "which", "reply-B").await;
         assert_reaped(fixture_pid(target.path()), driver.stop().await);
         drop(ws);
         management.close();
@@ -1124,22 +1136,36 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             })
             .collect();
         assert!(worst.iter().all(|f| f.len() == 1024));
-        let tasks: Vec<TaskStatus> = [1u64, 2]
+        // The carrier's own task budget (32), above the native admission limit.
+        let tasks: Vec<TaskStatus> = (0..32u64)
             .map(|n| TaskStatus {
                 task: u64::MAX.into(),
-                request: Some(n.into()),
+                request: Some((u64::MAX - n).into()),
                 phase: TaskPhase::FailedUnconfirmed,
             })
-            .into();
+            .collect();
+        // `MAX_MODELS` ids of `MAX_MODEL_BYTES`, each with the longest provider tag.
+        let model = |i: usize| {
+            let id = format!("agent/{i}{}", "x".repeat(crate::models::MAX_MODEL_BYTES));
+            id[..crate::models::MAX_MODEL_BYTES].to_owned()
+        };
+        let extras: Vec<String> = (1..crate::models::MAX_MODELS).map(model).collect();
+        let models = crate::models::Catalog::new(&model(0), &extras).unwrap();
+        assert_eq!(models.len(), crate::models::MAX_MODELS);
         let snapshot = TaskSnapshot {
             tasks,
             failed: crate::admission::StartupFailures::Two([u64::MAX.into(), 3.into()]),
             recent_folders: worst.clone(),
             sandbox_choice: true,
+            models,
         };
         assert!(management.publish(snapshot));
         let frame = next_frame(&mut ws).await;
         assert_eq!(frame["recent_folders"], json!(worst));
+        assert_eq!(frame["tasks"].as_array().unwrap().len(), 32);
+        assert_eq!(frame["models"].as_array().unwrap().len(), 8);
+        assert_eq!(frame["models"][7]["provider"], "claude_code");
+        assert_eq!(frame["default_model"], json!(model(0)));
         assert!(
             frame.to_string().len() > 10_000,
             "the frame really is large"

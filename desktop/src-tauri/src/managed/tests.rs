@@ -82,8 +82,8 @@ while read -r _; do :; done
         ui_dir: Some(assets.clone()),
     };
     assert!(managed.prepare(TaskStart::default()).is_err());
-    managed.start(config()).unwrap();
-    assert!(managed.start(config()).is_err());
+    managed.start(config(), &[]).unwrap();
+    assert!(managed.start(config(), &[]).is_err());
     let (launch, port) = managed.launch().unwrap();
     let launch = url::Url::parse(&launch).unwrap();
     assert_eq!(launch.port(), Some(port));
@@ -213,13 +213,16 @@ async fn run_next_applies_without_holding_the_session_lock() {
     let managed = std::sync::Arc::new(Managed::default());
     assert_eq!(managed.run_next(|_| unreachable!("no session")), None);
     managed
-        .start(Config {
-            chela: dir.path().join("unused"),
-            cwd: dir.path().into(),
-            model: "fixture".into(),
-            port: 0,
-            ui_dir: Some(assets),
-        })
+        .start(
+            Config {
+                chela: dir.path().join("unused"),
+                cwd: dir.path().into(),
+                model: "fixture".into(),
+                port: 0,
+                ui_dir: Some(assets),
+            },
+            &[],
+        )
         .unwrap();
     let (launch, _) = managed.launch().unwrap();
     let launch = url::Url::parse(&launch).unwrap();
@@ -289,13 +292,16 @@ while read -r _; do :; done
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
     let managed = Managed::default();
     managed
-        .start(Config {
-            chela: exe.clone(),
-            cwd: launch_dir.clone(),
-            model: "fixture".into(),
-            port: 0,
-            ui_dir: Some(assets),
-        })
+        .start(
+            Config {
+                chela: exe.clone(),
+                cwd: launch_dir.clone(),
+                model: "fixture".into(),
+                port: 0,
+                ui_dir: Some(assets),
+            },
+            &[],
+        )
         .unwrap();
     let (launch, _) = managed.launch().unwrap();
     let launch = url::Url::parse(&launch).unwrap();
