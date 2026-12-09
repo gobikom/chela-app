@@ -26,8 +26,27 @@ pub(crate) const MAX_BYTES: usize = 16 * 1024;
 const VERSION: u32 = 1;
 
 /// Fixed log lines: never a path, a value or OS error text.
-pub(crate) const READ_FAILED: &str = "chela-app: preferences could not be read; using defaults\n";
-pub(crate) const SAVE_FAILED: &str = "chela-app: preferences could not be saved\n";
+/// One fixed log line per load failure: the kind only, never a path or OS text (#21).
+pub(crate) fn read_failed(error: LoadError) -> &'static str {
+    match error {
+        LoadError::Read => "chela-app: preferences could not be read; using defaults\n",
+        LoadError::TooLarge => "chela-app: preferences file too large; using defaults\n",
+        LoadError::Invalid => "chela-app: preferences file not a JSON object; using defaults\n",
+    }
+}
+
+/// One fixed log line per save failure: the step only, never a path or OS text (#21).
+pub(crate) fn save_failed(error: SaveError) -> &'static str {
+    match error {
+        SaveError::TooLarge => "chela-app: preferences could not be saved: too large\n",
+        SaveError::Encode => "chela-app: preferences could not be saved: encode\n",
+        SaveError::Folder => "chela-app: preferences could not be saved: config folder\n",
+        SaveError::Stage => "chela-app: preferences could not be saved: staging\n",
+        SaveError::Write => "chela-app: preferences could not be saved: write\n",
+        SaveError::Sync => "chela-app: preferences could not be saved: sync\n",
+        SaveError::Persist => "chela-app: preferences could not be saved: replace\n",
+    }
+}
 
 /// What the file holds, each field already checked on its own. `model` passed the model id rule
 /// only; catalog membership is the session's decision (it knows the catalog).

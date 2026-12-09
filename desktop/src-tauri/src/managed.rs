@@ -174,11 +174,13 @@ impl Managed {
         else {
             return false;
         };
-        let saved = store.save(&record).is_ok();
-        if !saved {
-            crate::stop_log::warning(preferences::SAVE_FAILED.into());
+        match store.save(&record) {
+            Ok(()) => true,
+            Err(error) => {
+                crate::stop_log::warning(preferences::save_failed(error).into());
+                false
+            }
         }
-        saved
     }
 
     /// The listener binds before the application schedules its first child. `models` are the
@@ -203,8 +205,8 @@ impl Managed {
         let record = match store.as_ref().map(PreferencesStore::load) {
             None | Some(Ok(None)) => Record::default(),
             Some(Ok(Some(record))) => record,
-            Some(Err(_)) => {
-                crate::stop_log::warning(preferences::READ_FAILED.into());
+            Some(Err(error)) => {
+                crate::stop_log::warning(preferences::read_failed(error).into());
                 Record::default()
             }
         };
@@ -352,7 +354,9 @@ impl Managed {
             session.store.is_some() && session.recent != before
         });
         if changed {
-            self.save();
+            // Best effort on purpose: a recent folder is a convenience, so a failed save is only
+            // logged (one fixed line). It stays in memory for this session.
+            let _ = self.save();
         }
     }
 

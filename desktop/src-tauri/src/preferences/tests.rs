@@ -241,7 +241,18 @@ fn the_worst_case_record_fits_the_size_limit() {
 
 #[test]
 fn log_lines_are_fixed_text() {
-    for line in [READ_FAILED, SAVE_FAILED] {
+    let reads = [LoadError::Read, LoadError::TooLarge, LoadError::Invalid].map(read_failed);
+    let saves = [
+        SaveError::TooLarge,
+        SaveError::Encode,
+        SaveError::Folder,
+        SaveError::Stage,
+        SaveError::Write,
+        SaveError::Sync,
+        SaveError::Persist,
+    ]
+    .map(save_failed);
+    for line in reads.into_iter().chain(saves) {
         assert!(line.starts_with("chela-app: preferences "));
         assert!(line.ends_with('\n'));
         assert!(!line.contains('{') && !line.contains('/'));
