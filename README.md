@@ -73,3 +73,8 @@ The desktop app remembers four choices between launches: the language, the Safet
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
 - Bridge: `cd bridge && cargo test`
+
+### Accessibility checks
+- `pnpm test` (in `ui/`) runs axe-core in jsdom over every screen and state, in English and Thai (`src/a11y.test.tsx`). It fails on any WCAG 2.0/2.1 A/AA violation. jsdom has no layout, so colour contrast there is covered by the token math in `src/theme.test.ts`.
+- `pnpm e2e` (in `ui/`) builds the UI, serves it with `vite preview` and drives it in Chromium with Playwright. The bridge is faked in the browser (`e2e/fake-bridge.ts`, `page.routeWebSocket`, frames from `contract/fixtures`), so no bridge or cargo is needed. The smoke test follows the managed flow (New task with the keyboard, a reply, Settings, switch to ไทย, back to the task) and runs axe with all WCAG A/AA rules (colour contrast included) at each step. It repeats the flow at 640x400 (200% zoom of the default 1280x800 window, no horizontal scroll on `main`) and with `prefers-reduced-motion: reduce`. It also checks the Changed files counts and the "chela stopped." card. Screenshots (English and Thai) go to `ui/e2e/out/` (gitignored; CI uploads them as the `e2e-screenshots` artifact).
+- First run: `pnpm exec playwright install chromium` (about 100 MB, cached in CI). Not covered: real screen readers; do a VoiceOver pass by hand before a release.

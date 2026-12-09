@@ -1,0 +1,59 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Page } from "@playwright/test";
+
+/** Frames come from contract/fixtures (read only), so the e2e replays what the bridge tests use. */
+const fixtures = resolve(import.meta.dirname, "../../contract/fixtures");
+const json = (file: string) => JSON.parse(readFileSync(resolve(fixtures, file), "utf8")) as Record<string, unknown>;
+
+export const TASK = "0000000000000001";
+export const TOKEN = "e2e";
+export const MANAGED_ROUTE = `/?tasks=1#t=${TOKEN}`;
+export const REPLY = "I made a short plan for your folder.";
+
+const snapshot = json("management/snapshot_options.json");
+const taskInfo = json("task/task_info.json");
+const changedFiles = json("task/changed_files.json");
+
+/** What a test can do to the fake once it is installed. */
+export type FakeBridge = {
+  /** Frames the UI sent on the task socket, parsed. */
+  sent: Record<string, unknown>[];
+  /** Pushes a frame to the open task socket. */
+  push: (frame: object) => void;
+};
+
+/**
+ * Fakes `/manage` and `/task/<id>/ws` with `page.routeWebSocket` (no bridge, no cargo).
+ * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
+ * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
+ */
+export async function installFakeBridge(page: Page): Promise<FakeBridge> {
+  const bridge: FakeBridge = { sent: [], push: () => {} };
+  await page.routeWebSocket(/\/manage$/, (ws) => {
+    ws.send(JSON.stringify({ ...snapshot, tasks: [] }));
+    ws.onMessage((raw) => {
+      const command = JSON.parse(String(raw)) as { type: string; request?: string };
+      if (command.type === "create" && command.request) {
+        ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
+        ws.send(JSON.stringify({ ...snapshot, tasks: [{ task: TASK, request: command.request, phase: "ready" }] }));
+      }
+    });
+  });
+  await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
+    bridge.push = (frame) => ws.send(JSON.stringify(frame));
+    ws.send(JSON.stringify(taskInfo));
+    ws.send(JSON.stringify(changedFiles));
+    ws.onMessage((raw) => {
+      const command = JSON.parse(String(raw)) as Record<string, unknown>;
+      bridge.sent.push(command);
+      if (command.type === "managed_prompt") {
+        ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
+        ws.send(JSON.stringify({ type: "turn_started" }));
+        ws.send(JSON.stringify({ type: "text", text: REPLY }));
+        ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
+      }
+    });
+  });
+  return bridge;
+}

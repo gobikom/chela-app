@@ -13,5 +13,5 @@
     "noEmit": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "vite.config.ts", "tailwind.config.ts", "eslint.config.js"]
+  "include": ["src", "vite.config.ts", "playwright.config.ts", "e2e", "tailwind.config.ts", "eslint.config.js"]
 }
