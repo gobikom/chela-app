@@ -72,3 +72,19 @@ it("is localized in Thai", async () => {
   expect(within(nav).getAllByRole("button")[0]).toHaveAccessibleName("งาน");
   expect(within(nav).getAllByRole("button")[1]).toHaveAccessibleDescription("เร็ว ๆ นี้");
 });
+
+it("names the rail once, on the navigation landmark only", () => {
+  render(<AppShell><p>body</p></AppShell>);
+  expect(screen.getByRole("navigation", { name: "App sections" })).toBeInTheDocument();
+  expect(screen.getByRole("toolbar")).not.toHaveAccessibleName();
+});
+
+it("leaves modified arrow keys to the browser", async () => {
+  render(<AppShell><p>body</p></AppShell>);
+  const user = userEvent.setup();
+  await user.tab();
+  for (const modifier of ["Alt", "Control", "Meta"]) {
+    await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
+    expect(screen.getByRole("button", { name: "Tasks" })).toHaveFocus();
+  }
+});

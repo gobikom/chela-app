@@ -20,6 +20,7 @@ function Rail() {
   const [focus, setFocus] = useState(0);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const last = SECTIONS.length - 1;
     const next = { ArrowDown: focus === last ? 0 : focus + 1, ArrowUp: focus === 0 ? last : focus - 1, Home: 0, End: last }[event.key];
     if (next === undefined) return;
@@ -29,7 +30,7 @@ function Rail() {
   };
   return (
     <nav aria-label={t("rail.label")} className="col-start-1 row-start-2 border-e border-line py-2">
-      <div role="toolbar" aria-orientation="vertical" aria-label={t("rail.label")} onKeyDown={onKeyDown}
+      <div role="toolbar" aria-orientation="vertical" onKeyDown={onKeyDown}
         className="flex flex-col items-center gap-1">
         {SECTIONS.map(([key, path], i) => {
           const label = t(`rail.${key}`);

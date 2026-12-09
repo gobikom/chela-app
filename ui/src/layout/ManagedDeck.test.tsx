@@ -649,3 +649,17 @@ it("keeps the management status first among status paragraphs and after the stri
   expect(status).toHaveTextContent("Task controls connected");
   expect(screen.getByRole("tablist").compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+it("emphasises the management status when the manager fails, not while it is ready", () => {
+  const managementStatus = () => document.querySelector("p[role=status]");
+  const failed = render(<ManagedApp token="fixture" open={() => { throw new Error("refused"); }} />);
+  expect(managementStatus()).toHaveClass("text-warn");
+  expect(managementStatus()).not.toHaveClass("text-muted");
+  failed.unmount();
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(managementStatus()).toHaveTextContent("Task controls connected");
+  expect(managementStatus()).toHaveClass("text-muted");
+  expect(managementStatus()).not.toHaveClass("text-warn");
+});

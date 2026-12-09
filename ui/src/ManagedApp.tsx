@@ -37,9 +37,10 @@ function ManagedSession({ token, open }: Props & { token: string }) {
     return () => connected.close();
   }, [token, open]);
 
+  const alarm = state.status === "failed" || state.fault !== null || (state.outcome !== null && state.outcome !== "accepted");
   const notice = (
     <>
-      <p ref={status} role="status" tabIndex={-1} className="px-3 py-1 text-sm text-muted">
+      <p ref={status} role="status" tabIndex={-1} className={`px-3 py-1 text-sm ${alarm ? "text-warn" : "text-muted"}`}>
         {[
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),
