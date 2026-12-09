@@ -44,6 +44,8 @@ pub enum TurnFailureReason {
     ModelUnavailable,
     SignInRequired,
     UsageLimit,
+    /// chela's headless policy denied shell commands for this run (#190).
+    CommandsBlocked,
     Unknown,
 }
 

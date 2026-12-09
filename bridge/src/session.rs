@@ -11,6 +11,9 @@ pub enum ReplyError {
     BadDecision,
 }
 
+/// Fixed `tool_finished.output` for a `policy_block`: chela's `reason` is never forwarded (#21).
+pub const POLICY_BLOCKED_OUTPUT: &str = "blocked by policy";
+
 #[derive(Default)]
 pub struct Session {
     pending: BTreeMap<String, String>, // approval id -> recorded action_hash
@@ -21,6 +24,8 @@ pub struct Session {
     auto_denials: Vec<Value>,
     last_tool: String,
     active: bool,
+    /// #190: this running turn hit chela's run-wide bash denial (policy_block), consumed by its turn_error.
+    commands_blocked: bool,
     gone: bool,
 }
 
@@ -135,6 +140,7 @@ impl Session {
         self.ended.clear();
         self.auto_denials.clear();
         self.active = false;
+        self.commands_blocked = false;
         self.gone = true;
         out.push(UiEvent::AgentStopped {
             reason: reason.to_owned(),
@@ -151,6 +157,7 @@ impl Session {
         match kind {
             "task_start" | "turn_start" if !self.active => {
                 self.active = true;
+                self.commands_blocked = false;
                 out.push(UiEvent::TurnStarted);
             }
             "task_start" | "turn_start" => {}
@@ -166,13 +173,20 @@ impl Session {
                 out.push(UiEvent::ToolFinished { id, ok, output });
             }
             "policy_block" => {
+                // Sticky for the rest of the turn: chela ends the turn with turn_error right after this
+                // run-wide denial (captured in contract/fixtures/synthetic/commands_blocked.jsonl).
+                if self.active && v["policy_id"] == crate::failure::BASH_CAPABILITY_POLICY {
+                    self.commands_blocked = true;
+                }
                 let id = v["id"]
                     .as_str()
                     .map_or_else(|| self.last_tool.clone(), str::to_owned);
+                // #21/#190: chela's policy reason is diagnostic text (it even suggests turning the
+                // policy off), so only a fixed marker reaches the UI.
                 out.push(UiEvent::ToolFinished {
                     id,
                     ok: false,
-                    output: s(v, "reason"),
+                    output: POLICY_BLOCKED_OUTPUT.to_owned(),
                 });
             }
             "approval_request" => self.on_approval(v, &mut out),
@@ -198,6 +212,7 @@ impl Session {
                 // B11: an interrupt can leave an approval pending; no card survives the turn.
                 self.clear_pending("turn ended", &mut out);
                 self.active = false;
+                self.commands_blocked = false;
                 out.push(UiEvent::TurnEnded {
                     stop_reason: s(v, "stop_reason"),
                 });
@@ -207,7 +222,12 @@ impl Session {
             }),
             // #184: a failed turn gets one fixed reason; the message itself never leaves the bridge.
             "error" if v["fatal"] == false && v["code"] == "turn_error" && self.active => {
-                let reason = crate::failure::classify(v["message"].as_str().unwrap_or_default());
+                let blocked = std::mem::take(&mut self.commands_blocked)
+                    .then_some(crate::failure::BASH_CAPABILITY_POLICY);
+                let reason = crate::failure::classify_turn(
+                    blocked,
+                    v["message"].as_str().unwrap_or_default(),
+                );
                 tracing::info!(reason = ?reason, "turn failed"); // the enum only, never the message
                 out.push(UiEvent::TurnFailed { reason });
             }
@@ -229,6 +249,7 @@ impl Session {
                     self.end_answers();
                 }
                 self.active = false;
+                self.commands_blocked = false;
                 out.push(UiEvent::Error { code: s(v, "code") });
                 if was_active {
                     out.push(UiEvent::TurnEnded {

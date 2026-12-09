@@ -8,7 +8,7 @@ export type UiCommand =
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 
-export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "unknown"] as const;
+export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 
 export type UiEvent =
