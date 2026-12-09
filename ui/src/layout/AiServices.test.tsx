@@ -130,7 +130,9 @@ it("Services: one row per distinct provider in catalog order, with static sign-i
 it("API-key services say the key is set up outside chela app", async () => {
   await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }, { id: "glm-5.2", provider: "zai" }], default_model: "deepseek-v4" });
   expect(screen.getAllByText("Uses an API key that is set up outside chela app.")).toHaveLength(2);
-  expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+  // No login command to copy; the only Copy buttons are the API-key address rows (F10).
+  expect(screen.queryByText(/chela login/)).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(2);
 });
 
 it("renders none of the mockup controls chela cannot back", async () => {
@@ -225,11 +227,17 @@ it("renders no This task card when the model is null and the service is unknown"
   expect(screen.queryByText("Other service")).toBeNull();
 });
 
-it("API-key services link to the README section", async () => {
-  await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }], default_model: "deepseek-v4" });
+it("CLI route: API-key services still link to the README section (F10)", async () => {
+  const sockets: FixtureSocket[] = [];
+  const open = () => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; };
+  render(<App token="tok" open={open} />);
+  act(() => sockets[0]!.onopen?.());
+  act(() => sockets[0]!.frame(info({ model: "deepseek-v4", provider: "deepseek" })));
+  await user().click(rail("AI services"));
   const link = screen.getByRole("link", { name: "How to set up an API key" });
   expect(link).toHaveAttribute("href", "https://github.com/gobikom/chela-app#ai-models");
   expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  expect(screen.queryByText("Get an API key at this address:")).toBeNull();
 });
 
 it("service avatars are distinct, short and aria-hidden", async () => {
@@ -300,4 +308,15 @@ it("Change in Settings moves focus to the Settings heading", async () => {
   await u.click(screen.getByRole("button", { name: "New task" }));
   await u.click(screen.getByRole("button", { name: "Change in Settings" }));
   expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+});
+
+it("managed route: no external link (the desktop denies new windows); a copy row with the address instead (F10)", async () => {
+  await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }], default_model: "deepseek-v4" });
+  expect(screen.queryByRole("link", { name: "How to set up an API key" })).toBeNull();
+  expect(document.querySelector('a[target="_blank"]')).toBeNull();
+  expect(screen.getByText("Get an API key at this address:")).toBeVisible();
+  expect(screen.getByText("https://github.com/gobikom/chela-app#ai-models")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
+  await act(() => i18n.changeLanguage("th"));
+  expect(screen.getByText("ขอ API key ได้ที่ที่อยู่นี้:")).toBeVisible();
 });

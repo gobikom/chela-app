@@ -45,3 +45,47 @@ it("CLI: a reply finished behind Settings is 'New reply' and clears on return", 
   await user.click(screen.getByRole("tab", { name: /^Task 1,\s*New reply$/ }));
   expect(screen.getByRole("tab", { name: "Task 1" })).toBeInTheDocument();
 });
+
+it("CLI: one Tab stop, a named tablist, and the tab controls a labelled tabpanel (F6)", async () => {
+  setup();
+  const tablist = screen.getByRole("tablist", { name: "Tasks" });
+  const [task, soon] = within(tablist).getAllByRole("tab") as HTMLElement[];
+  expect(soon).toHaveAttribute("tabindex", "-1");
+  expect(soon).toHaveAttribute("aria-disabled", "true");
+  expect(soon).not.toHaveAttribute("aria-controls");
+  const panel = document.getElementById(task!.getAttribute("aria-controls")!)!;
+  expect(panel).toHaveAttribute("role", "tabpanel");
+  expect(panel).toHaveAttribute("aria-labelledby", task!.id);
+  expect(screen.getByRole("tabpanel", { name: "Task 1" })).toBe(panel);
+  // Only the task tab is reachable by Tab: roving index puts "New task" out of the sequence.
+  await userEvent.setup().tab();
+  const stops = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].filter((el) => el.tabIndex >= 0);
+  expect(stops).toEqual([task]);
+});
+
+it("has one h1 on the Tasks screen (F12)", () => {
+  setup();
+  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
+});
+
+it("CLI: arrows, Home and End rove focus between the task tab and the disabled New task tab (F6)", async () => {
+  const user = userEvent.setup();
+  setup();
+  const [task, soon] = screen.getAllByRole("tab");
+  task!.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(soon).toHaveFocus();
+  await user.keyboard("{ArrowRight}");
+  expect(task).toHaveFocus();
+  await user.keyboard("{ArrowLeft}");
+  expect(soon).toHaveFocus();
+  await user.keyboard("{Home}");
+  expect(task).toHaveFocus();
+  await user.keyboard("{End}");
+  expect(soon).toHaveFocus();
+  // Activating the disabled tab does nothing: the task stays the selected tab.
+  await user.keyboard("{Enter}");
+  expect(task).toHaveAttribute("aria-selected", "true");
+  expect(soon).toHaveAttribute("aria-selected", "false");
+  expect(soon).toHaveAttribute("tabindex", "-1");
+});

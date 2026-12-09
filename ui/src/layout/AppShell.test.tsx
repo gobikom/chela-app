@@ -122,7 +122,7 @@ it.each(["click", "{Enter}", "{ }"])("opens Settings with %s and returns to Task
   await activate(tasks);
   expect(current()).toEqual([tasks]);
   expect(tasks).toHaveFocus();
-  expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "draft" })).toBe(draft);
   expect(draft).toBeVisible();
   expect(draft).toHaveValue("kept");

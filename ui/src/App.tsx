@@ -7,7 +7,7 @@ import { Chat } from "./chat/Chat";
 import { AppShell, STRIP, TaskView, useSection } from "./layout/AppShell";
 import { FolderBar } from "./layout/FolderBar";
 import { SafetyModeProvider } from "./layout/safety";
-import { TaskTabs } from "./layout/TaskTabs";
+import { CLI_PANEL, CLI_TAB, TaskTabs } from "./layout/TaskTabs";
 import { Workspace } from "./layout/Workspace";
 
 type Props = { store?: TaskStore; token: string | null; open?: (url: string, protocols: string[]) => WebSocket };
@@ -36,7 +36,8 @@ export function App({ store: given, token, open }: Props) {
           <BackToTask />
           <FolderBar />
         </div>
-        <TaskView className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <TaskView panel={{ id: CLI_PANEL, labelledBy: CLI_TAB }}
+          className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
           <section className="min-h-0">{client && <Chat client={client} />}
             {missing && <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}</section>
           <Workspace />

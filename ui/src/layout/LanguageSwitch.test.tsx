@@ -119,7 +119,7 @@ describe("LanguageSwitch", () => {
     await user.click(screen.getByRole("tab", { name: /New task/ }));
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Task 1" }));
-    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("textbox", { name: "Message to chela" })).toBeVisible();
   });

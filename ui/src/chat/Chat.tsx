@@ -173,7 +173,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           </ThreadPrimitive.Empty>
           <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
           {silent && <Thinking since={turnStartedAt} />}
-          {stopped !== null && <AgentStopped reason={stopped} taskScoped={taskScoped} showHint={showStopHint} />}
+          {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
         {waiting && (
           <p role="status" className="px-4 pb-1 text-sm text-muted">
@@ -181,11 +181,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           </p>
         )}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
-        {note && (
-          <p role="status" className="px-4 pb-1 text-sm text-warn">
-            {note}
-          </p>
-        )}
+        {/* Always mounted: a region that appears already filled is often not announced. */}
+        <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
+          {note}
+        </p>
         {interactive && connection === "failed" && stopped === null && (
           <div className="px-4 pb-2">
             <Button variant="ghost" onClick={(event) => {

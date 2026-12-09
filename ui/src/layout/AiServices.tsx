@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { OwnerContext } from "../bridge/owner";
 import type { Provider, TurnFailureReason } from "../protocol";
@@ -50,7 +50,7 @@ function CopyCommand({ command }: { command: string }) {
     setState("copied");
     timer.current = setTimeout(() => setState("idle"), COPIED_MS);
   }
-  const id = `cmd-${command.replace(/\s+/g, "-")}`;
+  const id = useId();
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <code id={id} className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs text-fg">{command}</code>
@@ -71,6 +71,7 @@ function CopyCommand({ command }: { command: string }) {
 
 function ServiceRow({ provider, status }: { provider: Provider; status: string | null }) {
   const { t } = useTranslation();
+  const choice = useModelChoice();
   const name = t(`ai.provider.${provider}`);
   const command = LOGIN_COMMAND[provider];
   return (
@@ -84,9 +85,10 @@ function ServiceRow({ provider, status }: { provider: Provider; status: string |
           {status !== null && <p className="text-warn">{t(status)}</p>}
         </div>
         {command === undefined ? (
+          <>
           <p className="text-muted">
             {t(SIGNIN_NOTE[provider] ?? "ai.signin.api_key")}
-            {SIGNIN_NOTE[provider] === undefined && (
+            {SIGNIN_NOTE[provider] === undefined && !choice.managed && (
               <>
                 {" "}
                 <a href={API_KEY_DOC} target="_blank" rel="noopener noreferrer"
@@ -96,6 +98,14 @@ function ServiceRow({ provider, status }: { provider: Provider; status: string |
               </>
             )}
           </p>
+          {/* The desktop chat window denies new windows, so a link would do nothing: show the address to copy instead. */}
+          {SIGNIN_NOTE[provider] === undefined && choice.managed && (
+            <>
+              <p className="mb-1 mt-2 text-muted">{t("ai.signin.api_key_copy")}</p>
+              <CopyCommand command={API_KEY_DOC} />
+            </>
+          )}
+          </>
         ) : (
           <>
             <p className="mb-1 text-muted">{t("ai.signin.terminal")}</p>

@@ -27,15 +27,15 @@ export function FolderBar() {
   const level = info.sandbox === null ? null : t(`safety.short.${info.sandbox}`);
   const folder = spoofable(info.folder) ? null : info.folder;
   return (
-    <p data-folder-bar title={folder ?? undefined} className="ms-auto flex min-w-0 max-w-[60%] items-baseline gap-1 whitespace-nowrap text-sm text-muted">
+    <p data-folder-bar title={folder ?? undefined} className="ms-auto flex min-w-0 max-w-[60%] items-baseline gap-x-1 whitespace-nowrap text-sm text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
       {folder !== null && <span className={narrow ? "sr-only" : "shrink-0"}>{t("folder.bar")}</span>}
       {folder !== null && " "}
       {folder !== null && (
-        <span className="min-w-0 truncate text-fg"><bdi dir="ltr">{narrow ? basename(folder) : folder}</bdi></span>
+        <span className="min-w-0 truncate text-fg max-[720px]:max-w-full"><bdi dir="ltr">{narrow ? basename(folder) : folder}</bdi></span>
       )}
       {folder !== null && level !== null && " "}
       {level !== null && (
-        <span className={`shrink-0 ${info.sandbox === "danger-full-access" ? "text-warn" : ""}`}>
+        <span className={`shrink-0 max-[720px]:shrink ${info.sandbox === "danger-full-access" ? "text-warn" : ""}`}>
           {`${folder !== null ? "· " : ""}${level}`}
         </span>
       )}

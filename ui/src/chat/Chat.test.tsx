@@ -111,7 +111,7 @@ describe("Chat", () => {
   it("replaces thinking… with the streamed text", async () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
-    expect(screen.getByRole("status")).toHaveTextContent("thinking…");
+    expect(screen.getByText("thinking…").closest('[role="status"]')).toBeInTheDocument();
     act(() => useStore.getState().apply({ type: "text", text: "Hello there" }));
     expect(await screen.findByText("Hello there")).toBeInTheDocument();
     expect(screen.queryByText(/thinking…/)).toBeNull();
@@ -121,8 +121,8 @@ describe("Chat", () => {
     await i18n.changeLanguage("th");
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
-    expect(screen.getByRole("status")).toHaveTextContent("กำลังคิด…");
-    expect(screen.getByRole("status").closest("p")).toHaveTextContent("กำลังคิด… 0 วินาที");
+    expect(screen.getByText("กำลังคิด…").closest('[role="status"]')).toBeInTheDocument();
+    expect(screen.getByText("กำลังคิด…").closest("p")).toHaveTextContent("กำลังคิด… 0 วินาที");
   });
 
   it("sends a typed prompt as a prompt command and records it", async () => {
@@ -163,10 +163,10 @@ describe("Chat", () => {
     expect(client.send).toHaveBeenCalledWith({ type: "interrupt" });
   });
 
-  it("shows Agent stopped with the reason and no restart control (I-L)", () => {
+  it("shows the stopped notice and no restart control (I-L)", () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "agent_stopped", reason: "could not write to chela" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Agent stopped — could not write to chela");
+    expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
     expect(screen.getByRole("alert")).toHaveTextContent("Restart chela-app to continue.");
     expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
   });
@@ -272,7 +272,7 @@ describe("Chat", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" }));
       expect(screen.queryByText(/Connected/)).toBeNull();
-      expect(screen.getByText(/Agent stopped/)).toBeInTheDocument();
+      expect(screen.getByText("chela stopped.")).toBeInTheDocument();
     });
 
     it("is independent of the approval-wait line: both show together", () => {
@@ -640,5 +640,32 @@ describe("Chat", () => {
       expect(screen.getByRole("textbox").closest("form")!.querySelector("button"))
         .toBe(screen.getByRole("button", { name: "Send" }));
     });
+  });
+});
+
+describe("a11y structure (item 6b)", () => {
+  it("hides the check mark from assistive tech (F5)", () => {
+    render(<Chat client={client} />, { wrapper });
+    expect(screen.getByText("✓")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("keeps the status region mounted while empty, then fills it (F7)", () => {
+    render(<Chat client={client} />, { wrapper });
+    const region = () => screen.getAllByRole("status").find((el) => el.tagName === "P" && el.textContent !== "Connected")!;
+    const before = region();
+    expect(before).toHaveTextContent("");
+    act(() => useStore.getState().setConnection("closed"));
+    expect(region()).toBe(before);
+    expect(before).not.toHaveTextContent("");
+  });
+
+  it("stopped shows fixed localised copy and never the bridge's raw reason (F9)", async () => {
+    render(<Chat client={client} />, { wrapper });
+    act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited (exit status: 1)" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/exit status|chela exited/);
+    await act(() => i18n.changeLanguage("th"));
+    expect(screen.getByRole("alert")).toHaveTextContent("chela หยุดทำงานแล้ว");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/exit status|chela exited/);
   });
 });

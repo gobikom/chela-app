@@ -6,7 +6,7 @@ import { Settings } from "./Settings";
 import { SafetyProvider } from "./safety";
 
 /** The 52px top strip inside `main`; `ps-10` keeps its content clear of the brand that overhangs the 64px header cell. */
-export const STRIP = "relative flex h-[52px] shrink-0 items-center gap-2 border-b border-line ps-10 pe-3";
+export const STRIP = "relative flex min-h-[52px] shrink-0 flex-wrap items-center gap-2 border-b border-line ps-10 pe-3";
 
 // 18px stroke icons, one path each (house, sparkle, document, chip, plug, files, sliders).
 const SECTIONS = [
@@ -42,13 +42,23 @@ export function useHeadingFocus() {
 }
 
 /** Task content below the strip. Stays mounted (sockets, drafts) but hidden while Settings or AI services takes its place. */
-export function TaskView({ className, children }: { className?: string; children: ReactNode }) {
+export function TaskView({ className, panel, children }: {
+  className?: string;
+  /** Makes the task content the tabpanel of a tab (the CLI page); the managed deck draws its own panels. */
+  panel?: { id: string; labelledBy: string };
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
   const { section } = useSection();
   const away = section !== "tasks";
   return (
     <>
       {/* No display utility while hidden: Tailwind's preflight `[hidden]` rule would lose to it. */}
-      <div hidden={away} className={away ? undefined : className}>{children}</div>
+      <div hidden={away} className={away ? undefined : className}
+        {...(panel && { id: panel.id, role: "tabpanel", "aria-labelledby": panel.labelledBy })}>
+        <h1 className="sr-only">{t("rail.tasks")}</h1>
+        {children}
+      </div>
       {section === "settings" && <Settings />}
       {section === "ai_services" && <AiServices />}
     </>
