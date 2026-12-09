@@ -12,6 +12,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
+import { approvalWaiting } from "../bridge/attention";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
 import { useModelChoice } from "../layout/model-choice";
@@ -141,9 +142,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
   // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
   const connected = interactive && stopped === null && connection === "open" && !error;
-  // A bridge that sends `approval_status` is the only source (it survives a reconnect, needs no running turn here
-  // and starts none); an older bridge falls back to the live approval events of a running turn.
-  const waiting = interactive && stopped === null && connection === "open" && (approvalStatus ?? (running && pendingApprovals.length > 0));
+  // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
+  const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
   const inputDisabled = !interactive || connection === "terminal";
   const composerProps = {
     disabled: inputDisabled,

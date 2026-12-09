@@ -1,13 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
 import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
+import { type Attention, useTaskAttention } from "../bridge/attention";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type TaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
 import { STRIP, TaskView, useSection } from "./AppShell";
+import { AttentionChip, dotClass, tabName } from "./AttentionChip";
 import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
@@ -33,7 +35,22 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, token, open, selected, initial, barSlot, onVisible }: {
+/**
+ * Reports one task's attention up to the deck (which draws the tab and the announcement outside the task view).
+ * The selected-store reporter (`onVisible`) cannot serve: tabs need every task, not only the selected one.
+ * Lives inside the task's owner and renders nothing.
+ */
+function AttentionReporter({ id, visible, interactive, onAttention }: {
+  id: TaskId; visible: boolean; interactive: boolean;
+  onAttention: (id: TaskId, attention: Attention | null) => void;
+}) {
+  const attention = useTaskAttention(visible, interactive);
+  useEffect(() => { onAttention(id, attention); }, [id, attention, onAttention]);
+  useEffect(() => () => onAttention(id, null), [id, onAttention]);
+  return null;
+}
+
+function Panel({ task, token, open, selected, initial, barSlot, onVisible, onAttention }: {
   task: ManagedTask;
   /** The strip's right-hand slot: the selected task's folder bar is drawn there, whatever section is showing. */
   barSlot: HTMLElement | null;
@@ -43,8 +60,11 @@ function Panel({ task, token, open, selected, initial, barSlot, onVisible }: {
   initial: boolean;
   /** Reports this task's store while it is the selected one, so AI services can read the visible task. */
   onVisible: (update: (current: TaskStore | null) => TaskStore | null) => void;
+  /** Reports this task's attention (null when none, and on unmount). Must be a stable callback. */
+  onAttention: (id: TaskId, attention: Attention | null) => void;
 }) {
   const { t } = useTranslation();
+  const { section } = useSection();
   const [store] = useState(createTaskStore);
   const [client, setClient] = useState<Client | null>(null);
   const active = useRef<Client | null>(null);
@@ -87,6 +107,8 @@ function Panel({ task, token, open, selected, initial, barSlot, onVisible }: {
       className={selected ? "flex min-h-0 flex-1 flex-col" : undefined}
     >
       <TaskOwner store={store}>
+        <AttentionReporter id={task.task} visible={selected && section === "tasks"}
+          interactive={ready && client !== null} onAttention={onAttention} />
         {selected && barSlot && createPortal(<FolderBar />, barSlot)}
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -127,7 +149,7 @@ type Props = {
 
 export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [] }: Props) {
   const { t } = useTranslation();
-  const { show } = useSection();
+  const { section, show } = useSection();
   const safetyMode = useSafetyMode();
   const { preset } = useSafetyChoice();
   const modelChoice = useModelChoice();
@@ -138,6 +160,17 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
   const wasInFlight = useRef(false);
   const dialogOpen = useRef(false);
   dialogOpen.current = dialog;
+  // Per-task attention, reported by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
+  const [attention, setAttention] = useState<Record<TaskId, Attention>>({});
+  const onAttention = useCallback((id: TaskId, next: Attention | null) => {
+    setAttention((all) => {
+      if ((all[id] ?? null) === next) return all;
+      const copy = { ...all };
+      if (next === null) delete copy[id];
+      else copy[id] = next;
+      return copy;
+    });
+  }, []);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
@@ -230,6 +263,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
         <div role="tablist" aria-label={t("tabs.label")} className="flex gap-1">
           {tasks.map((task, index) => {
             const selected = current?.task === task.task;
+            const marked = attention[task.task] ?? null;
             return (
               <button
                 key={task.task}
@@ -238,6 +272,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
                 role="tab"
                 aria-controls={`panel-${task.task}`}
                 aria-selected={selected}
+                aria-label={tabName(t, index + 1, marked)}
                 className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => { setRequested(task.task); show("tasks"); }}
@@ -256,8 +291,9 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
                   document.getElementById(`tab-${next.task}`)?.focus();
                 }}
               >
-                <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${PHASE_DOT[task.phase]}`} />
+                <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass(marked, PHASE_DOT[task.phase])}`} />
                 {t("tabs.named", { number: index + 1 })}
+                {marked && <AttentionChip attention={marked} />}
               </button>
             );
           })}
@@ -295,6 +331,13 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
+        {/* Only for a task the user is not looking at; the visible one announces through Chat. Keyed by kind: a change re-announces, no change does not. */}
+        {tasks.map((task, index) => {
+          const kind = attention[task.task];
+          return kind && !(section === "tasks" && current?.task === task.task)
+            ? <p key={`attention-${task.task}-${kind}`} className="sr-only">{t(`attention.announce.${kind}`, { number: index + 1 })}</p>
+            : null;
+        })}
         {exitUnconfirmed && (
           <p className="text-muted">
             {t(tasks.length > 1 ? "tabs.unconfirmed_hint" : "tabs.unconfirmed_quit_hint")}
@@ -330,6 +373,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           initial={task.request === null}
           barSlot={barSlot}
           onVisible={setVisible}
+          onAttention={onAttention}
         />
       ))}
       </TaskView>
