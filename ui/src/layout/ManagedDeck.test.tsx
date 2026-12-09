@@ -19,6 +19,13 @@ class FixtureSocket {
   frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
 }
 
+/** "+" opens the start dialog; type a folder and press Start (no recents in these snapshots). */
+async function startTask(user: ReturnType<typeof userEvent.setup>, folder = "~/project") {
+  await user.click(screen.getByRole("button", { name: "New task" }));
+  await user.type(screen.getByRole("textbox", { name: "Or type a folder path" }), folder);
+  await user.click(screen.getByRole("button", { name: "Start task" }));
+}
+
 const first = "0000000000000001";
 const second = "0000000000000002";
 const initial = { task: first, request: null, phase: "ready" };
@@ -248,10 +255,10 @@ it("recovers focus as tasks arrive and leave and translates duplicate receipts",
   expect(screen.getByText("Task controls connected")).toBeVisible();
   const user = userEvent.setup();
   const newTask = screen.getByRole("button", { name: "New task" });
-  await user.click(newTask);
-  expect(screen.getByText("No open tasks")).toHaveFocus();
+  await startTask(user);
   const { request } = JSON.parse(management.sent[0]!);
   act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "duplicate" }));
+  expect(screen.getByText("No open tasks")).toHaveFocus();
   expect(screen.getByText(/This task action was already received/)).toBeVisible();
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
   expect(screen.getByRole("tab", { name: "Task 1" })).toHaveFocus();
@@ -711,7 +718,9 @@ it.each(["create", "close"])("%s from Settings returns to Tasks with focus on a 
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame({ type: "snapshot", tasks: [initial] }));
   await user.click(screen.getByRole("button", { name: "Settings" }));
-  await user.click(screen.getByRole("button", { name: action === "create" ? "New task" : "Close Task 1" }));
+  if (action === "create") await startTask(user);
+  else await user.click(screen.getByRole("button", { name: "Close Task 1" }));
+  if (action === "create") act(() => management().frame({ type: "result", operation: "create", id: JSON.parse(management().sent[0]!).request, disposition: "accepted" }));
   expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
   expect(document.activeElement).not.toBe(document.body);

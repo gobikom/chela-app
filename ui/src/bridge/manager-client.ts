@@ -1,19 +1,32 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
+import type { SandboxPreset } from "../protocol";
 import { managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type RejectedReason, type TaskId } from "./management";
 
 type Result = Extract<ManagementEvent, { type: "result" }>;
+/** Folder refusals keep their own code so each one can show its own message (`folder.error.*`). */
+export const FOLDER_OUTCOMES = [
+  "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable", "folder_busy",
+] as const;
+export type FolderOutcome = (typeof FOLDER_OUTCOMES)[number];
+export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | FolderOutcome;
 export type ManagementState = {
   tasks: ManagedTask[];
   status: "connecting" | "ready" | "closed" | "failed";
   inFlight: boolean;
-  outcome: Result["disposition"] | "busy" | "invalid" | "not_sent" | null;
+  outcome: Outcome | null;
   fault: "protocol" | null;
   startupFailures: TaskId[];
+  /** Recently used work folders in display form, most recent first; [] until the first snapshot. */
+  recentFolders: string[];
+  /** Whether a new task may choose its sandbox preset on this host. */
+  sandboxChoice: boolean;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
 type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome">;
-type Command = { type: "create"; request: string } | { type: "close"; task: TaskId };
+/** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
+export type CreateOptions = { folder: string; sandbox?: SandboxPreset };
+type Command = { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset } | { type: "close"; task: TaskId };
 type Options = {
   token: string;
   update: (state: ManagementState) => void;
@@ -27,11 +40,13 @@ function newRequest(): string {
 }
 
 /**
- * This client never sends a folder or a preset yet (PR 7b), so the start-option codes can only follow
- * a bug: they read as the existing "invalid" outcome until 7b gives them their own messages.
+ * Each folder refusal keeps its own code. `confirm_required` and `sandbox_unavailable` need a
+ * bridge/UI mismatch (this UI never asks for full access and omits `sandbox` when it is unavailable),
+ * so they read as the generic "invalid" outcome.
  */
-function outcomeOf(reason: RejectedReason): "busy" | "invalid" {
-  return reason === "busy" ? "busy" : "invalid";
+function outcomeOf(reason: RejectedReason): Exclude<Outcome, Result["disposition"] | "not_sent"> {
+  if (reason === "busy" || reason === "invalid") return reason;
+  return reason === "confirm_required" || reason === "sandbox_unavailable" ? "invalid" : reason;
 }
 
 function matches(command: Command, result: Result): boolean {
@@ -43,6 +58,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   const target = managementSocket();
   let state: ManagementState = {
     tasks: [], status: "connecting", inFlight: false, outcome: null, fault: null, startupFailures: [],
+    recentFolders: [], sandboxChoice: false,
   };
   let pending: Command | null = null;
   let ws: WebSocket | null = null;
@@ -120,7 +136,10 @@ export function connectManager({ token, update, open = (url, protocols) => new W
             if (ws === socket && state.status === "ready") attempts = 0;
           }, STABLE_OPEN_MS);
         }
-        publish({ tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures });
+        publish({
+          tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
+          recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
+        });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);
         const closed = pending.type === "close" && event.type === "result" && event.disposition === "accepted"
@@ -157,7 +176,10 @@ export function connectManager({ token, update, open = (url, protocols) => new W
 
   dial();
   return {
-    create: () => send({ type: "create", request: newRequest() }),
+    create: (options?: CreateOptions) => send({
+      type: "create", request: newRequest(),
+      ...(options && { folder: options.folder, ...(options.sandbox && { sandbox: options.sandbox }) }),
+    }),
     closeTask: (task: TaskId) => send({ type: "close", task }),
     retry: () => {
       if (ended || state.status !== "failed") return;

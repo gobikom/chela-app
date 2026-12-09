@@ -15,10 +15,11 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("has one h1, then Display and About, and only the two Language radios are interactive", () => {
+it("has one h1, then Safety, Display and About, and only the two Language radios are interactive", () => {
   const { container } = render(<Settings />);
   expect(screen.getAllByRole("heading").map((h) => [h.tagName, h.textContent])).toEqual([
     ["H1", "Settings"],
+    ["H2", "Safety"],
     ["H2", "Display"],
     ["H2", "About"],
   ]);
@@ -45,7 +46,7 @@ it("ends with one muted, non-focusable 'more soon' line and renders no fake cont
   expect(soon.tagName).toBe("P");
   expect(soon).not.toHaveAttribute("tabindex");
   expect(soon).toHaveClass("text-muted");
-  for (const text of ["Read only", "Edit inside the work folder", "Full access", "Always show technical details",
+  for (const text of ["Full access", "Always show technical details",
     "Hooks", "Task history", "Open log folder", "Replay onboarding"]) {
     expect(document.body).not.toHaveTextContent(text);
   }
@@ -64,7 +65,7 @@ it("renders fully in Thai", async () => {
   render(<Settings />);
   await act(() => i18n.changeLanguage("th"));
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("การตั้งค่า");
-  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["การแสดงผล", "เกี่ยวกับ"]);
+  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["ความปลอดภัย", "การแสดงผล", "เกี่ยวกับ"]);
   expect(screen.getByRole("radiogroup", { name: "ภาษา" })).toBeInTheDocument();
   expect(row("ธีม")).toHaveTextContent("มืด");
   expect(row("เวอร์ชัน").lastChild).toHaveTextContent(/^chela app /);

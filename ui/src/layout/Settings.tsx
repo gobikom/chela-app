@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
 import { LanguageSwitch } from "./LanguageSwitch";
+import { SafetyChoiceSection } from "./SafetyChoice";
 
 const SECTION = "mb-2 mt-8 text-xs font-semibold uppercase tracking-wide text-muted";
 const CARD = "divide-y divide-line rounded-md border border-line bg-panel";
@@ -23,6 +24,8 @@ export function Settings() {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[780px] px-6 py-8">
         <h1 className="text-xl font-semibold">{t("settings.title")}</h1>
+        <h2 className={SECTION}>{t("settings.safety")}</h2>
+        <SafetyChoiceSection />
         <h2 className={SECTION}>{t("settings.display")}</h2>
         <div className={CARD}>
           <Row label={t("lang.label")}><LanguageSwitch /></Row>

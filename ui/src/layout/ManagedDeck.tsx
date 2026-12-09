@@ -1,12 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
+import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
 import { STRIP, TaskView, useSection } from "./AppShell";
+import { FolderBar } from "./FolderBar";
+import { NewTaskDialog } from "./NewTaskDialog";
+import { useSafetyChoice, useSafetyMode } from "./safety";
 import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
@@ -22,8 +26,10 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, token, open, selected, initial }: {
+function Panel({ task, token, open, selected, initial, barSlot }: {
   task: ManagedTask;
+  /** The strip's right-hand slot: the selected task's folder bar is drawn there, whatever section is showing. */
+  barSlot: HTMLElement | null;
   token: string;
   open?: Open;
   selected: boolean;
@@ -67,6 +73,7 @@ function Panel({ task, token, open, selected, initial }: {
       className={selected ? "flex min-h-0 flex-1 flex-col" : undefined}
     >
       <TaskOwner store={store}>
+        {selected && barSlot && createPortal(<FolderBar />, barSlot)}
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <section className="min-h-0">
@@ -94,15 +101,23 @@ type Props = {
   startupFailures: TaskId[];
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
-  create: () => void;
+  /** Send the create with the chosen folder (and Safety level, when the host has one); false when it could not be sent. */
+  create: (options: CreateOptions) => boolean | void;
+  /** The bridge's answer to the last command, and the work folders it offers. */
+  outcome?: Outcome | null;
+  recentFolders?: string[];
   close: (task: TaskId) => void;
   /** Rendered right after the strip (the management status line). */
   notice?: ReactNode;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close, notice }: Props) {
+export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [] }: Props) {
   const { t } = useTranslation();
   const { show } = useSection();
+  const safetyMode = useSafetyMode();
+  const { preset } = useSafetyChoice();
+  const [dialog, setDialog] = useState(false);
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
   const exitUnconfirmed = current?.phase === "unconfirmed" || current?.phase === "failed_unconfirmed";
@@ -213,14 +228,12 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             );
           })}
         </div>
-        <button ref={newTask} data-task-action="create" type="button" title={t("tabs.new")}
+        <button ref={newTask} data-task-action="new" type="button" title={t("tabs.new")}
           className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           disabled={!connected || inFlight || tasks.length >= 2} onClick={() => {
-            // Leave Settings first so the focus target below is visible.
+            // Leave Settings first so the task view is what the dialog opens over.
             flushSync(() => show("tasks"));
-            if (current) focusCurrent();
-            else empty.current?.focus();
-            create();
+            setDialog(true);
           }}>
           <span aria-hidden="true">+</span>
           <span className="sr-only">{t("tabs.new")}</span>
@@ -237,6 +250,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
             {t("tabs.close", { number: index + 1 })}
           </button>
         ))}
+        <div ref={setBarSlot} className="ms-auto flex min-w-0 flex-1 justify-end" />
       </div>
       {/* Notice and live status stay outside TaskView so they remain visible and announced on Settings. */}
       {notice}
@@ -278,9 +292,25 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
           open={open}
           selected={current?.task === task.task}
           initial={task.request === null}
+          barSlot={barSlot}
         />
       ))}
       </TaskView>
+      {dialog && (
+        <NewTaskDialog
+          recent={recentFolders}
+          inFlight={inFlight}
+          outcome={outcome}
+          start={(folder) => create({ folder, ...(safetyMode === "choose" && { sandbox: preset }) }) !== false}
+          openSettings={() => { setDialog(false); show("settings"); }}
+          close={(accepted) => {
+            setDialog(false);
+            // After a cancel the "+" button gets focus back; after an accepted start the focus recovery
+            // above moves it to the new task, since the dialog's focused element is gone.
+            if (!accepted) newTask.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

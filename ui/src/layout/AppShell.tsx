@@ -1,6 +1,7 @@
 import { createContext, useContext, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Settings } from "./Settings";
+import { SafetyProvider } from "./safety";
 
 /** The 52px top strip inside `main`; `ps-10` keeps its content clear of the brand that overhangs the 64px header cell. */
 export const STRIP = "relative flex h-[52px] shrink-0 items-center gap-2 border-b border-line ps-10 pe-3";
@@ -88,6 +89,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [section, show] = useState<Section>("tasks");
   return (
     <SectionContext.Provider value={{ section, show }}>
+    <SafetyProvider>
     <div className="grid h-screen grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <header className="relative z-10 col-start-1 row-start-1 flex items-center gap-2 whitespace-nowrap border-b border-line ps-3.5">
         <span aria-hidden="true" className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent font-mono text-sm text-accent-fg">❯</span>
@@ -96,6 +98,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Rail section={section} show={show} />
       <main className="col-start-2 row-span-2 row-start-1 flex min-h-0 flex-col">{children}</main>
     </div>
+    </SafetyProvider>
     </SectionContext.Provider>
   );
 }

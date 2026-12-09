@@ -1,4 +1,6 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { connectManager } from "./manager-client";
 import type { TaskId } from "./management";
@@ -234,7 +236,7 @@ it("only authoritative snapshots retire a task after Close", () => {
   manager.close();
 });
 
-it("reads a start-option rejection as the existing invalid outcome and frees the slot", () => {
+it("sends the folder and Safety level, and gives every folder refusal its own outcome", () => {
   const sockets: Socket[] = [];
   const update = vi.fn();
   const manager = connectManager({
@@ -247,18 +249,32 @@ it("reads a start-option rejection as the existing invalid outcome and frees the
     },
   });
   const socket = sockets[0]!;
-  // A snapshot from this bridge carries the new keys; the client still reaches ready.
   socket.frame({ type: "snapshot", tasks: [], recent_folders: ["~/a"], sandbox_choice: true });
-  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready", fault: null }));
-  // Today's create sends no start options (PR 7b adds them).
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    status: "ready", fault: null, recentFolders: ["~/a"], sandboxChoice: true,
+  }));
+  const fixture = (name: string) =>
+    JSON.parse(readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8")) as Record<string, string>;
+  // The bare create and the one with options both match the shared golden frames (the request id differs).
   expect(manager.create()).toBe(true);
-  expect(Object.keys(JSON.parse(socket.sent[0]!)).sort()).toEqual(["request", "type"]);
-  for (const reason of ["folder_missing", "sandbox_unavailable", "confirm_required"]) {
+  const withoutRequest = ({ request, ...rest }: Record<string, string>) => (request ? rest : rest);
+  expect(withoutRequest(JSON.parse(socket.sent[0]!) as Record<string, string>)).toEqual(withoutRequest(fixture("create_minimal")));
+  socket.frame({ type: "rejected", reason: "invalid" });
+  expect(manager.create({ folder: "~/Downloads", sandbox: "workspace-write" })).toBe(true);
+  const sentOptions = JSON.parse(socket.sent[1]!) as Record<string, string>;
+  expect(sentOptions.request).toMatch(/^[0-9a-f]{16}$/);
+  expect(withoutRequest(sentOptions)).toEqual(withoutRequest(fixture("create_options")));
+  const expected: Record<string, string> = {
+    folder_missing: "folder_missing", folder_not_a_folder: "folder_not_a_folder",
+    folder_not_allowed: "folder_not_allowed", folder_unavailable: "folder_unavailable",
+    folder_busy: "folder_busy", sandbox_unavailable: "invalid", confirm_required: "invalid", invalid: "invalid", busy: "busy",
+  };
+  for (const [reason, outcome] of Object.entries(expected)) {
     socket.frame({ type: "rejected", reason });
-    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome: "invalid" }));
-    expect(manager.create()).toBe(true);
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome }));
+    expect(manager.create({ folder: "~/x" })).toBe(true);
+    // Without a Safety level (the host offers no choice) no sandbox key is sent.
+    expect(Object.keys(JSON.parse(socket.sent.at(-1)!)).sort()).toEqual(["folder", "request", "type"]);
   }
-  socket.frame({ type: "rejected", reason: "busy" });
-  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome: "busy" }));
   manager.close();
 });
