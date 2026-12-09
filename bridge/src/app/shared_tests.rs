@@ -1175,9 +1175,15 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         assert_eq!(frame["models"].as_array().unwrap().len(), 8);
         assert_eq!(frame["models"][7]["provider"], "claude_code");
         assert_eq!(frame["default_model"], json!(model(0)));
+        // The carrier shows a saved Safety choice only where this host offers one (macOS today).
+        let sandbox = if crate::wire::SANDBOX_CHOICE {
+            json!("workspace-write")
+        } else {
+            json!(null)
+        };
         assert_eq!(
             frame["preferences"],
-            json!({"language":"th","sandbox":"workspace-write","model":model(7),"model_reset":true})
+            json!({"language":"th","sandbox":sandbox,"model":model(7),"model_reset":true})
         );
         // The frame as sent (`frame` re-encodes the parsed JSON, which keeps its escaping).
         let size = frame.to_string().len();
