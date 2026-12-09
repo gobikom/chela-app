@@ -203,7 +203,7 @@ export function AiServices() {
               <p className={NOTE}>{t("ai.model_single")}</p>
             )}
             {preferences?.modelGone && <p className={NOTE}>{t("ai.saved_model_gone")}</p>}
-            {preferences && (
+            {preferences?.available && (
               <p role="status" className="mt-2 text-sm text-warn">{preferences.notSavedModel ? t("settings.not_saved") : ""}</p>
             )}
           </>

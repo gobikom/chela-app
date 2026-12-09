@@ -204,6 +204,19 @@ it("does not send a model the catalog dropped with a later language save", async
   expect(saves(management).at(-1)).toMatchObject({ language: "th", model: null });
 });
 
+it("keeps a language chosen before the first preferences arrive and sends one save once they do", async () => {
+  const { management, snapshot } = setup(null);
+  await go("Settings");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
+  expect(i18n.language).toBe("th");
+  expect(saves(management)).toHaveLength(0);
+  snapshot({ language: "en", sandbox: null, model: null, model_reset: false });
+  await act(async () => {});
+  expect(i18n.language).toBe("th");
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ language: "th", sandbox: null, model: null });
+});
+
 it("renders the three new strings in Thai", async () => {
   await i18n.changeLanguage("th");
   const { management } = setup({ language: null, sandbox: null, model: null, model_reset: true });

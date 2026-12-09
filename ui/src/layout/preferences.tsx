@@ -10,6 +10,8 @@ type Control = "language" | "sandbox" | "model";
 type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string };
 
 type Api = {
+  /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
+  available: boolean;
   /** Tell the host about a change the person just made. Saves the full set, one at a time. */
   change: (change: Change) => void;
   /** The last save of a Language or Safety change failed (it still works until the app closes). */
@@ -113,10 +115,12 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     setFailed((all) => (outcome === "accepted" ? [] : [...new Set([...all, ...controls])]));
   }, [saving, outcome]);
   // Send what waited behind a create, close or earlier save (latest wins).
-  useEffect(() => { flush(); }, [saving, inFlight, flush]);
+  const hasPreferences = preferences !== null && preferences !== undefined;
+  useEffect(() => { flush(); }, [saving, inFlight, hasPreferences, flush]);
 
   const change = useCallback((next: Change) => {
-    if (!latest.current.preferences) return;
+    // Before the first snapshot with preferences the touch and value are still recorded: the snapshot must not
+    // override them, and one save goes out when the preferences arrive.
     const controls = queued.current ?? new Set<Control>();
     if (next.language !== undefined) {
       touched.current.add("language");
@@ -138,11 +142,12 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     flush();
   }, [flush]);
 
-  const value = useMemo<Api | null>(() => preferences ? {
+  const value = useMemo<Api>(() => ({
+    available: hasPreferences,
     change,
     notSavedSettings: failed.includes("language") || failed.includes("sandbox"),
     notSavedModel: failed.includes("model"),
-    modelGone: preferences.modelReset && !modelPicked,
-  } : null, [preferences, change, failed, modelPicked]);
+    modelGone: preferences?.modelReset === true && !modelPicked,
+  }), [hasPreferences, preferences?.modelReset, change, failed, modelPicked]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

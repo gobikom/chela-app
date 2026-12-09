@@ -30,13 +30,13 @@ export function Settings() {
         <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold outline-none">{t("settings.title")}</h1>
         <h2 className={SECTION}>{t("settings.safety")}</h2>
         <SafetyChoiceSection />
-        {preferences && <p className="mt-2 text-sm text-muted">{t("settings.remembered")}</p>}
+        {preferences?.available && <p className="mt-2 text-sm text-muted">{t("settings.remembered")}</p>}
         <h2 className={SECTION}>{t("settings.display")}</h2>
         <div className={CARD}>
           <Row label={t("lang.label")}><LanguageSwitch /></Row>
           <Row label={t("settings.theme")}><span className="text-muted">{t("settings.theme_dark")}</span></Row>
         </div>
-        {preferences && (
+        {preferences?.available && (
           // Always in the page once saving exists, so a screen reader announces the text when it appears.
           <p role="status" className="mt-2 text-sm text-warn">{preferences.notSavedSettings ? t("settings.not_saved") : ""}</p>
         )}
