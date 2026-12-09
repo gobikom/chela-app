@@ -1,0 +1,162 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+// Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in EN and TH. color-contrast is not
+// measured here (jsdom has no layout): see theme.test.ts for the token math.
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, it } from "vitest";
+import i18n from "./i18n";
+import { App } from "./App";
+import { ManagedApp } from "./ManagedApp";
+import { createTaskStore } from "./bridge/store";
+import { FixtureSocket } from "./test/fixture-socket";
+import { expectNoA11yViolations } from "./test/axe";
+import { TURN_FAILURE_REASONS } from "./protocol";
+
+const first = "0000000000000001";
+const second = "0000000000000002";
+const initial = { task: first, request: null, phase: "ready" };
+const other = { task: second, request: "001122aabbccddee", phase: "ready" };
+const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
+const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
+const GROK = { id: "grok-sub/grok-4.7", provider: "grok" };
+const choice = { models: [CLAUDE, GPT, GROK], default_model: CLAUDE.id, sandbox_choice: true, recent_folders: ["~/Downloads", "~/shop"] };
+const info = { type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: GPT.id, provider: "chatgpt" };
+
+const URL_BASE = "ws://127.0.0.1:44125";
+function managed(extra: object = choice, tasks: object[] = [initial]) {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = () => sockets.get(`${URL_BASE}/manage`)!;
+  const task = (id: string) => sockets.get(`${URL_BASE}/task/${id}/ws`)!;
+  act(() => management().frame({ type: "snapshot", tasks, ...extra }));
+  for (const t of tasks) act(() => task((t as { task: string }).task).onopen?.());
+  return { management, task };
+}
+const rail = (key: string) => userEvent.setup().click(screen.getByRole("button", { name: i18n.t(`rail.${key}`) }));
+
+function cli(token: string | null = "tok") {
+  const store = createTaskStore();
+  const sockets: FixtureSocket[] = [];
+  const open = () => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<App store={store} token={token} open={open} />);
+  return { store, socket: () => sockets[0] };
+}
+const check = () => expectNoA11yViolations(document.body);
+
+describe.each(["en", "th"])("axe (%s)", (lang) => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await i18n.changeLanguage(lang);
+  });
+
+  describe("CLI page", () => {
+    it("connected", async () => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      await check();
+    });
+    it("connection failed with Retry", async () => {
+      const { store } = cli();
+      act(() => store.getState().setConnection("failed"));
+      await check();
+    });
+    it("no token", async () => {
+      cli(null);
+      await check();
+    });
+    it("agent stopped", async () => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      act(() => socket()!.frame({ type: "agent_stopped", reason: "chela exited" }));
+      screen.getByRole("alert");
+      await check();
+    });
+    it("Settings (fixed Safety)", async () => {
+      cli();
+      await rail("settings");
+      await check();
+    });
+  });
+
+  describe("Managed", () => {
+    it("no task", async () => {
+      managed(choice, []);
+      await check();
+    });
+    it("two tasks, attention chip on the hidden one", async () => {
+      const { task } = managed(choice, [initial, other]);
+      act(() => task(first).frame(info));
+      act(() => task(second).frame({ type: "approval_status", waiting: true }));
+      await check();
+    });
+    it("manager failed with Retry", async () => {
+      const open = () => { throw new Error("no socket"); };
+      render(<ManagedApp token="fixture" open={open as unknown as () => WebSocket} />);
+      await check();
+    });
+    it.each([["choose", choice], ["unavailable", { sandbox_choice: false }]] as const)("Settings, Safety %s", async (_name, extra) => {
+      managed(extra);
+      await rail("settings");
+      await check();
+    });
+    it("AI services with models and copy commands", async () => {
+      const { task } = managed();
+      act(() => task(first).frame(info));
+      await rail("ai_services");
+      await check();
+    });
+    it("AI services, legacy bridge without models", async () => {
+      const { task } = managed({});
+      act(() => task(first).frame(info));
+      await rail("ai_services");
+      await check();
+    });
+    it("New task dialog with recents", async () => {
+      managed();
+      await userEvent.setup().click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      screen.getByRole("dialog");
+      await check();
+    });
+    it("New task dialog, empty path error", async () => {
+      managed({ ...choice, recent_folders: [] });
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      await u.click(screen.getByRole("button", { name: i18n.t("newtask.start") }));
+      screen.getByRole("alert");
+      await check();
+    });
+    it("New task dialog, model error", async () => {
+      const { management } = managed();
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      await u.click(screen.getByRole("button", { name: i18n.t("newtask.start") }));
+      act(() => management().frame({ type: "rejected", reason: "model_not_offered" }));
+      screen.getByText(i18n.t("ai.error.model_not_offered"));
+      await check();
+    });
+    it.each(TURN_FAILURE_REASONS)("failed reply bubble: %s", async (reason) => {
+      const { task } = managed();
+      act(() => task(first).frame(info));
+      for (const frame of [{ type: "turn_started" }, { type: "text", text: "Hello" }, { type: "turn_failed", reason }, { type: "turn_ended", stop_reason: "error" }]) {
+        act(() => task(first).frame(frame));
+      }
+      screen.getAllByText(i18n.t(`chat.failed.${reason}`));
+      await check();
+    });
+    it("Thinking", async () => {
+      const { task } = managed();
+      act(() => task(first).frame(info));
+      act(() => task(first).frame({ type: "turn_started" }));
+      await check();
+    });
+  });
+});

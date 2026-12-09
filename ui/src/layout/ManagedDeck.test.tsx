@@ -7,18 +7,7 @@ import { managementEvent } from "../bridge/management";
 import { ManagedDeck } from "./ManagedDeck";
 import { SafetyModeProvider } from "./safety";
 import { ManagedApp } from "../ManagedApp";
-
-class FixtureSocket {
-  readyState = 1;
-  onopen: (() => void) | null = null;
-  onclose: ((event?: { code: number }) => void) | null = null;
-  onmessage: ((message: { data: string }) => void) | null = null;
-  sent: string[] = [];
-  closed = false;
-  send(value: string) { this.sent.push(value); }
-  close() { this.closed = true; this.onclose?.(); }
-  frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
-}
+import { FixtureSocket } from "../test/fixture-socket";
 
 /** "+" opens the start dialog; type a folder and press Start (no recents in these snapshots). */
 async function startTask(user: ReturnType<typeof userEvent.setup>, folder = "~/project") {

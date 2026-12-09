@@ -11,19 +11,31 @@ function token(name: string): [number, number, number] {
   if (!m) throw new Error(`token --${name} missing`);
   return [Number(m[1]), Number(m[2]) / 100, Number(m[3]) / 100];
 }
-function luminance([h, s, l]: [number, number, number]) {
+type Rgb = [number, number, number];
+function rgb([h, s, l]: [number, number, number]): Rgb {
   const a = s * Math.min(l, 1 - l);
   const f = (n: number) => {
     const k = (n + h / 30) % 12;
     return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
   };
-  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * lin(f(0)) + 0.7152 * lin(f(8)) + 0.0722 * lin(f(4));
+  return [f(0), f(8), f(4)];
 }
-const ratio = (a: string, b: string) => {
-  const [x, y] = [luminance(token(a)), luminance(token(b))].sort((p, q) => q - p);
+const luminanceOf = (c: Rgb) => {
+  const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+};
+const contrast = (a: Rgb, b: Rgb) => {
+  const [x, y] = [luminanceOf(a), luminanceOf(b)].sort((p, q) => q - p);
   return (x! + 0.05) / (y! + 0.05);
 };
+const ratio = (a: string, b: string) => contrast(rgb(token(a)), rgb(token(b)));
+/** `fg` at `alpha` composited over the solid token `bg` (what a `bg-fg/10` tint paints on that surface). */
+const over = (fg: string, alpha: number, bg: string): Rgb => {
+  const f = rgb(token(fg));
+  const b = rgb(token(bg));
+  return [0, 1, 2].map((i) => f[i]! * alpha + b[i]! * (1 - alpha)) as Rgb;
+};
+const SURFACES = ["bg", "panel", "raised"];
 
 describe("theme contrast", () => {
   it("meets WCAG text contrast for muted text", () => {
@@ -47,6 +59,28 @@ describe("theme contrast", () => {
   });
   it("meets 3:1 non-text contrast for control borders on raised surfaces", () => {
     expect(ratio("control-border", "raised")).toBeGreaterThanOrEqual(3);
+  });
+  it("meets 4.5:1 for every text colour used on every solid surface", () => {
+    for (const text of ["fg", "muted", "accent", "warn"]) {
+      for (const surface of SURFACES) expect(ratio(text, surface), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it("meets 4.5:1 for text on alpha-tinted chips and the selected-radio card", () => {
+    for (const surface of SURFACES) {
+      // Attention chip, rail current item (bg-accent/10) and the amber chip (bg-warn/10).
+      expect(contrast(rgb(token("accent")), over("accent", 0.1, surface)), `accent on accent/10 over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(rgb(token("warn")), over("warn", 0.1, surface)), `warn on warn/10 over ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+    // Selected radio card (bg-accent/5) sits on a panel.
+    expect(contrast(rgb(token("muted")), over("accent", 0.05, "panel"))).toBeGreaterThanOrEqual(4.5);
+  });
+  it("keeps a 3:1 selected-tab cue: the accent bar against the raised tab background (F1)", () => {
+    expect(ratio("accent", "raised")).toBeGreaterThanOrEqual(3);
+    // The tab background alone is not a cue (1.15:1): the bar and the weight must carry the state.
+    expect(ratio("raised", "bg")).toBeLessThan(3);
+  });
+  it("keeps the focus ring (accent) at 3:1 on every surface", () => {
+    for (const surface of SURFACES) expect(ratio("accent", surface)).toBeGreaterThanOrEqual(3);
   });
   it("loads no remote font or CDN and honours reduced motion", () => {
     expect(css + html).not.toMatch(/https?:\/\//);
