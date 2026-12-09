@@ -1,0 +1,207 @@
+//! The app-owned `preferences.json` (plan item 3, D8): UI language, Safety and model for new tasks,
+//! and recent work folders. It sits next to `config.json`, which is never written.
+//!
+//! Loading fails softly: a bad field is dropped on its own, and an unreadable, oversized or
+//! non-object file gives the defaults. Saving stages a complete record in the same folder and
+//! renames it over the old one, so a failed save leaves the old file whole. No error keeps the
+//! record, a path or an OS message (#21).
+
+use chela_bridge::{
+    app::{Language, MAX_RECENT_FOLDERS, SafetyPreference},
+    folder::MAX_FOLDER,
+    models,
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+pub(crate) const FILE_NAME: &str = "preferences.json";
+/// Inclusive size limit shared by load and save.
+pub(crate) const MAX_BYTES: usize = 16 * 1024;
+const VERSION: u32 = 1;
+
+/// Fixed log lines: never a path, a value or OS error text.
+pub(crate) const READ_FAILED: &str = "chela-app: preferences could not be read; using defaults\n";
+pub(crate) const SAVE_FAILED: &str = "chela-app: preferences could not be saved\n";
+
+/// What the file holds, each field already checked on its own. `model` passed the model id rule
+/// only; catalog membership is the session's decision (it knows the catalog).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Record {
+    pub language: Option<Language>,
+    /// No Full access variant: a saved value is the default or stricter.
+    pub sandbox: Option<SafetyPreference>,
+    pub model: Option<String>,
+    /// Display forms, most recent first, at most [`MAX_RECENT_FOLDERS`].
+    pub recent_folders: Vec<String>,
+}
+
+/// The on-disk shape: exactly these keys (AC10). Nothing secret has a place here.
+#[derive(Serialize)]
+struct OnDisk<'a> {
+    version: u32,
+    language: Option<Language>,
+    sandbox: Option<SafetyPreference>,
+    model: Option<&'a str>,
+    recent_folders: &'a [String],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadError {
+    Read,
+    TooLarge,
+    /// Not JSON, or not a JSON object.
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveError {
+    TooLarge,
+    Encode,
+    Folder,
+    Stage,
+    Write,
+    Sync,
+    Persist,
+}
+
+/// A recent folder as the snapshot may carry it: not empty, within the bridge's folder limit, no
+/// control characters. Syntax only: the folder is never probed (no privacy prompts at launch).
+fn recent_ok(folder: &str) -> bool {
+    !folder.is_empty() && folder.len() <= MAX_FOLDER && !folder.chars().any(char::is_control)
+}
+
+/// Checks every field on its own. Unknown keys and `version` are ignored (forward compatible).
+pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(bytes) else {
+        return Err(LoadError::Invalid);
+    };
+    let mut take = |key: &str| fields.remove(key).unwrap_or(Value::Null);
+    let language = serde_json::from_value(take("language")).ok().flatten();
+    // `"danger-full-access"` has no variant, so it reads as the default.
+    let sandbox = serde_json::from_value(take("sandbox")).ok().flatten();
+    let model = match take("model") {
+        Value::String(id) if models::check(&id).is_ok() => Some(id),
+        _ => None,
+    };
+    let mut recent_folders: Vec<String> = Vec::new();
+    if let Value::Array(items) = take("recent_folders") {
+        for item in items {
+            if let Value::String(folder) = item
+                && recent_ok(&folder)
+                && !recent_folders.contains(&folder)
+            {
+                recent_folders.push(folder);
+            }
+        }
+    }
+    recent_folders.truncate(MAX_RECENT_FOLDERS);
+    Ok(Record {
+        language,
+        sandbox,
+        model,
+        recent_folders,
+    })
+}
+
+fn encode(record: &Record) -> Result<Vec<u8>, SaveError> {
+    let mut bytes = serde_json::to_vec(&OnDisk {
+        version: VERSION,
+        language: record.language,
+        sandbox: record.sandbox,
+        model: record.model.as_deref(),
+        recent_folders: &record.recent_folders,
+    })
+    .map_err(|_| SaveError::Encode)?;
+    bytes.push(b'\n');
+    if bytes.len() > MAX_BYTES {
+        return Err(SaveError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// The file's location. `new` does not probe.
+#[derive(Clone, Debug)]
+pub(crate) struct PreferencesStore(PathBuf);
+
+impl PreferencesStore {
+    /// `preferences.json` in `dir` (the app config folder).
+    pub(crate) fn in_dir(dir: &Path) -> Self {
+        Self(dir.join(FILE_NAME))
+    }
+
+    /// `Ok(None)`: no file yet (the first launch), which is not a failure.
+    pub(crate) fn load(&self) -> Result<Option<Record>, LoadError> {
+        match fs::metadata(&self.0) {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => return Err(LoadError::Read),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(LoadError::Read),
+        }
+        let mut bytes = Vec::new();
+        File::open(&self.0)
+            .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|_| LoadError::Read)?;
+        if bytes.len() > MAX_BYTES {
+            return Err(LoadError::TooLarge);
+        }
+        decode(&bytes).map(Some)
+    }
+
+    /// Creates the folder if missing (owner-only on Unix), stages and syncs a complete record in
+    /// it, then atomically replaces the file. The staged file is created `0600` by `tempfile` on
+    /// Unix. A failed write, sync or rename removes the staged file, never the destination. Two
+    /// app instances: the last rename wins and neither corrupts the file.
+    pub(crate) fn save(&self, record: &Record) -> Result<(), SaveError> {
+        self.save_with(record, File::write_all, File::sync_all, |staged, path| {
+            staged
+                .persist(path)
+                .map(drop)
+                .map_err(|failure| failure.file)
+        })
+    }
+
+    fn save_with(
+        &self,
+        record: &Record,
+        write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+        persist: impl FnOnce(NamedTempFile, &Path) -> Result<(), NamedTempFile>,
+    ) -> Result<(), SaveError> {
+        let bytes = encode(record)?;
+        let dir = self.0.parent().ok_or(SaveError::Folder)?;
+        create_folder(dir).map_err(|_| SaveError::Folder)?;
+        let mut staged = NamedTempFile::new_in(dir).map_err(|_| SaveError::Stage)?;
+        if write(staged.as_file_mut(), &bytes).is_err() {
+            return Err(discard(staged, SaveError::Write));
+        }
+        if sync(staged.as_file()).is_err() {
+            return Err(discard(staged, SaveError::Sync));
+        }
+        persist(staged, &self.0).map_err(|staged| discard(staged, SaveError::Persist))
+    }
+}
+
+fn create_folder(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Removes the staged file (best effort; the error being reported is the primary one).
+fn discard(staged: NamedTempFile, error: SaveError) -> SaveError {
+    let (file, path) = staged.into_parts();
+    drop(file);
+    let _ = path.close();
+    error
+}
+
+#[cfg(test)]
+mod tests;
