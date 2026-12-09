@@ -18,7 +18,7 @@ use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{
         ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver, TaskPending,
-        TaskReady, TaskStart, Teardown,
+        TaskReady, TaskStart, Teardown, WorkFolder,
     },
 };
 use std::{
@@ -384,12 +384,9 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             let prepare = || managed(handle).prepare(start.clone());
             match life(handle).prepare_task(request.value(), prepare) {
                 Ok(TaskAdmission::Started(id, pending)) => {
-                    if let Some(folder) = &start.folder {
-                        managed(handle).note_accepted(folder);
-                    }
                     observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));
-                    await_task(handle.clone(), id, pending);
+                    await_task(handle.clone(), id, pending, start.folder.clone());
                     Disposition::Accepted
                 }
                 Ok(TaskAdmission::Duplicate) => Disposition::Duplicate,
@@ -444,7 +441,8 @@ fn observe_task_terminal(handle: &AppHandle, id: TaskId) {
     });
 }
 
-fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {
+/// `folder` (a chosen work folder) joins the recent folders once the task is ready.
+fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending, folder: Option<WorkFolder>) {
     let worker = tauri::async_runtime::spawn(async move {
         pending.ready().await.map_err(|error| error.to_string())
     });
@@ -452,7 +450,7 @@ fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {
         let ready = observe(worker).await;
         let app = handle.clone();
         if handle
-            .run_on_main_thread(move || on_task_ready(&app, id, ready))
+            .run_on_main_thread(move || on_task_ready(&app, id, ready, folder))
             .is_err()
         {
             stop_log::warning("chela-app: task readiness reached a closed application\n".into());
@@ -460,7 +458,12 @@ fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending) {
     });
 }
 
-fn on_task_ready(handle: &AppHandle, id: TaskId, ready: Result<TaskReady, String>) {
+fn on_task_ready(
+    handle: &AppHandle,
+    id: TaskId,
+    ready: Result<TaskReady, String>,
+    folder: Option<WorkFolder>,
+) {
     let Ok(ready) = ready else {
         if let Some(stop) = life(handle).fail_task(id) {
             request_task_stop(&stop);
@@ -475,7 +478,12 @@ fn on_task_ready(handle: &AppHandle, id: TaskId, ready: Result<TaskReady, String
         life(handle).activate_task(id, |startup| managed(handle).attach(id, startup, ready))
     };
     match activated {
-        Activated::Published => managed(handle).publish(life(handle)),
+        Activated::Published => {
+            if let Some(folder) = &folder {
+                managed(handle).note_accepted(folder);
+            }
+            managed(handle).publish(life(handle))
+        }
         Activated::Refused(startup, _) => {
             startup.request_stop();
             managed(handle).publish(life(handle));

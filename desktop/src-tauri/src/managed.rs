@@ -4,9 +4,9 @@ use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        ChildObservation, Config, Disposition, MAX_RECENT_FOLDERS, Management, SANDBOX_CHOICE,
-        Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady, TaskServer,
-        TaskSnapshot, TaskStart, TaskStatus, Teardown, WorkFolder,
+        ChildObservation, Config, DEFAULT_SANDBOX, Disposition, MAX_RECENT_FOLDERS, Management,
+        SANDBOX_CHOICE, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady,
+        TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, WorkFolder,
     },
 };
 use std::{
@@ -43,6 +43,16 @@ impl Managed {
 
     /// The listener binds before the application schedules its first child.
     pub(crate) fn start(&self, config: Config) -> chela_bridge::Result<()> {
+        // The launch folder seeds the recents only if it passes the same checks as a chosen one.
+        // Checked before the session lock is taken: it touches the filesystem.
+        let mut recent = VecDeque::new();
+        if let Some(folder) = config.cwd.to_str().and_then(|cwd| {
+            let folder = chela_bridge::folder::resolve(cwd).ok()?;
+            chela_bridge::folder::permit(folder.path(), DEFAULT_SANDBOX).ok()?;
+            Some(folder)
+        }) {
+            recent.push_front(folder);
+        }
         let mut session = self.session();
         if session.is_some() {
             return Err(chela_bridge::error("desktop task listener already started").into());
@@ -51,15 +61,6 @@ impl Managed {
             .ui_dir
             .clone()
             .ok_or_else(|| chela_bridge::error("desktop UI unavailable"))?;
-        // The launch folder seeds the recents only if it passes the same check as a chosen one.
-        let mut recent = VecDeque::new();
-        if let Some(folder) = config
-            .cwd
-            .to_str()
-            .and_then(|cwd| chela_bridge::folder::resolve(cwd).ok())
-        {
-            recent.push_front(folder);
-        }
         let (listener, owner) = TaskServer::bind(ui)?;
         let (terminal_watch, _) = watch::channel(());
         *session = Some(Session {
@@ -81,7 +82,7 @@ impl Managed {
         session.listener.prepare(&session.config, start)
     }
 
-    /// Records the folder of an accepted create; the next `publish` carries it.
+    /// Records the folder of a create whose task became ready; the next `publish` carries it.
     pub(crate) fn note_accepted(&self, folder: &WorkFolder) {
         if let Some(session) = self.session().as_mut() {
             remember(&mut session.recent, folder);
