@@ -143,15 +143,47 @@ it("Skip on any step sends the current values once, without a Safety choice, and
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("Skip after choosing Safety in step 3 does not save that choice", async () => {
-  const { management } = setup();
+async function pickReadOnly() {
   const u = userEvent.setup();
   await u.click(screen.getByRole("button", { name: "Continue" }));
   await u.click(screen.getByRole("button", { name: "Continue" }));
+  expect(screen.getByRole("radio", { name: /Edit/ })).toBeChecked();
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
+  return u;
+}
+async function presetInSettings(u: ReturnType<typeof userEvent.setup>) {
+  await u.click(screen.getByRole("button", { name: "Settings" }));
+  return screen.getByRole("radio", { name: /Read only/ });
+}
+
+it("Skip after choosing Safety in step 3 undoes the pick: session preset restored, {} saved once", async () => {
+  const { management } = setup();
+  const u = await pickReadOnly();
   await u.click(screen.getByRole("button", { name: "Skip" }));
   expect(saves(management)).toHaveLength(1);
   expect(saves(management)[0]).toMatchObject({ sandbox: null });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(await presetInSettings(u)).not.toBeChecked();
+  expect(screen.getByRole("radio", { name: /Edit/ })).toBeChecked();
+});
+
+it("Esc after choosing Safety in step 3 undoes the pick the same way", async () => {
+  const { management } = setup();
+  const u = await pickReadOnly();
+  await u.keyboard("{Escape}");
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ sandbox: null });
+  expect(await presetInSettings(u)).not.toBeChecked();
+});
+
+it("Get started keeps the pick for the session and saves it", async () => {
+  const { management } = setup();
+  const u = await pickReadOnly();
+  await u.click(screen.getByRole("button", { name: "Get started" }));
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ sandbox: "read-only" });
+  expect(await presetInSettings(u)).toBeChecked();
 });
 
 it("Esc is Skip, once", async () => {

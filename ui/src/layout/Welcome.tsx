@@ -8,7 +8,7 @@ import { tabStops } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
-import { useSafetyMode, type SafetyChoice } from "./safety";
+import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
 type Step = 1 | 2 | 3;
 const NOTE = "mt-2 text-sm text-muted";
@@ -37,6 +37,11 @@ function Overlay() {
   const [step, setStep] = useState<Step>(1);
   // What the person picked in step 3. Radio clicks there are held back and sent once, with Get started.
   const picked = useRef<SafetyChoice | undefined>(undefined);
+  // The session preset before the first pick, so Skip and Esc can put it back ("save nothing new").
+  const { preset, setPreset } = useSafetyChoice();
+  const presetNow = useRef(preset);
+  presetNow.current = preset;
+  const before = useRef(preset);
 
   // Everything behind the dialog is inert (no focus, no clicks, hidden from assistive tech), undone on close.
   useLayoutEffect(() => {
@@ -58,9 +63,11 @@ function Overlay() {
   const finish = useCallback((withSafety: boolean) => {
     if (!preferences) return;
     const sandbox = withSafety ? picked.current : undefined;
+    // Skip keeps the session in step with what is saved: undo a step-3 pick.
+    if (!withSafety && picked.current !== undefined) setPreset(before.current);
     preferences.change(sandbox === undefined ? {} : { sandbox });
     preferences.markSeen();
-  }, [preferences]);
+  }, [preferences, setPreset]);
   const skip = () => finish(false);
   const skipRef = useRef(skip);
   skipRef.current = skip;
@@ -94,7 +101,11 @@ function Overlay() {
   // Step 3 shows the real Safety control, but a click only sets this session's choice; it is saved with Get started.
   const held = useMemo(() => preferences && ({
     ...preferences,
-    change: (change: { sandbox?: SafetyChoice }) => { if (change.sandbox !== undefined) picked.current = change.sandbox; },
+    change: (change: { sandbox?: SafetyChoice }) => {
+      if (change.sandbox === undefined) return;
+      if (picked.current === undefined) before.current = presetNow.current;
+      picked.current = change.sandbox;
+    },
   }), [preferences]);
 
   const providers = serviceProviders(choice.models, info);
