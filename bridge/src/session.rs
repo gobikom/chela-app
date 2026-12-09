@@ -231,6 +231,16 @@ impl Session {
                 tracing::info!(reason = ?reason, "turn failed"); // the enum only, never the message
                 out.push(UiEvent::TurnFailed { reason });
             }
+            // The fixed code only; chela's message names a secret path and never leaves the bridge (#21).
+            "error" if v["fatal"] == false && v["code"] == "sandbox_confinement_downgraded" => {
+                tracing::warn!(
+                    code = "sandbox_confinement_downgraded",
+                    "chela cannot confine commands to this project folder; commands stay blocked"
+                );
+                out.push(UiEvent::Activity {
+                    category: ActivityCategory::SandboxUnavailable,
+                });
+            }
             "error" if v["fatal"] == false => {
                 out.push(UiEvent::Activity {
                     category: ActivityCategory::UpstreamWarning,

@@ -261,6 +261,36 @@ fn turn_error_while_idle_is_activity_only() {
     );
 }
 
+/// PR #194: the verbatim chela 1.49.4 downgrade frame (home path kept) becomes the fixed
+/// category; no chela text or path reaches the UI event.
+#[test]
+fn sandbox_downgrade_is_the_fixed_sandbox_activity() {
+    let mut s = Session::default();
+    let frame = json!({"seq":1,"ts":"2026-12-09T10:41:00.000Z","agent":"chela","type":"error",
+        "code":"sandbox_confinement_downgraded","fatal":false,
+        "message":"operator sandbox preset 'workspace-write': secret path inside workspace: /Users/someone/.codex/auth.json"});
+    let events = s.on_event(&frame);
+    assert_eq!(
+        events,
+        [UiEvent::Activity {
+            category: ActivityCategory::SandboxUnavailable
+        }]
+    );
+    let wire = serde_json::to_string(&events).unwrap();
+    assert_eq!(
+        wire,
+        r#"[{"type":"activity","category":"sandbox_unavailable"}]"#
+    );
+    // Other sandbox codes keep the generic warning (the copy is folder-specific).
+    let other = json!({"type":"error","code":"sandbox_unavailable","fatal":false,"message":"/Users/someone"});
+    assert_eq!(
+        s.on_event(&other),
+        [UiEvent::Activity {
+            category: ActivityCategory::UpstreamWarning
+        }]
+    );
+}
+
 // #190: chela's run-wide bash denial (policy_block id) -> commands_blocked.
 const BASH_POLICY: &str = "headless.bash-capability";
 

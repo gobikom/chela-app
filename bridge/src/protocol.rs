@@ -35,6 +35,9 @@ pub enum ActivityCategory {
     InputNotAccepted,
     UpstreamWarning,
     ApprovalChannelUnavailable,
+    /// chela could not confine commands to this project folder (it holds chela credentials),
+    /// so commands stay blocked. From `sandbox_confinement_downgraded`.
+    SandboxUnavailable,
 }
 
 /// Why a turn failed, from a closed set. Never carries upstream text, codes or identifiers (#21, #184).

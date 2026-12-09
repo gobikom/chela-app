@@ -36,6 +36,8 @@ pub const APPROVAL_CHANNEL_REFUSED: &str = "chela refused its approval channel o
 pub enum SandboxPreset {
     ReadOnly,
     WorkspaceWrite,
+    /// No confinement. Never a default and never offered without an explicit confirm step
+    /// (the Settings slice adds it): commands could then write anywhere on the computer.
     DangerFullAccess,
 }
 

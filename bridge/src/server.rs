@@ -4,7 +4,7 @@ use crate::{
     auth::Guard,
     child_owner::Observer,
     error,
-    lifecycle::Handle,
+    lifecycle::{Handle, SANDBOX_NOTICE},
     protocol::{ActivityCategory, MAX_TEXT, UiCommand, UiEvent, parse_command, valid_prompt},
 };
 use axum::{
@@ -44,6 +44,7 @@ pub(crate) struct Controller {
     events: broadcast::Sender<UiEvent>,
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
+    sandbox_unavailable: watch::Sender<bool>,
     /// Whether chela runs with `--approval-channel` (Linux only, chela#1008).
     approval_channel: bool,
     closing: Arc<AtomicBool>,
@@ -60,6 +61,7 @@ impl Controller {
             events: handle.events.clone(),
             stopped: handle.stopped.clone(),
             approval: handle.approval.clone(),
+            sandbox_unavailable: handle.sandbox_unavailable.clone(),
             approval_channel: handle.approval_channel,
             closing: handle.closing.clone(),
             managed_stopping: AtomicBool::new(false),
@@ -420,6 +422,18 @@ async fn serve_controller<S, E>(
     {
         return;
     }
+    // The sandbox notice reaches each socket once: on attach if chela already reported it
+    // (startup, before any socket), otherwise live. Its broadcast may also be queued for this
+    // socket (it is published to the flag first), so the live copy is skipped once sent.
+    let mut sandbox_sent = *slot.0.sandbox_unavailable.borrow();
+    if sandbox_sent
+        && socket
+            .send(Message::text(to_json(&SANDBOX_NOTICE)))
+            .await
+            .is_err()
+    {
+        return;
+    }
     loop {
         let mut final_event = false;
         let replies: Vec<String> = tokio::select! {
@@ -465,6 +479,7 @@ async fn serve_controller<S, E>(
                 Err(_) => break, // the bridge is gone
             },
             event = events.recv() => match event {
+                Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
                 Ok(event) => {
                     final_event = route.managed() && matches!(event, UiEvent::AgentStopped { .. });
                     vec![to_json(&event)]
