@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, SHAPE, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, SANDBOX_PRESETS, SHAPE, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -30,7 +30,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", "Option<SandboxPreset>": "sandbox-preset|null" } as const;
   const shapeOf = (source: string) => {
     const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
@@ -48,7 +48,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "sandbox-preset|null": "workspace-write" } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -106,13 +106,15 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "turn_failed" ? "known" : "malformed");
+        const projected = type === "turn_failed" || (type === "task_info" && f === "sandbox");
+        expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
     const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
-    const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied"]; // next slice: approval state
+    const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
+      "task_info"]; // PR 7b: the folder bar
     const quiet = [...QUIET];
     expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());
     // quiet and deferred events must not change the conversation
@@ -126,6 +128,29 @@ describe("protocol mirror", () => {
       const now = useStore.getState();
       expect([type, now.running, now.error, now.messages]).toEqual([type, before.running, before.error, before.messages]);
     }
+  });
+  it("mirrors the Rust sandbox presets and projects task_info to its fixed fields", () => {
+    const rustStart = readFileSync(resolve(process.cwd(), "../bridge/src/wire/start.rs"), "utf8");
+    const presets = [...(rustStart.split("pub enum SandboxPreset {")[1]?.split(/\n}\n/)[0] ?? "").matchAll(/^ {4}([A-Z]\w*),/gm)]
+      .map((m) => m[1]!.replace(/(?<!^)([A-Z])/g, "-$1").toLowerCase());
+    expect([...SANDBOX_PRESETS].sort()).toEqual(presets.sort());
+    for (const sandbox of SANDBOX_PRESETS) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "~/a", sandbox, extra: "SYNTHETIC_TOKEN" })))
+        .toEqual({ kind: "known", event: { type: "task_info", folder: "~/a", sandbox } });
+    }
+    // No preset, or one this UI does not know (a newer bridge), reads as none: never a malformed frame.
+    for (const sandbox of [null, undefined, "full", "__proto__", 3, { x: 1 }]) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder: "/w", sandbox })))
+        .toEqual({ kind: "known", event: { type: "task_info", folder: "/w", sandbox: null } });
+    }
+    for (const folder of [undefined, null, 3, ["/w"]]) {
+      expect(classifyEvent(JSON.stringify({ type: "task_info", folder, sandbox: "read-only" })))
+        .toEqual({ kind: "malformed", cause: "task_info.folder" });
+    }
+  });
+  it("reads the shared task_info contract fixture", () => {
+    const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info.json"), "utf8").trim();
+    expect(classifyEvent(golden)).toEqual({ kind: "known", event: { type: "task_info", folder: "~/Downloads", sandbox: "workspace-write" } });
   });
   it("tells an unknown type from a malformed frame", () => {
     expect(classifyEvent('{"type":"future_thing","x":1}')).toEqual({ kind: "unknown-type" });

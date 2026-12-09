@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { managementEvent, managementSocket, taskSocket } from "./management";
 
@@ -9,7 +11,7 @@ describe("desktop management contract", () => {
   it("recognizes the server's bounded snapshot and rejection vocabulary", () => {
     const tasks = [initial, next];
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks }))).toEqual({
-      type: "snapshot", tasks, startupFailures: [],
+      type: "snapshot", tasks, startupFailures: [], recentFolders: [], sandboxChoice: false,
     });
     expect(managementEvent('{"type":"rejected","reason":"busy"}')).toEqual({
       type: "rejected", reason: "busy",
@@ -26,7 +28,7 @@ describe("desktop management contract", () => {
       failed: next.task,
     };
     expect(managementEvent(JSON.stringify(event))).toEqual({
-      type: "snapshot", tasks: event.tasks, startupFailures: [next.task],
+      type: "snapshot", tasks: event.tasks, startupFailures: [next.task], recentFolders: [], sandboxChoice: false,
     });
   });
 
@@ -34,7 +36,7 @@ describe("desktop management contract", () => {
     const snapshot = { type: "snapshot", tasks: [] };
     const failed = [next.task, initial.task];
     expect(managementEvent(JSON.stringify({ ...snapshot, failed }))).toEqual({
-      ...snapshot, startupFailures: failed,
+      ...snapshot, startupFailures: failed, recentFolders: [], sandboxChoice: false,
     });
     for (const invalid of [[], [next.task], [next.task, next.task], [...failed, "0000000000000003"],
       [next.task, "bad-id"], null]) {
@@ -53,7 +55,7 @@ describe("desktop management contract", () => {
     ]) {
       expect(managementEvent(JSON.stringify({ type: "snapshot", tasks }))).toBeNull();
     }
-    expect(managementEvent("x".repeat(1025))).toBeNull();
+    expect(managementEvent("x".repeat(16385))).toBeNull();
   });
 
   it("builds URLs only from a loopback browser origin and validated selector", () => {
@@ -63,5 +65,60 @@ describe("desktop management contract", () => {
     expect(taskSocket("ws://elsewhere.invalid", origin)).toBeNull();
     expect(managementSocket({ ...origin, hostname: "elsewhere.invalid" })).toBeNull();
     expect(managementSocket({ ...origin, port: "65536" })).toBeNull();
+  });
+});
+
+describe("task start options in the management contract", () => {
+  const golden = (name: string) =>
+    readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
+
+  it("reads the shared snapshot and rejection fixtures", () => {
+    expect(managementEvent(golden("snapshot_options"))).toEqual({
+      type: "snapshot", tasks: [initial], startupFailures: [],
+      recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true,
+    });
+    expect(managementEvent(golden("rejected_folder"))).toEqual({ type: "rejected", reason: "folder_missing" });
+  });
+
+  it("accepts a snapshot with or without the new keys, alongside a startup failure", () => {
+    const base = { type: "snapshot", tasks: [initial] };
+    expect(managementEvent(JSON.stringify(base))).toMatchObject({ recentFolders: [], sandboxChoice: false });
+    expect(managementEvent(JSON.stringify({ ...base, recent_folders: [] }))).toMatchObject({ recentFolders: [] });
+    expect(managementEvent(JSON.stringify({ ...base, sandbox_choice: false }))).toMatchObject({ sandboxChoice: false });
+    expect(managementEvent(JSON.stringify({ ...base, failed: initial.task, recent_folders: ["/w"], sandbox_choice: true })))
+      .toEqual({ type: "snapshot", tasks: [initial], startupFailures: [initial.task], recentFolders: ["/w"], sandboxChoice: true });
+  });
+
+  it("rejects malformed recent folders or choice flags", () => {
+    const base = { type: "snapshot", tasks: [] };
+    for (const recent_folders of [
+      ["1", "2", "3", "4", "5", "6"], [3], [""], ["x".repeat(1025)], ["/a\nb"], ["/‮gpj"], "~/a", null, {},
+    ]) {
+      expect(managementEvent(JSON.stringify({ ...base, recent_folders })), JSON.stringify(recent_folders)).toBeNull();
+    }
+    for (const sandbox_choice of ["true", 1, null]) {
+      expect(managementEvent(JSON.stringify({ ...base, sandbox_choice }))).toBeNull();
+    }
+    expect(managementEvent(JSON.stringify({ ...base, recent_folders: [], extra: 1 }))).toBeNull();
+  });
+
+  it("accepts a worst-case snapshot up to the new size limit", () => {
+    const recent_folders = Array.from({ length: 5 }, (_, i) => `/${i}${'\\"'.repeat(511)}`.slice(0, 1024));
+    const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], recent_folders, sandbox_choice: true });
+    expect(raw.length).toBeGreaterThan(10000);
+    expect(managementEvent(raw)).toMatchObject({ recentFolders: recent_folders });
+    const padded = `${JSON.stringify({ type: "snapshot", tasks: [] })}${" ".repeat(15000)}`;
+    expect(managementEvent(padded)).not.toBeNull();
+    expect(managementEvent(`${padded}${" ".repeat(16384 - padded.length + 1)}`)).toBeNull();
+  });
+
+  it("knows every rejection reason and no other", () => {
+    for (const reason of ["folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable",
+      "sandbox_unavailable", "confirm_required", "invalid", "busy"]) {
+      expect(managementEvent(JSON.stringify({ type: "rejected", reason }))).toEqual({ type: "rejected", reason });
+    }
+    for (const reason of ["folder_gone", "ENOENT", "", null]) {
+      expect(managementEvent(JSON.stringify({ type: "rejected", reason }))).toBeNull();
+    }
   });
 });

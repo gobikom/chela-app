@@ -1,5 +1,8 @@
 const TASK_LIMIT = 2;
-const SNAPSHOT_LIMIT = 1024;
+// Room for two tasks and five 1024-byte recent folders after JSON escaping (bridge MAX_WRITE_BUFFER).
+const SNAPSHOT_LIMIT = 16384;
+const RECENT_LIMIT = 5;
+const FOLDER_LIMIT = 1024;
 const ID = /^[a-f0-9]{16}$/;
 
 declare const taskIdBrand: unique symbol;
@@ -11,10 +14,22 @@ export type ManagedTask = {
   request: TaskId | null;
   phase: TaskPhase;
 };
+/** Why the bridge refused a command before submitting it. Closed set (bridge/src/manager.rs). */
+export const REJECTED_REASONS = [
+  "invalid", "busy", "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable",
+  "sandbox_unavailable", "confirm_required",
+] as const;
+export type RejectedReason = (typeof REJECTED_REASONS)[number];
 export type ManagementEvent =
-  | { type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[] }
+  | {
+    type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[];
+    /** The bridge's display form of recently used work folders, most recent first; [] from an older bridge. */
+    recentFolders: string[];
+    /** Whether a new task may choose its sandbox preset on this host; false from an older bridge. */
+    sandboxChoice: boolean;
+  }
   | { type: "result"; operation: "create" | "close"; id: TaskId; disposition: Disposition }
-  | { type: "rejected"; reason: "invalid" | "busy" };
+  | { type: "rejected"; reason: RejectedReason };
 
 const dispositions = ["accepted", "duplicate", "denied", "unknown"] as const;
 type Disposition = typeof dispositions[number];
@@ -53,6 +68,27 @@ function failureIds(value: unknown): TaskId[] | null {
   return first && second && first !== second ? [first, second] : null;
 }
 
+// Display text only: bounded, and no control or bidi characters (the bridge rejects those too).
+function spoofable(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) return true;
+  }
+  return false;
+}
+
+function recentFolders(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > RECENT_LIMIT) return null;
+  const folders: string[] = [];
+  for (const folder of value as unknown[]) {
+    if (typeof folder !== "string" || folder.length === 0 || folder.length > FOLDER_LIMIT || spoofable(folder)) {
+      return null;
+    }
+    folders.push(folder);
+  }
+  return folders;
+}
+
 export function managementEvent(raw: string): ManagementEvent | null {
   if (raw.length > SNAPSHOT_LIMIT) return null;
   let data: unknown;
@@ -73,14 +109,20 @@ export function managementEvent(raw: string): ManagementEvent | null {
     return null;
   }
   const keys = Object.keys(input).length;
-  if (input.type === "rejected" && keys === 2 && (input.reason === "invalid" || input.reason === "busy")) {
-    return { type: "rejected", reason: input.reason };
+  const reason = REJECTED_REASONS.find((allowed) => allowed === input.reason);
+  if (input.type === "rejected" && keys === 2 && reason) {
+    return { type: "rejected", reason };
   }
   if (input.type !== "snapshot" || !Array.isArray(input.tasks) || input.tasks.length > TASK_LIMIT) {
     return null;
   }
   const startupFailures = Object.hasOwn(input, "failed") ? failureIds(input.failed) : [];
-  if (!startupFailures || keys !== (startupFailures.length ? 3 : 2)) return null;
+  const hasRecent = Object.hasOwn(input, "recent_folders");
+  const hasChoice = Object.hasOwn(input, "sandbox_choice");
+  const recent = hasRecent ? recentFolders(input.recent_folders) : [];
+  if (!startupFailures || !recent || (hasChoice && typeof input.sandbox_choice !== "boolean")) return null;
+  const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice);
+  if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
   for (const value of input.tasks as unknown[]) {
     const task = row(value);
@@ -89,7 +131,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
     }
     tasks.push(task);
   }
-  return { type: "snapshot", tasks, startupFailures };
+  return { type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true };
 }
 
 type LocalAddress = Pick<Location, "protocol" | "hostname" | "port">;

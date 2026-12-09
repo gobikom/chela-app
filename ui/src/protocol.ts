@@ -11,6 +11,10 @@ export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 
+/** chela's `--sandbox` presets, in the wire spelling (bridge/src/wire/start.rs `SandboxPreset`). */
+export const SANDBOX_PRESETS = ["read-only", "workspace-write", "danger-full-access"] as const;
+export type SandboxPreset = (typeof SANDBOX_PRESETS)[number];
+
 export type UiEvent =
   | { type: "turn_started" }
   | { type: "text"; text: string }
@@ -26,6 +30,7 @@ export type UiEvent =
   | { type: "turn_failed"; reason: TurnFailureReason }
   | { type: "diagnostic"; message: string }
   | { type: "approval_status"; waiting: boolean }
+  | { type: "task_info"; folder: string; sandbox: SandboxPreset | null }
   | { type: "error"; code: string };
 
 export const EVENT_TYPES = [
@@ -43,12 +48,13 @@ export const EVENT_TYPES = [
   "turn_failed",
   "diagnostic",
   "approval_status",
+  "task_info",
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "boolean" | "string|null" | "activity-category" | "turn-failure-reason";
+type Field = "string" | "boolean" | "string|null" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -66,10 +72,11 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_failed: { reason: "turn-failure-reason" },
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
+  task_info: { folder: "string", sandbox: "sandbox-preset|null" },
   error: { code: "string" },
 };
 
-// The two closed-set fields are projected in classifyEvent before this runs, so they never pass here.
+// The closed-set fields are projected in classifyEvent before this runs, so they never pass here.
 const fieldOk = (value: unknown, field: Field) =>
   field === "string|null" ? value === null || typeof value === "string" : typeof value === field;
 
@@ -112,6 +119,12 @@ export function classifyEvent(raw: string): Classified {
   if (type === "turn_failed") {
     const reason = TURN_FAILURE_REASONS.find((allowed) => allowed === record.reason) ?? "unknown";
     return { kind: "known", event: { type, reason } };
+  }
+  // Read-only task state: the folder must be text; a missing, odd or newer preset reads as none (null).
+  if (type === "task_info") {
+    if (typeof record.folder !== "string") return { kind: "malformed", cause: "task_info.folder" };
+    const sandbox = SANDBOX_PRESETS.find((allowed) => allowed === record.sandbox) ?? null;
+    return { kind: "known", event: { type, folder: record.folder, sandbox } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.
