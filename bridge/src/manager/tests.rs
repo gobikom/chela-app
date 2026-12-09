@@ -32,6 +32,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
             provider: Provider::Zai,
         }],
         default_model: Some("glm-5.2"),
+        preferences: None,
     })
     .unwrap();
     assert_eq!(
@@ -968,6 +969,17 @@ async fn dispatched_command(owner: &Owner) -> Command {
             start: start.clone(),
         },
         Command::Close { task } => Command::Close { task: task.clone() },
+        Command::Preferences {
+            request,
+            language,
+            sandbox,
+            model,
+        } => Command::Preferences {
+            request: request.clone(),
+            language: *language,
+            sandbox: *sandbox,
+            model: model.clone(),
+        },
     };
     assert!(work.complete(Disposition::Accepted));
     command
@@ -1203,7 +1215,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         }
     );
     assert!(matches!(
-        check(full, true, &Catalog::default()),
+        check(full, true, &Snapshot::default()),
         Ok(Checked::Folder { .. })
     ));
     let catalog = sample_catalog();
@@ -1218,7 +1230,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             model: Some("chatgpt-codex/gpt-6.2".into()),
         }
     );
-    let Ok(Checked::Folder { model, .. }) = check(with_model, true, &catalog) else {
+    let Ok(Checked::Folder { model, .. }) = check(with_model, true, &with_models()) else {
         panic!("folder check expected")
     };
     assert_eq!(
@@ -1239,6 +1251,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         sandbox_choice: true,
         models: entries,
         default_model: catalog.default_model().map(ModelId::as_str),
+        preferences: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1256,6 +1269,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         sandbox_choice: true,
         models: Vec::new(),
         default_model: None,
+        preferences: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1281,6 +1295,51 @@ fn management_contract_fixtures_match_the_rust_types() {
     for error in FolderError::ALL {
         assert!(REJECTED_REASONS.contains(&error.as_code()), "{error:?}");
     }
+    // Remembered choices (plan item 3, D3).
+    let command = decode("management/preferences_command.json");
+    assert_eq!(
+        command,
+        WireCommand::Preferences {
+            request: WireId::from(0x0011_2233_aabb_ccdd),
+            language: Some(Language::Th),
+            sandbox: Some(SafetyPreference::ReadOnly),
+            model: None,
+        }
+    );
+    let Ok(Checked::Ready(command)) = check(command, true, &with_preferences()) else {
+        panic!("a ready preferences command expected")
+    };
+    let pending = Pending::new(&command, Instant::now());
+    assert_eq!(
+        serde_json::to_string(&pending.event(Disposition::Accepted)).unwrap(),
+        fixture("management/result_preferences.json")
+    );
+    let preferences = Preferences {
+        language: Some(Language::Th),
+        sandbox: Some(SafetyPreference::ReadOnly),
+        model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
+        model_reset: false,
+    };
+    let entries: Vec<_> = catalog
+        .entries()
+        .map(|(id, provider)| ModelEntry {
+            id: id.as_str(),
+            provider,
+        })
+        .collect();
+    let snapshot = Event::Snapshot {
+        tasks: &[],
+        failed: None,
+        recent_folders: &["~/shop".into()],
+        sandbox_choice: true,
+        models: entries,
+        default_model: catalog.default_model().map(ModelId::as_str),
+        preferences: Some(PreferencesEntry::from(&preferences)),
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        fixture("management/snapshot_preferences.json")
+    );
 }
 
 /// Unless read-only, the home folder is refused on the create path too.
@@ -1451,4 +1510,304 @@ async fn a_model_survives_the_folder_check() {
         json!({"type":"rejected","reason":"model_not_offered"})
     );
     owner.close();
+}
+
+/// A host that can save choices: the sample catalog and default preferences.
+fn with_preferences() -> Snapshot {
+    Snapshot {
+        preferences: Some(Preferences::default()),
+        ..with_models()
+    }
+}
+
+/// The snapshot frame of [`with_preferences`].
+fn preferences_frame() -> Value {
+    let mut frame = models_frame();
+    frame["preferences"] = json!({"language":null,"sandbox":null,"model":null,"model_reset":false});
+    frame
+}
+
+async fn dispatched_preferences(
+    owner: &Owner,
+) -> (Option<Language>, Option<SafetyPreference>, Option<String>) {
+    let Command::Preferences {
+        request,
+        language,
+        sandbox,
+        model,
+    } = dispatched_command(owner).await
+    else {
+        panic!("preferences expected")
+    };
+    assert_eq!(request, WireId::from(7));
+    (language, sandbox, model.map(|m| m.as_str().to_owned()))
+}
+
+/// A valid `preferences` command reaches the owner checked and typed, and its receipt comes back
+/// as `operation:"preferences"` (AC2, AC3).
+#[tokio::test]
+async fn a_preferences_command_reaches_the_owner_and_gets_its_own_result() {
+    let (owner, transport) = manager_owner::channel(with_preferences());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, preferences_frame());
+    let cases = [
+        (
+            json!({"language":"th","sandbox":"read-only","model":"chatgpt-codex/gpt-6.2"}),
+            (
+                Some(Language::Th),
+                Some(SafetyPreference::ReadOnly),
+                Some("chatgpt-codex/gpt-6.2".to_owned()),
+            ),
+        ),
+        (
+            json!({"language":"en","sandbox":"workspace-write","model":"agent/claude-sonnet-5"}),
+            (
+                Some(Language::En),
+                Some(SafetyPreference::WorkspaceWrite),
+                Some("agent/claude-sonnet-5".to_owned()),
+            ),
+        ),
+        (
+            json!({"language":null,"sandbox":null,"model":null}),
+            (None, None, None),
+        ),
+    ];
+    for (fields, expected) in cases {
+        let mut frame = json!({"type":"preferences","request":ID});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        client.input.send(Message::text(frame.to_string())).unwrap();
+        assert_eq!(dispatched_preferences(&owner).await, expected, "{frame}");
+        assert_eq!(
+            client.next().await,
+            json!({"type":"result","operation":"preferences","id":ID,"disposition":"accepted"})
+        );
+    }
+    owner.close();
+}
+
+/// Closed sets, required keys, the host's Safety gate, the catalog and the host's support are all
+/// checked before any submit, with fixed codes only (AC2).
+#[tokio::test]
+async fn preferences_rules_reject_with_fixed_codes_before_any_submit() {
+    let ok = json!({"language":"th","sandbox":"read-only","model":null});
+    let with = |patch: Value| {
+        let mut fields = ok.clone();
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        fields
+    };
+    let without = |key: &str| {
+        let mut fields = ok.clone();
+        fields.as_object_mut().unwrap().remove(key);
+        fields
+    };
+    let cases = [
+        // Full access can never be remembered: there is no such variant.
+        (
+            true,
+            with(json!({"sandbox":"danger-full-access"})),
+            "invalid",
+        ),
+        (
+            false,
+            with(json!({"sandbox":"danger-full-access"})),
+            "invalid",
+        ),
+        (true, with(json!({"sandbox":"full"})), "invalid"),
+        (true, with(json!({"sandbox":"read_only"})), "invalid"),
+        (true, with(json!({"language":"fr"})), "invalid"),
+        (true, with(json!({"language":"TH"})), "invalid"),
+        (true, with(json!({"language":7})), "invalid"),
+        (true, with(json!({"model_reset":true})), "invalid"),
+        (true, with(json!({"recent_folders":["~/a"]})), "invalid"),
+        (true, with(json!({"confirm_full_access":true})), "invalid"),
+        (true, with(json!({"folder":"~/a"})), "invalid"),
+        (true, without("language"), "invalid"),
+        (true, without("sandbox"), "invalid"),
+        (true, without("model"), "invalid"),
+        (true, with(json!({"request":null})), "invalid"),
+        (true, with(json!({"request":"XYZ"})), "invalid"),
+        (false, ok.clone(), "sandbox_unavailable"),
+        (
+            false,
+            with(json!({"sandbox":"workspace-write"})),
+            "sandbox_unavailable",
+        ),
+        (true, with(json!({"model":"glm-5.2"})), "model_not_offered"),
+        (true, with(json!({"model":"--model"})), "invalid"),
+        (true, with(json!({"model":"a/../b"})), "invalid"),
+        (true, with(json!({"model":""})), "invalid"),
+        (true, with(json!({"model":7})), "invalid"),
+    ];
+    for (choice, fields, reason) in cases {
+        let (owner, transport) = manager_owner::channel(with_preferences());
+        let mut client = Client::start_checked(&transport, host(choice), |_| {});
+        assert_eq!(client.next().await, preferences_frame());
+        let mut frame = json!({"type":"preferences","request":ID});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert_eq!(
+            create_reply(&mut client, &frame).await,
+            json!({"type":"rejected","reason":reason}),
+            "{frame} choice={choice}"
+        );
+        assert!(owner.try_dispatch().is_none(), "{frame}");
+        owner.close();
+    }
+}
+
+/// Without Safety choice a host can still remember the language and model (D5).
+#[tokio::test]
+async fn preferences_without_safety_choice_still_save_language_and_model() {
+    let (owner, transport) = manager_owner::channel(with_preferences());
+    let mut client = Client::start_checked(&transport, host(false), |_| {});
+    assert_eq!(client.next().await, preferences_frame());
+    let frame = json!({"type":"preferences","request":ID,"language":"th","sandbox":null,
+        "model":"chatgpt-codex/gpt-6.2"});
+    client.input.send(Message::text(frame.to_string())).unwrap();
+    assert_eq!(
+        dispatched_preferences(&owner).await,
+        (
+            Some(Language::Th),
+            None,
+            Some("chatgpt-codex/gpt-6.2".to_owned())
+        )
+    );
+    owner.close();
+}
+
+/// A host that shows no preferences (the CLI, or today's desktop app) refuses the command, even a
+/// well-formed one, and its snapshot frame has no `preferences` key (AC2, AC4).
+#[tokio::test]
+async fn a_host_without_preferences_refuses_the_command_and_omits_the_key() {
+    for snapshot in [Snapshot::default(), with_models()] {
+        let (owner, transport) = manager_owner::channel(snapshot);
+        let mut client = Client::start_checked(&transport, host(true), |_| {});
+        let first = client.next().await;
+        assert!(first.get("preferences").is_none(), "{first}");
+        for fields in [
+            json!({"language":"th","sandbox":"read-only","model":null}),
+            json!({"language":null,"sandbox":null,"model":null}),
+        ] {
+            let mut frame = json!({"type":"preferences","request":ID});
+            frame
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert_eq!(
+                create_reply(&mut client, &frame).await,
+                json!({"type":"rejected","reason":"invalid"}),
+                "{frame}"
+            );
+        }
+        assert!(owner.try_dispatch().is_none());
+        owner.close();
+    }
+}
+
+/// One command at a time: a save while a create is pending is `busy`, and so is a create while a
+/// save is pending; the save then gets its own receipt (AC2, AC3).
+#[tokio::test]
+async fn preferences_share_the_single_receipt_with_create_and_close() {
+    let (owner, transport) = manager_owner::channel(with_preferences());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, preferences_frame());
+    let save =
+        json!({"type":"preferences","request":ID,"language":"th","sandbox":null,"model":null});
+    client.submit("create").await; // pending, not dispatched
+    assert_eq!(
+        create_reply(&mut client, &save).await,
+        json!({"type":"rejected","reason":"busy"})
+    );
+    let work = owner.try_dispatch().unwrap();
+    assert!(matches!(work.command(), Command::Create { .. }));
+    assert!(work.complete(Disposition::Accepted));
+    drop(work);
+    assert_eq!(
+        client.next().await,
+        json!({"type":"result","operation":"create","id":ID,"disposition":"accepted"})
+    );
+    client.input.send(Message::text(save.to_string())).unwrap();
+    for other in [
+        json!({"type":"create","request":ID}),
+        json!({"type":"close","task":ID}),
+        save.clone(),
+    ] {
+        assert_eq!(
+            create_reply(&mut client, &other).await,
+            json!({"type":"rejected","reason":"busy"}),
+            "{other}"
+        );
+    }
+    let work = owner.try_dispatch().unwrap();
+    assert!(matches!(work.command(), Command::Preferences { .. }));
+    assert!(work.complete(Disposition::Denied));
+    assert_eq!(
+        client.next().await,
+        json!({"type":"result","operation":"preferences","id":ID,"disposition":"denied"})
+    );
+    owner.close();
+}
+
+/// A save the owner never completes reports `unknown` once, like a create (AC3).
+#[tokio::test]
+async fn an_unanswered_save_yields_unknown_once() {
+    let (owner, transport) = manager_owner::channel(with_preferences());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, preferences_frame());
+    let save =
+        json!({"type":"preferences","request":ID,"language":null,"sandbox":null,"model":null});
+    client.input.send(Message::text(save.to_string())).unwrap();
+    // The following busy reply proves the save was admitted (no sleep as a barrier).
+    assert_eq!(
+        create_reply(&mut client, &save).await,
+        json!({"type":"rejected","reason":"busy"})
+    );
+    let work = owner.try_dispatch().unwrap();
+    assert_eq!(
+        client.next().await,
+        json!({"type":"result","operation":"preferences","id":ID,"disposition":"unknown"})
+    );
+    assert!(!work.complete(Disposition::Accepted));
+    owner.close();
+    client.closed().await;
+}
+
+/// The snapshot shows the host's preferences; a model outside the catalog is never written (AC4).
+#[tokio::test(start_paused = true)]
+async fn the_snapshot_shows_preferences_and_never_an_unoffered_model() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start(&transport, false);
+    assert_eq!(client.next().await, empty());
+    let catalog = sample_catalog();
+    assert!(owner.publish(Snapshot {
+        preferences: Some(Preferences {
+            language: Some(Language::En),
+            sandbox: Some(SafetyPreference::WorkspaceWrite),
+            model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
+            model_reset: true,
+        }),
+        ..with_models()
+    }));
+    let mut expected = models_frame();
+    expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
+        "model":"chatgpt-codex/gpt-6.2","model_reset":true});
+    assert_eq!(client.next().await, expected);
+    // The same model id from a catalog this snapshot does not carry.
+    let other = Catalog::new("glm-5.2", &[]).unwrap();
+    assert!(owner.publish(Snapshot {
+        preferences: Some(Preferences {
+            model: other.get("glm-5.2").cloned(),
+            ..Preferences::default()
+        }),
+        ..with_models()
+    }));
+    client.closed().await;
 }

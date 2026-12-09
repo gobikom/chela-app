@@ -296,3 +296,99 @@ it("sends the folder and Safety level, and gives every folder refusal its own ou
   }
   manager.close();
 });
+
+it("saves preferences exactly as the shared golden frame, only on a host that shows them", () => {
+  const sockets: Socket[] = [];
+  const update = vi.fn();
+  const manager = connectManager({
+    token: "fixture",
+    update,
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  const socket = sockets[0]!;
+  const golden = (name: string) =>
+    readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
+  const choice = { language: "th", sandbox: "read-only", model: null } as const;
+  // Before any snapshot, and on a host without preferences, nothing is sent.
+  expect(manager.savePreferences(choice)).toBe(false);
+  socket.frame({ type: "snapshot", tasks: [] });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: null }));
+  expect(manager.savePreferences(choice)).toBe(false);
+  expect(socket.sent).toEqual([]);
+  socket.frame(JSON.parse(golden("snapshot_preferences")) as object);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", modelReset: false },
+  }));
+  expect(manager.savePreferences(choice)).toBe(true);
+  const sent = socket.sent[0]!;
+  const request = (JSON.parse(sent) as { request: string }).request;
+  expect(request).toMatch(/^[0-9a-f]{16}$/);
+  // Byte for byte, key order included, apart from the random request id.
+  expect(sent).toBe(golden("preferences_command").replace("00112233aabbccdd", request));
+  // One command at a time: neither another save nor a create goes out while the save is in flight.
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: true, preferenceOutcome: null }));
+  expect(manager.savePreferences(choice)).toBe(false);
+  expect(manager.create()).toBe(false);
+  expect(socket.sent).toHaveLength(1);
+  manager.close();
+});
+
+it("keeps preference outcomes apart from the task outcome", () => {
+  vi.useFakeTimers();
+  const sockets: Socket[] = [];
+  const update = vi.fn();
+  const manager = connectManager({
+    token: "fixture",
+    update,
+    delay: () => 1,
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, model_reset: false } };
+  const first = sockets[0]!;
+  first.frame(snapshot);
+  const choice = { language: "en", sandbox: null, model: null } as const;
+  // A task outcome stays put while saves come and go.
+  expect(manager.create()).toBe(true);
+  first.frame({ type: "rejected", reason: "busy" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "busy" }));
+  expect(manager.savePreferences(choice)).toBe(true);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: true, outcome: "busy", preferenceOutcome: null }));
+  const request = (JSON.parse(first.sent.at(-1)!) as { request: string }).request;
+  // A create receipt with the same id does not answer a save.
+  first.frame({ type: "result", operation: "create", id: request, disposition: "accepted" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: true }));
+  first.frame({ type: "result", operation: "preferences", id: request, disposition: "denied" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome: "busy", preferenceOutcome: "denied" }));
+  const expected: Record<string, string> = {
+    busy: "busy", invalid: "invalid", model_not_offered: "model_not_offered", sandbox_unavailable: "invalid",
+    confirm_required: "invalid", folder_missing: "invalid",
+  };
+  for (const [reason, preferenceOutcome] of Object.entries(expected)) {
+    expect(manager.savePreferences(choice)).toBe(true);
+    first.frame({ type: "rejected", reason });
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, outcome: "busy", preferenceOutcome }));
+    expect(update.mock.lastCall?.[0].code).toBeUndefined();
+  }
+  // A save cut off by a disconnect is unknown; the task outcome is untouched and nothing is replayed.
+  expect(manager.savePreferences(choice)).toBe(true);
+  first.close();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", outcome: "busy", preferenceOutcome: "unknown" }));
+  vi.advanceTimersByTime(5);
+  const second = sockets[1]!;
+  second.frame(snapshot);
+  expect(second.sent).toEqual([]);
+  // A task result never clears the last preference outcome.
+  expect(manager.create()).toBe(true);
+  const create = (JSON.parse(second.sent[0]!) as { request: string }).request;
+  second.frame({ type: "result", operation: "create", id: create, disposition: "accepted" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "accepted", preferenceOutcome: "unknown" }));
+  manager.close();
+});

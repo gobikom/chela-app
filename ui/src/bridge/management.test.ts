@@ -11,7 +11,7 @@ describe("desktop management contract", () => {
   it("recognizes the server's bounded snapshot and rejection vocabulary", () => {
     const tasks = [initial, next];
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks }))).toEqual({
-      type: "snapshot", tasks, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null,
+      type: "snapshot", tasks, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null,
     });
     expect(managementEvent('{"type":"rejected","reason":"busy"}')).toEqual({
       type: "rejected", reason: "busy",
@@ -28,7 +28,7 @@ describe("desktop management contract", () => {
       failed: next.task,
     };
     expect(managementEvent(JSON.stringify(event))).toEqual({
-      type: "snapshot", tasks: event.tasks, startupFailures: [next.task], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null,
+      type: "snapshot", tasks: event.tasks, startupFailures: [next.task], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null,
     });
   });
 
@@ -36,7 +36,7 @@ describe("desktop management contract", () => {
     const snapshot = { type: "snapshot", tasks: [] };
     const failed = [next.task, initial.task];
     expect(managementEvent(JSON.stringify({ ...snapshot, failed }))).toEqual({
-      ...snapshot, startupFailures: failed, recentFolders: [], sandboxChoice: false, models: [], defaultModel: null,
+      ...snapshot, startupFailures: failed, recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null,
     });
     for (const invalid of [[], [next.task], [next.task, next.task], [...failed, "0000000000000003"],
       [next.task, "bad-id"], null]) {
@@ -75,7 +75,7 @@ describe("task start options in the management contract", () => {
   it("reads the shared snapshot and rejection fixtures", () => {
     expect(managementEvent(golden("snapshot_options"))).toEqual({
       type: "snapshot", tasks: [initial], startupFailures: [],
-      recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true, models: [], defaultModel: null,
+      recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true, models: [], defaultModel: null, preferences: null,
     });
     expect(managementEvent(golden("rejected_folder"))).toEqual({ type: "rejected", reason: "folder_missing" });
     expect(managementEvent(golden("rejected_confirm_required"))).toEqual({ type: "rejected", reason: "confirm_required" });
@@ -84,7 +84,7 @@ describe("task start options in the management contract", () => {
     expect(managementEvent(golden("snapshot_models"))).toEqual({
       type: "snapshot", tasks: [], startupFailures: [], recentFolders: [], sandboxChoice: true,
       models: [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }],
-      defaultModel: "agent/claude-sonnet-5",
+      defaultModel: "agent/claude-sonnet-5", preferences: null,
     });
   });
 
@@ -98,7 +98,7 @@ describe("task start options in the management contract", () => {
     expect(managementEvent(JSON.stringify({ ...base, recent_folders: [] }))).toMatchObject({ recentFolders: [] });
     expect(managementEvent(JSON.stringify({ ...base, sandbox_choice: false }))).toMatchObject({ sandboxChoice: false });
     expect(managementEvent(JSON.stringify({ ...base, failed: initial.task, recent_folders: ["/w"], sandbox_choice: true })))
-      .toEqual({ type: "snapshot", tasks: [initial], startupFailures: [initial.task], recentFolders: ["/w"], sandboxChoice: true, models: [], defaultModel: null });
+      .toEqual({ type: "snapshot", tasks: [initial], startupFailures: [initial.task], recentFolders: ["/w"], sandboxChoice: true, models: [], defaultModel: null, preferences: null });
   });
 
   it("rejects malformed recent folders or choice flags", () => {
@@ -180,5 +180,57 @@ describe("task start options in the management contract", () => {
     const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id });
     expect(raw.length).toBeLessThanOrEqual(16384);
     expect(managementEvent(raw)).toMatchObject({ models, recentFolders: recent_folders });
+  });
+  it("reads the shared preferences fixtures (snapshot and result)", () => {
+    expect(managementEvent(golden("snapshot_preferences"))).toEqual({
+      type: "snapshot", tasks: [], startupFailures: [], recentFolders: ["~/shop"], sandboxChoice: true,
+      models: [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }],
+      defaultModel: "agent/claude-sonnet-5",
+      preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", modelReset: false },
+    });
+    expect(managementEvent(golden("result_preferences"))).toEqual({
+      type: "result", operation: "preferences", id: "00112233aabbccdd", disposition: "accepted",
+    });
+  });
+
+  it("reads preferences only within closed sets, with an offered model or null", () => {
+    const models = [{ id: "a", provider: "anthropic" }, { id: "b", provider: "zai" }];
+    const base = { type: "snapshot", tasks: [], models, default_model: "a" };
+    const ok = { language: null, sandbox: null, model: null, model_reset: false };
+    expect(managementEvent(JSON.stringify({ ...base, preferences: ok })))
+      .toMatchObject({ preferences: { language: null, sandbox: null, model: null, modelReset: false } });
+    expect(managementEvent(JSON.stringify({ ...base, preferences: { language: "en", sandbox: "workspace-write", model: "b", model_reset: true } })))
+      .toMatchObject({ preferences: { language: "en", sandbox: "workspace-write", model: "b", modelReset: true } });
+    // Without a catalog only the default model (null) can be remembered.
+    expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: ok }))).toMatchObject({ preferences: { model: null } });
+    for (const patch of [
+      { sandbox: "danger-full-access" }, // Full access is never remembered
+      { sandbox: "full" }, { sandbox: "read_only" }, { language: "fr" }, { language: "TH" }, { language: 1 },
+      { model: "c" }, // not offered
+      { model: 3 }, { model_reset: "false" }, { model_reset: null }, { extra: 1 },
+    ]) {
+      expect(managementEvent(JSON.stringify({ ...base, preferences: { ...ok, ...patch } })), JSON.stringify(patch)).toBeNull();
+    }
+    for (const preferences of [null, [], "th", {}, { language: null, sandbox: null, model: null }]) {
+      expect(managementEvent(JSON.stringify({ ...base, preferences })), JSON.stringify(preferences)).toBeNull();
+    }
+    expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: { ...ok, model: "a" } }))).toBeNull();
+  });
+
+  it("knows the preferences result and no other new operation", () => {
+    const result = { type: "result", operation: "preferences", id: initial.task, disposition: "denied" };
+    expect(managementEvent(JSON.stringify(result))).toEqual(result);
+    for (const operation of ["preference", "settings", "save", null]) {
+      expect(managementEvent(JSON.stringify({ ...result, operation }))).toBeNull();
+    }
+  });
+
+  it("fits the bridge's worst case with preferences under the size limit", () => {
+    const recent_folders = Array.from({ length: 5 }, (_, i) => `/${i}${'\\"'.repeat(511)}`.slice(0, 1024));
+    const models = Array.from({ length: 8 }, (_, i) => ({ id: `agent/${i}${"x".repeat(128)}`.slice(0, 128), provider: "claude_code" }));
+    const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, model_reset: true };
+    const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences });
+    expect(raw.length).toBeLessThanOrEqual(16384);
+    expect(managementEvent(raw)).toMatchObject({ preferences: { model: models[7]!.id, modelReset: true } });
   });
 });

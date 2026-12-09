@@ -1,6 +1,9 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
-import { managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type OfferedModel, type RejectedReason, type TaskId } from "./management";
+import {
+  managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
+  type TaskId,
+} from "./management";
 
 type Result = Extract<ManagementEvent, { type: "result" }>;
 /** Folder refusals keep their own code so each one can show its own message (`folder.error.*`). */
@@ -9,6 +12,10 @@ export const FOLDER_OUTCOMES = [
 ] as const;
 export type FolderOutcome = (typeof FOLDER_OUTCOMES)[number];
 export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered" | FolderOutcome;
+/** How the last preferences save ended. Kept apart from `outcome`, so a save never drives the task status line. */
+export type PreferenceOutcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered";
+/** What a save sends: the full set every time (replace, not merge); null = back to the default. */
+export type SavedPreferences = Omit<Preferences, "modelReset">;
 export type ManagementState = {
   tasks: ManagedTask[];
   status: "connecting" | "ready" | "closed" | "failed";
@@ -26,13 +33,20 @@ export type ManagementState = {
   models: OfferedModel[];
   /** The id of `models[0]`; null exactly when `models` is empty. */
   defaultModel: string | null;
+  /** The host's remembered choices; null or absent when the host cannot save them. */
+  preferences?: Preferences | null;
+  /** The last preferences save's outcome; null while one is in flight or before any. */
+  preferenceOutcome?: PreferenceOutcome | null;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
-type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome">;
+type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "preferenceOutcome">;
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
 export type CreateOptions = { folder: string; sandbox?: SandboxPreset; model?: string };
-type Command = { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string } | { type: "close"; task: TaskId };
+type Command =
+  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string }
+  | { type: "close"; task: TaskId }
+  | ({ type: "preferences"; request: string } & SavedPreferences);
 type Options = {
   token: string;
   update: (state: ManagementState) => void;
@@ -55,9 +69,13 @@ function outcomeOf(reason: RejectedReason): Exclude<Outcome, Result["disposition
   return reason === "confirm_required" || reason === "sandbox_unavailable" ? "invalid" : reason;
 }
 
+function preferenceOutcomeOf(reason: RejectedReason): PreferenceOutcome {
+  return reason === "busy" || reason === "model_not_offered" ? reason : "invalid";
+}
+
 function matches(command: Command, result: Result): boolean {
   return command.type === result.operation
-    && result.id === (command.type === "create" ? command.request : command.task);
+    && result.id === (command.type === "close" ? command.task : command.request);
 }
 
 export function connectManager({ token, update, open = (url, protocols) => new WebSocket(url, protocols), delay = backoff }: Options) {
@@ -84,13 +102,15 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     ws = null;
     clearTimeout(stable);
     clearTimeout(response);
-    const outcome = pending ? "unknown" : state.outcome;
+    const saving = pending?.type === "preferences";
+    const outcome = pending && !saving ? "unknown" : state.outcome;
+    const preferenceOutcome = saving ? "unknown" : state.preferenceOutcome;
     pending = null;
     if (attempts >= MAX_ATTEMPTS) {
-      publish({ status: "failed", inFlight: false, pendingClose: undefined, outcome, ...failure });
+      publish({ status: "failed", inFlight: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
       return;
     }
-    publish({ status: "closed", inFlight: false, pendingClose: undefined, outcome, ...failure });
+    publish({ status: "closed", inFlight: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
     if (ended) return;
     redial = setTimeout(dial, delay(attempts++));
   }
@@ -145,7 +165,14 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
-          models: event.models, defaultModel: event.defaultModel,
+          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences,
+        });
+      } else if (pending?.type === "preferences" && (event.type === "rejected" || matches(pending, event))) {
+        clearTimeout(response);
+        pending = null;
+        publish({
+          inFlight: false,
+          preferenceOutcome: event.type === "result" ? event.disposition : preferenceOutcomeOf(event.reason),
         });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);
@@ -166,19 +193,24 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   function send(command: Command) {
     const socket = ws;
     if (ended || state.status !== "ready" || pending || !socket) return false;
+    const saving = command.type === "preferences";
     if (socket.readyState !== WebSocket.OPEN) {
-      retire(socket, { outcome: "not_sent" });
+      retire(socket, saving ? { preferenceOutcome: "not_sent" } : { outcome: "not_sent" });
       return false;
     }
     try {
       socket.send(JSON.stringify(command));
     } catch {
-      retire(socket, { outcome: "unknown" });
+      retire(socket, saving ? { preferenceOutcome: "unknown" } : { outcome: "unknown" });
       return false;
     }
     pending = command;
     awaitResponse(socket);
-    publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
+    if (saving) {
+      publish({ inFlight: true, preferenceOutcome: null });
+    } else {
+      publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
+    }
     return true;
   }
 
@@ -193,6 +225,10 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       }),
     }),
     closeTask: (task: TaskId) => send({ type: "close", task }),
+    /** Sends the full set; refused (false) while another command is in flight or when the host cannot save. */
+    savePreferences: ({ language, sandbox, model }: SavedPreferences) => state.preferences
+      ? send({ type: "preferences", request: newRequest(), language, sandbox, model })
+      : false,
     retry: () => {
       if (ended || state.status !== "failed") return;
       attempts = 0;

@@ -3,8 +3,8 @@ import { PROVIDERS, modelIdOk, type Provider } from "../protocol";
 export { modelIdOk };
 
 const TASK_LIMIT = 2;
-// Room for two tasks, five 1024-byte recent folders after JSON escaping and eight 128-byte models
-// (bridge MAX_WRITE_BUFFER).
+// Room for two tasks, five 1024-byte recent folders after JSON escaping, eight 128-byte models and the
+// preferences object (bridge MAX_WRITE_BUFFER).
 const SNAPSHOT_LIMIT = 16384;
 /** bridge/src/models.rs `MAX_MODELS`. */
 const MODEL_LIMIT = 8;
@@ -29,6 +29,22 @@ export const REJECTED_REASONS = [
 export type RejectedReason = (typeof REJECTED_REASONS)[number];
 /** A model a new task may choose; `provider` is `other` for a service this UI does not know. */
 export type OfferedModel = { id: string; provider: Provider };
+/** The UI languages a host can remember (bridge/src/preferences.rs `Language`). */
+export const PREFERENCE_LANGUAGES = ["en", "th"] as const;
+export type PreferenceLanguage = (typeof PREFERENCE_LANGUAGES)[number];
+/** The Safety levels a host can remember. Never Full access (bridge/src/preferences.rs `SafetyPreference`). */
+export const SAFETY_PREFERENCES = ["read-only", "workspace-write"] as const;
+export type SafetyPreference = (typeof SAFETY_PREFERENCES)[number];
+/** What a host remembers for new tasks; null = the default. */
+export type Preferences = {
+  language: PreferenceLanguage | null;
+  sandbox: SafetyPreference | null;
+  /** One of the snapshot's `models`, or null. */
+  model: string | null;
+  /** A saved model was dropped because it is no longer offered. */
+  modelReset: boolean;
+};
+export type ManagementOperation = "create" | "close" | "preferences";
 export type ManagementEvent =
   | {
     type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[];
@@ -40,8 +56,10 @@ export type ManagementEvent =
     models: OfferedModel[];
     /** The id of `models[0]`; null exactly when `models` is empty. */
     defaultModel: string | null;
+    /** The host's remembered choices; null when the host cannot save them (CLI, an older desktop app). */
+    preferences: Preferences | null;
   }
-  | { type: "result"; operation: "create" | "close"; id: TaskId; disposition: Disposition }
+  | { type: "result"; operation: ManagementOperation; id: TaskId; disposition: Disposition }
   | { type: "rejected"; reason: RejectedReason };
 
 const dispositions = ["accepted", "duplicate", "denied", "unknown"] as const;
@@ -117,6 +135,18 @@ function offeredModels(value: unknown): OfferedModel[] | null {
   return models;
 }
 
+function preferencesOf(value: unknown, models: OfferedModel[]): Preferences | null {
+  const input = record(value);
+  if (!input || Object.keys(input).length !== 4) return null;
+  const language = input.language === null ? null : PREFERENCE_LANGUAGES.find((allowed) => allowed === input.language);
+  const sandbox = input.sandbox === null ? null : SAFETY_PREFERENCES.find((allowed) => allowed === input.sandbox);
+  const model = input.model === null ? null : models.find((offered) => offered.id === input.model)?.id;
+  if (language === undefined || sandbox === undefined || model === undefined || typeof input.model_reset !== "boolean") {
+    return null;
+  }
+  return { language, sandbox, model, modelReset: input.model_reset };
+}
+
 export function managementEvent(raw: string): ManagementEvent | null {
   if (raw.length > SNAPSHOT_LIMIT) return null;
   let data: unknown;
@@ -131,7 +161,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
     const operation = input.operation;
     const id = toId(input.id);
     const disposition = dispositions.find((value) => value === input.disposition);
-    if ((operation === "create" || operation === "close") && id && disposition) {
+    if ((operation === "create" || operation === "close" || operation === "preferences") && id && disposition) {
       return { type: "result", operation, id, disposition };
     }
     return null;
@@ -155,7 +185,12 @@ export function managementEvent(raw: string): ManagementEvent | null {
   const models = hasModels ? offeredModels(input.models) : [];
   const defaultModel = hasModels ? input.default_model : null;
   if (!models || defaultModel !== (models[0]?.id ?? null)) return null;
-  const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels);
+  // `preferences` only from a host that can save them; a model in it must be offered.
+  const hasPreferences = Object.hasOwn(input, "preferences");
+  const preferences = hasPreferences ? preferencesOf(input.preferences, models) : null;
+  if (hasPreferences && !preferences) return null;
+  const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
+    + Number(hasPreferences);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
   for (const value of input.tasks as unknown[]) {
@@ -167,7 +202,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
   }
   return {
     type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true,
-    models, defaultModel: models[0]?.id ?? null,
+    models, defaultModel: models[0]?.id ?? null, preferences,
   };
 }
 

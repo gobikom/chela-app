@@ -244,6 +244,8 @@ impl Managed {
                             .collect(),
                         sandbox_choice: SANDBOX_CHOICE,
                         models: session.catalog.clone(),
+                        // Saving choices comes with the desktop store (item 3b).
+                        preferences: None,
                     });
                 }
             },

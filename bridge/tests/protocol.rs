@@ -466,3 +466,57 @@ fn task_info_matches_its_contract_fixture() {
         json!({"type":"task_info","folder":"/w","sandbox":null,"model":"agent/claude-sonnet-5","provider":"claude_code"})
     );
 }
+
+/// The golden `/manage` preferences frames (plan item 3, D3) through the public types. The carrier's
+/// own encoding of the snapshot and result frames is checked in `manager::tests` against the same files.
+#[test]
+fn preferences_frames_match_their_contract_fixtures() {
+    use chela_bridge::app::{Language, SafetyPreference, SandboxPreset};
+    use chela_bridge::manager::WireCommand;
+    let golden = |name: &str| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../contract/fixtures/management")
+            .join(name);
+        std::fs::read_to_string(path).unwrap().trim_end().to_owned()
+    };
+    let command: WireCommand = serde_json::from_str(&golden("preferences_command.json")).unwrap();
+    let WireCommand::Preferences {
+        request,
+        language,
+        sandbox,
+        model,
+    } = command
+    else {
+        panic!("preferences command expected")
+    };
+    assert_eq!(request.value(), 0x0011_2233_aabb_ccdd);
+    assert_eq!(
+        (language, sandbox, model),
+        (Some(Language::Th), Some(SafetyPreference::ReadOnly), None)
+    );
+    // The remembered Safety level is chela's own preset spelling.
+    assert_eq!(
+        SandboxPreset::from(SafetyPreference::ReadOnly),
+        SandboxPreset::ReadOnly
+    );
+    // The snapshot object round-trips through the public closed sets, key for key.
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&golden("snapshot_preferences.json")).unwrap();
+    let preferences = &snapshot["preferences"];
+    let language: Option<Language> =
+        serde_json::from_value(preferences["language"].clone()).unwrap();
+    let sandbox: Option<SafetyPreference> =
+        serde_json::from_value(preferences["sandbox"].clone()).unwrap();
+    assert_eq!(
+        json!({"language":language,"sandbox":sandbox,
+            "model":preferences["model"],"model_reset":preferences["model_reset"]}),
+        *preferences
+    );
+    assert_eq!(preferences["model_reset"], json!(false));
+    let result: serde_json::Value =
+        serde_json::from_str(&golden("result_preferences.json")).unwrap();
+    assert_eq!(
+        result,
+        json!({"type":"result","operation":"preferences","id":"00112233aabbccdd","disposition":"accepted"})
+    );
+}
