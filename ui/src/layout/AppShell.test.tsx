@@ -68,7 +68,7 @@ it("is one tab stop with vertical arrow, Home and End navigation", async () => {
 it("is localized in Thai", async () => {
   render(<AppShell><p>body</p></AppShell>);
   await act(() => i18n.changeLanguage("th"));
-  const nav = screen.getByRole("navigation", { name: "ส่วนต่าง ๆ ของแอป" });
+  const nav = screen.getByRole("navigation", { name: "เมนูของแอป" });
   expect(within(nav).getAllByRole("button")[0]).toHaveAccessibleName("งาน");
   expect(within(nav).getAllByRole("button")[1]).toHaveAccessibleDescription("เร็ว ๆ นี้");
 });
