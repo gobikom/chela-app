@@ -67,7 +67,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="grid h-screen grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <header className="relative z-10 col-start-1 row-start-1 flex items-center gap-2 whitespace-nowrap border-b border-line ps-3.5">
-        <span aria-hidden="true" className="grid h-6 w-6 place-items-center rounded-md bg-accent font-mono text-sm text-accent-fg">❯</span>
+        <span aria-hidden="true" className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-accent font-mono text-sm text-accent-fg">❯</span>
         <span className="text-sm font-semibold">{t("app.title")}</span>
       </header>
       <Rail />

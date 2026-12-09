@@ -39,7 +39,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
 
   const notice = (
     <>
-      <p ref={status} role="status" tabIndex={-1} className="px-4 py-1 text-sm text-muted">
+      <p ref={status} role="status" tabIndex={-1} className="px-3 py-1 text-sm text-muted">
         {[
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),
@@ -47,7 +47,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         ].filter(Boolean).join(" ")}
       </p>
       {state.status === "failed" && (
-        <div className="px-4 pb-1">
+        <div className="px-3 pb-1">
           <Button variant="ghost" onClick={() => {
             status.current?.focus();
             manager?.retry();
