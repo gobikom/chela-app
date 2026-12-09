@@ -27,6 +27,11 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         failed: Some(FailureIds::One(&failed)),
         recent_folders: &["~/a".into()],
         sandbox_choice: true,
+        models: vec![ModelEntry {
+            id: "glm-5.2",
+            provider: Provider::Zai,
+        }],
+        default_model: Some("glm-5.2"),
     })
     .unwrap();
     assert_eq!(
@@ -37,14 +42,16 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
                        "phase": "failed_unconfirmed"}],
             "failed": "0000000000000002",
             "recent_folders": ["~/a"],
-            "sandbox_choice": true
+            "sandbox_choice": true,
+            "models": [{"id": "glm-5.2", "provider": "zai"}],
+            "default_model": "glm-5.2"
         })
     );
 }
 
 /// The snapshot frame of `Snapshot::default()`.
 fn empty() -> Value {
-    json!({"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":false})
+    json!({"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":false,"models":[],"default_model":null})
 }
 
 type ReadHook = Box<dyn FnMut(&Message) + Send>;
@@ -272,7 +279,9 @@ async fn coalesced_publication_delivers_both_failed_generations() {
             "tasks": [{"task": "000000000000000d", "request": ID, "phase": "starting"}],
             "failed": ["000000000000000c", "000000000000000b"],
             "recent_folders": [],
-            "sandbox_choice": false
+            "sandbox_choice": false,
+            "models": [],
+            "default_model": null
         })
     );
     owner.close();
@@ -1106,7 +1115,7 @@ async fn a_slow_folder_check_times_out_while_the_carrier_keeps_serving() {
     }));
     assert_eq!(
         client.next().await,
-        json!({"type":"snapshot","tasks":[],"recent_folders":["~/a"],"sandbox_choice":false})
+        json!({"type":"snapshot","tasks":[],"recent_folders":["~/a"],"sandbox_choice":false,"models":[],"default_model":null})
     );
     assert_eq!(
         client.next().await,
@@ -1169,6 +1178,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: None,
             sandbox: None,
             confirm_full_access: None,
+            model: None,
         }
     );
     assert_eq!(
@@ -1178,6 +1188,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: Some("~/Downloads".into()),
             sandbox: Some(SandboxPreset::WorkspaceWrite),
             confirm_full_access: None,
+            model: None,
         }
     );
     let full = decode("management/create_full_access.json");
@@ -1188,9 +1199,51 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: Some("/Users/a/p".into()),
             sandbox: Some(SandboxPreset::DangerFullAccess),
             confirm_full_access: Some(true),
+            model: None,
         }
     );
-    assert!(matches!(check(full, true), Ok(Checked::Folder { .. })));
+    assert!(matches!(
+        check(full, true, &Catalog::default()),
+        Ok(Checked::Folder { .. })
+    ));
+    let catalog = sample_catalog();
+    let with_model = decode("management/create_model.json");
+    assert_eq!(
+        with_model,
+        WireCommand::Create {
+            request: WireId::from(0x0011_2233_aabb_ccdd),
+            folder: Some("~/shop".into()),
+            sandbox: Some(SandboxPreset::WorkspaceWrite),
+            confirm_full_access: None,
+            model: Some("chatgpt-codex/gpt-6.2".into()),
+        }
+    );
+    let Ok(Checked::Folder { model, .. }) = check(with_model, true, &catalog) else {
+        panic!("folder check expected")
+    };
+    assert_eq!(
+        model.as_ref().map(ModelId::as_str),
+        Some("chatgpt-codex/gpt-6.2")
+    );
+    let entries: Vec<_> = catalog
+        .entries()
+        .map(|(id, provider)| ModelEntry {
+            id: id.as_str(),
+            provider,
+        })
+        .collect();
+    let snapshot = Event::Snapshot {
+        tasks: &[],
+        failed: None,
+        recent_folders: &[],
+        sandbox_choice: true,
+        models: entries,
+        default_model: catalog.default_model().map(ModelId::as_str),
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        fixture("management/snapshot_models.json")
+    );
     let tasks = [Task {
         task: 1.into(),
         request: None,
@@ -1201,6 +1254,8 @@ fn management_contract_fixtures_match_the_rust_types() {
         failed: None,
         recent_folders: &["~/Downloads".into(), "~/Documents/shop".into()],
         sandbox_choice: true,
+        models: Vec::new(),
+        default_model: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1210,6 +1265,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         (FolderError::Missing.as_code(), "rejected_folder"),
         ("confirm_required", "rejected_confirm_required"),
         ("sandbox_unavailable", "rejected_sandbox_unavailable"),
+        (MODEL_NOT_OFFERED, "rejected_model"),
     ] {
         assert!(REJECTED_REASONS.contains(&reason));
         assert_eq!(
@@ -1259,5 +1315,140 @@ async fn a_home_work_folder_needs_read_only() {
         panic!("create expected")
     };
     assert_eq!(start.folder.unwrap().display(), "~");
+    owner.close();
+}
+
+fn sample_catalog() -> Catalog {
+    Catalog::new(
+        "agent/claude-sonnet-5",
+        &["chatgpt-codex/gpt-6.2".to_owned()],
+    )
+    .unwrap()
+}
+
+fn with_models() -> Snapshot {
+    Snapshot {
+        models: sample_catalog(),
+        ..Snapshot::default()
+    }
+}
+
+/// The snapshot frame of [`with_models`].
+fn models_frame() -> Value {
+    json!({"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":false,
+        "models":[{"id":"agent/claude-sonnet-5","provider":"claude_code"},
+                  {"id":"chatgpt-codex/gpt-6.2","provider":"chatgpt"}],
+        "default_model":"agent/claude-sonnet-5"})
+}
+
+/// No `model` means the launch model; an offered one reaches the owner as a `ModelId` (AC2, AC3).
+#[tokio::test]
+async fn a_create_carries_only_an_offered_model() {
+    let (owner, transport) = manager_owner::channel(with_models());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, models_frame());
+    client
+        .input
+        .send(Message::text(
+            json!({"type":"create","request":ID}).to_string(),
+        ))
+        .unwrap();
+    let Command::Create { start, .. } = dispatched_command(&owner).await else {
+        panic!("create expected")
+    };
+    assert_eq!(start, TaskStart::default());
+    assert_eq!(
+        client.next().await,
+        json!({"type":"result","operation":"create","id":ID,"disposition":"accepted"})
+    );
+    for offered in ["chatgpt-codex/gpt-6.2", "agent/claude-sonnet-5"] {
+        let frame = json!({"type":"create","request":ID,"model":offered});
+        client.input.send(Message::text(frame.to_string())).unwrap();
+        let Command::Create { start, .. } = dispatched_command(&owner).await else {
+            panic!("create expected")
+        };
+        assert_eq!(start.model.as_ref().map(ModelId::as_str), Some(offered));
+        assert_eq!(start.folder, None);
+        client.next().await; // result
+    }
+    owner.close();
+}
+
+#[tokio::test]
+async fn a_model_outside_the_catalog_or_syntax_is_refused_before_any_submit() {
+    let cases = [
+        (with_models(), json!("glm-5.2"), "model_not_offered"),
+        (with_models(), json!("chatgpt-codex/gpt-6.2 "), "invalid"),
+        (
+            with_models(),
+            json!("CHATGPT-CODEX/gpt-6.2"),
+            "model_not_offered",
+        ),
+        (with_models(), json!("--dangerously-skip"), "invalid"),
+        (with_models(), json!("-m"), "invalid"),
+        (with_models(), json!("/bin/sh"), "invalid"),
+        (with_models(), json!("a/../b"), "invalid"),
+        (with_models(), json!(""), "invalid"),
+        (with_models(), json!("x".repeat(129)), "invalid"),
+        (with_models(), json!(7), "invalid"),
+        (with_models(), json!(null), "accepted"),
+        // No catalog (CLI, legacy config): every model is refused, even the launch one.
+        (
+            Snapshot::default(),
+            json!("agent/claude-sonnet-5"),
+            "model_not_offered",
+        ),
+    ];
+    for (snapshot, model, reason) in cases {
+        let (owner, transport) = manager_owner::channel(snapshot);
+        let mut client = Client::start_checked(&transport, host(true), |_| {});
+        client.next().await; // snapshot
+        let frame = json!({"type":"create","request":ID,"model":model});
+        if reason == "accepted" {
+            client.input.send(Message::text(frame.to_string())).unwrap();
+            let Command::Create { start, .. } = dispatched_command(&owner).await else {
+                panic!("create expected")
+            };
+            assert_eq!(start.model, None);
+        } else {
+            assert_eq!(
+                create_reply(&mut client, &frame).await,
+                json!({"type":"rejected","reason":reason}),
+                "{frame}"
+            );
+            assert!(owner.try_dispatch().is_none(), "{frame}");
+        }
+        owner.close();
+    }
+}
+
+/// The chosen model survives the asynchronous folder check (AC3).
+#[tokio::test]
+async fn a_model_survives_the_folder_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = std::fs::canonicalize(dir.path()).unwrap();
+    let (owner, transport) = manager_owner::channel(with_models());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, models_frame());
+    let frame = json!({"type":"create","request":ID,"folder":dir.path().to_str().unwrap(),
+        "sandbox":"read-only","model":"chatgpt-codex/gpt-6.2"});
+    client.input.send(Message::text(frame.to_string())).unwrap();
+    let Command::Create { start, .. } = dispatched_command(&owner).await else {
+        panic!("create expected")
+    };
+    assert_eq!(start.folder.as_ref().unwrap().path(), canonical);
+    assert_eq!(start.sandbox, Some(SandboxPreset::ReadOnly));
+    assert_eq!(
+        start.model.as_ref().map(ModelId::as_str),
+        Some("chatgpt-codex/gpt-6.2")
+    );
+    // A refused model never starts a folder check: the folder error does not mask it.
+    let frame =
+        json!({"type":"create","request":ID,"folder":"/nonexistent-folder","model":"glm-5.2"});
+    client.next().await; // result
+    assert_eq!(
+        create_reply(&mut client, &frame).await,
+        json!({"type":"rejected","reason":"model_not_offered"})
+    );
     owner.close();
 }

@@ -428,7 +428,7 @@ async fn attach_notice_matches_the_host() {
     let sandbox = chela_bridge::wire::DEFAULT_SANDBOX.map(|p| p.as_arg());
     assert_eq!(
         next_any(&mut ws).await,
-        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox})
+        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"model":"m1","provider":"anthropic"})
     );
     #[cfg(not(target_os = "linux"))]
     assert_eq!(
@@ -451,14 +451,18 @@ fn task_info_matches_its_contract_fixture() {
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+        model: "chatgpt-codex/gpt-6.2".into(),
+        provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
     };
     assert_eq!(serde_json::to_string(&event).unwrap(), golden.trim_end());
     let none = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "/w".into(),
         sandbox: None,
+        model: "agent/claude-sonnet-5".into(),
+        provider: chela_bridge::models::Provider::for_id("agent/claude-sonnet-5"),
     };
     assert_eq!(
         serde_json::to_value(&none).unwrap(),
-        json!({"type":"task_info","folder":"/w","sandbox":null})
+        json!({"type":"task_info","folder":"/w","sandbox":null,"model":"agent/claude-sonnet-5","provider":"claude_code"})
     );
 }

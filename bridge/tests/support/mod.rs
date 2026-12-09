@@ -61,6 +61,8 @@ pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBu
     let info = lifecycle::TaskInfo {
         folder: "/tmp".into(),
         sandbox: wire::DEFAULT_SANDBOX,
+        model: "m1".into(),
+        provider: chela_bridge::models::Provider::for_id("m1"),
     };
     let handle = lifecycle::spawn(wire, info);
     let listener = server::bind("127.0.0.1", 0).unwrap();

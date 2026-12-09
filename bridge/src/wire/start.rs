@@ -358,37 +358,49 @@ mod tests {
 
     #[test]
     fn chela_argv_matrix_keeps_model_seventh_and_cwd_last() {
-        let base = [
-            "--interactive",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--model",
-            "m",
-        ];
         let presets = [
             None,
             Some(SandboxPreset::ReadOnly),
             Some(SandboxPreset::WorkspaceWrite),
             Some(SandboxPreset::DangerFullAccess),
         ];
-        for sandbox in presets {
-            for channel in [false, true] {
-                let cmd = chela_command(Path::new("chela"), Path::new("/w"), "m", sandbox, channel);
-                let args: Vec<&OsStr> = cmd.get_args().collect();
-                let mut expected: Vec<&str> = base.to_vec();
-                if let Some(p) = sandbox {
-                    expected.extend(["--sandbox", p.as_arg()]);
+        // The launch model and offered catalog ids (plan item 2, AC4): always one argv value.
+        for model in [
+            "m",
+            "agent/claude-sonnet-5",
+            "chatgpt-codex/gpt-6.2",
+            "glm-5.2",
+        ] {
+            let base = [
+                "--interactive",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--model",
+                model,
+            ];
+            for sandbox in presets {
+                for channel in [false, true] {
+                    let cmd =
+                        chela_command(Path::new("chela"), Path::new("/w"), model, sandbox, channel);
+                    let args: Vec<&OsStr> = cmd.get_args().collect();
+                    let mut expected: Vec<&str> = base.to_vec();
+                    if let Some(p) = sandbox {
+                        expected.extend(["--sandbox", p.as_arg()]);
+                    }
+                    if channel {
+                        expected.push("--approval-channel");
+                    }
+                    expected.extend(["--cwd", "/w"]);
+                    assert_eq!(
+                        args, expected,
+                        "model={model} sandbox={sandbox:?} channel={channel}"
+                    );
+                    // The fixture contract: the model is `$7` and the cwd is last.
+                    assert_eq!(args[6], model);
+                    assert_eq!(args.last().copied(), Some(OsStr::new("/w")));
                 }
-                if channel {
-                    expected.push("--approval-channel");
-                }
-                expected.extend(["--cwd", "/w"]);
-                assert_eq!(args, expected, "sandbox={sandbox:?} channel={channel}");
-                // The fixture contract: the model is `$7` and the cwd is last.
-                assert_eq!(args[6], "m");
-                assert_eq!(args.last().copied(), Some(OsStr::new("/w")));
             }
         }
     }

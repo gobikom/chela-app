@@ -1,6 +1,13 @@
+import { PROVIDERS, type Provider } from "../protocol";
+
 const TASK_LIMIT = 2;
-// Room for two tasks and five 1024-byte recent folders after JSON escaping (bridge MAX_WRITE_BUFFER).
+// Room for two tasks, five 1024-byte recent folders after JSON escaping and eight 128-byte models
+// (bridge MAX_WRITE_BUFFER).
 const SNAPSHOT_LIMIT = 16384;
+/** bridge/src/models.rs `MAX_MODELS` and `MAX_MODEL_BYTES`. */
+const MODEL_LIMIT = 8;
+const MODEL_BYTES = 128;
+const MODEL_ID = /^[A-Za-z0-9._:@+][A-Za-z0-9._:/@+-]*$/;
 const RECENT_LIMIT = 5;
 const FOLDER_LIMIT = 1024;
 const ID = /^[a-f0-9]{16}$/;
@@ -17,9 +24,11 @@ export type ManagedTask = {
 /** Why the bridge refused a command before submitting it. Closed set (bridge/src/manager.rs). */
 export const REJECTED_REASONS = [
   "invalid", "busy", "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable",
-  "folder_busy", "sandbox_unavailable", "confirm_required",
+  "folder_busy", "sandbox_unavailable", "confirm_required", "model_not_offered",
 ] as const;
 export type RejectedReason = (typeof REJECTED_REASONS)[number];
+/** A model a new task may choose; `provider` is `other` for a service this UI does not know. */
+export type OfferedModel = { id: string; provider: Provider };
 export type ManagementEvent =
   | {
     type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[];
@@ -27,6 +36,10 @@ export type ManagementEvent =
     recentFolders: string[];
     /** Whether a new task may choose its sandbox preset on this host; false from an older bridge. */
     sandboxChoice: boolean;
+    /** The models a new task may choose, default first; [] from an older bridge or without a choice. */
+    models: OfferedModel[];
+    /** The id of `models[0]`; null exactly when `models` is empty. */
+    defaultModel: string | null;
   }
   | { type: "result"; operation: "create" | "close"; id: TaskId; disposition: Disposition }
   | { type: "rejected"; reason: RejectedReason };
@@ -91,6 +104,25 @@ function recentFolders(value: unknown): string[] | null {
   return folders;
 }
 
+/** The bridge's model id rule (bridge/src/models.rs `check`). */
+export function modelIdOk(id: unknown): id is string {
+  return typeof id === "string" && id.length > 0 && id.length <= MODEL_BYTES && MODEL_ID.test(id)
+    && !id.includes("//") && !id.split("/").includes("..");
+}
+
+function offeredModels(value: unknown): OfferedModel[] | null {
+  if (!Array.isArray(value) || value.length > MODEL_LIMIT) return null;
+  const models: OfferedModel[] = [];
+  for (const item of value as unknown[]) {
+    const input = record(item);
+    if (!input || Object.keys(input).length !== 2 || !modelIdOk(input.id) || typeof input.provider !== "string"
+      || models.some((known) => known.id === input.id)) return null;
+    const provider = PROVIDERS.find((allowed) => allowed === input.provider && allowed !== "other") ?? "other";
+    models.push({ id: input.id, provider });
+  }
+  return models;
+}
+
 export function managementEvent(raw: string): ManagementEvent | null {
   if (raw.length > SNAPSHOT_LIMIT) return null;
   let data: unknown;
@@ -123,7 +155,13 @@ export function managementEvent(raw: string): ManagementEvent | null {
   const hasChoice = Object.hasOwn(input, "sandbox_choice");
   const recent = hasRecent ? recentFolders(input.recent_folders) : [];
   if (!startupFailures || !recent || (hasChoice && typeof input.sandbox_choice !== "boolean")) return null;
-  const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice);
+  // `models` and `default_model` come together (a bridge with model choice) or not at all.
+  const hasModels = Object.hasOwn(input, "models");
+  if (hasModels !== Object.hasOwn(input, "default_model")) return null;
+  const models = hasModels ? offeredModels(input.models) : [];
+  const defaultModel = hasModels ? input.default_model : null;
+  if (!models || defaultModel !== (models[0]?.id ?? null)) return null;
+  const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
   for (const value of input.tasks as unknown[]) {
@@ -133,7 +171,10 @@ export function managementEvent(raw: string): ManagementEvent | null {
     }
     tasks.push(task);
   }
-  return { type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true };
+  return {
+    type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true,
+    models, defaultModel: models[0]?.id ?? null,
+  };
 }
 
 type LocalAddress = Pick<Location, "protocol" | "hostname" | "port">;

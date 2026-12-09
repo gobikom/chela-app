@@ -11,6 +11,7 @@ use crate::{
     auth::Guard,
     folder::{self, FolderError, TaskStart, WorkFolder},
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
+    models::{self, Catalog, MAX_MODELS, ModelId, Provider},
     wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset},
 };
 use axum::{
@@ -36,13 +37,15 @@ use tokio::time::{self, MissedTickBehavior};
 // double; everything else in a command is short and fixed.
 const MAX_MESSAGE: usize = 4096;
 // Tungstenite refuses a frame larger than this, so the snapshot budget below must fit it.
+// Worst case: 32 tasks, 5 recent folders of `folder::MAX_FOLDER` bytes (escaping can double
+// them) and `MAX_MODELS` ids of `models::MAX_MODEL_BYTES` (their charset needs no escaping).
 const MAX_WRITE_BUFFER: usize = 16384;
 // Each task has two fixed-width IDs and a fixed phase. The native admission
 // limit is smaller; this is the carrier's independent encoding budget.
 const MAX_SNAPSHOT_TASKS: usize = 32;
 /// Every `rejected` reason the carrier sends. Closed set, mirrored by the UI
 /// (`REJECTED_REASONS` in ui/src/bridge/management.ts) through a shared fixture.
-pub const REJECTED_REASONS: [&str; 9] = [
+pub const REJECTED_REASONS: [&str; 10] = [
     "invalid",
     "busy",
     FolderError::Missing.as_code(),
@@ -52,7 +55,10 @@ pub const REJECTED_REASONS: [&str; 9] = [
     FolderError::Busy.as_code(),
     "sandbox_unavailable",
     "confirm_required",
+    MODEL_NOT_OFFERED,
 ];
+/// A syntactically valid `model` that the live snapshot's catalog does not offer.
+const MODEL_NOT_OFFERED: &str = "model_not_offered";
 /// At most this many recent folders, each at most `folder::MAX_FOLDER` bytes, cross.
 pub const MAX_RECENT_FOLDERS: usize = 5;
 const RECEIPT_WAIT: Duration = Duration::from_secs(2);
@@ -108,6 +114,12 @@ enum FailureIds<'a> {
 }
 
 #[derive(Serialize)]
+struct ModelEntry<'a> {
+    id: &'a str,
+    provider: Provider,
+}
+
+#[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Event<'a> {
     Snapshot {
@@ -116,6 +128,9 @@ enum Event<'a> {
         failed: Option<FailureIds<'a>>,
         recent_folders: &'a [String],
         sandbox_choice: bool,
+        models: Vec<ModelEntry<'a>>,
+        /// `None` (null) exactly when `models` is empty.
+        default_model: Option<&'a str>,
     },
     Rejected {
         reason: &'static str,
@@ -154,6 +169,7 @@ impl Checks {
 struct Checking {
     request: WireId,
     sandbox: Option<SandboxPreset>,
+    model: Option<ModelId>,
     check: Pin<Box<dyn Future<Output = Result<WorkFolder, FolderError>> + Send>>,
 }
 
@@ -163,20 +179,41 @@ enum Checked {
         request: WireId,
         raw: String,
         sandbox: Option<SandboxPreset>,
+        model: Option<ModelId>,
     },
 }
 
-/// The synchronous rules of a command. A missing `sandbox` means `DEFAULT_SANDBOX` and a
-/// missing `folder` the launch folder, so an omitted field never widens access.
-fn check(command: WireCommand, sandbox_choice: bool) -> Result<Checked, &'static str> {
-    let (request, folder, sandbox, confirm) = match command {
+/// A chosen model must pass the id syntax (else `invalid`) and be offered by `catalog`, the
+/// list the UI was shown (else `model_not_offered`). The refused id is never logged (#21).
+fn resolve_model(raw: Option<String>, catalog: &Catalog) -> Result<Option<ModelId>, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    models::check(&raw).map_err(|_| "invalid")?;
+    catalog
+        .get(&raw)
+        .cloned()
+        .map(Some)
+        .ok_or(MODEL_NOT_OFFERED)
+}
+
+/// The synchronous rules of a command. A missing `sandbox` means `DEFAULT_SANDBOX`, a missing
+/// `folder` the launch folder and a missing `model` the launch model, so an omitted field never
+/// widens access or picks another model.
+fn check(
+    command: WireCommand,
+    sandbox_choice: bool,
+    catalog: &Catalog,
+) -> Result<Checked, &'static str> {
+    let (request, folder, sandbox, confirm, model) = match command {
         WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
         WireCommand::Create {
             request,
             folder,
             sandbox,
             confirm_full_access,
-        } => (request, folder, sandbox, confirm_full_access),
+            model,
+        } => (request, folder, sandbox, confirm_full_access, model),
     };
     let full = sandbox == Some(SandboxPreset::DangerFullAccess);
     if confirm.is_some() && !full {
@@ -188,39 +225,48 @@ fn check(command: WireCommand, sandbox_choice: bool) -> Result<Checked, &'static
     if full && confirm != Some(true) {
         return Err("confirm_required");
     }
+    let model = resolve_model(model, catalog)?;
     Ok(match folder {
         None => Checked::Ready(Command::Create {
             request,
             start: TaskStart {
                 folder: None,
                 sandbox,
+                model,
             },
         }),
         Some(raw) => Checked::Folder {
             request,
             raw,
             sandbox,
+            model,
         },
     })
 }
 
 /// Completes with the running folder check and clears it; pends forever when none runs.
 /// Cancel safe: the check stays in `slot` until it completes.
-async fn folder_check(
-    slot: &mut Option<Checking>,
-) -> (
-    WireId,
-    Option<SandboxPreset>,
-    Result<WorkFolder, FolderError>,
-) {
+async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result<(), FolderError>) {
     let Some(checking) = slot.as_mut() else {
         return std::future::pending().await;
     };
     let result = checking.check.as_mut().await;
     let Checking {
-        request, sandbox, ..
+        request,
+        sandbox,
+        model,
+        ..
     } = slot.take().expect("a running folder check");
-    (request, sandbox, result)
+    let (folder, result) = match result {
+        Ok(folder) => (Some(folder), Ok(())),
+        Err(error) => (None, Err(error)),
+    };
+    let start = TaskStart {
+        folder,
+        sandbox,
+        model,
+    };
+    (request, start, result)
 }
 
 /// Builds the authenticated `/manage` router. Mounting is the caller's choice; `app::TaskServer::bind`
@@ -392,9 +438,11 @@ where
                 .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot))
         {
             let recent = &view.snapshot.recent_folders;
+            let catalog = &view.snapshot.models;
             if view.snapshot.tasks.len() > MAX_SNAPSHOT_TASKS
                 || recent.len() > MAX_RECENT_FOLDERS
                 || recent.iter().any(|f| f.len() > folder::MAX_FOLDER)
+                || catalog.len() > MAX_MODELS
             {
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());
                 return;
@@ -408,6 +456,14 @@ where
                 },
                 recent_folders: recent,
                 sandbox_choice: view.snapshot.sandbox_choice,
+                models: catalog
+                    .entries()
+                    .map(|(id, provider)| ModelEntry {
+                        id: id.as_str(),
+                        provider,
+                    })
+                    .collect(),
+                default_model: catalog.default_model().map(ModelId::as_str),
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {
                 return;
@@ -425,10 +481,9 @@ where
             None => tokio::select! {
                 biased;
                 _ = wait_deadline(deadline) => continue,
-                (request, sandbox, checked) = folder_check(&mut checking) => {
+                (request, start, checked) = folder_check(&mut checking) => {
                     rejection = match checked {
-                        Ok(folder) => {
-                            let start = TaskStart { folder: Some(folder), sandbox };
+                        Ok(()) => {
                             admit(&mut lease, &mut pending, Command::Create { request, start })
                         }
                         // The code only: never the path or the OS error (#21).
@@ -444,34 +499,38 @@ where
             Some(Ok(Message::Text(text))) if text.len() <= MAX_MESSAGE => {
                 match serde_json::from_str::<WireCommand>(text.as_str()) {
                     Ok(_) if pending.is_some() || checking.is_some() => "busy",
-                    Ok(command) => match check(command, checks.sandbox_choice) {
-                        Ok(Checked::Ready(command)) => {
-                            match admit(&mut lease, &mut pending, command) {
-                                Some(reason) => reason,
-                                None => continue,
+                    Ok(command) => {
+                        match check(command, checks.sandbox_choice, &view.snapshot.models) {
+                            Ok(Checked::Ready(command)) => {
+                                match admit(&mut lease, &mut pending, command) {
+                                    Some(reason) => reason,
+                                    None => continue,
+                                }
                             }
-                        }
-                        Ok(Checked::Folder {
-                            request,
-                            raw,
-                            sandbox,
-                        }) => {
-                            // Off this task: the carrier keeps serving snapshots and pings.
-                            let check = folder::resolve_bounded(
-                                raw,
-                                sandbox.or(DEFAULT_SANDBOX),
-                                checks.timeout,
-                                checks.resolve,
-                            );
-                            checking = Some(Checking {
+                            Ok(Checked::Folder {
                                 request,
+                                raw,
                                 sandbox,
-                                check: Box::pin(check),
-                            });
-                            continue;
+                                model,
+                            }) => {
+                                // Off this task: the carrier keeps serving snapshots and pings.
+                                let check = folder::resolve_bounded(
+                                    raw,
+                                    sandbox.or(DEFAULT_SANDBOX),
+                                    checks.timeout,
+                                    checks.resolve,
+                                );
+                                checking = Some(Checking {
+                                    request,
+                                    sandbox,
+                                    model,
+                                    check: Box::pin(check),
+                                });
+                                continue;
+                            }
+                            Err(reason) => reason,
                         }
-                        Err(reason) => reason,
-                    },
+                    }
                     Err(_) => "invalid",
                 }
             }

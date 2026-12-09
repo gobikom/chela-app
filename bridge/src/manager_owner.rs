@@ -4,6 +4,7 @@
 use crate::admission::StartupFailures;
 use crate::folder::TaskStart;
 pub use crate::manager_receipt::Disposition;
+use crate::models::Catalog;
 use crate::wire::SandboxPreset;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
@@ -55,6 +56,9 @@ pub enum WireCommand {
         sandbox: Option<SandboxPreset>,
         #[serde(default)]
         confirm_full_access: Option<bool>,
+        /// A model id; the carrier accepts it only if the snapshot's catalog offers it.
+        #[serde(default)]
+        model: Option<String>,
     },
     Close {
         task: WireId,
@@ -96,6 +100,8 @@ pub struct Snapshot {
     pub recent_folders: Vec<String>,
     /// Whether a new task may choose its sandbox preset on this host.
     pub sandbox_choice: bool,
+    /// The models a new task may choose, default first. Empty: no choice (CLI, legacy config).
+    pub models: Catalog,
 }
 
 pub struct View {
@@ -409,6 +415,7 @@ mod tests {
             folder: None,
             sandbox: None,
             confirm_full_access: None,
+            model: None,
         }
     }
 
@@ -462,9 +469,23 @@ mod tests {
                 folder: Some("~/a".into()),
                 sandbox: Some(SandboxPreset::DangerFullAccess),
                 confirm_full_access: Some(true),
+                model: None,
+            }
+        );
+        assert_eq!(
+            decode(r#"{"type":"create","request":"0000000000000001","model":"glm-5.2"}"#).unwrap(),
+            WireCommand::Create {
+                request: 1.into(),
+                folder: None,
+                sandbox: None,
+                confirm_full_access: None,
+                model: Some("glm-5.2".into()),
             }
         );
         for bad in [
+            r#"{"type":"create","request":"0000000000000001","model":7}"#,
+            r#"{"type":"create","request":"0000000000000001","model":["glm-5.2"]}"#,
+            r#"{"type":"create","request":"0000000000000001","models":"glm-5.2"}"#,
             r#"{"type":"create","request":"0000000000000001","sandbox":"full"}"#,
             r#"{"type":"create","request":"0000000000000001","sandbox":"workspace_write"}"#,
             r#"{"type":"create","request":"0000000000000001","folder":7}"#,

@@ -538,19 +538,23 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
             )
         }
     };
-    let (owner, handshake) = wire::prepare(
-        &config.chela,
-        cwd,
-        &config.model,
-        sandbox,
-        wire::WRITE_TIMEOUT,
-    )?;
+    let model = start
+        .model
+        .as_ref()
+        .map_or(config.model.as_str(), crate::models::ModelId::as_str);
+    let (owner, handshake) =
+        wire::prepare(&config.chela, cwd, model, sandbox, wire::WRITE_TIMEOUT)?;
     let attempt = Arc::new(());
     let pending = PendingDriver {
         attempt: attempt.clone(),
         handshake,
     };
-    let info = TaskInfo { folder, sandbox };
+    let info = TaskInfo {
+        folder,
+        sandbox,
+        model: model.to_owned(),
+        provider: crate::models::Provider::for_id(model),
+    };
     Ok((
         Startup {
             owner,
