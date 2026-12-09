@@ -35,7 +35,7 @@ fn fixtures_replay_to_expected_ui_events() {
         names += 1;
     }
     assert_eq!(
-        names, 8,
+        names, 9,
         "fixture count changed: update this test deliberately"
     );
 }

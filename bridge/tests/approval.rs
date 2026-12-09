@@ -1,5 +1,5 @@
 use chela_bridge::{
-    protocol::UiEvent,
+    protocol::{ActivityCategory, TurnFailureReason, UiEvent},
     session::{ReplyError, Session},
 };
 use serde_json::json;
@@ -169,6 +169,8 @@ fn kinds(events: &[UiEvent]) -> Vec<&'static str> {
             UiEvent::TurnEnded { .. } => "turn_ended",
             UiEvent::AgentStopped { .. } => "agent_stopped",
             UiEvent::ApprovalResolved { .. } => "approval_resolved",
+            UiEvent::TurnStarted => "turn_started",
+            UiEvent::TurnFailed { .. } => "turn_failed",
             _ => "other",
         })
         .collect()
@@ -214,4 +216,47 @@ fn provider_usage_is_silent() {
     let mut s = Session::default();
     let events = s.on_event(&json!({"type":"provider_usage","input_tokens":1}));
     assert!(events.is_empty(), "{events:?}");
+}
+
+fn turn_error() -> serde_json::Value {
+    json!({"type":"error","code":"turn_error","fatal":false,"message":"codex returned 401 Unauthorized: SYNTHETIC_TOKEN"})
+}
+
+#[test]
+fn turn_error_mid_turn_emits_turn_failed_then_turn_end_closes() {
+    let mut s = Session::default();
+    let mut all = s.on_event(&json!({"type":"turn_start"}));
+    let failed = s.on_event(&turn_error());
+    assert_eq!(
+        failed,
+        [UiEvent::TurnFailed {
+            reason: TurnFailureReason::SignInRequired
+        }]
+    );
+    all.extend(failed);
+    all.extend(s.on_event(&json!({"type":"turn_end","stop_reason":"error"})));
+    assert_eq!(kinds(&all), ["turn_started", "turn_failed", "turn_ended"]);
+}
+
+#[test]
+fn turn_error_mid_turn_keeps_pending_approval_until_turn_end() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "p", "h");
+    s.on_event(&turn_error());
+    assert_eq!(s.pending_ids(), ["p"]);
+    let ev = s.on_event(&json!({"type":"turn_end","stop_reason":"error"}));
+    assert_eq!(kinds(&ev), ["approval_resolved", "turn_ended"]);
+    assert!(s.pending_ids().is_empty());
+}
+
+#[test]
+fn turn_error_while_idle_is_activity_only() {
+    let mut s = Session::default();
+    assert_eq!(
+        s.on_event(&turn_error()),
+        [UiEvent::Activity {
+            category: ActivityCategory::UpstreamWarning
+        }]
+    );
 }

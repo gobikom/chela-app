@@ -205,6 +205,12 @@ impl Session {
             "input_rejected" => out.push(UiEvent::Error {
                 code: "input_rejected".into(),
             }),
+            // #184: a failed turn gets one fixed reason; the message itself never leaves the bridge.
+            "error" if v["fatal"] == false && v["code"] == "turn_error" && self.active => {
+                out.push(UiEvent::TurnFailed {
+                    reason: crate::failure::classify(v["message"].as_str().unwrap_or_default()),
+                });
+            }
             "error" if v["fatal"] == false => {
                 out.push(UiEvent::Activity {
                     category: ActivityCategory::UpstreamWarning,

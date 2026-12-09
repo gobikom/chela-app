@@ -1,0 +1,206 @@
+//! chela `turn_error` message -> fixed `TurnFailureReason` (#184). chela 1.49.x puts no class on the
+//! wire (session_mode.rs `finish_turn`), so this reads the message, structure first:
+//! 1. the provider JSON body chela embeds after "returned <status>…: " -> `error.code`
+//! 2. the HTTP status chela prints after " returned "
+//! 3. a few fixed chela phrases.
+//!
+//! The message is never stored, logged or returned.
+use crate::protocol::TurnFailureReason;
+use serde_json::Value;
+
+pub fn classify(message: &str) -> TurnFailureReason {
+    use TurnFailureReason::*;
+    // A body code beats the status: a 400/404 carrying `model_not_found` must not fall through.
+    match body_code(message).as_deref() {
+        Some("model_not_found") => return ModelUnavailable,
+        // Not captured live (Open decision 2, accepted): OpenAI-family codes.
+        Some("insufficient_quota" | "usage_limit_reached" | "rate_limit_exceeded") => {
+            return UsageLimit;
+        }
+        Some("invalid_api_key" | "token_expired" | "invalid_token") => return SignInRequired,
+        _ => {}
+    }
+    match status(message) {
+        Some(401 | 403) => return SignInRequired,
+        Some(429) => return UsageLimit,
+        _ => {}
+    }
+    let lower = message.to_ascii_lowercase();
+    if lower.starts_with("auth error:")
+        || lower.contains("chela login")
+        || lower.contains("codex login")
+    {
+        SignInRequired
+    } else if lower.contains("usage limit") {
+        UsageLimit
+    } else {
+        Unknown
+    }
+}
+
+/// `error.code` of the JSON body chela embeds (string, or number like chela's `parse_error_code`).
+fn body_code(message: &str) -> Option<String> {
+    let (start, end) = (message.find('{')?, message.rfind('}')?);
+    if start >= end {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&message[start..=end]).ok()?;
+    let code = &body["error"]["code"];
+    let code = match code {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    Some(code.to_ascii_lowercase())
+}
+
+/// The 3-digit status after the last " returned " (the last one, for "failed after N attempts: …").
+fn status(message: &str) -> Option<u16> {
+    const MARK: &str = " returned ";
+    let rest = &message[message.rfind(MARK)? + MARK.len()..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits != 3 {
+        return None;
+    }
+    rest[..3].parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::UiEvent;
+    use TurnFailureReason::*;
+
+    const REAL: &str = r#"codex returned 400 Bad Request: {"detail":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.","error":{"type":"invalid_request_error","code":"model_not_found","message":"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account.","subreason":"model_not_in_accessible_catalog"}}"#;
+
+    fn all(inputs: &[&str], expected: TurnFailureReason) {
+        for input in inputs {
+            assert_eq!(classify(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn classifies_model_not_found_from_real_capture() {
+        assert_eq!(classify(REAL), ModelUnavailable);
+    }
+
+    #[test]
+    fn classifies_model_not_found_with_retry_suffix() {
+        let message =
+            format!("{REAL} — your conversation is preserved; re-send your message to retry");
+        assert_eq!(classify(&message), ModelUnavailable);
+    }
+
+    #[test]
+    fn classifies_sign_in() {
+        all(
+            &[
+                "codex returned 401 Unauthorized: {}",
+                "anthropic returned 403 Forbidden (permission_error): x",
+                "codex failed after 4 attempts: codex returned 401 Unauthorized: nope",
+                "auth error: refresh failed",
+                "no ChatGPT/Codex auth found — run `chela login codex` or `codex login` to authenticate",
+                r#"codex returned 400 Bad Request: {"error":{"code":"invalid_api_key"}}"#,
+            ],
+            SignInRequired,
+        );
+    }
+
+    #[test]
+    fn classifies_usage_limit() {
+        all(
+            &[
+                "zai returned 429 Too Many Requests (1308): Usage limit reached for 5 hour",
+                "anthropic returned 429 Too Many Requests (rate_limit_error): Rate limited",
+                r#"codex returned 400 Bad Request: {"error":{"code":"insufficient_quota"}}"#,
+            ],
+            UsageLimit,
+        );
+    }
+
+    #[test]
+    fn classifies_unknown() {
+        all(
+            &[
+                "",
+                "http error: error sending request",
+                r#"codex returned 400 Bad Request: {"error":{"code":"context_length_exceeded"}}"#,
+                "stream error (overloaded_error): x",
+                "paid call refused: budget",
+            ],
+            Unknown,
+        );
+    }
+
+    #[test]
+    fn body_code_beats_status() {
+        all(
+            &[
+                r#"codex returned 404 Not Found: {"error":{"code":"model_not_found"}}"#,
+                r#"codex returned 401 Unauthorized: {"error":{"code":"model_not_found"}}"#,
+            ],
+            ModelUnavailable,
+        );
+    }
+
+    #[test]
+    fn adversarial_inputs_never_panic() {
+        all(
+            &["x returned 4011", "x returned 40", "x returned abc"],
+            Unknown,
+        );
+        assert_eq!(classify("ก returned 401"), SignInRequired);
+        let huge_braces = "{".repeat(100_000);
+        let huge_x = "x".repeat(1024 * 1024);
+        for input in [
+            "returned ",
+            " returned ",
+            "{",
+            "}{",
+            r#"{"error":{"code":5}}"#,
+            "ก{ returned ก}",
+            "{ก}",
+            huge_braces.as_str(),
+            huge_x.as_str(),
+        ] {
+            classify(input);
+        }
+    }
+
+    #[test]
+    fn no_message_text_reaches_the_frame() {
+        let markers = [
+            "SYNTHETIC_TOKEN",
+            "/Users/someone",
+            "https://example.invalid",
+        ];
+        let leak = "SYNTHETIC_TOKEN /Users/someone https://example.invalid";
+        for (message, snake) in [
+            (
+                format!(
+                    r#"codex returned 400 Bad Request: {{"error":{{"code":"model_not_found","message":"{leak}"}}}}"#
+                ),
+                "model_unavailable",
+            ),
+            (
+                format!("codex returned 401 Unauthorized: {leak}"),
+                "sign_in_required",
+            ),
+            (
+                format!("zai returned 429 Too Many Requests: {leak}"),
+                "usage_limit",
+            ),
+            (format!("http error: {leak}"), "unknown"),
+        ] {
+            let frame = serde_json::to_string(&UiEvent::TurnFailed {
+                reason: classify(&message),
+            })
+            .unwrap();
+            assert!(markers.iter().all(|m| !frame.contains(m)), "{frame}");
+            assert_eq!(
+                frame,
+                format!(r#"{{"type":"turn_failed","reason":"{snake}"}}"#)
+            );
+        }
+    }
+}
