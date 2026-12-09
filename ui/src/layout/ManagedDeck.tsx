@@ -1,14 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
+import { STRIP } from "./AppShell";
 import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
+
+// Tab dot colour only; the same phase is announced as text in "Task updates".
+const PHASE_DOT: Record<TaskPhase, string> = {
+  ready: "bg-accent", starting: "bg-muted", closing: "bg-muted",
+  stopped: "bg-warn", unconfirmed: "bg-warn", failed: "bg-warn", failed_unconfirmed: "bg-warn",
+};
 
 function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
@@ -88,9 +95,13 @@ type Props = {
   acceptedCloses?: TaskId[];
   create: () => void;
   close: (task: TaskId) => void;
+  /** Right end of the top strip (the language select). */
+  end?: ReactNode;
+  /** Rendered right after the strip (the management status line). */
+  notice?: ReactNode;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close }: Props) {
+export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFailures, pendingClose, acceptedCloses, create, close, end, notice }: Props) {
   const { t } = useTranslation();
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
@@ -166,6 +177,67 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
       onBlurCapture={(event) => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) lastFocus.current = null;
       }}>
+      <div className={STRIP}>
+        <div role="tablist" aria-label={t("tabs.label")} className="flex gap-1">
+          {tasks.map((task, index) => {
+            const selected = current?.task === task.task;
+            return (
+              <button
+                key={task.task}
+                id={`tab-${task.task}`}
+                type="button"
+                role="tab"
+                aria-controls={`panel-${task.task}`}
+                aria-selected={selected}
+                className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-raised text-fg" : "text-muted hover:text-fg"}`}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setRequested(task.task)}
+                onKeyDown={(event) => {
+                  const { key } = event;
+                  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+                  event.preventDefault();
+                  const direction = key === "ArrowLeft" ? -1 : 1;
+                  const nextIndex = key === "Home" ? 0
+                    : key === "End" ? tasks.length - 1
+                      : (index + direction + tasks.length) % tasks.length;
+                  const next = tasks[nextIndex];
+                  if (!next) return;
+                  setRequested(next.task);
+                  document.getElementById(`tab-${next.task}`)?.focus();
+                }}
+              >
+                <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${PHASE_DOT[task.phase]}`} />
+                {t("tabs.named", { number: index + 1 })}
+              </button>
+            );
+          })}
+        </div>
+        <button ref={newTask} data-task-action="create" type="button" title={t("tabs.new")}
+          className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          disabled={!connected || inFlight || tasks.length >= 2} onClick={() => {
+            if (current) focusCurrent();
+            else empty.current?.focus();
+            create();
+          }}>
+          <span aria-hidden="true">+</span>
+          <span className="sr-only">{t("tabs.new")}</span>
+        </button>
+        {tasks.map((task, index) => (
+          <button
+            key={task.task}
+            data-task-action="close"
+            type="button"
+            className="rounded-md px-2 py-1 text-xs text-muted hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
+            onClick={() => { focusCurrent(); close(task.task); }}
+          >
+            {t("tabs.close", { number: index + 1 })}
+          </button>
+        ))}
+        <span className="flex-1" />
+        {end}
+      </div>
+      {notice}
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
@@ -194,59 +266,6 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, startupFa
       <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
         tabIndex={-1} className="px-3 text-sm text-muted">
         {connected && !current && t("tabs.empty")}
-      </div>
-      <div className="flex items-center gap-2">
-        <div role="tablist" aria-label={t("tabs.label")} className="flex flex-1 gap-1">
-          {tasks.map((task, index) => {
-            const selected = current?.task === task.task;
-            return (
-              <button
-                key={task.task}
-                id={`tab-${task.task}`}
-                type="button"
-                role="tab"
-                aria-controls={`panel-${task.task}`}
-                aria-selected={selected}
-                className={selected ? "border-b-2 border-accent" : "border-b-2 border-transparent"}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => setRequested(task.task)}
-                onKeyDown={(event) => {
-                  const { key } = event;
-                  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
-                  event.preventDefault();
-                  const direction = key === "ArrowLeft" ? -1 : 1;
-                  const nextIndex = key === "Home" ? 0
-                    : key === "End" ? tasks.length - 1
-                      : (index + direction + tasks.length) % tasks.length;
-                  const next = tasks[nextIndex];
-                  if (!next) return;
-                  setRequested(next.task);
-                  document.getElementById(`tab-${next.task}`)?.focus();
-                }}
-              >
-                {t("tabs.named", { number: index + 1 })}
-              </button>
-            );
-          })}
-        </div>
-        <button ref={newTask} data-task-action="create" type="button" disabled={!connected || inFlight || tasks.length >= 2} onClick={() => {
-          if (current) focusCurrent();
-          else empty.current?.focus();
-          create();
-        }}>
-          {t("tabs.new")}
-        </button>
-        {tasks.map((task, index) => (
-          <button
-            key={task.task}
-            data-task-action="close"
-            type="button"
-            disabled={!connected || inFlight || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
-            onClick={() => { focusCurrent(); close(task.task); }}
-          >
-            {t("tabs.close", { number: index + 1 })}
-          </button>
-        ))}
       </div>
       {tasks.map((task) => (
         <Panel
