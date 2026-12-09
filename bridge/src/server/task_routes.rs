@@ -221,6 +221,10 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        fixture_with(true)
+    }
+
+    fn fixture_with(approval_channel: bool) -> Fixture {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
         let child = owner.observer();
         let (commands, received) = mpsc::channel(4);
@@ -238,6 +242,7 @@ mod tests {
                 events,
                 stopped,
                 approval,
+                approval_channel,
                 closing: closing.clone(),
                 managed_stopping: AtomicBool::new(false),
                 managed_active: watch::channel(false).0,
@@ -409,6 +414,50 @@ mod tests {
             timeout(LIMIT, socket.next()).await.unwrap(),
             Some(Ok(ClientMessage::Pong(_)))
         ));
+    }
+
+    #[tokio::test]
+    async fn attach_sends_the_unavailable_notice_only_without_the_channel() {
+        for channel in [true, false] {
+            for legacy in [true, false] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let routes = Arc::new(Routes::default());
+                let task = fixture_with(channel);
+                if legacy {
+                    assert!(
+                        routes
+                            .publish(1, true, task.controller.clone(), |c| (c, ()))
+                            .is_ok()
+                    );
+                } else {
+                    assert!(routes.install(1, task.controller.clone()));
+                }
+                let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+                let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                let path = if legacy {
+                    "ws"
+                } else {
+                    "task/0000000000000001/ws"
+                };
+                let mut socket = connect_path(port, path, true).await.unwrap();
+                assert_eq!(
+                    frame(&mut socket).await,
+                    serde_json::json!({"type":"approval_status","waiting":false}),
+                    "channel={channel} legacy={legacy}"
+                );
+                if !channel {
+                    assert_eq!(
+                        frame(&mut socket).await,
+                        serde_json::json!({"type":"activity","category":"approval_channel_unavailable"}),
+                        "legacy={legacy}"
+                    );
+                }
+                // Nothing else was queued before the Pong.
+                barrier(&mut socket).await;
+                server.abort();
+            }
+        }
     }
 
     #[tokio::test]

@@ -37,6 +37,7 @@
   "workspace.activity": "Activity",
   "workspace.activity.input_not_accepted": "Input was not accepted",
   "workspace.activity.upstream_warning": "Chela reported a nonfatal error",
+  "workspace.activity.approval_channel_unavailable": "Approval protection is not available on this system. Actions that need approval are declined automatically.",
   "workspace.empty": "What chela does will show up here.",
   "chat.placeholder": "Tell chela what to do…",
   "chat.send": "Send",

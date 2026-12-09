@@ -5,14 +5,20 @@ use std::{os::unix::fs::PermissionsExt, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-// Writes a fake chela (a sh script) that insists on `--model m1`, then plays `output`.
+// Writes a fake chela (a sh script) that insists on `--model m1` and the host's approval-channel
+// argv (required after the model on Linux, absent elsewhere), then plays `output`.
 async fn run(output: &str) -> Result<wire::Wire> {
     static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir()?;
     let child = dir.path().join("fake-chela");
+    let flag = if cfg!(target_os = "linux") {
+        "*'--model m1'*'--approval-channel'*) ;;"
+    } else {
+        "*'--approval-channel'*) exit 3 ;; *'--model m1'*) ;;"
+    };
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in *'--model m1'*'--approval-channel'*|*'--approval-channel'*'--model m1'*) ;; *) exit 3 ;; esac\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\ncat <<'EOT'\n{output}\nEOT\n"
+        "#!/bin/sh\ncase \"$*\" in {flag} *) exit 3 ;; esac\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\ncat <<'EOT'\n{output}\nEOT\n"
     );
     std::fs::write(&child, script)?;
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
@@ -25,6 +31,7 @@ fn start(version: Option<&str>) -> String {
 const ACK: &str =
     r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#;
 
+/// Also proves the host's approval-channel flag (see `run`).
 #[tokio::test]
 async fn ready_with_a_supported_version_and_the_model_flag() {
     let wire = run(&format!("{}\n{ACK}", start(Some("1.49.1"))))
@@ -81,4 +88,22 @@ async fn b15_bad_json_is_dropped_and_an_oversized_line_ends_the_stream() {
         (json!("process_end"), json!("chela line too long"))
     );
     assert!(w.events.next_event().await.is_none());
+}
+
+#[tokio::test]
+async fn approval_channel_refusal_is_a_fixed_setup_error() {
+    let refusal = r#"{"seq":0,"type":"error","code":"usage","fatal":true,"message":"--approval-channel refused: SYNTHETIC_DETAIL /secret/path"}"#;
+    let err = run(refusal).await.err().unwrap().to_string();
+    assert!(err.starts_with(wire::APPROVAL_CHANNEL_REFUSED), "{err}");
+    assert!(
+        !err.contains("SYNTHETIC_DETAIL") && !err.contains("/secret/path"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn approval_channel_unrecognised_refusal_keeps_the_generic_error() {
+    let other = r#"{"seq":0,"type":"error","code":"other","fatal":true,"message":"--approval-channel refused: SYNTHETIC_DETAIL"}"#;
+    let err = run(other).await.err().unwrap().to_string();
+    assert!(err.contains("expected process_start at seq 0"), "{err}");
 }

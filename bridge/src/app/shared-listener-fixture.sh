@@ -1,7 +1,7 @@
 #!/bin/sh
-# The Bridge passes the model as argument eight and --cwd as the final argument.
-case "$8" in
-    A|B|exit) label=$8 ;;
+# The Bridge passes the model as argument seven and --cwd as the final argument.
+case "$7" in
+    A|B|exit) label=$7 ;;
     *) exit 1 ;;
 esac
 for directory do :; done

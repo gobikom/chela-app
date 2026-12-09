@@ -5,7 +5,7 @@ export type UiCommand =
   | { type: "approval_reply"; id: string; decision: string }
   | { type: "interrupt" };
 
-export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning"] as const;
+export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 
 export type UiEvent =

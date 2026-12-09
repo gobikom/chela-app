@@ -197,11 +197,13 @@ pub async fn next_any(ws: &mut Ws) -> Value {
     }
 }
 
-/// The next UI event, skipping `approval_status` (read-only state with its own tests).
+/// The next UI event, skipping the passive attach frames (`approval_status`, read-only state
+/// with its own tests, and the off-Linux approval-channel notice).
 pub async fn next(ws: &mut Ws) -> Value {
+    let notice = serde_json::json!({"type":"activity","category":"approval_channel_unavailable"});
     loop {
         let frame = next_any(ws).await;
-        if frame["type"] != "approval_status" {
+        if frame["type"] != "approval_status" && frame != notice {
             return frame;
         }
     }

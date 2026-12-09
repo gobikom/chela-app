@@ -133,6 +133,8 @@ pub struct Handle {
     /// Whether an unresolved approval is observed (see `Session::waiting`); `false` once chela
     /// is gone. A read-only mirror for controller sockets; it answers nothing.
     pub approval: watch::Sender<bool>,
+    /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
+    pub(crate) approval_channel: bool,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
     pub(crate) closing: Arc<AtomicBool>,
@@ -154,6 +156,7 @@ impl Handle {
             events: broadcast::channel(1).0,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
+            approval_channel: true,
             closing: Arc::new(AtomicBool::new(false)),
             task,
             owner: Arc::new(owner),
@@ -236,6 +239,7 @@ pub fn spawn(wire: Wire) -> Handle {
         events,
         stopped,
         approval,
+        approval_channel: crate::wire::APPROVAL_CHANNEL,
         closing,
         task,
         owner,
@@ -927,6 +931,7 @@ mod tests {
                 events: broadcast::channel(1).0,
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
+                approval_channel: true,
                 closing: Arc::new(AtomicBool::new(false)),
                 task,
                 owner: Arc::new(owner),

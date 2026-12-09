@@ -5,7 +5,7 @@ use crate::{
     child_owner::Observer,
     error,
     lifecycle::Handle,
-    protocol::{MAX_TEXT, UiCommand, UiEvent, parse_command, valid_prompt},
+    protocol::{ActivityCategory, MAX_TEXT, UiCommand, UiEvent, parse_command, valid_prompt},
 };
 use axum::{
     Router,
@@ -44,6 +44,8 @@ pub(crate) struct Controller {
     events: broadcast::Sender<UiEvent>,
     stopped: watch::Sender<Option<String>>,
     approval: watch::Sender<bool>,
+    /// Whether chela runs with `--approval-channel` (Linux only, chela#1008).
+    approval_channel: bool,
     closing: Arc<AtomicBool>,
     managed_stopping: AtomicBool,
     managed_active: watch::Sender<bool>,
@@ -58,6 +60,7 @@ impl Controller {
             events: handle.events.clone(),
             stopped: handle.stopped.clone(),
             approval: handle.approval.clone(),
+            approval_channel: handle.approval_channel,
             closing: handle.closing.clone(),
             managed_stopping: AtomicBool::new(false),
             managed_active: watch::channel(false).0,
@@ -402,6 +405,18 @@ async fn serve_controller<S, E>(
         .send(Message::text(approval_frame(&mut approval)))
         .await
         .is_err()
+    {
+        return;
+    }
+    // Off Linux chela runs without its approval channel (chela#1008): tell each socket once,
+    // on attach only (Activity is not cleared on lag, so a resend there would duplicate it).
+    if !slot.0.approval_channel
+        && socket
+            .send(Message::text(to_json(&UiEvent::Activity {
+                category: ActivityCategory::ApprovalChannelUnavailable,
+            })))
+            .await
+            .is_err()
     {
         return;
     }
