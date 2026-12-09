@@ -1,7 +1,7 @@
 //! Remembered choices in the managed session (plan item 3, D2/D3): restoring a record against the
 //! catalog, the snapshot `preferences`, the `apply` path and the launch task's argv. Platform-aware:
 //! Safety is remembered only where `SANDBOX_CHOICE` (macOS).
-use super::model_tests::{LIMIT, config, life, manage, receive};
+use super::model_tests::{LIMIT, Socket, config, life, manage, receive};
 use super::*;
 use crate::preferences::FILE_NAME;
 use futures_util::SinkExt;
@@ -223,7 +223,7 @@ async fn a_preferences_command_is_saved_and_published() {
             Some(PreferencesStore::in_dir(&prefs)),
         )
         .unwrap();
-    // No file yet, and none written by a start with nothing to fix.
+    // No file yet, and none written by a start with nothing to fix: a first run (item 7, AC3).
     assert!(!prefs.join(FILE_NAME).exists());
     let life = life();
     let mut socket = manage(&managed).await;
@@ -234,7 +234,7 @@ async fn a_preferences_command_is_saved_and_published() {
     .await;
     assert_eq!(
         first["preferences"],
-        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":false})
+        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":true})
     );
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     let command = json!({"type":"preferences","request":"0000000000000009",
@@ -500,6 +500,244 @@ async fn accepted_folders_are_saved() {
     assert_eq!(
         snapshot["recent_folders"],
         json!([launch, folder.display()])
+    );
+    managed.close_listener();
+}
+
+/// A fresh session on `prefs`, its management socket, and the snapshot `preferences` after one
+/// publish. The socket is kept: the tests use one management connection per session.
+async fn first_preferences(dir: &Path, prefs: &Path) -> (Managed, Socket, Value) {
+    let (exe, _) = fixture(dir);
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir, &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(prefs)),
+        )
+        .unwrap();
+    let mut socket = manage(&managed).await;
+    managed.publish(&life());
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v.get("preferences").is_some()
+    })
+    .await;
+    (managed, socket, snapshot["preferences"].clone())
+}
+
+/// Item 7 AC3/T5: only a missing file is a first run. A present file, valid, corrupt, too large
+/// or not a regular file, is not (the app never nags a user whose file exists).
+#[tokio::test(flavor = "current_thread")]
+async fn first_run_only_when_the_file_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let (managed, _, prefs) = first_preferences(dir.path(), &missing).await;
+    assert_eq!(prefs["first_run"], true);
+    managed.close_listener();
+    assert!(
+        !missing.join(FILE_NAME).exists(),
+        "reading never creates it"
+    );
+
+    let valid = json!({"version":1,"language":"th","sandbox":null,"model":null,
+        "recent_folders":[]})
+    .to_string()
+    .into_bytes();
+    let large = vec![b' '; crate::preferences::MAX_BYTES + 1];
+    for (name, bytes) in [
+        ("valid", &valid[..]),
+        ("empty", &b""[..]),
+        ("array", b"[]"),
+        ("broken", b"{not json"),
+        ("large", &large[..]),
+    ] {
+        let prefs = dir.path().join(name);
+        fs::create_dir_all(&prefs).unwrap();
+        fs::write(prefs.join(FILE_NAME), bytes).unwrap();
+        let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
+        assert_eq!(shown["first_run"], false, "{name}");
+        managed.close_listener();
+        // Left as it was: only a real save replaces it.
+        assert_eq!(fs::read(prefs.join(FILE_NAME)).unwrap(), bytes, "{name}");
+    }
+    // A folder where the file should be is unreadable, but present: not a first run.
+    let taken = dir.path().join("taken");
+    fs::create_dir_all(taken.join(FILE_NAME)).unwrap();
+    let (managed, _, shown) = first_preferences(dir.path(), &taken).await;
+    assert_eq!(shown["first_run"], false);
+    managed.close_listener();
+}
+
+/// Item 7 AC3/T5: "Get started" / "Skip" send the current values. A save with unchanged values
+/// still writes (creating the file), and the republished snapshot ends the first run.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], true);
+    let life = life();
+    // The defaults, exactly what the snapshot shows.
+    assert_eq!(
+        managed.apply_preferences(&life, None, None, None),
+        Disposition::Accepted
+    );
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["first_run"] == false
+    })
+    .await;
+    assert_eq!(
+        snapshot["preferences"],
+        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":false})
+    );
+    let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
+        .unwrap()
+        .display()
+        .to_owned();
+    assert_eq!(
+        saved(&prefs),
+        json!({"version":1,"language":null,"sandbox":null,"model":null,
+            "recent_folders":[launch]})
+    );
+    managed.close_listener();
+
+    // With a file present, the same values are written again (the unknown key is dropped by the
+    // rewrite, which shows the write happened), and the first run stays over.
+    write(
+        &prefs,
+        json!({"version":1,"language":"th","sandbox":null,"model":null,
+            "recent_folders":[launch],"extra":true}),
+    );
+    let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], false);
+    assert_eq!(
+        managed.set_preferences(Some(Language::Th), None, None),
+        Save::Written
+    );
+    assert_eq!(
+        saved(&prefs),
+        json!({"version":1,"language":"th","sandbox":null,"model":null,
+            "recent_folders":[launch]})
+    );
+    managed.close_listener();
+
+    // The next launch finds the file: not a first run.
+    let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], false);
+    managed.close_listener();
+}
+
+/// Item 7 AC3: a refused save changes nothing, so the first run stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_save_keeps_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, _) = first_preferences(dir.path(), &prefs).await;
+    let life = life();
+    let foreign = Catalog::new("glm-6", &[]).unwrap();
+    assert_eq!(
+        managed.apply_preferences(&life, None, None, foreign.default_model()),
+        Disposition::Denied
+    );
+    assert!(!prefs.join(FILE_NAME).exists());
+    managed.publish(&life);
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v.get("preferences").is_some()
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["first_run"], true);
+    managed.close_listener();
+}
+
+/// Item 7 D3: a save whose write fails is denied but kept in memory (plan item 3, Q6), and the
+/// first run ends for this session; the file is still missing, so the next launch asks again.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_write_ends_the_first_run_for_this_session_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], true);
+    // A file in place of the config folder: every save fails, even as root.
+    fs::write(&prefs, b"").unwrap();
+    let life = life();
+    assert_eq!(
+        managed.apply_preferences(&life, Some(Language::Th), None, None),
+        Disposition::Denied
+    );
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["language"] == "th"
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["first_run"], false);
+    managed.close_listener();
+    assert!(prefs.is_file());
+    fs::remove_file(&prefs).unwrap();
+    let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], true);
+    managed.close_listener();
+}
+
+/// Item 7 D3: a recent-folder save whose write fails keeps the first run (the file is still
+/// missing). Root-safe: a file in place of the config folder fails every save.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_recent_folder_write_keeps_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], true);
+    fs::write(&prefs, b"").unwrap();
+    let chosen = dir.path().join("chosen");
+    fs::create_dir(&chosen).unwrap();
+    let folder = chela_bridge::folder::resolve(chosen.to_str().unwrap()).unwrap();
+    managed.note_accepted(&folder);
+    managed.publish(&life());
+    // The folder is remembered in memory, so this snapshot is the one after `note_accepted`.
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot"
+            && v["recent_folders"]
+                .as_array()
+                .is_some_and(|r| r.first() == Some(&json!(folder.display())))
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["first_run"], true);
+    assert!(prefs.is_file(), "the blocker is untouched");
+    assert!(!prefs.join(FILE_NAME).exists());
+    managed.close_listener();
+}
+
+/// Item 7 D3: a recent-folder save that creates the file also ends the first run, and the next
+/// publish says so. Accepting the launch folder again changes nothing, so nothing is written and
+/// the first run stays.
+#[tokio::test(flavor = "current_thread")]
+async fn a_recent_folder_save_ends_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["first_run"], true);
+    let life = life();
+    let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap()).unwrap();
+    managed.note_accepted(&launch);
+    assert!(!prefs.join(FILE_NAME).exists());
+    managed.publish(&life);
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v.get("preferences").is_some()
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["first_run"], true);
+
+    let chosen = dir.path().join("chosen");
+    fs::create_dir(&chosen).unwrap();
+    let folder = chela_bridge::folder::resolve(chosen.to_str().unwrap()).unwrap();
+    managed.note_accepted(&folder);
+    assert!(prefs.join(FILE_NAME).is_file());
+    managed.publish(&life);
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["first_run"] == false
+    })
+    .await;
+    assert_eq!(
+        snapshot["recent_folders"],
+        json!([folder.display(), launch.display()])
     );
     managed.close_listener();
 }
