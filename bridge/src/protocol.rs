@@ -13,8 +13,16 @@ pub(crate) fn valid_prompt(text: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiCommand {
-    Prompt { text: String },
-    ApprovalReply { id: String, decision: String },
+    Prompt {
+        text: String,
+    },
+    /// `nonce`: the card nonce of the `approval_asked` this answers (#251). A reply whose nonce
+    /// is not that of the card pending for `id` is refused with `stale_approval`.
+    ApprovalReply {
+        id: String,
+        nonce: String,
+        decision: String,
+    },
     Interrupt {},
 }
 
@@ -24,7 +32,9 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
     let command: UiCommand = serde_json::from_str(raw).map_err(|_| "bad_command")?;
     match &command {
         UiCommand::Prompt { text } if !valid_prompt(text) => Err("bad_command"),
-        UiCommand::ApprovalReply { id, .. } if id.trim().is_empty() => Err("bad_command"),
+        UiCommand::ApprovalReply { id, nonce, .. } if id.trim().is_empty() || nonce.is_empty() => {
+            Err("bad_command")
+        }
         _ => Ok(command),
     }
 }
@@ -125,8 +135,11 @@ pub enum UiEvent {
         ok: bool,
         output: String,
     },
+    /// `nonce` (#251): the bridge's own unguessable card nonce (128 random bits, hex). The UI
+    /// echoes it in `approval_reply`, so a reply can only ever answer the card it was given for.
     ApprovalAsked {
         id: String,
+        nonce: String,
         tool: String,
         action: String,
         reason: String,
@@ -137,7 +150,11 @@ pub enum UiEvent {
         error: Option<String>,
     },
     /// The bridge denied an approval itself; `code` is stable (`no_readable_action`,
-    /// `malformed_approval`) so the UI can map it to text.
+    /// `malformed_approval`, `duplicate_approval`) so the UI can map it to text.
+    /// `duplicate_approval` (#251): chela used `id` again in this session, so its card (if any)
+    /// is cancelled for safety and any later reply to it gets `error` `duplicate_approval`.
+    /// `approval_limit` (#251): the session has seen too many approval ids; every new approval
+    /// is denied. `approval_unavailable`: no card nonce could be made, so nothing is shown.
     ApprovalAutoDenied {
         id: String,
         code: String,

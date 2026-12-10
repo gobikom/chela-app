@@ -2,8 +2,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
-import { createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { approvalReply, createTaskStore } from "./bridge/store";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -22,6 +22,13 @@ describe("protocol mirror", () => {
   });
   it("lists exactly the Rust UiCommand variants", () => {
     expect([...COMMAND_TYPES].sort()).toEqual(variants("UiCommand").sort());
+  });
+  it("builds approval_reply with exactly the Rust ApprovalReply fields, the card nonce included (#251)", () => {
+    const body = rust.split("ApprovalReply {")[1]!.split("},")[0]!;
+    const fields = [...body.matchAll(/^\s*(\w+): String,/gm)].map((m) => m[1]!);
+    expect(fields).toContain("nonce");
+    const reply = approvalReply({ approvalNonces: new Map([["a", "n1"]]) }, "a", "once")!;
+    expect(Object.keys(reply).filter((k) => k !== "type").sort()).toEqual([...fields].sort());
   });
   it("drops frames that are not a known event", () => {
     for (const bad of ["", "nope", "[]", "null", '{"type":"frame"}', '{"text":"x"}']) {
@@ -111,6 +118,15 @@ describe("protocol mirror", () => {
     expect(literal.length).toBeGreaterThan(5);
     for (const code of literal) expect(ERROR_CODES, code).toContain(code);
     for (const code of BRIDGE_ERROR_CODES) expect(sources, code).toContain(`"${code}"`);
+  });
+
+  it("lists every approval_auto_denied code the bridge sends (bridge/src/session.rs), duplicate_approval included (#251)", () => {
+    const session = readFileSync(resolve(process.cwd(), "../bridge/src/session.rs"), "utf8");
+    const sent = [...session.matchAll(/auto_deny\(\s*\w+,\s*\w+,\s*"([a-z_]+)"/g)].map((m) => m[1]!);
+    expect(sent.length).toBeGreaterThan(1);
+    for (const code of sent) expect(APPROVAL_AUTO_DENY_CODES, code).toContain(code);
+    for (const code of APPROVAL_AUTO_DENY_CODES) expect(session, code).toContain(`"${code}"`);
+    expect(session).toMatch(/pub const DUPLICATE_APPROVAL: &str = "duplicate_approval";/);
   });
 
   it("keeps only a known error code: an older bridge's raw chela code reads as unknown (#200)", () => {
@@ -314,7 +330,7 @@ describe("protocol mirror", () => {
     '{"type":"thinking","text":null}',
     '{"type":"tool_started","id":"1"}',
     '{"type":"tool_finished","id":"1","ok":"yes","output":""}',
-    '{"type":"approval_asked","id":"1","tool":"t","action":"a"}',
+    '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a"}',
     '{"type":"approval_resolved","id":"1","decision":"allow"}',
     '{"type":"approval_resolved","id":"1","decision":"allow","error":3}',
     '{"type":"approval_auto_denied","id":1,"code":"c"}',
@@ -328,7 +344,7 @@ describe("protocol mirror", () => {
     '{"type":"tool_started","id":"1","name":"n"}',
     '{"type":"tool_started","id":"1","name":"n","input":"i"}',
     '{"type":"tool_finished","id":"1","ok":false,"output":""}',
-    '{"type":"approval_asked","id":"1","tool":"t","action":"a","reason":"r"}',
+    '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","reason":"r"}',
     '{"type":"approval_resolved","id":"1","decision":"allow","error":null}',
     '{"type":"approval_resolved","id":"1","decision":"deny","error":"why"}',
     '{"type":"approval_auto_denied","id":"1","code":"malformed_approval"}',

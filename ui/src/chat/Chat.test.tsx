@@ -280,7 +280,7 @@ describe("Chat", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
-        useStore.getState().apply({ type: "approval_asked", id: "a1", tool: "t", action: "x", reason: "r" });
+        useStore.getState().apply({ type: "approval_asked", id: "a1", nonce: "n1", tool: "t", action: "x", reason: "r" });
       });
       expect(screen.getByText("Connected")).toBeInTheDocument();
       expect(screen.getByText(/Waiting for approval in chela/)).toBeInTheDocument();
@@ -307,7 +307,7 @@ describe("Chat", () => {
       status(false);
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
-        useStore.getState().apply({ type: "approval_asked", id: "a", tool: "t", action: "x", reason: "r" });
+        useStore.getState().apply({ type: "approval_asked", id: "a", nonce: "n1", tool: "t", action: "x", reason: "r" });
       });
       expect(screen.queryByText(WAIT)).toBeNull();
       status(true);
@@ -338,7 +338,7 @@ describe("Chat", () => {
       act(() => {
         const s = useStore.getState();
         s.apply({ type: "turn_started" });
-        s.apply({ type: "approval_asked", id: "secret-id", tool: "secret-tool", action: "secret-action", reason: "secret-reason" });
+        s.apply({ type: "approval_asked", id: "secret-id", nonce: "n1", tool: "secret-tool", action: "secret-action", reason: "secret-reason" });
       });
 
     it("shows a localized wait with no ids, fields or approve control, and clears on the matching resolution", () => {
@@ -375,7 +375,7 @@ describe("Chat", () => {
         useStore.getState().apply({ type: "error", code: "input_rejected" });
       });
       expect(screen.queryByText(WAIT)).toBeNull();
-      act(() => useStore.getState().apply({ type: "approval_asked", id: "a", tool: "t", action: "x", reason: "r" }));
+      act(() => useStore.getState().apply({ type: "approval_asked", id: "a", nonce: "n1", tool: "t", action: "x", reason: "r" }));
       expect(screen.getByText(WAIT)).toBeInTheDocument();
       expect(screen.getByText(/input_rejected/)).toBeInTheDocument();
     });

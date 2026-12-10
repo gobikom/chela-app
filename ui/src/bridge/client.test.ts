@@ -188,7 +188,7 @@ describe("connect", () => {
     expect(client.send({ type: "prompt", text: "ordinary chat" })).toBe(true);
     receive(first, { type: "turn_started" });
     receive(first, { type: "text", text: "partial reply" });
-    receive(first, { type: "approval_asked", id: "a1", tool: "shell", action: "synthetic", reason: "test" });
+    receive(first, { type: "approval_asked", id: "a1", nonce: "n1", tool: "shell", action: "synthetic", reason: "test" });
     receive(first, { type: "approval_status", waiting: true });
     receive(first, { type: "error", code: "input_rejected" });
     const before = useStore.getState();
@@ -325,7 +325,10 @@ describe("connect hardening", () => {
     ['{"type":"text","text":5}', "text.text"],
     ["[]", "not-object"],
     ['{"text":"x"}', "no-type"],
-    ['{"type":"approval_asked","id":"secret-id"}', "approval_asked.tool"],
+    ['{"type":"approval_asked","id":"secret-id"}', "approval_asked.nonce"],
+    // #251: a card without its nonce could not be answered safely: the frame is dropped.
+    ['{"type":"approval_asked","id":"secret-id","tool":"t","action":"a","reason":"r"}', "approval_asked.nonce"],
+    ['{"type":"approval_asked","id":"secret-id","nonce":"n1"}', "approval_asked.tool"],
   ])("frame %s while running ends the turn, warns and shows bad_frame", (data, reason) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { sockets } = factory(() => plain());
@@ -415,7 +418,7 @@ describe("connect hardening", () => {
     },
   );
 
-  const ASK = '{"type":"approval_asked","id":"secret-id","tool":"secret-tool","action":"secret-action","reason":"secret-reason"}';
+  const ASK = '{"type":"approval_asked","id":"secret-id","nonce":"n1","tool":"secret-tool","action":"secret-action","reason":"secret-reason"}';
 
   it("an ask with no live turn warns once per socket with a fixed line, changes nothing and sends nothing", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

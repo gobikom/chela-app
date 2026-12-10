@@ -6,7 +6,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
 };
 
@@ -16,6 +16,38 @@ pub enum ReplyError {
     UnknownApproval,
     #[error("bad_decision")]
     BadDecision,
+    /// #251: chela repeated this approval id, so no answer can tell which action it would apply
+    /// to. The id is never answerable again in this session (ids are never forgotten).
+    #[error("duplicate_approval")]
+    DuplicateApproval,
+    /// #251: the reply's card nonce is not the one of the card pending for this id, so the reply
+    /// was meant for another card (a stale or doubled click). Nothing is sent to chela.
+    #[error("stale_approval")]
+    StaleApproval,
+}
+
+/// #251: the fixed code for an approval id chela used more than once. It is the
+/// `approval_auto_denied.code` that cancels the open card and the `error.code` of a refused reply.
+pub const DUPLICATE_APPROVAL: &str = "duplicate_approval";
+
+/// #251: how many distinct approval ids one session remembers. Every id stays burned for the
+/// whole session (none is ever evicted); once this many are known the session fails closed and
+/// denies every new approval with `approval_limit`. chela's ids are `approval-N` from a
+/// per-process counter, and each shown one needs a human answer, so a real session stays far
+/// below this; it only bounds memory against a misbehaving chela (at most ~1.3 MiB of ids).
+pub const MAX_APPROVAL_IDS: usize = 10_000;
+
+/// One shown approval: chela's hash and the bridge's own card nonce (#251).
+struct Pending {
+    hash: String,
+    nonce: String,
+}
+
+/// A fresh, unguessable card nonce: 128 random bits as hex. `None` if the OS refuses randomness.
+fn card_nonce() -> Option<String> {
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).ok()?;
+    Some(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Fixed `tool_finished.output` for a `policy_block`: chela's `reason` is never forwarded (#21).
@@ -23,7 +55,7 @@ pub const POLICY_BLOCKED_OUTPUT: &str = "blocked by policy";
 
 #[derive(Default)]
 pub struct Session {
-    pending: BTreeMap<String, String>, // approval id -> recorded action_hash
+    pending: BTreeMap<String, Pending>, // approval id -> recorded action_hash + card nonce
     answered: BTreeMap<String, (String, String)>, // frame id -> (approval id, UI decision)
     /// Answered frames whose turn already ended: a late ack still resolves them, but they no
     /// longer count as waiting.
@@ -38,6 +70,11 @@ pub struct Session {
     changes: ChangeSet,
     /// How many approval requests the bridge denied itself: logged instead of any id (#200).
     auto_denied: u64,
+    /// #251: every valid approval id seen in this session, never forgotten: a repeat of any of
+    /// them is refused. At most [`MAX_APPROVAL_IDS`] (then new approvals fail closed).
+    seen: HashSet<String>,
+    /// #251: the ids of `seen` that chela repeated: a reply to one is `duplicate_approval`.
+    repeated: HashSet<String>,
 }
 
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
@@ -63,6 +100,16 @@ fn shown_id(id: &str) -> String {
     } else {
         MALFORMED_APPROVAL_ID.to_owned()
     }
+}
+
+/// Compare card nonces without an early exit on the first differing byte.
+fn same_nonce(recorded: &str, given: &str) -> bool {
+    recorded.len() == given.len()
+        && recorded
+            .bytes()
+            .zip(given.bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
 }
 
 fn s(v: &Value, key: &str) -> String {
@@ -99,6 +146,11 @@ impl Session {
         self.pending.keys().map(String::as_str).collect()
     }
 
+    /// The card nonce of the approval pending for `id`, as sent in its `approval_asked`.
+    pub fn nonce_of(&self, id: &str) -> Option<&str> {
+        self.pending.get(id).map(|p| p.nonce.as_str())
+    }
+
     /// Whether a displayed approval is unresolved: still pending, or answered with its ack not
     /// yet seen. Auto-denials of never-displayed requests do not count. This is what the bridge
     /// has observed, not a query of chela, which alone decides and expires requests.
@@ -119,9 +171,21 @@ impl Session {
 
     /// Answer a RECORDED pending approval with its RECORDED hash (Invariant c).
     /// A bad decision leaves the approval pending so the UI bug surfaces (B8).
-    pub fn reply(&mut self, id: &str, decision: &str) -> Result<Value, ReplyError> {
-        if self.gone || !self.pending.contains_key(id) {
+    /// #251: the reply must carry the nonce of the card pending for `id` (fail closed with
+    /// `StaleApproval`, leaving it pending), and a repeated id is refused: the bridge cannot know
+    /// which action an answer would apply to.
+    pub fn reply(&mut self, id: &str, nonce: &str, decision: &str) -> Result<Value, ReplyError> {
+        if self.gone {
             return Err(ReplyError::UnknownApproval);
+        }
+        if self.repeated.contains(id) {
+            return Err(ReplyError::DuplicateApproval);
+        }
+        let Some(pending) = self.pending.get(id) else {
+            return Err(ReplyError::UnknownApproval);
+        };
+        if !same_nonce(&pending.nonce, nonce) {
+            return Err(ReplyError::StaleApproval);
         }
         let wire = match decision {
             "once" => "allow",
@@ -129,19 +193,27 @@ impl Session {
             "reject" => "deny",
             _ => return Err(ReplyError::BadDecision),
         };
-        let hash = self.pending.remove(id).unwrap_or_default();
+        let hash = self.pending.remove(id).map(|p| p.hash).unwrap_or_default();
         Ok(json!({"request_id":id,"action_hash":hash,"decision":wire}))
     }
 
     /// The write that carried `body` failed, so chela is still waiting on this approval:
-    /// put it back (answerable again, with its recorded hash) and drop the frame's entry.
-    pub fn restore(&mut self, frame: &str, id: &str, body: &Value) {
+    /// put it back (answerable again, with its recorded hash and the same card nonce) and drop
+    /// the frame's entry.
+    pub fn restore(&mut self, frame: &str, id: &str, nonce: &str, body: &Value) {
         self.answered.remove(frame);
         self.ended.remove(frame);
+        // Never overwrites (#251): an id that is open again or was repeated stays as it is.
         if !self.gone
+            && !self.repeated.contains(id)
+            && !self.pending.contains_key(id)
             && let Some(hash) = body["action_hash"].as_str()
         {
-            self.pending.insert(id.into(), hash.into());
+            let pending = Pending {
+                hash: hash.into(),
+                nonce: nonce.into(),
+            };
+            self.pending.insert(id.into(), pending);
         }
     }
 
@@ -352,35 +424,79 @@ impl Session {
             out.push(UiEvent::Error {
                 code: "malformed_approval".into(),
             });
-        } else if !valid_approval_id(&id) || hash.trim().is_empty() {
+        } else if !valid_approval_id(&id) {
             // #200: an id that is not a short token is never shown or logged; chela gets its denial.
             self.auto_deny(id, hash, "malformed_approval", out);
+        } else if self.seen.contains(&id) {
+            // #251: any id seen before in this session, settled or not, is burned. Checked before
+            // anything else about the request, so even an unreadable repeat cancels an open one.
+            self.refuse_duplicate(id, hash, out);
+        } else if self.seen.len() >= MAX_APPROVAL_IDS {
+            // #251: never evict a burned id; past the bound every new approval is denied.
+            self.auto_deny(id, hash, "approval_limit", out);
+        } else if hash.trim().is_empty() {
+            self.seen.insert(id.clone());
+            self.auto_deny(id, hash, "malformed_approval", out);
         } else if let Some(action) = shown(v, "action_display", "action") {
+            self.seen.insert(id.clone());
+            let Some(nonce) = card_nonce() else {
+                // No card can be bound to its reply: fail closed.
+                self.auto_deny(id, hash, "approval_unavailable", out);
+                return;
+            };
             let reason = shown(v, "reason_display", "reason").unwrap_or_default();
-            self.pending.insert(id.clone(), hash);
+            let card = Pending {
+                hash,
+                nonce: nonce.clone(),
+            };
+            self.pending.insert(id.clone(), card);
             out.push(UiEvent::ApprovalAsked {
                 id,
+                nonce,
                 tool: s(v, "tool"),
                 action: action.into(),
                 reason: reason.into(),
             });
         } else {
+            self.seen.insert(id.clone());
             // B9: never show a blank card; deny with the hash chela sent.
             self.auto_deny(id, hash, "no_readable_action", out);
         }
     }
 
-    fn auto_deny(&mut self, id: String, hash: String, code: &str, out: &mut Vec<UiEvent>) {
-        // A bridge counter and the fixed code, never chela's id (#200).
+    /// #251: chela used an approval id it had used before in this session. Recording the new
+    /// hash would let an Allow given for the action on screen (or a late click on an older card)
+    /// approve this unseen one, so nothing is overwritten and nothing of the repeat is shown: the
+    /// repeat is denied with its own hash, an open request with that id is taken out of
+    /// `pending` and denied with its recorded hash (chela keeps one request per id, so one of
+    /// the two denials reaches it), and the id is never answerable again in this session. The
+    /// UI gets one `approval_auto_denied` with the fixed code, which drops its card for that id.
+    fn refuse_duplicate(&mut self, id: String, hash: String, out: &mut Vec<UiEvent>) {
+        // The fixed message and code only, never chela's id or text (#21, #200).
+        tracing::warn!(code = DUPLICATE_APPROVAL, "refused a repeated approval id");
+        self.repeated.insert(id.clone());
+        if let Some(first) = self.pending.remove(&id) {
+            self.deny(id.clone(), first.hash);
+        }
+        self.auto_deny(id, hash, DUPLICATE_APPROVAL, out);
+    }
+
+    /// Queue a denial for chela, counted and logged by a bridge counter only (#200).
+    fn deny(&mut self, id: String, hash: String) {
         self.auto_denied += 1;
+        self.auto_denials
+            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
+    }
+
+    fn auto_deny(&mut self, id: String, hash: String, code: &str, out: &mut Vec<UiEvent>) {
+        let shown = shown_id(&id);
+        self.deny(id, hash);
+        // A bridge counter and the fixed code, never chela's id (#200).
         tracing::warn!(
             count = self.auto_denied,
             code,
             "auto-denied an approval request"
         );
-        let shown = shown_id(&id);
-        self.auto_denials
-            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
         out.push(UiEvent::ApprovalAutoDenied {
             id: shown,
             code: code.to_owned(),
@@ -413,7 +529,8 @@ mod tests {
         let mut s = Session::with_root("/work".into());
         s.on_event(&json!({"type":"turn_start"}));
         s.on_event(&json!({"type":"approval_request","id":"p","action_hash":"h","tool":"bash","action":"ls"}));
-        s.reply("p", "once").unwrap();
+        let nonce = s.nonce_of("p").unwrap().to_owned();
+        s.reply("p", &nonce, "once").unwrap();
         s.correlate("f1", "p", "once");
         let mut out = s.on_event(
             &json!({"type":"input_ack","input_id":"f1","status":"rejected","reason":MARKER}),
@@ -515,6 +632,101 @@ mod tests {
         // A valid id is unaffected.
         let out = s.on_event(&json!({"type":"approval_request","id":"approval-7","action_hash":"h","tool":"bash","action":"ls"}));
         assert!(matches!(&out[..], [UiEvent::ApprovalAsked { id, .. }] if id == "approval-7"));
+    }
+
+    /// #251 / rule #21: a repeated approval id logs only fixed messages, never chela's id or
+    /// action.
+    #[test]
+    fn a_repeated_approval_id_logs_only_fixed_text() {
+        use crate::lifecycle::warnings;
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&json!({"type":"approval_request","id":"ac21_marker","action_hash":"h1","tool":"bash","action":"ls"}));
+        let repeat = json!({"type":"approval_request","id":"ac21_marker","action_hash":"h2","tool":"bash","action":"curl ac21_marker"});
+        let (out, warned) = warnings::during(|| s.on_event(&repeat));
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalAutoDenied {
+                id: "ac21_marker".into(),
+                code: DUPLICATE_APPROVAL.into()
+            }]
+        );
+        assert_eq!(
+            warned,
+            [
+                "refused a repeated approval id",
+                "auto-denied an approval request"
+            ]
+        );
+        assert_eq!(s.auto_denied, 2, "both denials are counted");
+    }
+
+    fn req(id: &str, hash: &str) -> Value {
+        json!({"type":"approval_request","id":id,"action_hash":hash,"tool":"bash","action":"ls"})
+    }
+
+    /// #251: ids are never evicted. When the bound is reached the session fails closed: every
+    /// new approval is denied with `approval_limit` and never shown, and every burned id, the
+    /// oldest included, stays refused.
+    #[test]
+    fn the_id_bound_fails_closed_and_never_evicts() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&req("approval-0", "a"));
+        s.on_event(&req("approval-0", "b"));
+        for n in 1..MAX_APPROVAL_IDS {
+            s.on_event(&req(&format!("approval-{n}"), "h"));
+        }
+        assert_eq!(s.seen.len(), MAX_APPROVAL_IDS);
+        s.take_auto_denials();
+        let out = s.on_event(&req("fresh", "h"));
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalAutoDenied {
+                id: "fresh".into(),
+                code: "approval_limit".into()
+            }]
+        );
+        assert_eq!(
+            s.take_auto_denials(),
+            [json!({"request_id":"fresh","action_hash":"h","decision":"deny"})]
+        );
+        assert!(s.nonce_of("fresh").is_none());
+        assert_eq!(
+            s.seen.len(),
+            MAX_APPROVAL_IDS,
+            "nothing evicted, nothing added"
+        );
+        // The oldest burned id is still refused, as a repeat.
+        let out = s.on_event(&req("approval-0", "c"));
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalAutoDenied {
+                id: "approval-0".into(),
+                code: DUPLICATE_APPROVAL.into()
+            }]
+        );
+        assert_eq!(
+            s.reply("approval-0", "", "once"),
+            Err(ReplyError::DuplicateApproval)
+        );
+        // A card shown before the bound still answers with its nonce.
+        let last = format!("approval-{}", MAX_APPROVAL_IDS - 1);
+        let nonce = s.nonce_of(&last).unwrap().to_owned();
+        assert!(s.reply(&last, &nonce, "reject").is_ok());
+    }
+
+    #[test]
+    fn card_nonces_are_128_bit_hex_and_distinct() {
+        let a = card_nonce().unwrap();
+        let b = card_nonce().unwrap();
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+        assert!(same_nonce(&a, &a.clone()));
+        assert!(!same_nonce(&a, &b));
+        assert!(!same_nonce(&a, &a[..31]));
+        assert!(!same_nonce(&a, ""));
     }
 
     #[test]

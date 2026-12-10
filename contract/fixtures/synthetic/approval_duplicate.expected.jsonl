@@ -1,0 +1,10 @@
+{"type":"turn_started"}
+{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"ls","reason":""}
+{"type":"approval_auto_denied","id":"a1","code":"duplicate_approval"}
+{"type":"approval_auto_denied","id":"a1","code":"duplicate_approval"}
+{"type":"approval_asked","id":"a2","nonce":"<card-nonce>","tool":"bash","action":"ls","reason":""}
+{"type":"approval_resolved","id":"a2","decision":"reject","error":"turn ended"}
+{"type":"turn_ended","stop_reason":"done"}
+{"type":"turn_started"}
+{"type":"approval_auto_denied","id":"a2","code":"duplicate_approval"}
+{"type":"turn_ended","stop_reason":"done"}

@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ActivityCategory, Provider, SandboxPreset, StopReason, TurnFailureReason, UiEvent } from "../protocol";
+import type { ActivityCategory, Provider, SandboxPreset, StopReason, TurnFailureReason, UiCommand, UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -23,6 +23,11 @@ export type State = {
   failure: TurnFailureReason | null;
   /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. A reconnect forgets them; an older bridge sends no status, so they are its only source. */
   pendingApprovals: string[];
+  /**
+   * #251: the bridge's card nonce of each pending approval id, from its `approval_asked`. A reply must echo it
+   * (see `approvalReply`), so it can only ever answer the card it was given for. Cleared with `pendingApprovals`.
+   */
+  approvalNonces: ReadonlyMap<string, string>;
   /**
    * The bridge's last observed approval wait, from its `approval_status` frame on THIS socket; null until that
    * frame arrives (an older bridge never sends it) and again whenever the socket changes. Once set it is the
@@ -86,9 +91,19 @@ function endTurn(s: State, clean: boolean): Partial<State> {
     running: false,
     turnStartedAt: null,
     pendingApprovals: [],
+    approvalNonces: new Map(),
     lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
     messages: clean && !failed ? s.messages : markLastAssistant(s.messages, s.failure ?? undefined),
   };
+}
+
+/**
+ * The `approval_reply` for a pending card, bound to it by the card nonce of its `approval_asked` (#251); null when no
+ * card is pending for `id` (it was resolved or cancelled), so a late click sends nothing.
+ */
+export function approvalReply(s: Pick<State, "approvalNonces">, id: string, decision: string): Extract<UiCommand, { type: "approval_reply" }> | null {
+  const nonce = s.approvalNonces.get(id);
+  return nonce === undefined ? null : { type: "approval_reply", id, nonce, decision };
 }
 
 /** One task's store. Everything a task owns lives here, including its message and Activity counters. */
@@ -111,6 +126,7 @@ export function createTaskStore(): TaskStore {
     lastEnd: null,
     failure: null,
     pendingApprovals: [],
+    approvalNonces: new Map(),
     approvalStatus: null,
     changes: null,
     taskInfo: null,
@@ -154,6 +170,7 @@ export function createTaskStore(): TaskStore {
               lastEnd: null,
               failure: null,
               pendingApprovals: [],
+              approvalNonces: new Map(),
               error: null,
               messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
             };
@@ -189,10 +206,19 @@ export function createTaskStore(): TaskStore {
             return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors } };
           case "approval_asked":
             // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
-            return s.running && !s.pendingApprovals.includes(event.id) ? { pendingApprovals: [...s.pendingApprovals, event.id] } : {};
+            // #251: a repeat of a pending id keeps the first card's nonce, so a reply can never bind to another card.
+            return s.running && !s.pendingApprovals.includes(event.id)
+              ? { pendingApprovals: [...s.pendingApprovals, event.id], approvalNonces: new Map(s.approvalNonces).set(event.id, event.nonce) }
+              : {};
           case "approval_resolved":
           case "approval_auto_denied":
-            return s.pendingApprovals.includes(event.id) ? { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id) } : {};
+            // `approval_auto_denied` `duplicate_approval` (#251): the bridge cancelled this card for safety.
+            if (!s.pendingApprovals.includes(event.id)) return {};
+            {
+              const approvalNonces = new Map(s.approvalNonces);
+              approvalNonces.delete(event.id);
+              return { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id), approvalNonces };
+            }
           default:
             return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
         }

@@ -1,8 +1,24 @@
-use chela_bridge::session::Session;
+use chela_bridge::{protocol::UiEvent, session::Session};
 use std::{fs, path::PathBuf};
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contract/fixtures/synthetic")
+}
+
+/// Placeholder for an `approval_asked` card nonce in the expected files: the bridge makes a
+/// fresh random one per card (#251), checked here to be 128 bits of hex.
+const NONCE: &str = "<card-nonce>";
+
+fn stable(event: &UiEvent) -> String {
+    let mut event = event.clone();
+    if let UiEvent::ApprovalAsked { nonce, .. } = &mut event {
+        assert!(
+            nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{nonce}"
+        );
+        *nonce = NONCE.into();
+    }
+    serde_json::to_string(&event).unwrap()
 }
 
 #[test]
@@ -19,7 +35,7 @@ fn fixtures_replay_to_expected_ui_events() {
         let mut got = String::new();
         for line in fs::read_to_string(&path).unwrap().lines() {
             for event in session.on_event(&serde_json::from_str(line).unwrap()) {
-                got += &(serde_json::to_string(&event).unwrap() + "\n");
+                got += &(stable(&event) + "\n");
             }
         }
         let expected = path.with_extension("expected.jsonl");
@@ -35,7 +51,7 @@ fn fixtures_replay_to_expected_ui_events() {
         names += 1;
     }
     assert_eq!(
-        names, 11,
+        names, 12,
         "fixture count changed: update this test deliberately"
     );
 }

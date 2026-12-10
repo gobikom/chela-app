@@ -3,7 +3,7 @@
 //! never answers on its own.
 #![cfg(unix)]
 mod support;
-use chela_bridge::session::Session;
+use chela_bridge::session::{ReplyError, Session};
 use serde_json::{Value, json};
 use std::time::Duration;
 use support::{Ws, next, next_any, rig, send};
@@ -16,6 +16,28 @@ fn ask(s: &mut Session, id: &str) {
     s.on_event(
         &json!({"type":"approval_request","id":id,"action_hash":"h","tool":"bash","action":"ls"}),
     );
+}
+
+/// Reply with the nonce of the card pending for `id` (empty if none), as the UI would (#251).
+fn answer(s: &mut Session, id: &str, decision: &str) -> Result<Value, ReplyError> {
+    let nonce = s.nonce_of(id).unwrap_or_default().to_owned();
+    s.reply(id, &nonce, decision)
+}
+
+/// Read until the bridge has both reported a waiting approval and sent its `approval_asked`
+/// (state and events are separate channels, so in either order); returns the card nonce.
+async fn asked_nonce(ws: &mut Ws) -> String {
+    let (mut nonce, mut waiting) = (None, false);
+    loop {
+        let frame = next_any(ws).await;
+        if frame["type"] == "approval_asked" {
+            nonce = frame["nonce"].as_str().map(str::to_owned);
+        }
+        waiting |= frame["type"] == "approval_status" && frame["waiting"] == true;
+        if waiting && let Some(nonce) = nonce.take() {
+            return nonce;
+        }
+    }
 }
 
 fn ack(
@@ -34,7 +56,7 @@ fn two_requests_stay_waiting_until_the_last_one_is_resolved() {
     ask(&mut s, "a");
     ask(&mut s, "b");
     assert!(s.waiting());
-    let body = s.reply("a", "once").unwrap();
+    let body = answer(&mut s, "a", "once").unwrap();
     s.correlate("bridge-answer-1", "a", "once");
     assert!(
         s.waiting(),
@@ -42,7 +64,7 @@ fn two_requests_stay_waiting_until_the_last_one_is_resolved() {
     );
     ack(&mut s, "bridge-answer-1", "accepted", "");
     assert!(s.waiting(), "b is still pending");
-    s.reply("b", "reject").unwrap();
+    answer(&mut s, "b", "reject").unwrap();
     s.correlate("bridge-answer-2", "b", "reject");
     assert!(s.waiting(), "an answer in flight is not yet resolved");
     ack(&mut s, "bridge-answer-2", "accepted", "");
@@ -53,7 +75,7 @@ fn two_requests_stay_waiting_until_the_last_one_is_resolved() {
 fn a_stale_rejection_resolves_without_making_the_request_answerable_again() {
     let mut s = Session::default();
     ask(&mut s, "a");
-    s.reply("a", "once").unwrap();
+    answer(&mut s, "a", "once").unwrap();
     s.correlate("bridge-answer-1", "a", "once");
     let events = ack(&mut s, "bridge-answer-1", "rejected", "unknown_request");
     assert!(
@@ -66,7 +88,7 @@ fn a_stale_rejection_resolves_without_making_the_request_answerable_again() {
         "never restored from a rejection"
     );
     assert!(
-        s.reply("a", "once").is_err(),
+        answer(&mut s, "a", "once").is_err(),
         "one-shot: it cannot be answered twice"
     );
 }
@@ -120,7 +142,7 @@ fn an_answered_request_does_not_stay_waiting_past_the_turn() {
         let mut s = Session::default();
         s.on_event(&json!({"type":"turn_start"}));
         ask(&mut s, "a");
-        s.reply("a", "once").unwrap();
+        answer(&mut s, "a", "once").unwrap();
         s.correlate("bridge-answer-1", "a", "once");
         assert!(s.waiting(), "in flight until ack or boundary");
         s.on_event(&terminal);
@@ -130,7 +152,7 @@ fn an_answered_request_does_not_stay_waiting_past_the_turn() {
     let mut s = Session::default();
     s.on_event(&json!({"type":"turn_start"}));
     ask(&mut s, "a");
-    s.reply("a", "once").unwrap();
+    answer(&mut s, "a", "once").unwrap();
     s.correlate("bridge-answer-1", "a", "once");
     s.on_event(&json!({"type":"turn_end","stop_reason":"end"}));
     let out = ack(&mut s, "bridge-answer-1", "accepted", "");
@@ -152,7 +174,7 @@ fn an_answered_request_does_not_stay_waiting_past_the_turn() {
     // ack still resolves it and cannot make it wait again.
     let mut s = Session::default();
     ask(&mut s, "a");
-    s.reply("a", "once").unwrap();
+    answer(&mut s, "a", "once").unwrap();
     s.correlate("bridge-answer-1", "a", "once");
     assert!(s.waiting(), "in flight until ack or boundary");
     s.on_event(&json!({"type":"error","code":"boom","fatal":true}));
@@ -173,12 +195,12 @@ fn an_answered_request_does_not_stay_waiting_past_the_turn() {
     let mut s = Session::default();
     s.on_event(&json!({"type":"turn_start"}));
     ask(&mut s, "a");
-    s.reply("a", "once").unwrap();
+    answer(&mut s, "a", "once").unwrap();
     s.correlate("bridge-answer-1", "a", "once");
     s.on_event(&json!({"type":"turn_end","stop_reason":"end"}));
     s.on_event(&json!({"type":"turn_start"}));
     ask(&mut s, "b");
-    s.reply("b", "once").unwrap();
+    answer(&mut s, "b", "once").unwrap();
     s.correlate("bridge-answer-2", "b", "once");
     assert!(s.waiting());
 }
@@ -300,15 +322,9 @@ async fn a_correlated_stale_rejection_clears_the_status_once_and_sends_no_second
     let mut ws = rig.connect().await;
     assert!(!status_of(&mut ws).await, "nothing waiting before prompt");
     send(&mut ws, PROMPT).await;
-    assert!(
-        status_of(&mut ws).await,
-        "the request is observed as waiting"
-    );
-    send(
-        &mut ws,
-        r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
-    )
-    .await;
+    let nonce = asked_nonce(&mut ws).await;
+    let reply = json!({"type":"approval_reply","id":"p","nonce":nonce,"decision":"once"});
+    send(&mut ws, &reply.to_string()).await;
     // Both observations required, in either order. Reject stale waiting:true in the window.
     let mut seen = Seen::default();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -391,15 +407,9 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
     let mut ws = rig.connect().await;
     assert!(!status_of(&mut ws).await, "nothing waiting before prompt");
     send(&mut ws, PROMPT).await;
-    assert!(
-        status_of(&mut ws).await,
-        "the request is observed as waiting"
-    );
-    send(
-        &mut ws,
-        r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
-    )
-    .await;
+    let nonce = asked_nonce(&mut ws).await;
+    let reply = json!({"type":"approval_reply","id":"p","nonce":nonce,"decision":"once"});
+    send(&mut ws, &reply.to_string()).await;
     // The child cannot emit the ack until the controller has observed the fatal clear.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     loop {

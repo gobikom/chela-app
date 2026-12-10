@@ -8,3 +8,5 @@ turn_failure.jsonl — line 3 is a verbatim real chela 1.49.4 capture (codex mod
 commands_blocked.jsonl — turns 1–2 are a verbatim real chela 1.49.4 macOS session capture (headless bash-capability denial, then a chat-only turn); turn 3 is synthetic (the unmeasured-context variant with no policy_block).
 
 rule21_markers.jsonl — synthetic (#200): every chela field that used to be repeated (tool input, ack reason, event type, fatal error code, process_end reason) carries the marker `ac21_marker`; the expected UI events must not contain it.
+
+approval_duplicate.jsonl — synthetic (#251): chela repeats an open approval id with another action. The repeat is never shown, the open card is cancelled with the fixed code `duplicate_approval`, a third repeat is refused the same way, and a distinct id is shown as usual. That distinct id, reused in the next turn after its request settled, is refused too: every approval id is burned for the whole session. `approval_asked.nonce` is the bridge's random card nonce, written as `<card-nonce>` in the expected file.

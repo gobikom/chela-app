@@ -495,8 +495,9 @@ async fn drive(
                         }
                     }
                 }
-                // One incoming approval can produce one automatic denial. Its UI
-                // disposition follows a successful submission to the pipe.
+                // One incoming approval produces at most one UI notice, sent after its
+                // first denial reaches the pipe. A repeated id (#251) queues two denials:
+                // the repeat's and the open request's it cancels.
                 let mut denial_notice = None;
                 for ui in session.on_event(&event) {
                     if matches!(ui, UiEvent::ApprovalAutoDenied { .. }) {
@@ -536,14 +537,14 @@ async fn drive(
                 let sent = match command {
                     UiCommand::Prompt { text } => input.send_claimed(claim, "prompt", None, json!({"text": text})).await,
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
-                    UiCommand::ApprovalReply { id, decision } => match session.reply(&id, &decision) {
+                    UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
                         Ok(body) => {
                             let frame = format!("bridge-answer-{n}");
                             session.correlate(&frame, &id, &decision);
                             let sent = input.send_claimed(claim, "approval_answer", Some(&frame), body.clone()).await;
                             if sent.is_err() {
                                 // chela is still waiting on this approval: keep it answerable.
-                                session.restore(&frame, &id, &body);
+                                session.restore(&frame, &id, &nonce, &body);
                             }
                             sent
                         }
@@ -551,6 +552,8 @@ async fn drive(
                             let code = match e {
                                 ReplyError::UnknownApproval => "unknown_approval",
                                 ReplyError::BadDecision => "bad_decision",
+                                ReplyError::DuplicateApproval => "duplicate_approval",
+                                ReplyError::StaleApproval => "stale_approval",
                             };
                             fail(code);
                             Ok(())
