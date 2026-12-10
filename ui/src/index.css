@@ -71,12 +71,16 @@ body:lang(th) {
   line-height: 1.6;
 }
 
-/* A one-line ellipsis box (overflow hidden) clips to its line box. Thai fonts paint above and below a tight line box
-   (stacked tone marks over upper vowels, lower vowels), so give the clip room on both sides without moving anything:
-   padding grows the clip box, the equal negative margin takes the space back. */
+/* A one-line ellipsis box (Tailwind .truncate: overflow hidden) clips to its line box on both axes. Thai fonts paint
+   above and below a tight line box (stacked tone marks over upper vowels, lower vowels), so in Thai it clips only
+   sideways: overflow-x: clip keeps the ellipsis, overflow-y stays visible. No box moves or grows. */
 :lang(th) .truncate {
-  padding-block: 0.25em;
-  margin-block: -0.25em;
+  overflow-x: clip;
+  overflow-y: visible;
+  /* A clip box is not a scroll container, so as a flex or grid item it would get a content-sized automatic minimum;
+     zero is what overflow: hidden gives it, so it still shrinks and truncates exactly as before. */
+  min-width: 0;
+  min-height: 0;
 }
 
 :lang(th) .tracking-wide {

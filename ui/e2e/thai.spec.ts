@@ -21,14 +21,20 @@ const MODELS = [
 type Clip = { kind: string; text: string; where: string };
 
 /**
+ * Scope: this guards the real v6 screens (the sweep below) against Thai text that does not fit. It is not a general
+ * clipping oracle for every layout anyone can construct; the proof test pins the cases it is known to catch.
+ *
  * One rule, on rendered text bounds. Every visible piece of text is taken as the rects the browser painted it in:
  * - a text node: Range.getClientRects();
- * - a field's placeholder, value or chosen option, and text drawn by ::before/::after: a measuring clone laid over the
- *   element with its font, padding, border and width, holding that text.
+ * - a field's placeholder, value or chosen option: a measuring clone laid over the field with its font, padding, border
+ *   and width, holding that text;
+ * - text drawn by ::before/::after: the pseudo-element is switched off and a span with all of its own computed style
+ *   (font, spacing, padding, position, offsets, transform) stands in for it inside the host.
  * Each rect must lie inside the clip rect of every box that clips it on the way up: an ancestor whose overflow isn't
  * visible, the field itself, and a control (button, tab, option, radio, label, chip, badge), whose border its in-flow
- * text must not cross (a tooltip layer the control hosts is out of flow). A scroll container that can reveal the rect (it overflows, and the rect is not before its scroll origin) ends
- * the walk for that rect at the container's own visible box. Absolutely and fixed positioned boxes skip the ancestors
+ * text must not cross (a tooltip layer the control hosts is out of flow). Each axis is judged on its own: a box that
+ * really scrolls on an axis (overflow auto/scroll with a range there) may excuse overflow on that axis only, and the walk
+ * goes on with the rect projected into the container's visible box on that axis. Absolutely and fixed positioned boxes skip the ancestors
  * that are not their containing block. Finally the rect must lie inside the viewport, unless the page itself scrolls to
  * it; text in a position:fixed box can never be scrolled to. Separately, an ellipsis box whose content is wider than it
  * is reported. "Visible" means display, visibility, opacity and a size over 1px (sr-only text is out); aria-hidden is
@@ -41,7 +47,7 @@ async function findClips(page: Page): Promise<Clip[]> {
     const describe = (el: Element) => {
       const parts: string[] = [];
       for (let e: Element | null = el; e && parts.length < 3; e = e.parentElement) {
-        const attrs = [...e.attributes].filter((a) => a.name.startsWith("data-") || a.name === "role" || a.name === "id").map((a) => `[${a.name}${a.value ? `=${a.value}` : ""}]`).join("");
+        const attrs = [...e.attributes].filter((a) => (a.name.startsWith("data-") && a.name !== "data-measuring-pseudo") || a.name === "role" || a.name === "id").map((a) => `[${a.name}${a.value ? `=${a.value}` : ""}]`).join("");
         parts.unshift(`${e.tagName.toLowerCase()}${attrs}`);
       }
       return parts.join(" > ");
@@ -57,33 +63,45 @@ async function findClips(page: Page): Promise<Clip[]> {
     };
     const CONTROL = "button, a, [role=tab], [role=option], [role=radio], label, [data-chip], [data-badge]";
     const FIELD = "input, textarea, select";
-    const inside = (r: Box, c: Box) => r.left >= c.left - 1 && r.right <= c.right + 1 && r.top >= c.top - 1 && r.bottom <= c.bottom + 1;
     const paddingBox = (e: Element): Box => {
       const r = e.getBoundingClientRect();
       const left = r.left + e.clientLeft;
       const top = r.top + e.clientTop;
       return { left, top, right: left + e.clientWidth, bottom: top + e.clientHeight };
     };
-    const clips = (s: CSSStyleDeclaration) => s.overflowX !== "visible" || s.overflowY !== "visible";
-    const scrollable = (e: Element, s: CSSStyleDeclaration) =>
-      ["auto", "scroll"].some((v) => s.overflowX === v || s.overflowY === v) && (e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1);
-    // The rect can be scrolled into the container's view: it is not before the scroll origin, and within its extent.
-    const reveals = (e: Element, r: Box) => {
-      const box = paddingBox(e);
-      const x = r.left - box.left + e.scrollLeft;
-      const y = r.top - box.top + e.scrollTop;
-      return x >= -1 && y >= -1 && x + (r.right - r.left) <= e.scrollWidth + 1 && y + (r.bottom - r.top) <= e.scrollHeight + 1;
+    // Per axis: whether a box clips there, and whether it can actually scroll there (overflow auto/scroll with a range).
+    type Axis = "x" | "y";
+    const clipsOn = (s: CSSStyleDeclaration, a: Axis) => (a === "x" ? s.overflowX : s.overflowY) !== "visible";
+    const scrollsOn = (e: Element, s: CSSStyleDeclaration, a: Axis) => ["auto", "scroll"].includes(a === "x" ? s.overflowX : s.overflowY)
+      && (a === "x" ? e.scrollWidth > e.clientWidth + 1 : e.scrollHeight > e.clientHeight + 1);
+    const lo = (b: Box, a: Axis) => (a === "x" ? b.left : b.top);
+    const hi = (b: Box, a: Axis) => (a === "x" ? b.right : b.bottom);
+    const within = (r: Box, b: Box, a: Axis) => lo(r, a) >= lo(b, a) - 1 && hi(r, a) <= hi(b, a) + 1;
+    // Scrolling the container on this axis can bring the rect into view: not before the scroll origin, within the range.
+    const revealsOn = (e: Element, box: Box, r: Box, a: Axis) => {
+      const at = lo(r, a) - lo(box, a) + (a === "x" ? e.scrollLeft : e.scrollTop);
+      return at >= -1 && at + (hi(r, a) - lo(r, a)) <= (a === "x" ? e.scrollWidth : e.scrollHeight) + 1;
+    };
+    // The rect as it would show once scrolled into view on that axis: at the start of the container's visible box.
+    const project = (r: Box, box: Box, a: Axis): Box => {
+      const size = Math.min(hi(r, a) - lo(r, a), hi(box, a) - lo(box, a));
+      return a === "x" ? { ...r, left: box.left, right: box.left + size } : { ...r, top: box.top, bottom: box.top + size };
     };
     const positioned = (s: CSSStyleDeclaration) => s.position !== "static" || s.transform !== "none" || s.filter !== "none" || s.contain.includes("paint");
 
-    /** Walks one painted rect up from `start` (the element that holds the text; for a field, the field). */
-    const judge = (rect: Box, start: Element, text: string, self: boolean) => {
+    /**
+     * Walks one painted rect up from `start` (the element that holds the text: its parent, the field, or the clone that
+     * stands in for a ::before/::after). Each axis is judged on its own: a box that clips on an axis must hold the rect on
+     * that axis, unless that same axis really scrolls to it.
+     */
+    const judge = (rect: Box, start: Element, text: string, where: Element) => {
       if (rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0) return;
       let r = rect;
       let fixed = false;
       let skip: "absolute" | "fixed" | null = null;
       // A control's border bounds only its in-flow text: a tooltip or popover layer it hosts sits outside it by design.
       let layer = false;
+      const report = (kind: string) => out.push({ kind, text, where: describe(where) });
       for (let e: Element | null = start; e && e !== document.documentElement; e = e.parentElement) {
         const s = getComputedStyle(e);
         const isStart = e === start;
@@ -91,14 +109,16 @@ async function findClips(page: Page): Promise<Clip[]> {
         const applies = isStart || skip === null || (skip === "absolute" ? positioned(s) : (s.transform !== "none" || s.filter !== "none"));
         if (applies) {
           skip = null;
-          if (scrollable(e, s) && !(isStart && self)) {
-            if (!reveals(e, r)) { out.push({ kind: "clipped", text, where: describe(start) }); return; }
-            // Scrolled into view, the text shows somewhere in the container's visible box.
-            const box = paddingBox(e);
-            r = { left: box.left, top: box.top, right: Math.min(box.right, box.left + (r.right - r.left)), bottom: Math.min(box.bottom, box.top + (r.bottom - r.top)) };
-          } else if (clips(s) || (e.matches(CONTROL) && !layer) || (isStart && e.matches(FIELD))) {
-            const border = e.matches(CONTROL) && !clips(s);
-            if (!inside(r, border ? e.getBoundingClientRect() : paddingBox(e))) { out.push({ kind: border ? "spills" : "clipped", text, where: describe(start) }); return; }
+          const field = isStart && e.matches(FIELD);
+          const control = e.matches(CONTROL) && !layer && !field;
+          for (const axis of ["x", "y"] as const) {
+            const clipping = field || clipsOn(s, axis);
+            if (!clipping && !control) continue;
+            const box = clipping ? paddingBox(e) : e.getBoundingClientRect();
+            if (within(r, box, axis)) continue;
+            if (clipping && !field && scrollsOn(e, s, axis) && revealsOn(e, box, r, axis)) { r = project(r, box, axis); continue; }
+            report(clipping ? "clipped" : "spills");
+            return;
           }
         }
         if (s.position === "absolute" || s.position === "fixed") layer = true;
@@ -106,29 +126,42 @@ async function findClips(page: Page): Promise<Clip[]> {
         else if (s.position === "absolute") skip = skip === "fixed" ? "fixed" : "absolute";
       }
       const view = { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight };
-      if (inside(r, view)) return;
       const root = document.scrollingElement!;
-      const pageScrolls = getComputedStyle(document.body).overflowY !== "hidden" && getComputedStyle(document.documentElement).overflowY !== "hidden"
-        && (root.scrollHeight > root.clientHeight + 1 || root.scrollWidth > root.clientWidth + 1);
-      if (!fixed && pageScrolls && reveals(root, r)) return;
-      out.push({ kind: "outside-window", text, where: describe(start) });
+      for (const axis of ["x", "y"] as const) {
+        if (within(r, view, axis)) continue;
+        const open = [document.body, document.documentElement].every((e) => !["hidden", "clip"].includes(getComputedStyle(e)[axis === "x" ? "overflowX" : "overflowY"]));
+        const range = axis === "x" ? root.scrollWidth > root.clientWidth + 1 : root.scrollHeight > root.clientHeight + 1;
+        if (!fixed && open && range && revealsOn(root, { left: -root.scrollLeft, top: -root.scrollTop, right: 0, bottom: 0 }, r, axis)) continue;
+        report("outside-window");
+        return;
+      }
     };
 
-    // Text that is not a DOM text node: a field's text and ::before/::after content, laid out in a clone over the element.
-    const measured: { el: Element; text: string; wrap: boolean }[] = [];
+    // Text that is not a DOM text node. A field's placeholder, value or option: a clone over the field with its font,
+    // padding, border and width. A ::before/::after: the pseudo-element is switched off and a span carrying every one of
+    // its own computed properties (font, spacing, padding, position, offsets, transform…) takes its place in the host.
     const visible = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && !hidden(el); };
+    const fields: { el: Element; text: string; wrap: boolean }[] = [];
+    const pseudos: { el: Element; which: "::before" | "::after"; text: string }[] = [];
     for (const el of document.querySelectorAll("body *")) {
       if (el instanceof SVGElement || !visible(el)) continue;
-      if (el instanceof HTMLInputElement && ["text", "search", ""].includes(el.type) && (el.value || el.placeholder)) measured.push({ el, text: el.value || el.placeholder, wrap: false });
-      else if (el instanceof HTMLTextAreaElement && !el.value && el.placeholder) measured.push({ el, text: el.placeholder, wrap: true });
-      else if (el instanceof HTMLSelectElement && el.selectedOptions[0]) measured.push({ el, text: el.selectedOptions[0].text, wrap: false });
-      for (const which of ["::before", "::after"]) {
-        const c = getComputedStyle(el, which).content;
+      if (el instanceof HTMLInputElement && ["text", "search", ""].includes(el.type) && (el.value || el.placeholder)) fields.push({ el, text: el.value || el.placeholder, wrap: false });
+      else if (el instanceof HTMLTextAreaElement && !el.value && el.placeholder) fields.push({ el, text: el.placeholder, wrap: true });
+      else if (el instanceof HTMLSelectElement && el.selectedOptions[0]) fields.push({ el, text: el.selectedOptions[0].text, wrap: false });
+      for (const which of ["::before", "::after"] as const) {
+        const ps = getComputedStyle(el, which);
+        if (ps.display === "none" || ps.visibility === "hidden") continue;
+        const c = ps.content;
         const text = c.startsWith('"') ? c.slice(1, -1) : c.startsWith("attr(") ? (el.getAttribute(c.slice(5, -1)) ?? "") : "";
-        if (text.trim()) measured.push({ el, text, wrap: true });
+        if (text.trim()) pseudos.push({ el, which, text });
       }
     }
-    for (const { el, text, wrap } of measured) {
+    const rectsOf = (node: Node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].map((q) => ({ left: q.left, top: q.top, right: q.right, bottom: q.bottom }));
+    };
+    for (const { el, text, wrap } of fields) {
       const s = getComputedStyle(el);
       const r = el.getBoundingClientRect();
       const twin = document.createElement("div");
@@ -139,13 +172,28 @@ async function findClips(page: Page): Promise<Clip[]> {
         borderStyle: "solid", borderColor: "transparent", whiteSpace: wrap ? s.whiteSpace : "pre", visibility: "hidden", margin: "0", zIndex: "-1" });
       twin.textContent = text;
       document.body.append(twin);
-      const range = document.createRange();
-      range.selectNodeContents(twin.firstChild!);
-      const rects = [...range.getClientRects()].map((q) => ({ left: q.left, top: q.top, right: q.right, bottom: q.bottom }));
+      const rects = rectsOf(twin.firstChild!);
       twin.remove();
-      const field = el.matches(FIELD);
-      for (const q of rects) judge(q, el, text.slice(0, 80), !field);
+      for (const q of rects) judge(q, el, text.slice(0, 80), el);
     }
+    const off = document.createElement("style");
+    off.textContent = "[data-measuring-pseudo=before]::before, [data-measuring-pseudo=after]::after { content: none !important }";
+    document.head.append(off);
+    for (const { el, which, text } of pseudos) {
+      const ps = getComputedStyle(el, which);
+      const twin = document.createElement("span");
+      for (const prop of ps) twin.style.setProperty(prop, ps.getPropertyValue(prop));
+      twin.style.setProperty("visibility", "hidden");
+      twin.textContent = text;
+      (el as HTMLElement).dataset.measuringPseudo = which.slice(2);
+      if (which === "::before") el.prepend(twin);
+      else el.append(twin);
+      // Judged while the stand-in is in place, so its own position and containing block count.
+      for (const q of rectsOf(twin.firstChild!)) judge(q, twin, text.slice(0, 80), el);
+      twin.remove();
+      delete (el as HTMLElement).dataset.measuringPseudo;
+    }
+    off.remove();
 
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -154,7 +202,7 @@ async function findClips(page: Page): Promise<Clip[]> {
       const range = document.createRange();
       range.selectNodeContents(node);
       const text = (node.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
-      for (const q of range.getClientRects()) judge({ left: q.left, top: q.top, right: q.right, bottom: q.bottom }, parent, text, false);
+      for (const q of range.getClientRects()) judge({ left: q.left, top: q.top, right: q.right, bottom: q.bottom }, parent, text, parent);
     }
 
     for (const el of document.querySelectorAll<HTMLElement>("body *")) {
@@ -482,11 +530,24 @@ test("the clipping detector fails each kind of clipped Thai text it checks for",
     const tall = document.createElement("div");
     tall.style.cssText = "height: 3000px";
     document.body.style.overflow = "auto";
+    // Codex round 3: (4) a box that scrolls only vertically must not excuse a nowrap label cut horizontally; (5) a large
+    // ::after placed 160px into an overflow-hidden host, cut by the host's right edge.
+    const axis = document.createElement("div");
+    axis.dataset.fx = "axis";
+    axis.style.cssText = "position: fixed; top: 470px; left: 300px; width: 110px; height: 60px; overflow-x: hidden; overflow-y: auto";
+    axis.innerHTML = `<div style="white-space: nowrap; width: max-content">${text}</div><div style="height: 300px"></div>`;
+    const pseudoStyle = document.createElement("style");
+    pseudoStyle.textContent = "[data-fx=pseudo-offset]::after { content: attr(data-label); position: absolute; left: 160px; top: 4px; font-size: 24px; white-space: nowrap }";
+    document.head.append(pseudoStyle);
+    const pseudoHost = document.createElement("div");
+    pseudoHost.dataset.fx = "pseudo-offset";
+    pseudoHost.dataset.label = text;
+    pseudoHost.style.cssText = "position: fixed; top: 540px; left: 20px; width: 520px; height: 40px; overflow: hidden";
     // Control: in-flow text below the window on a page that scrolls can be reached, so it is not reported.
     const reachable = document.createElement("div");
     reachable.dataset.fx = "reachable";
     reachable.textContent = "ข้อความที่เลื่อนลงไปอ่านได้";
-    document.body.append(edge, fixedBelow, painted, tall, reachable);
+    document.body.append(edge, fixedBelow, painted, axis, pseudoHost, tall, reachable);
   }, long);
   const clips = await findClips(page);
   const found = (fx: string, kind: string) => clips.some((c) => c.where.includes(`[data-fx=${fx}]`) && c.kind === kind);
@@ -495,6 +556,7 @@ test("the clipping detector fails each kind of clipped Thai text it checks for",
     ["value", "clipped"], ["textarea", "clipped"], ["select", "clipped"], ["badge", "clipped"],
     ["left", "outside-window"], ["right", "outside-window"], ["below", "outside-window"],
     ["edge-input", "outside-window"], ["fixed-below", "outside-window"], ["painted-past", "outside-window"],
+    ["axis", "clipped"], ["pseudo-offset", "clipped"],
   ]) expect(found(fx!, kind!), `${fx} reported as ${kind}: ${JSON.stringify(clips)}`).toBe(true);
   expect(clips.filter((c) => c.where.includes("[data-fx=reachable]")), "reachable by scrolling the page").toEqual([]);
 });
