@@ -11,7 +11,7 @@ use axum::{
 
 /// sha256 of the one inline `<style>` in `ui/index.html` (the dark paint before the CSS
 /// loads). A test recomputes it from the file, so editing that block fails the build.
-pub(crate) const INLINE_STYLE_HASH: &str = "'sha256-POoD2WY4YlpdASworWbo/JgqTcxqJBvJqMmEMoDLva8='";
+pub const INLINE_STYLE_HASH: &str = "'sha256-POoD2WY4YlpdASworWbo/JgqTcxqJBvJqMmEMoDLva8='";
 
 /// The policy for a bridge listening on `127.0.0.1:{port}`. Each directive is the narrowest
 /// the Vite build needs:
@@ -107,7 +107,12 @@ mod tests {
             "update INLINE_STYLE_HASH for every inline style"
         );
         let digest = STANDARD.encode(Sha256::digest(styles[0].1.as_bytes()));
-        assert_eq!(INLINE_STYLE_HASH, format!("'sha256-{digest}'"));
+        let want = format!("'sha256-{digest}'");
+        assert_eq!(
+            INLINE_STYLE_HASH, want,
+            "ui/index.html's inline <style> changed: set INLINE_STYLE_HASH in \
+             bridge/src/server/headers.rs to {want}"
+        );
     }
 
     #[test]

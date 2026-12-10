@@ -2,7 +2,7 @@
 //! carries the CSP for the bundled UI plus `nosniff` and `no-referrer`.
 #![cfg(unix)]
 mod support;
-use chela_bridge::app::TaskServer;
+use chela_bridge::{app::TaskServer, server::INLINE_STYLE_HASH};
 use support::{RECORD, get_full, rig_full};
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
@@ -21,11 +21,11 @@ fn ui_dir() -> tempfile::TempDir {
     ui
 }
 
-/// The exact policy, so a loosened directive fails here and not only in review.
+/// The exact policy, so a loosened directive fails here and not only in review. The style
+/// hash has one source (`INLINE_STYLE_HASH`, itself checked against `ui/index.html`).
 fn expected_csp(port: u16) -> String {
     format!(
-        "default-src 'none'; script-src 'self'; \
-         style-src 'self' 'sha256-POoD2WY4YlpdASworWbo/JgqTcxqJBvJqMmEMoDLva8='; \
+        "default-src 'none'; script-src 'self'; style-src 'self' {INLINE_STYLE_HASH}; \
          font-src 'self'; img-src 'self'; \
          connect-src 'self' ws://127.0.0.1:{port} ws://localhost:{port} ipc:; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

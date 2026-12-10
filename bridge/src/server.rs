@@ -573,4 +573,7 @@ fn error_json(code: &str) -> String {
 }
 
 mod headers;
+/// The CSP hash of the inline style in `ui/index.html`; exported for the integration tests only.
+#[doc(hidden)]
+pub use headers::INLINE_STYLE_HASH;
 pub(crate) mod task_routes;
