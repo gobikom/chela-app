@@ -67,8 +67,11 @@ export type UiEvent =
   | { type: "thinking"; text: string }
   | { type: "tool_started"; id: string; name: string }
   | { type: "tool_finished"; id: string; ok: boolean; output: string }
-  /** `nonce`: the bridge's unguessable card nonce (#251), echoed in `approval_reply`. */
-  | { type: "approval_asked"; id: string; nonce: string; tool: string; action: string; reason: string }
+  /**
+   * `nonce`: the bridge's unguessable card nonce (#251), echoed in `approval_reply`. `action_masked`: `action` is
+   * chela's own masked `action_display`; when false it is chela's raw action text, which the UI never renders.
+   */
+  | { type: "approval_asked"; id: string; nonce: string; tool: string; action: string; action_masked: boolean; reason: string }
   | { type: "approval_resolved"; id: string; decision: string; error: string | null }
   | { type: "approval_auto_denied"; id: string; code: string }
   | { type: "turn_ended"; stop_reason: string }
@@ -116,7 +119,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string" },
   tool_finished: { id: "string", ok: "boolean", output: "string" },
-  approval_asked: { id: "string", nonce: "string", tool: "string", action: "string", reason: "string" },
+  approval_asked: { id: "string", nonce: "string", tool: "string", action: "string", action_masked: "boolean", reason: "string" },
   approval_resolved: { id: "string", decision: "string", error: "string|null" },
   approval_auto_denied: { id: "string", code: "string" },
   turn_ended: { stop_reason: "string" },
@@ -219,6 +222,11 @@ export function classifyEvent(raw: string): Classified {
   if (type === "tool_started") {
     const { id, name } = record as Extract<UiEvent, { type: "tool_started" }>;
     return { kind: "known", event: { type, id, name } };
+  }
+  // An ask: project to the fixed fields, so nothing else chela sent rides along into the store.
+  if (type === "approval_asked") {
+    const { id, nonce, tool, action, action_masked, reason } = record as Extract<UiEvent, { type: "approval_asked" }>;
+    return { kind: "known", event: { type, id, nonce, tool, action, action_masked, reason } };
   }
   // Read-only task state (item 5): project to the fixed fields, so nothing else rides along.
   if (type === "changed_files") {

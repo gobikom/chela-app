@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { connect } from "../bridge/client";
-import { createTaskStore } from "../bridge/store";
+import { MALFORMED_APPROVAL_ID, createTaskStore } from "../bridge/store";
+import { SHOW_APPROVAL_DETAILS } from "./ApprovalCard";
 import { Chat } from "./Chat";
 import { parseEvent } from "../protocol";
 import { TaskOwner } from "../bridge/owner";
@@ -276,28 +277,30 @@ describe("Chat", () => {
       expect(screen.getByText("chela stopped.")).toBeInTheDocument();
     });
 
-    it("is independent of the approval-wait line: both show together", () => {
+    it("is independent of the approval card: both show together", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
-        useStore.getState().apply({ type: "approval_asked", id: "a1", nonce: "n1", tool: "t", action: "x", reason: "r" });
+        useStore.getState().apply({ type: "approval_asked", id: "a1", nonce: "n1", tool: "t", action: "x", action_masked: true, reason: "r" });
       });
       expect(screen.getByText("Connected")).toBeInTheDocument();
-      expect(screen.getByText(/Waiting for approval in chela/)).toBeInTheDocument();
+      expect(screen.getByRole("group", { name: "chela wants to take an action" })).toBeInTheDocument();
     });
   });
 
   describe("recovered approval status", () => {
-    const WAIT = /Waiting for approval in chela\./;
+    const WAIT = /this app lost the request when the connection dropped/;
     const status = (waiting: boolean) => act(() => useStore.getState().apply({ type: "approval_status", waiting }));
 
-    it("shows the wait from the bridge's status alone, with no turn, no message and no control", () => {
+    it("shows the lost-request line from the bridge's status alone, with no turn, no message, no card and no control", () => {
       render(<Chat client={client} />, { wrapper });
       status(true);
       expect(screen.getByText(WAIT)).toBeInTheDocument();
       expect(useStore.getState().running).toBe(false);
       expect(useStore.getState().messages).toEqual([]);
-      expect(screen.queryByRole("button", { name: /approve|allow|deny/i })).toBeNull();
+      expect(screen.queryByRole("button", { name: /approve|allow|deny|don't allow/i })).toBeNull();
+      expect(screen.queryByRole("group")).toBeNull();
+      expect(screen.getByText(WAIT)).toHaveAttribute("role", "status");
       status(false);
       expect(screen.queryByText(WAIT)).toBeNull();
     });
@@ -307,12 +310,13 @@ describe("Chat", () => {
       status(false);
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
-        useStore.getState().apply({ type: "approval_asked", id: "a", nonce: "n1", tool: "t", action: "x", reason: "r" });
+        useStore.getState().apply({ type: "approval_asked", id: "a", nonce: "n1", tool: "t", action: "x", action_masked: true, reason: "r" });
       });
       expect(screen.queryByText(WAIT)).toBeNull();
       status(true);
       act(() => useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: null }));
       expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(screen.queryByRole("group")).toBeNull();
     });
 
     it("never shows for a stopped agent or a closed connection, and is Thai in Thai", async () => {
@@ -328,44 +332,179 @@ describe("Chat", () => {
         useStore.getState().setConnection("open");
         useStore.getState().apply({ type: "approval_status", waiting: true });
       });
-      expect(screen.getByText(/รออนุมัติใน chela/)).toBeInTheDocument();
+      expect(screen.getByText(/แอปนี้ไม่ได้รับคำขอเพราะการเชื่อมต่อหลุด กดหยุดเพื่อยกเลิก/)).toBeInTheDocument();
     });
   });
 
-  describe("passive approval wait", () => {
-    const WAIT = /Waiting for approval in chela\./;
+  describe("approval card", () => {
+    const TITLE = "chela wants to take an action";
     const startAndAsk = () =>
       act(() => {
         const s = useStore.getState();
         s.apply({ type: "turn_started" });
-        s.apply({ type: "approval_asked", id: "secret-id", nonce: "n1", tool: "secret-tool", action: "secret-action", reason: "secret-reason" });
+        s.apply({ type: "approval_asked", id: "secret-id", nonce: "n1", tool: "secret-tool", action: "secret-action", action_masked: true, reason: "secret-reason" });
       });
 
-    it("shows a localized wait with no ids, fields or approve control, and clears on the matching resolution", () => {
+    it("shows a card with buttons, no id, tool or reason, and clears it on the matching resolution", async () => {
       render(<Chat client={client} />, { wrapper });
-      expect(screen.queryByText(WAIT)).toBeNull();
+      expect(screen.queryByRole("group")).toBeNull();
       startAndAsk();
-      expect(screen.getByText(WAIT)).toBeInTheDocument();
-      expect(document.body.textContent).not.toContain("secret");
-      expect(screen.queryByRole("button", { name: /approve|allow|deny/i })).toBeNull();
-      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "allow", error: null }));
-      expect(screen.queryByText(WAIT)).toBeNull();
+      expect(screen.getByRole("group", { name: TITLE })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument();
+      expect(screen.queryByText(/this app lost the request/)).toBeNull();
+      expect(document.body.textContent).not.toContain("secret-tool");
+      expect(document.body.textContent).not.toContain("secret-reason");
+      expect(document.body.textContent).not.toContain("secret-id");
+      expect(document.body.textContent).not.toContain("secret-action");
+      if (SHOW_APPROVAL_DETAILS) {
+        await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
+        expect(document.body.textContent).toContain("secret-action");
+      }
+      expect(document.body.textContent).not.toContain("secret-reason");
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
+      expect(screen.queryByRole("group")).toBeNull();
+      expect(screen.getByText("You allowed it. chela is continuing.")).toHaveAttribute("role", "status");
+    });
+
+    it("hides Thinking while a card shows and brings it back afterwards", () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      expect(screen.queryByText(/thinking/i)).toBeNull();
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
+      expect(screen.getByText(/thinking/i)).toBeInTheDocument();
+    });
+
+    it.each([
+      ["reject", null, "Not done — you said no"],
+      ["once", null, "You allowed it. chela is continuing."],
+      ["reject", "raw ack text", "This request ended before your answer reached chela, so chela didn't do it."],
+    ])("outcome %s / error %s shows its line, never the raw error, and clears on the next turn", (decision, error, line) => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision, error }));
+      expect(screen.getByText(line)).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain("raw ack text");
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      expect(screen.queryByText(line)).toBeNull();
+    });
+
+    it.each([
+      ["once", null, "You allowed it. chela is continuing."],
+      ["reject", "raw ack text", "This request ended before your answer reached chela, so chela didn't do it."],
+    ])("outcome %s / error %s: the line goes when the turn ends", (decision, error, line) => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision, error }));
+      expect(screen.getByText(line)).toBeInTheDocument();
+      act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
+      expect(screen.queryByText(line)).toBeNull();
+      expect(screen.queryByText("Not done — you said no")).toBeNull();
+    });
+
+    it("a Deny stays the turn's result after the turn ends, even after a later Allow in the same turn (✕, never ✓)", () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => {
+        const s = useStore.getState();
+        s.apply({ type: "approval_resolved", id: "secret-id", decision: "reject", error: null });
+        s.apply({ type: "approval_asked", id: "b", nonce: "n-b", tool: "bash", action: "ls", action_masked: true, reason: "r" });
+        s.apply({ type: "approval_resolved", id: "b", decision: "once", error: null });
+        s.apply({ type: "turn_ended", stop_reason: "done" });
+      });
+      expect(screen.queryByText("You allowed it. chela is continuing.")).toBeNull();
+      expect(screen.getByText("Not done — you said no")).toHaveTextContent("✕Not done — you said no");
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      expect(screen.queryByText("Not done — you said no")).toBeNull();
+    });
+
+    it("shows one card at a time, oldest first, with how many are open; the next one is a new card", () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => {
+        const s = useStore.getState();
+        s.apply({ type: "approval_asked", id: "b", nonce: "n-b", tool: "edit_file", action: "edit b", action_masked: true, reason: "r" });
+        s.apply({ type: "approval_asked", id: "c", nonce: "n-c", tool: "web_fetch", action: "get c", action_masked: true, reason: "r" });
+      });
+      expect(screen.getAllByRole("group")).toHaveLength(1);
+      expect(screen.getByRole("group", { name: `${TITLE} 1 of 3` })).toBeInTheDocument();
+      const first = screen.getByRole("group");
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
+      const next = screen.getByRole("group", { name: "chela wants to change a file 1 of 2" });
+      expect(next).not.toBe(first);
+      expect(next).not.toHaveAttribute("data-armed");
+    });
+
+    it("a double-click on Allow answers the first card only: the next card is not armed yet (#251)", async () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => useStore.getState().apply({ type: "approval_asked", id: "b", nonce: "n-b", tool: "bash", action: "rm b", action_masked: true, reason: "r" }));
+      await vi.waitFor(() => expect(screen.getByRole("group")).toHaveAttribute("data-armed"), { timeout: 3000 });
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Allow" }));
+      // The bridge resolves the first ask before the second click lands, so the next card takes its place.
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
+      await user.click(screen.getByRole("button", { name: "Allow" }));
+      expect((client.send as ReturnType<typeof vi.fn>).mock.calls.map(([c]) => c)).toEqual([
+        { type: "approval_reply", id: "secret-id", nonce: "n1", decision: "once" },
+      ]);
+    });
+
+    it("announces a new ask once, politely, and never moves focus", () => {
+      render(<Chat client={client} />, { wrapper });
+      const composer = screen.getByRole("textbox");
+      composer.focus();
+      startAndAsk();
+      const live = screen.getByText(`Request 1: ${TITLE}. chela needs your OK.`);
+      expect(live.closest("[aria-live=polite]")).not.toBeNull();
+      expect(composer).toHaveFocus();
+      expect(document.activeElement).not.toBe(screen.getByRole("button", { name: "Allow" }));
+    });
+
+    it("announces every new ask with its own text, even an identical one behind the shown card, and the next card when it moves up", () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      const region = screen.getByText(`Request 1: ${TITLE}. chela needs your OK.`);
+      act(() => useStore.getState().apply({ type: "approval_asked", id: "b", nonce: "n-b", tool: "secret-tool", action: "x", action_masked: true, reason: "r" }));
+      expect(region).toHaveTextContent(`Request 2: ${TITLE}. chela needs your OK.`);
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
+      expect(region).toHaveTextContent(`Next request, 1 of 1: ${TITLE}.`);
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "once", error: null }));
+      expect(region).toHaveTextContent("");
+    });
+
+    it("never shows a card on a task that only got the channel-unavailable notice", () => {
+      render(<Chat client={client} />, { wrapper });
+      act(() => useStore.getState().apply({ type: "activity", category: "approval_channel_unavailable" }));
+      expect(screen.queryByRole("group")).toBeNull();
+      expect(screen.queryByRole("button", { name: /allow/i })).toBeNull();
+    });
+
+    it("shows no card when not interactive", () => {
+      render(<Chat client={client} interactive={false} />, { wrapper });
+      startAndAsk();
+      expect(screen.queryByRole("group")).toBeNull();
     });
 
     it("is Thai when the language is Thai", async () => {
       await i18n.changeLanguage("th");
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
-      expect(screen.getByText(/รออนุมัติใน chela/)).toBeInTheDocument();
+      expect(screen.getByRole("group", { name: "chela ขอดำเนินการบางอย่าง" })).toBeInTheDocument();
+      expect(screen.getByText("chela ต้องการทำสิ่งที่ต้องขออนุญาตคุณ")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "อนุญาต" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "ไม่อนุญาต" })).toBeInTheDocument();
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "reject", error: null }));
+      expect(screen.getByText("ไม่ได้ทำ — คุณไม่อนุญาต")).toBeInTheDocument();
     });
 
-    it("stays visible next to a later non-fatal error, in its own status line", () => {
+    it("stays visible next to a later non-fatal error", () => {
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
       act(() => useStore.getState().apply({ type: "error", code: "input_rejected" }));
-      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(screen.getByRole("group")).toBeInTheDocument();
       expect(screen.getByText(/input_rejected/)).toBeInTheDocument();
-      expect(screen.getByText(WAIT).closest("p")).not.toBe(screen.getByText(/input_rejected/).closest("p"));
+      expect(screen.getByRole("group")).not.toContainElement(screen.getByText(/input_rejected/));
     });
 
     it("stays visible when the error came first and the ask second", () => {
@@ -374,20 +513,98 @@ describe("Chat", () => {
         useStore.getState().apply({ type: "turn_started" });
         useStore.getState().apply({ type: "error", code: "input_rejected" });
       });
-      expect(screen.queryByText(WAIT)).toBeNull();
-      act(() => useStore.getState().apply({ type: "approval_asked", id: "a", nonce: "n1", tool: "t", action: "x", reason: "r" }));
-      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(screen.queryByRole("group")).toBeNull();
+      act(() => useStore.getState().apply({ type: "approval_asked", id: "a", nonce: "n-a", tool: "t", action: "x", action_masked: true, reason: "r" }));
+      expect(screen.getByRole("group")).toBeInTheDocument();
       expect(screen.getByText(/input_rejected/)).toBeInTheDocument();
     });
 
-    it("keeps the wait and shows the localized failure when Stop cannot be sent, with no approval command", async () => {
+    it("Deny shows 'Not done — you said no' with ✕, never ✓", () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "reject", error: null }));
+      const outcome = screen.getByText("Not done — you said no");
+      expect(outcome).toHaveAttribute("role", "status");
+      expect(outcome).toHaveTextContent("✕Not done — you said no");
+      expect(document.body.textContent).not.toContain("✓ Not done");
+    });
+
+    it("Stop on a waiting card: the card goes, 'Stopped by you' ■ shows, never ✓, and clears on the next turn", async () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" }));
+      expect(screen.queryByRole("group")).toBeNull();
+      const line = screen.getByText("Stopped by you");
+      expect(line).toHaveAttribute("role", "status");
+      expect(line).toHaveTextContent("■Stopped by you");
+      expect(line.textContent).not.toContain("✓");
+      act(() => useStore.getState().apply({ type: "turn_started" }));
+      expect(screen.queryByText("Stopped by you")).toBeNull();
+    });
+
+    it("an interrupted turn the user did not stop is never 'Stopped by you'", () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" }));
+      expect(screen.queryByText("Stopped by you")).toBeNull();
+    });
+
+    it("the bridge's malformed id (#200) gets no card and no Allow: an honest status line instead", async () => {
+      render(<Chat client={client} />, { wrapper });
+      act(() => {
+        useStore.getState().apply({ type: "turn_started" });
+        useStore.getState().apply({ type: "approval_asked", id: MALFORMED_APPROVAL_ID, nonce: `n-${MALFORMED_APPROVAL_ID}`, tool: "bash", action: "ls", action_masked: true, reason: "r" });
+      });
+      expect(screen.queryByRole("group")).toBeNull();
+      expect(screen.queryByRole("button", { name: /allow|deny/i })).toBeNull();
+      expect(screen.getByText(/this app can't answer this request\. Press Stop/)).toHaveAttribute("role", "status");
+      expect(screen.queryByText(/lost the request/)).toBeNull();
+      await i18n.changeLanguage("th");
+      expect(screen.getByText(/แอปนี้ตอบคำขอนี้ไม่ได้/)).toBeInTheDocument();
+    });
+
+    it("an auto-denied request (#200) never shows a card, says the app declined it, and sends nothing", () => {
+      render(<Chat client={client} />, { wrapper });
+      act(() => {
+        useStore.getState().apply({ type: "turn_started" });
+        useStore.getState().apply({ type: "approval_auto_denied", id: MALFORMED_APPROVAL_ID, code: "malformed_approval" });
+      });
+      expect(screen.queryByRole("group")).toBeNull();
+      expect(screen.queryByRole("button", { name: /allow|deny/i })).toBeNull();
+      expect(screen.getByText("chela asked to do something this app couldn't show you, so the app said no for you.")).toHaveAttribute("role", "status");
+      expect(document.body.textContent).not.toContain(MALFORMED_APPROVAL_ID);
+      expect(client.send).not.toHaveBeenCalled();
+    });
+
+    it("moves focus to the composer when the card it held goes away, and leaves focus alone otherwise", async () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      await vi.waitFor(() => expect(screen.getByRole("group")).toHaveAttribute("data-armed"), { timeout: 3000 });
+      screen.getByRole("button", { name: "Allow" }).focus();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      expect(client.send).toHaveBeenCalledWith({ type: "approval_reply", id: "secret-id", nonce: "n1", decision: "once" });
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
+      expect(screen.getByRole("textbox")).toHaveFocus();
+    });
+
+    it("Esc in the composer never denies a waiting card", async () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      await userEvent.click(screen.getByRole("textbox"));
+      await userEvent.keyboard("{Escape}{Control>}{Enter}{/Control}");
+      expect(JSON.stringify(client.send.mock.calls)).not.toContain("approval_reply");
+      expect(screen.getByRole("group")).toBeInTheDocument();
+    });
+
+    it("keeps the card and shows the localized failure when Stop cannot be sent, with no approval command", async () => {
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
       client.send.mockReturnValueOnce(false);
       await userEvent.click(screen.getByRole("button", { name: "Stop" }));
       expect(client.send).toHaveBeenCalledTimes(1);
       expect(client.send).toHaveBeenCalledWith({ type: "interrupt" });
-      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      expect(screen.getByRole("group")).toBeInTheDocument();
       expect(screen.getByText(/Stop could not be sent/)).toBeInTheDocument();
     });
 
@@ -399,7 +616,7 @@ describe("Chat", () => {
       expect(screen.queryByText(/Stop could not be sent/)).toBeNull();
     });
 
-    it("control: a clean turn after the wait shows no wait and no failure", () => {
+    it("control: a clean turn after the wait shows no card and no failure", () => {
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
       act(() => {
@@ -408,7 +625,7 @@ describe("Chat", () => {
         s.apply({ type: "turn_started" });
         s.apply({ type: "text", text: "ok" });
       });
-      expect(screen.queryByText(WAIT)).toBeNull();
+      expect(screen.queryByRole("group")).toBeNull();
     });
   });
 

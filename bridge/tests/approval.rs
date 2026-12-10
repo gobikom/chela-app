@@ -87,6 +87,32 @@ fn b10_display_fields_win_when_present_and_plain_fields_when_absent() {
     );
 }
 
+/// #203 Q1 = B: `action_masked` is true only when chela supplied `action_display` (its masked
+/// copy). The raw fallback (absent or null display) is flagged false, so the UI never shows it.
+#[test]
+fn action_masked_only_when_chela_sent_action_display() {
+    let mut s = Session::default();
+    let masked = |ev: &[UiEvent]| match ev {
+        [UiEvent::ApprovalAsked { action_masked, .. }] => *action_masked,
+        other => panic!("not one ask: {other:?}"),
+    };
+    let ev = s.on_event(&json!({"type":"approval_request","id":"m","action_hash":"h","action":"rm -rf x","action_display":"delete a folder"}));
+    assert!(masked(&ev));
+    let ev =
+        s.on_event(&json!({"type":"approval_request","id":"u","action_hash":"h","action":"ls"}));
+    assert!(!masked(&ev));
+    let ev = s.on_event(&json!({"type":"approval_request","id":"n","action_hash":"h","action":"ls","action_display":null}));
+    assert!(!masked(&ev));
+    // A present display that is not text never falls back to the raw action: nothing is shown.
+    let ev = s.on_event(&json!({"type":"approval_request","id":"o","action_hash":"h","action":"ls","action_display":7}));
+    assert_eq!(ev, [denied("o", "no_readable_action")]);
+    // The flag is serialized on the wire for every ask.
+    let ev =
+        s.on_event(&json!({"type":"approval_request","id":"w","action_hash":"h","action":"ls"}));
+    let wire = serde_json::to_value(&ev[0]).unwrap();
+    assert_eq!(wire["action_masked"], json!(false));
+}
+
 #[test]
 fn b11_turn_end_after_interrupt_clears_pending() {
     let mut s = Session::default();

@@ -1,4 +1,4 @@
 {"type":"turn_started"}
-{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"ls","reason":""}
+{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"ls","action_masked":false,"reason":""}
 {"type":"approval_resolved","id":"a1","decision":"reject","error":"turn ended"}
 {"type":"turn_ended","stop_reason":"interrupted"}

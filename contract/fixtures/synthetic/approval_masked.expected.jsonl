@@ -1,2 +1,2 @@
 {"type":"turn_started"}
-{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"delete a folder","reason":"removes files"}
+{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"delete a folder","action_masked":true,"reason":"removes files"}

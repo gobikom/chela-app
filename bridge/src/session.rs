@@ -116,6 +116,12 @@ fn s(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
 }
 
+/// Whether `shown(v, display, _)` took chela's display (masked) field rather than the plain one:
+/// the display key is present and not null. Only then is the text chela's masked copy (#203 Q1).
+fn masked(v: &Value, display: &str) -> bool {
+    v.get(display).is_some_and(|d| !d.is_null())
+}
+
 fn shown<'a>(v: &'a Value, display: &str, plain: &str) -> Option<&'a str> {
     // B10: the plain field is used only when the display key is absent/null
     // (chela unmasked). A present display value, even blank, never falls back
@@ -455,6 +461,7 @@ impl Session {
                 nonce,
                 tool: s(v, "tool"),
                 action: action.into(),
+                action_masked: masked(v, "action_display"),
                 reason: reason.into(),
             });
         } else {

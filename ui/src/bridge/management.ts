@@ -102,8 +102,10 @@ function failureIds(value: unknown): TaskId[] | null {
 }
 
 // Display text only: bounded, and no control or bidi characters (the bridge rejects those too).
-// Control characters and every Unicode format character (Cf: bidi controls, zero-width, BOM, tags).
-const FORMAT = /\p{Cf}/u;
+// Control characters, every Unicode format character (Cf: bidi controls, zero-width, BOM, tags), the line and
+// paragraph separators (U+2028/2029), every space other than the plain one (Zs: no-break, en/em, ideographic…),
+// and glyphs that draw as blank (Hangul fillers, the blank Braille pattern): each can hide or fake a gap or a break.
+const FORMAT = /[\p{Cf}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]|(?! )\p{Zs}/u;
 export function spoofable(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);

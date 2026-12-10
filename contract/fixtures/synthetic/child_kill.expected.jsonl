@@ -1,4 +1,4 @@
 {"type":"turn_started"}
-{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"ls","reason":""}
+{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"ls","action_masked":false,"reason":""}
 {"type":"approval_resolved","id":"a1","decision":"reject","error":"chela stopped"}
 {"type":"agent_stopped","reason":"chela_ended"}
