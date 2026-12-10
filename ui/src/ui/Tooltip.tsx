@@ -3,7 +3,7 @@ import { forwardRef, useEffect, useId, useState, type ButtonHTMLAttributes, type
 /**
  * Hover/focus label for a control (WCAG 1.4.13). It is shown while the pointer is over the control OR the label itself,
  * and while the control has keyboard focus. It goes away as soon as the pointer has left both, on a press anywhere else,
- * and on Escape from anywhere on the page, until the control is entered or focused again.
+ * on activating the control, and on Escape from anywhere on the page, until the control is entered or focused again.
  *
  * It must not block the page: the label ignores the pointer until the pointer has actually travelled onto it through the
  * 10px bridge beside the control, so a pointer that goes straight to some other control (or a click aimed there) reaches
@@ -35,6 +35,8 @@ export function useDismissibleTip(hostId: string) {
     shown: active && !dismissed,
     engaged,
     engage: () => setEngaged(true),
+    /** Activating the control (click, Enter, Space) puts the label away until the pointer leaves and re-enters, or focus returns. */
+    dismiss: () => { setDismissed(true); setEngaged(false); },
     handlers: {
       onPointerEnter: () => { setHover(true); setDismissed(false); },
       onPointerLeave: () => { setHover(false); setEngaged(false); },
@@ -96,7 +98,7 @@ export const TipButton = forwardRef<HTMLButtonElement, Props>(function TipButton
       {...rest}
       aria-disabled={disabled ? "true" : undefined}
       aria-describedby={disabled ? reasonId : rest["aria-describedby"]}
-      onClick={disabled ? undefined : onActivate}
+      onClick={() => { tip.dismiss(); if (!disabled) onActivate?.(); }}
       onPointerEnter={(event) => { tip.handlers.onPointerEnter(); onPointerEnter?.(event); }}
       onPointerLeave={(event) => { tip.handlers.onPointerLeave(); onPointerLeave?.(event); }}
       onFocus={(event) => { tip.handlers.onFocus(event); onFocus?.(event); }}

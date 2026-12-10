@@ -116,6 +116,34 @@ it("the tooltip never blocks other content: gone when the pointer leaves, and on
   expect(tip).toHaveAttribute("data-shown", "false");
 });
 
+it("activating the control (click, Enter, Space) puts its tooltip away until the pointer leaves and re-enters", async () => {
+  render(<AppShell><button type="button">elsewhere</button></AppShell>);
+  const user = userEvent.setup();
+  const customize = screen.getByRole("button", { name: "Customize" });
+  const tip = customize.querySelector<HTMLElement>("[data-tip]")!;
+  await user.hover(customize);
+  await user.hover(tip.querySelector("[data-tip-bridge]")!);
+  expect(tip.className).toContain("pointer-events-auto");
+  await user.click(tip);
+  expect(tip).toHaveAttribute("data-shown", "false");
+  expect(tip.className).toContain("pointer-events-none");
+  expect(tip.className).toMatch(/(^|\s)invisible(\s|$)/);
+  // Leaving and entering again brings it back (the e2e test covers staying over the control without re-entering).
+  await user.unhover(customize);
+  await user.hover(customize);
+  expect(tip).toHaveAttribute("data-shown", "true");
+  expect(tip.className).toContain("pointer-events-none");
+  for (const key of ["{Enter}", " "]) {
+    await user.unhover(customize);
+    customize.blur();
+    customize.focus();
+    await user.keyboard("{ArrowDown}{ArrowUp}");
+    expect(tip).toHaveAttribute("data-shown", "true");
+    await user.keyboard(key);
+    expect(tip).toHaveAttribute("data-shown", "false");
+  }
+});
+
 it("the visible label text equals the name: the tooltip words and the badge number are drawn by CSS, not DOM text", () => {
   render(<AppShell><Badge count={14} /></AppShell>);
   const changes = screen.getByRole("button", { name: "Changes, 14 files" });

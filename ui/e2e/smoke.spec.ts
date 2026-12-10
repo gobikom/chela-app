@@ -216,6 +216,41 @@ for (const lang of ["en", "th"] as const) {
   });
 }
 
+for (const lang of ["en", "th"] as const) {
+  test(`960x640 (${lang}): the real pointer path (rail, bridge, tooltip, click Customize, then the page tabs) lands every click`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    if (lang === "th") await useThai(page);
+    const customize = page.locator('[data-rail="customize"]');
+    const tip = customize.locator("[data-tip]");
+    const skills = page.getByRole("tab", { name: lang === "en" ? "Skills" : "สกิล" });
+    const instructions = page.getByRole("tab", { name: lang === "en" ? "Instructions" : "คำสั่งประจำ" });
+    // 1-2. Hover the rail item, then travel onto the tooltip through the bridge: it is engaged and takes the pointer.
+    await customize.hover();
+    await expect(tip).toBeVisible();
+    await tip.locator("[data-tip-bridge]").hover();
+    await tip.hover();
+    await expect(tip).toHaveClass(/pointer-events-auto/);
+    // 3. Click Customize (from on the tooltip): the screen opens and the tooltip puts itself away.
+    await tip.click();
+    await expect(page.getByRole("heading", { level: 1, name: lang === "en" ? "Customize" : "ปรับแต่ง" })).toBeVisible();
+    await expect(tip).toBeHidden();
+    // 4-5. Straight on to the page tabs: each click must land on the tab, nothing in the way.
+    await skills.click({ timeout: 3000 });
+    await expect(skills).toHaveAttribute("aria-selected", "true");
+    await instructions.click({ timeout: 3000 });
+    await expect(instructions).toHaveAttribute("aria-selected", "true");
+    await skills.click({ timeout: 3000 });
+    await expect(skills).toHaveAttribute("aria-selected", "true");
+    // The pointer is still counted over the rail item's tooltip area only if it never left: leaving and entering brings it back.
+    await customize.hover();
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveClass(/pointer-events-none/);
+  });
+}
+
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
   test("same flow with prefers-reduced-motion: reduce", async ({ page }) => {
