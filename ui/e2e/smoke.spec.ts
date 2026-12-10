@@ -6,10 +6,24 @@ import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
 // color-contrast-enhanced rule is not part of these tags: the target is AA.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 
+/**
+ * color-contrast nodes axe could not decide ("incomplete": text over an image, a gradient, a pseudo-element, ...).
+ * They fail the check unless listed here with the reason they are acceptable. Each entry is a CSS target substring.
+ */
+const CONTRAST_INCOMPLETE_ALLOWED: { target: string; reason: string }[] = [];
+
+/** axe says "only non-text characters" for glyph icons (❯, ✓) and for arrow keycaps (↑ ↓ ⏎): WCAG 1.4.3 does not apply. Allowed only when aria-hidden, or a <kbd> keycap whose meaning is spelled out in the words beside it. */
+const NON_TEXT = /only non-text characters/;
+
 async function expectAxeClean(page: Page, step: string) {
   const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
   // Guard: contrast must really have been evaluated (not silently skipped) on this screen.
   expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
+  const undecided = (incomplete.find((r) => r.id === "color-contrast")?.nodes ?? [])
+    .filter((n) => !(NON_TEXT.test(n.any[0]?.message ?? "") && (/aria-hidden="true"/.test(n.html) || /^<kbd[ >]/.test(n.html))))
+    .map((n) => n.target.join(" "))
+    .filter((target) => !CONTRAST_INCOMPLETE_ALLOWED.some((a) => target.includes(a.target)));
+  expect(undecided, `axe could not decide color-contrast at: ${step}`).toEqual([]);
   const report = violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`);
   expect(report, `axe at: ${step}`).toEqual([]);
 }
@@ -379,22 +393,67 @@ test("Skills, Instructions and Connectors screens are read-only and axe-clean", 
   }
 });
 
-test("first-run Welcome: three axe-clean steps, Esc skips and saves once, and it does not come back", async ({ page }) => {
-  const bridge = await installFakeBridge(page, { firstRun: true });
+const WELCOME_SIZES = [{ width: 1280, height: 800 }, { width: 960, height: 640 }] as const;
+for (const size of WELCOME_SIZES) for (const lang of ["en", "th"] as const) {
+  test(`first-run Welcome (${lang} ${size.width}x${size.height}): four axe-clean steps, Esc skips and saves once, and it does not come back`, async ({ page }) => {
+    await page.setViewportSize(size);
+    const bridge = await installFakeBridge(page, { firstRun: true, catalog: true });
+    await page.goto(MANAGED_ROUTE);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Choose your language · เลือกภาษา", level: 1 })).toBeFocused();
+    if (lang === "th") await dialog.getByRole("radio", { name: /ภาษาไทย/ }).check({ force: true });
+    await expectAxeClean(page, `welcome step 0 ${lang} ${size.width}`);
+    const next = page.getByRole("button", { name: lang === "th" ? "ต่อไป" : "Continue" });
+    await next.click();
+    await expect(page.getByRole("heading", { level: 1, name: lang === "th" ? "เชื่อมต่อบริการ AI" : "Connect an AI service" })).toBeFocused();
+    await expectAxeClean(page, `welcome step 1 ${lang} ${size.width}`);
+    await expect(dialog.getByText("chela login grok")).toBeVisible();
+    await page.getByRole("button", { name: /API/ }).filter({ hasText: lang === "th" ? "คีย์ API" : "API key" }).click();
+    await expect(dialog.getByText(lang === "th" ? "คีย์ API ตั้งค่าใน chela เอง ไม่ได้ตั้งค่าในแอปนี้" : "API keys are set up in chela itself, outside this app.")).toBeVisible();
+    await expect(dialog.getByRole("link")).toHaveCount(0);
+    await expect(dialog.getByText(/github\.com/)).toHaveCount(0);
+    await expectAxeClean(page, `welcome step 1 keys open ${lang} ${size.width}`);
+    await next.click();
+    await expect(page.getByRole("heading", { level: 1, name: lang === "th" ? "เลือกโฟลเดอร์งาน" : "Choose a work folder" })).toBeFocused();
+    await expect(dialog.getByText("~/Downloads").first()).toBeVisible();
+    await expectAxeClean(page, `welcome step 2 ${lang} ${size.width}`);
+    await next.click();
+    await expect(page.getByRole("heading", { level: 1, name: lang === "th" ? "ให้ chela ทำอะไรในโฟลเดอร์นั้นได้บ้าง?" : "What may chela do in that folder?" })).toBeFocused();
+    await expectAxeClean(page, `welcome step 3 ${lang} ${size.width}`);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => bridge.managed.filter((c) => c.type === "preferences").length).toBe(1);
+    if (lang === "th") expect(bridge.managed.find((c) => c.type === "preferences")).toMatchObject({ language: "th" });
+    expect(await page.evaluate(() => localStorage.getItem("lang"))).toBe(lang === "th" ? "th" : null);
+    await expect(dialog).toBeHidden();
+  });
+}
+
+for (const size of WELCOME_SIZES) test(`Replay setup from Settings > About reopens the Welcome and starts nothing (${size.width}x${size.height})`, async ({ page }) => {
+  await page.setViewportSize(size);
+  const bridge = await installFakeBridge(page, { savedPreferences: true, catalog: true });
   await page.goto(MANAGED_ROUTE);
-  const dialog = page.getByRole("dialog", { name: "Welcome to chela" });
-  await expect(dialog).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Connect an AI service", level: 1 })).toBeFocused();
-  await expectAxeClean(page, "welcome step 1");
-  await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("heading", { name: "Your work folder", level: 1 })).toBeFocused();
-  await expect(dialog.getByText("~/Downloads")).toBeVisible();
-  await expectAxeClean(page, "welcome step 2");
-  await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("heading", { name: "What can chela do?", level: 1 })).toBeFocused();
-  await expectAxeClean(page, "welcome step 3");
+  await expect(page.getByText("Task controls connected")).toBeVisible();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "About", exact: true }).click();
+  const replay = page.getByRole("button", { name: "Replay", exact: true });
+  await replay.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expectAxeClean(page, `welcome replay step 0 ${size.width}`);
   await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
-  await expect.poll(() => bridge.managed.filter((c) => c.type === "preferences").length).toBe(1);
-  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(replay).toBeFocused();
+  expect(bridge.managed.filter((c) => c.type === "create" || c.type === "preferences")).toEqual([]);
+});
+
+test("an unfinished language pick in step 0 does not survive a reload", async ({ page }) => {
+  await installFakeBridge(page, { firstRun: true, catalog: true });
+  await page.goto(MANAGED_ROUTE);
+  await page.getByRole("dialog").getByRole("radio", { name: /ภาษาไทย/ }).check({ force: true });
+  await expect(page.getByRole("button", { name: "ต่อไป" })).toBeVisible();
+  await page.goto("about:blank");
+  await page.goto(MANAGED_ROUTE); // a fresh load: the link token is removed from the address after the first one
+  await expect(page.getByRole("heading", { level: 1, name: "Choose your language · เลือกภาษา" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
 });

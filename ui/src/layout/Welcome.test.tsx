@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -18,7 +18,7 @@ const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
 const prefs = (extra: object = {}) => ({ language: null, sandbox: null, model: null, model_reset: false, first_run: true, ...extra });
 const info = { type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: GPT.id, provider: "chatgpt" };
 
-function setup({ preferences = prefs() as object | null, sandboxChoice = true } = {}) {
+function setup({ preferences = prefs() as object | null, sandboxChoice = true, models = [CLAUDE, GPT] as object[], taskInfo = info as object } = {}) {
   const sockets = new Map<string, FixtureSocket>();
   const open = (url: string) => {
     const socket = new FixtureSocket();
@@ -29,16 +29,16 @@ function setup({ preferences = prefs() as object | null, sandboxChoice = true } 
   const management = sockets.get("ws://127.0.0.1:44125/manage")!;
   act(() => management.frame({
     type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: sandboxChoice,
-    models: [CLAUDE, GPT], default_model: CLAUDE.id, ...(preferences && { preferences }),
+    models, default_model: models.length > 0 ? CLAUDE.id : null, ...(preferences && { preferences }),
   }));
   const taskSocket = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   act(() => taskSocket.onopen?.());
-  act(() => taskSocket.frame(info));
+  act(() => taskSocket.frame(taskInfo));
   return { management, snapshot: (next: object) => act(() => management.frame({ type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: sandboxChoice, models: [CLAUDE, GPT], default_model: CLAUDE.id, preferences: next })) };
 }
 const saves = (management: FixtureSocket) =>
   management.sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => c.type === "preferences");
-const dialog = () => screen.getByRole("dialog", { name: "Welcome to chela" });
+const dialog = () => screen.getByRole("dialog");
 const click = (name: string) => userEvent.setup().click(screen.getByRole("button", { name }));
 const heading = (name: string) => screen.getByRole("heading", { level: 1, name });
 
@@ -55,7 +55,8 @@ it("does not show when the host says it is not the first run", () => {
 it("shows on first run as a labelled modal dialog over the mounted task", () => {
   setup();
   expect(dialog()).toHaveAttribute("aria-modal", "true");
-  expect(screen.getByText("Step 1 of 3")).toBeVisible();
+  expect(screen.getByRole("dialog", { name: "Welcome to chela" })).toBe(dialog());
+  expect(screen.getByText("Step 1 of 4")).toBeVisible();
   // The task stays mounted behind it (inert, so unreachable).
   expect(document.getElementById(`panel-${first}`)).not.toBeNull();
 });
@@ -70,41 +71,123 @@ it("never shows on the single-task CLI page", () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("walks the three steps with Continue and Back, moving focus to each heading", async () => {
+const next = (u: ReturnType<typeof userEvent.setup>) =>
+  u.click(screen.getByRole("button", { name: i18n.language === "th" ? th["welcome.continue"] : "Continue" }));
+
+it("walks the four steps with Continue and Back, moving focus to each heading", async () => {
   setup();
   const u = userEvent.setup();
-  expect(heading("Connect an AI service")).toHaveFocus();
-  expect(heading("Connect an AI service")).toHaveAccessibleDescription("Step 1 of 3");
-  // Step 1: the real service rows, the honest note, no sign-in buttons.
-  const rows = within(dialog()).getAllByRole("listitem");
-  expect(rows.length).toBe(2);
-  expect(within(dialog()).getByText("chela app can't check sign-in or usage yet.")).toBeVisible();
-  expect(within(dialog()).queryByRole("button", { name: /sign in|add key/i })).toBeNull();
+  // Step 0: language, a bilingual title, two big radios.
+  expect(heading("Choose your language · เลือกภาษา")).toHaveFocus();
+  expect(heading("Choose your language · เลือกภาษา")).toHaveAccessibleDescription("Step 1 of 4");
+  expect(within(dialog()).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["en", "th"]);
   expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
-  await u.click(screen.getByRole("button", { name: "Continue" }));
-  expect(heading("Your work folder")).toHaveFocus();
-  expect(screen.getByText("Step 2 of 3")).toBeVisible();
+  await next(u);
+  expect(heading("Connect an AI service")).toHaveFocus();
+  expect(screen.getByText("Step 2 of 4")).toBeVisible();
+  // Step 1: a row per account service in the catalog (Claude Code, ChatGPT), the honest note, nothing that pretends.
+  expect(within(dialog()).getAllByRole("listitem")).toHaveLength(2);
+  expect(within(dialog()).getByText(en["welcome.ai_honest"])).toBeVisible();
+  expect(within(dialog()).queryByRole("button", { name: /sign in|add key|test|verify/i })).toBeNull();
+  expect(within(dialog()).queryByRole("textbox")).toBeNull();
+  expect(within(dialog()).queryByText(/verified|connected|usage/i)).toBeNull();
+  expect(screen.getByRole("button", { name: "Back" })).toBeVisible();
+
+  await next(u);
+  expect(heading("Choose a work folder")).toHaveFocus();
+  expect(screen.getByText("Step 3 of 4")).toBeVisible();
   expect(within(dialog()).getByText("~/shop")).toBeVisible();
-  expect(within(dialog()).getByText(/You can pick another one when you start a new task/)).toBeVisible();
+  expect(within(dialog()).getByText(/You can pick a different folder for each task later/)).toBeVisible();
+  expect(within(dialog()).queryByText(/\d+ items?/)).toBeNull(); // no item count
   expect(within(dialog()).queryByRole("button", { name: /change|choose|browse/i })).toBeNull();
 
-  await u.click(screen.getByRole("button", { name: "Continue" }));
-  expect(heading("What can chela do?")).toHaveFocus();
-  expect(screen.getByText("Step 3 of 3")).toBeVisible();
+  await next(u);
+  expect(heading("What may chela do in that folder?")).toHaveFocus();
+  expect(screen.getByText("Step 4 of 4")).toBeVisible();
   const radios = within(dialog()).getAllByRole("radio");
   expect(radios.map((r) => r.getAttribute("value"))).toEqual(["read-only", "workspace-write"]); // no Full access
   expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Get started" })).toBeVisible();
 
   await u.click(screen.getByRole("button", { name: "Back" }));
-  expect(heading("Your work folder")).toHaveFocus();
+  expect(heading("Choose a work folder")).toHaveFocus();
   await u.click(screen.getByRole("button", { name: "Back" }));
   expect(heading("Connect an AI service")).toHaveFocus();
+  await u.click(screen.getByRole("button", { name: "Back" }));
+  expect(heading("Choose your language · เลือกภาษา")).toHaveFocus();
+});
+
+it("step 0 switches every string live, and the choice is saved once with Get started", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await u.click(within(dialog()).getByRole("radio", { name: /ภาษาไทย/ }));
+  expect(i18n.language).toBe("th");
+  expect(screen.getByRole("button", { name: th["welcome.continue"] })).toBeVisible();
+  expect(screen.getByText("ขั้นที่ 1 จาก 4")).toBeVisible();
+  expect(saves(management)).toEqual([]); // held: saving now would create preferences.json and close the Welcome
+  expect(localStorage.getItem("lang")).toBeNull(); // a reload mid-flow starts from the previous language
+  expect(screen.getByRole("dialog")).toBeVisible();
+  await u.click(screen.getByRole("button", { name: th["welcome.continue"] }));
+  expect(heading(th["welcome.ai_title"])).toHaveFocus();
+  await u.click(within(dialog()).getByRole("button", { name: th["welcome.back"] }));
+  await u.click(within(dialog()).getByRole("radio", { name: /English/ }));
+  expect(i18n.language).toBe("en");
+  await u.click(within(dialog()).getByRole("radio", { name: /ภาษาไทย/ }));
+  for (let i = 0; i < 4; i++) await u.click(screen.getByRole("button", { name: i === 3 ? th["welcome.start"] : th["welcome.continue"] }));
+  const sent = saves(management);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ language: "th", sandbox: null, model: null });
+  expect(localStorage.getItem("lang")).toBe("th"); // remembered only now
+});
+
+it("Skip saves the language picked in step 0", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await u.click(within(dialog()).getByRole("radio", { name: /ภาษาไทย/ }));
+  await u.click(screen.getByRole("button", { name: th["welcome.skip"] }));
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ language: "th" });
+  expect(localStorage.getItem("lang")).toBe("th");
+});
+
+it("Esc after a step 0 pick also remembers it, and an earlier language survives the unfinished pick", async () => {
+  localStorage.setItem("lang", "en");
+  setup();
+  const u = userEvent.setup();
+  await u.click(within(dialog()).getByRole("radio", { name: /ภาษาไทย/ }));
+  expect(localStorage.getItem("lang")).toBe("en");
+  await u.keyboard("{Escape}");
+  expect(localStorage.getItem("lang")).toBe("th");
+});
+
+it("step 1: Continue works with no service at all (an empty catalog and an unknown task), and the API keys sit behind a disclosure", async () => {
+  const { management } = setup({ models: [], taskInfo: { ...info, model: null, provider: "other" } });
+  const u = userEvent.setup();
+  await next(u);
+  expect(within(dialog()).queryAllByRole("listitem")).toHaveLength(0);
+  expect(within(dialog()).getByText(en["welcome.ai_none"])).toBeVisible();
+  const toggle = within(dialog()).getByRole("button", { name: en["welcome.ai_keys"] });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await u.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // Only the note: no link, no address to copy, never a key field.
+  expect(within(dialog()).getByText(en["ai.keys.note"])).toBeVisible();
+  expect(within(dialog()).queryByRole("textbox")).toBeNull();
+  expect(within(dialog()).queryByRole("link")).toBeNull();
+  expect(within(dialog()).queryByText(/github\.com|documented at this address/)).toBeNull();
+  const continueButton = screen.getByRole("button", { name: "Continue" });
+  expect(continueButton).toBeEnabled();
+  expect(continueButton).not.toHaveAttribute("aria-disabled");
+  await u.click(continueButton);
+  expect(heading("Choose a work folder")).toHaveFocus();
+  expect(saves(management)).toEqual([]);
 });
 
 it("navigating the steps saves nothing", async () => {
   const { management } = setup();
   const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name: "Continue" }));
   await u.click(screen.getByRole("button", { name: "Continue" }));
   await u.click(screen.getByRole("button", { name: "Back" }));
   expect(saves(management)).toEqual([]);
@@ -122,8 +205,7 @@ it("Home really offers another folder (the sentence in step 2 is true)", async (
 it("Get started sends the preferences once with the Safety choice from step 3, then closes", async () => {
   const { management, snapshot } = setup();
   const u = userEvent.setup();
-  await u.click(screen.getByRole("button", { name: "Continue" }));
-  await u.click(screen.getByRole("button", { name: "Continue" }));
+  for (let i = 0; i < 3; i++) await u.click(screen.getByRole("button", { name: "Continue" }));
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   await u.click(screen.getByRole("radio", { name: /Edit/ }));
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
@@ -150,8 +232,7 @@ it("Skip on any step sends the current values once, without a Safety choice, and
 
 async function pickReadOnly() {
   const u = userEvent.setup();
-  await u.click(screen.getByRole("button", { name: "Continue" }));
-  await u.click(screen.getByRole("button", { name: "Continue" }));
+  for (let i = 0; i < 3; i++) await u.click(screen.getByRole("button", { name: "Continue" }));
   expect(screen.getByRole("radio", { name: /Edit/ })).toBeChecked();
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
@@ -212,17 +293,16 @@ it("closes for this session when the save fails", async () => {
 it("traps Tab inside the dialog and makes the page behind it inert", async () => {
   setup();
   const u = userEvent.setup();
-  const inside = () => within(dialog()).getAllByRole("button");
   expect(document.querySelector("[inert]")).not.toBeNull();
-  // Step 1: heading, copy buttons, Skip, Continue. Tab forward from the last wraps to the first.
-  const last = screen.getByRole("button", { name: "Continue" });
+  // Step 0: heading, the language radio, Continue, Skip. Tab forward from the last wraps to the first.
+  const last = screen.getByRole("button", { name: "Skip" });
   last.focus();
   await u.tab();
   expect(dialog().contains(document.activeElement)).toBe(true);
-  expect(document.activeElement).toBe(inside()[0]);
+  expect(document.activeElement).toBe(within(dialog()).getByRole("radio", { name: /English/ }));
   await u.tab({ shift: true });
   expect(document.activeElement).toBe(last);
-  heading("Connect an AI service").focus();
+  heading("Choose your language · เลือกภาษา").focus();
   await u.tab({ shift: true });
   expect(document.activeElement).toBe(last);
 });
@@ -231,7 +311,7 @@ it("is translated: Thai labels, step count and buttons", async () => {
   await i18n.changeLanguage("th");
   setup();
   expect(screen.getByRole("dialog", { name: "ยินดีต้อนรับสู่ chela" })).toBeVisible();
-  expect(screen.getByText("ขั้นที่ 1 จาก 3")).toBeVisible();
+  expect(screen.getByText("ขั้นที่ 1 จาก 4")).toBeVisible();
   expect(screen.getByRole("button", { name: "ข้าม" })).toBeVisible();
   expect(screen.getByRole("button", { name: "ต่อไป" })).toBeVisible();
 });
@@ -245,6 +325,7 @@ const creates = (management: FixtureSocket) =>
   management.sent.map((line) => JSON.parse(line) as Record<string, string>).filter((c) => c.type === "create");
 async function toStep2() {
   const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name: "Continue" }));
   await u.click(screen.getByRole("button", { name: "Continue" }));
   return u;
 }
@@ -357,8 +438,98 @@ it("step 2 picker copy is translated to Thai", async () => {
   await act(async () => { await i18n.changeLanguage("th"); });
   const u = userEvent.setup();
   await u.click(screen.getByRole("button", { name: th["welcome.continue"] }));
+  await u.click(screen.getByRole("button", { name: th["welcome.continue"] }));
   const d = screen.getByRole("dialog");
   expect(within(d).getByText(th["welcome.choose_hint"])).toBeVisible();
   await u.click(within(d).getByRole("button", { name: th["newtask.choose"] }));
   expect(within(d).getByRole("status")).toHaveTextContent(th["welcome.folder_chosen"]);
+});
+
+// Settings › About › Replay setup: reopens the overlay for this session. UI-only, it never starts a task.
+async function openReplay() {
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "About" }));
+  const replay = screen.getByRole("button", { name: "Replay" });
+  await u.click(replay);
+  return { u, replay };
+}
+
+it("Replay setup is offered in About only where preferences can be saved", async () => {
+  setup({ preferences: null });
+  await userEvent.setup().click(screen.getByRole("button", { name: "Settings" }));
+  await userEvent.setup().click(screen.getByRole("tab", { name: "About" }));
+  expect(screen.queryByRole("button", { name: "Replay" })).toBeNull();
+});
+
+it("Replay gives focus back to the Replay button even when it was activated without taking focus", async () => {
+  setup({ preferences: prefs({ first_run: false }) });
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "About" }));
+  const replay = screen.getByRole("button", { name: "Replay" });
+  expect(replay).not.toHaveFocus();
+  fireEvent.click(replay); // no focus move, like a programmatic or assistive activation
+  expect(dialog()).toBeVisible();
+  await u.keyboard("{Escape}");
+  expect(replay).toHaveFocus();
+});
+
+it("Replay reopens the four steps from step 0, sends nothing on Skip, and gives focus back to Replay", async () => {
+  const { management } = setup({ preferences: prefs({ first_run: false }) });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const { u, replay } = await openReplay();
+  expect(dialog()).toHaveAttribute("aria-modal", "true");
+  expect(heading("Choose your language · เลือกภาษา")).toHaveFocus();
+  expect(screen.getByText("Step 1 of 4")).toBeVisible();
+  await next(u);
+  await next(u);
+  expect(heading("Choose a work folder")).toHaveFocus();
+  await u.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(management.sent.map((line) => JSON.parse(line).type)).not.toContain("create");
+  expect(saves(management)).toEqual([]); // nothing was changed: nothing to save
+  expect(replay).toHaveFocus();
+  expect(document.querySelector("[inert]")).toBeNull();
+});
+
+it("Replay never starts a task, even after a folder was picked elsewhere, and saves only what changed", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  const { management } = setup({ preferences: prefs({ first_run: false }) });
+  const { u } = await openReplay();
+  await next(u);
+  await next(u);
+  expect(within(dialog()).queryByRole("button", { name: "Choose a folder…" })).toBeNull(); // nothing would use the folder
+  await next(u);
+  await u.click(within(dialog()).getByRole("radio", { name: /Read only/ }));
+  await u.click(screen.getByRole("button", { name: "Get started" }));
+  expect(creates(management)).toEqual([]);
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ sandbox: "read-only" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("Replay in Thai: the button, the dialog and the step count are translated", async () => {
+  await i18n.changeLanguage("th");
+  setup({ preferences: prefs({ first_run: false }) });
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name: th["rail.settings"] }));
+  await u.click(screen.getByRole("tab", { name: th["settings.tab.about"] }));
+  await u.click(screen.getByRole("button", { name: th["settings.replay_button"] }));
+  expect(screen.getByRole("dialog", { name: th["welcome.label"] })).toBeVisible();
+  expect(screen.getByText("ขั้นที่ 1 จาก 4")).toBeVisible();
+});
+
+it.each(["en", "th"] as const)("step 1 with an API-key service in the catalog (%s): no row, link or address for it, only the note", async (lang) => {
+  await i18n.changeLanguage(lang);
+  setup({ models: [CLAUDE, GPT, { id: "api/gpt-6", provider: "openai" }] });
+  const u = userEvent.setup();
+  await next(u);
+  const text = lang === "th" ? th : en;
+  expect(within(dialog()).getAllByRole("listitem")).toHaveLength(2); // Claude Code and ChatGPT only
+  await u.click(within(dialog()).getByRole("button", { name: text["welcome.ai_keys"] }));
+  expect(within(dialog()).getByText(text["ai.keys.note"])).toBeVisible();
+  expect(within(dialog()).queryByText(text["ai.provider.openai"])).toBeNull();
+  expect(within(dialog()).queryByRole("link")).toBeNull();
+  expect(within(dialog()).queryByText(/github\.com/)).toBeNull();
 });

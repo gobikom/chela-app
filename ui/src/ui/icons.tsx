@@ -15,6 +15,7 @@ const PATHS = {
   doc: "M6 3h9l4 4v14H6z M14 3v5h5 M9 13h7 M9 17h5",
   translate: "M4 5h9 M8.5 3v2 M6 5c0 4 3 7 6 8 M11 5c0 4-3 7-6 8 M13 21l4-9 4 9 M14.5 18h5",
   edit: "M4 20h4L19 9l-4-4L4 16z M13 7l4 4",
+  key: "M15 7a4 4 0 1 1-3.9 5H3v3h3v3h3v-3h2.1A4 4 0 0 1 15 7z",
 } as const;
 
 export type IconName = keyof typeof PATHS;

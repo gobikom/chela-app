@@ -198,7 +198,7 @@ it("the single-task page shows the task and its service, no model radios, and th
   await act(() => i18n.changeLanguage("th"));
   expect(screen.getByRole("heading", { level: 1, name: "ตั้งค่า" })).toBeVisible();
   expect(screen.getByRole("tab", { name: "บริการ AI" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByText("เปิด Terminal แล้วพิมพ์:")).toBeVisible();
+  expect(screen.getAllByText(/^เปิดแอป Terminal แล้วพิมพ์คำสั่งด้านล่าง/)[0]!).toBeVisible();
   expect(screen.getByText("chela app ยังตรวจสถานะการลงชื่อเข้าใช้หรือโควตาไม่ได้")).toBeVisible();
   expect(screen.getByRole("button", { name: "คัดลอก" })).toBeVisible();
 });
@@ -239,7 +239,7 @@ it("CLI route: API-key services still link to the README section (F10)", async (
   const link = screen.getByRole("link", { name: "How to set up an API key" });
   expect(link).toHaveAttribute("href", "https://github.com/gobikom/chela-app#ai-models");
   expect(link).toHaveAttribute("rel", "noopener noreferrer");
-  expect(screen.queryByText("Get an API key at this address:")).toBeNull();
+  expect(screen.queryByText("How to set up a key is documented at this address:")).toBeNull();
 });
 
 it("service avatars are distinct, short and aria-hidden", async () => {
@@ -297,9 +297,9 @@ it("managed route: no external link (the desktop denies new windows); a copy row
   await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }], default_model: "deepseek-v4" });
   expect(screen.queryByRole("link", { name: "How to set up an API key" })).toBeNull();
   expect(document.querySelector('a[target="_blank"]')).toBeNull();
-  expect(screen.getByText("Get an API key at this address:")).toBeVisible();
+  expect(screen.getByText("How to set up a key is documented at this address:")).toBeVisible();
   expect(screen.getByText("https://github.com/gobikom/chela-app#ai-models")).toBeVisible();
   expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
   await act(() => i18n.changeLanguage("th"));
-  expect(screen.getByText("ขอ API key ได้ที่ที่อยู่นี้:")).toBeVisible();
+  expect(screen.getByText("ดูวิธีตั้งค่าคีย์ API ได้ที่ลิงก์นี้:")).toBeVisible();
 });

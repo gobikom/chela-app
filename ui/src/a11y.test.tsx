@@ -223,11 +223,38 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       act(() => task(first).frame(info));
       const u = userEvent.setup();
       expect(screen.getByRole("dialog")).toBeVisible();
-      await check();
+      await check(); // step 0: language
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
-      await check();
+      await check(); // step 1: AI
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.ai_keys") }));
+      await check(); // step 1 with the API-key disclosure open
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      await check(); // step 2: folder
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      await check(); // step 3: Safety
+    });
+    it("first-run Welcome step 1 with an API-key service in the catalog, disclosure open", async () => {
+      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
+      const { task } = managed({ ...choice, models: [CLAUDE, GPT, GROK, { id: "api/gpt-6", provider: "openai" }], preferences });
+      act(() => task(first).frame(info));
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.ai_keys") }));
       await check();
+    });
+    it("Welcome replayed from Settings > About, every step", async () => {
+      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: false };
+      const { task } = managed({ ...choice, preferences });
+      act(() => task(first).frame(info));
+      await rail("settings");
+      await pickTab(i18n.t("settings.tab.about"));
+      await check();
+      await press(i18n.t("settings.replay_button"));
+      const u = userEvent.setup();
+      for (let i = 0; i < 4; i++) {
+        await check();
+        if (i < 3) await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      }
     });
     it("first-run Welcome step 2 with the native picker: button, failure, then a chosen folder", async () => {
       const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
@@ -236,6 +263,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       const { task } = managed({ ...choice, preferences });
       act(() => task(first).frame(info));
       const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
       const choose = screen.getByRole("button", { name: i18n.t("newtask.choose") });
       await check();
