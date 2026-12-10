@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { hasNativePicker, pickFolder, PICKER_FAILED } from "../bridge/desktop";
+import { hasNativePicker, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
 import { Icon } from "../ui/icons";
 import { useSection } from "./AppShell";
 import { basename, midTrunc } from "./folder";
 import { PopoverPanel } from "./PopoverPanel";
+import { usePickerWait } from "./usePickerWait";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
@@ -53,6 +54,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [waiting, recheckWait] = usePickerWait();
   const alive = useRef(true);
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -77,13 +79,17 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     if (chip && (!onlyIfInside || inside)) setTimeout(() => { if (alive.current) chip.focus(); }, 0);
   }
 
+  // After each pick, Choose folder… waits out the picker's cooldown, disabled with a fixed reason (#242); the
+  // desktop's "not now" refusal (`wait`) shows the same reason, never an error or a silent cancel.
   async function choose() {
+    if (waiting) return;
     const opener = anchor; // the chip that opened the shared dialog (Folder or Safety)
     setError(null);
     setPicking(true);
     const picked = await pickFolder();
     if (!alive.current) return;
     setPicking(false);
+    recheckWait();
     if (picked.kind === "picked") {
       onFolder(picked.path);
       setAnchor(null);
@@ -107,6 +113,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
   const folderName = folderText(folder, t("ctx.choose_short"));
   const level = t(`safety.short.${preset}`);
   const errorId = `${id}-error`;
+  const waitId = `${id}-wait`;
   return (
     <>
       <span className={CHIP_GROUP} data-chips="home">
@@ -155,10 +162,14 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
             </>
           )}
           {canPick ? (
-            <button type="button" className={OPTION} disabled={picking} onClick={() => void choose()}>
-              <Icon name="folder" size={16} />
-              {t("ctx.choose")}
-            </button>
+            <>
+              <button type="button" className={`${OPTION} disabled:cursor-not-allowed disabled:text-dim`} disabled={picking || waiting}
+                aria-describedby={waiting ? waitId : undefined} onClick={() => void choose()}>
+                <Icon name="folder" size={16} />
+                {t("ctx.choose")}
+              </button>
+              {waiting && <p id={waitId} className={NOTE}>{t(PICKER_WAIT)}</p>}
+            </>
           ) : (
             <div className="flex flex-col gap-1 px-2.5 py-1.5">
               <label htmlFor={`${id}-path`} className="text-xs text-muted">{t("newtask.type")}</label>

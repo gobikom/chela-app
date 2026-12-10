@@ -120,8 +120,17 @@ function mount(status: Status, more: Record<string, Handler> = {}) {
   document.documentElement.lang = "en";
   document.body.replaceChildren(...Array.from(doc.body.childNodes).map((n) => document.importNode(n, true)));
   (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = { invoke };
-  new Function(script)();
+  // The page's own timers (a picker's cooldown re-render) belong to this mount only: a page
+  // from an earlier mount must not re-render into this one's DOM.
+  for (const timer of pageTimers.splice(0)) clearTimeout(timer);
+  const pageSetTimeout = (fn: () => void, ms?: number) => {
+    const timer = setTimeout(fn, ms);
+    pageTimers.push(timer);
+    return timer;
+  };
+  new Function("setTimeout", script)(pageSetTimeout);
 }
+const pageTimers: Array<ReturnType<typeof setTimeout>> = [];
 
 const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
@@ -155,6 +164,12 @@ const expectNoRaw = () => {
   for (const raw of RAW) expect(document.documentElement.outerHTML).not.toContain(raw);
 };
 const saveCalls = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_save");
+/** The page's mirror of `picker::COOLDOWN`. */
+const PICKER_COOLDOWN_MS = Number(/var PICKER_COOLDOWN_MS = (\d+);/.exec(script)?.[1]);
+const waitCooldown = async () => {
+  await new Promise((r) => setTimeout(r, PICKER_COOLDOWN_MS + 50));
+  await flush();
+};
 
 beforeEach(() => {
   Object.defineProperty(navigator, "language", { value: "en-US", configurable: true });
@@ -586,13 +601,16 @@ describe("setup page: chela did not start", () => {
     expect(picks()).toBe(1);
     expect(folderPicks()).toBe(0);
     expect(saveCalls()).toHaveLength(0);
-    // The older check finishes: its file is shown, and everything is enabled again.
+    // The older check finishes: its file is shown, and everything is enabled again (the chela
+    // picker after its own cooldown, #242).
     resolvers[0]?.({ path: "/opt/old/chela", status: "ok" });
     await flush();
     expect(text("chela-path")).toBe("/opt/old/chela");
-    for (const id of ["chela-pick", "folder-pick", "save"]) {
+    for (const id of ["folder-pick", "save"]) {
       expect(byId(id).getAttribute("aria-disabled"), id).toBeNull();
     }
+    await waitCooldown();
+    expect(byId("chela-pick").getAttribute("aria-disabled")).toBeNull();
     // A second pick replaces it; Save sends exactly that one.
     await click("chela-pick");
     expect(picks()).toBe(2);
@@ -769,6 +787,63 @@ describe("setup page: starting and other errors", () => {
       expect(script, code).toContain(`'code.${code}':`);
       expect(script.split(`'code.${code}':`).length - 1, code).toBe(2);
     }
+  });
+
+  it("#242: a picker right after the other one runs; the same one waits, disabled with the fixed reason", async () => {
+    mount(setupStatus(), {
+      setup_pick_chela: () => ({ path: "/opt/tools/chela", status: "ok" }),
+      setup_pick_folder: () => "/home/u/project",
+    });
+    await flush();
+    const calls = (cmd: string) => invoke.mock.calls.filter(([c]) => c === cmd).length;
+    expect(visible("chela-wait")).toBe(false);
+    await click("chela-pick");
+    // The other picker is not held back by this one's cooldown.
+    expect(byId("folder-pick").getAttribute("aria-disabled")).toBeNull();
+    await click("folder-pick");
+    expect(calls("setup_pick_chela")).toBe(1);
+    expect(calls("setup_pick_folder")).toBe(1);
+    expect(text("folder-path")).toBe("/home/u/project");
+    // Each one now waits out its own cooldown: disabled, with the reason that describes it.
+    for (const which of ["chela", "folder"]) {
+      expect(byId(`${which}-pick`).getAttribute("aria-disabled"), which).toBe("true");
+      expect(visible(`${which}-wait`), which).toBe(true);
+      expect(text(`${which}-wait`), which).toBe("Please wait a moment, then choose again.");
+      expect(byId(`${which}-pick`).getAttribute("aria-describedby"), which).toBe(`${which}-wait`);
+    }
+    // A click while it waits is not sent.
+    await click("chela-pick");
+    expect(calls("setup_pick_chela")).toBe(1);
+    // In Thai too.
+    await click("lang");
+    expect(text("chela-wait")).toBe("กรุณารอสักครู่ แล้วเลือกอีกครั้ง");
+    await waitCooldown();
+    for (const which of ["chela", "folder"]) {
+      expect(byId(`${which}-pick`).getAttribute("aria-disabled"), which).toBeNull();
+      expect(visible(`${which}-wait`), which).toBe(false);
+      expect(byId(`${which}-pick`).hasAttribute("aria-describedby"), which).toBe(false);
+    }
+    await click("chela-pick");
+    expect(calls("setup_pick_chela")).toBe(2);
+  });
+
+  it("#242: the app's 'not now' refusals show the wait reason, not an error, never silently", async () => {
+    for (const code of ["picker_cooling", "picker_busy"]) {
+      mount(setupStatus(), { setup_pick_folder: () => Promise.reject(code) });
+      await flush();
+      await click("folder-pick");
+      expect(text("folder-msg"), code).toBe("");
+      expect(byId("folder-pick").getAttribute("aria-disabled"), code).toBe("true");
+      expect(text("folder-wait"), code).toBe("Please wait a moment, then choose again.");
+    }
+  });
+
+  it("mirrors the app's picker cooldown and refusal codes (picker.rs)", () => {
+    const rust = read("desktop/src-tauri/src/picker.rs");
+    expect(rust).toContain(`COOLDOWN: Duration = Duration::from_millis(${PICKER_COOLDOWN_MS});`);
+    expect(script).toContain("var PICKER_WAIT = ['picker_cooling', 'picker_busy'];");
+    expect(rust).toContain('pub const COOLING: &str = "picker_cooling";');
+    expect(rust).toContain('pub const BUSY: &str = "picker_busy";');
   });
 
   it("shows its own text for every code the app can send (the runtime allowlist, not only i18n)", async () => {

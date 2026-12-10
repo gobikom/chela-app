@@ -72,6 +72,7 @@
       'err.busy': 'Please wait a moment, then try again.',
       'err.not_allowed': 'Settings can’t be changed from here right now.',
       'err.picker_failed': 'The window for choosing couldn’t open. Please try again.',
+      'picker.wait': 'Please wait a moment, then choose again.',
       'err.failed': 'Something went wrong. Please try again.',
       'failed.title': 'chela didn’t start',
       'failed.not_ready': 'chela didn’t get ready in time. Close this window and open chela-app again. If it happens again, check the settings.',
@@ -153,6 +154,7 @@
       'err.busy': 'กรุณารอสักครู่ แล้วลองอีกครั้ง',
       'err.not_allowed': 'ตอนนี้เปลี่ยนการตั้งค่าจากหน้านี้ไม่ได้',
       'err.picker_failed': 'เปิดหน้าต่างเลือกไม่ได้ กรุณาลองอีกครั้ง',
+      'picker.wait': 'กรุณารอสักครู่ แล้วเลือกอีกครั้ง',
       'err.failed': 'เกิดข้อผิดพลาด กรุณาลองอีกครั้ง',
       'failed.title': 'chela เริ่มทำงานไม่ได้',
       'failed.not_ready': 'chela ไม่พร้อมทำงานภายในเวลาที่กำหนด ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า',
@@ -212,6 +214,9 @@
     // its handler returns early.
     busy: null,
     busyId: 0,
+    // When each picker may open again (#242): its own cooldown after its dialog returned
+    // (`picker::COOLDOWN`). Until then its button is disabled with the fixed `picker.wait` reason.
+    coolUntil: { chela: 0, folder: 0 },
     // What was last announced (a view and its failure), so a change is announced once.
     announced: null,
     chela: { searching: false, path: null, status: null },
@@ -441,18 +446,38 @@
     findChela();
   }
 
-  /** A picker request (it checks what it returns) in the page's single request slot. */
-  function picking(cmd, done, failed) {
-    if (S.view !== 'form') return;
+  /** The desktop's per-picker cooldown (`picker::COOLDOWN` in desktop/src-tauri/src/picker.rs). */
+  var PICKER_COOLDOWN_MS = 750;
+  /** The desktop's fixed "not now" refusals: a wait, not a failure (#242). */
+  var PICKER_WAIT = ['picker_cooling', 'picker_busy'];
+
+  function cooling(which) {
+    return S.coolUntil[which] > Date.now();
+  }
+
+  /** Starts `which`'s cooldown and re-renders when it ends. */
+  function cool(which) {
+    S.coolUntil[which] = Date.now() + PICKER_COOLDOWN_MS;
+    setTimeout(render, PICKER_COOLDOWN_MS + 10);
+  }
+
+  /**
+   * A picker request (it checks what it returns) in the page's single request slot. While the
+   * picker's cooldown runs its button is disabled with the reason, and a click does nothing.
+   */
+  function picking(cmd, which, done, failed) {
+    if (S.view !== 'form' || cooling(which)) return;
     request(cmd, undefined, function (ok, value) {
+      cool(which);
       if (ok) done(value);
-      else failed(errKey(value));
+      else if (PICKER_WAIT.indexOf(value) < 0) failed(errKey(value));
     });
   }
 
   function pickChela() {
     picking(
       'setup_pick_chela',
+      'chela',
       function (found) {
         if (found) {
           S.chela = { searching: false, path: found.path || null, status: found.status };
@@ -469,6 +494,7 @@
   function pickFolder() {
     picking(
       'setup_pick_folder',
+      'folder',
       function (path) {
         if (path) S.folder = path;
         S.folderError = null;
@@ -580,6 +606,16 @@
     return typeof st.suggested_folder === 'string' && st.suggested_folder ? st.suggested_folder : null;
   }
 
+  /** A picker's cooldown reason (#242): shown and describing its button only while it waits. */
+  function renderWait(which) {
+    var wait = cooling(which);
+    var el = $(which + '-wait');
+    el.hidden = !wait;
+    setText(which + '-wait', wait ? t('picker.wait') : '');
+    if (wait) $(which + '-pick').setAttribute('aria-describedby', which + '-wait');
+    else $(which + '-pick').removeAttribute('aria-describedby');
+  }
+
   function renderForm() {
     var st = S.status || {};
     var saving = S.view === 'saving';
@@ -602,14 +638,14 @@
     setText('chela-pick', t('chela.choose'));
     // The name starts with the visible text (WCAG 2.5.3), then says what is chosen.
     $('chela-pick').setAttribute('aria-label', t('chela.choose') + ' ' + t('chela.label'));
-    $('chela-pick').removeAttribute('aria-describedby');
+    renderWait('chela');
 
     setText('folder-label', t('folder.label'));
     setText('folder-name', S.folder ? basename(S.folder) : t('folder.none'));
     setText('folder-path', S.folder || '');
     setText('folder-pick', t('folder.choose'));
     $('folder-pick').setAttribute('aria-label', t('folder.choose') + ' ' + t('folder.label'));
-    $('folder-pick').removeAttribute('aria-describedby');
+    renderWait('folder');
     var sug = suggested();
     $('folder-suggest').hidden = !sug || !!S.folder;
     setText('folder-suggest', t('folder.suggest'));
@@ -629,10 +665,10 @@
     setMsg('save-msg', S.saveError ? t(S.saveError) : '', 'bad');
     setText('save', saving ? t('save.busy') : fromFailure() ? t('save.only') : t('save.start'));
     // Disabled controls: anything that would start a request, while one is in flight (also
-    // the whole save); the model list only while saving.
-    ['chela-pick', 'folder-pick', 'folder-suggest'].forEach(function (id) {
-      setDisabled(id, !!S.busy);
-    });
+    // the whole save), a picker while its cooldown runs (#242); the model list only while saving.
+    setDisabled('chela-pick', !!S.busy || cooling('chela'));
+    setDisabled('folder-pick', !!S.busy || cooling('folder'));
+    setDisabled('folder-suggest', !!S.busy);
     $('model').disabled = saving;
     setDisabled('save', !canSave());
   }

@@ -13,7 +13,7 @@
 //! `chela --version` against the bridge's own version rule.
 use crate::{
     nav,
-    picker::{self, Dialog},
+    picker::{self, Dialog, Picker},
     preferences::PreferencesStore,
     run,
     settings::{Settings, SettingsStore},
@@ -821,6 +821,7 @@ pub(crate) async fn setup_find_chela(window: WebviewWindow) -> Result<Found, &'s
 }
 
 /// The person chooses chela themselves; the choice is checked like a found one. `None`: cancelled.
+/// `Err(picker::COOLING / BUSY)`: not opened (#242); the page keeps the button disabled meanwhile.
 #[tauri::command]
 pub(crate) async fn setup_pick_chela(window: WebviewWindow) -> Result<Option<Found>, &'static str> {
     form_window(&window)?;
@@ -828,7 +829,7 @@ pub(crate) async fn setup_pick_chela(window: WebviewWindow) -> Result<Option<Fou
     let start = home(&handle)
         .map(|h| h.join(".local/bin"))
         .filter(|d| d.is_dir());
-    let Some(path) = picker::open(window, Dialog::File(start)).await? else {
+    let Some(path) = picker::open(window, Picker::SetupChela, Dialog::File(start)).await? else {
         return Ok(None);
     };
     handle.state::<Gate>().offer_executable(Path::new(&path));
@@ -851,7 +852,7 @@ pub(crate) async fn setup_pick_folder(
 ) -> Result<Option<String>, &'static str> {
     form_window(&window)?;
     let handle = window.app_handle().clone();
-    let picked = picker::open(window, Dialog::Folder).await?;
+    let picked = picker::open(window, Picker::SetupFolder, Dialog::Folder).await?;
     if let Some(path) = &picked {
         handle.state::<Gate>().offer_folder(Path::new(path));
     }

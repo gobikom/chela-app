@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { Provider } from "../protocol";
-import { hasNativePicker, pickFolder } from "../bridge/desktop";
+import { hasNativePicker, pickFolder, PICKER_WAIT } from "../bridge/desktop";
+import { usePickerWait } from "./usePickerWait";
 import { spoofable } from "../bridge/management";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
@@ -53,6 +54,7 @@ function ChooseFolder({ chosen, onPicked }: { chosen: boolean; onPicked: (folder
   const { t } = useTranslation();
   const id = useId();
   const [picking, setPicking] = useState(false);
+  const [waiting, recheckWait] = usePickerWait();
   const [error, setError] = useState<string | null>(null);
   const alive = useRef(true);
   useEffect(() => {
@@ -60,17 +62,22 @@ function ChooseFolder({ chosen, onPicked }: { chosen: boolean; onPicked: (folder
     return () => { alive.current = false; };
   }, []);
 
+  // After each pick the button waits out the picker's cooldown, disabled with a fixed reason (#242).
   async function choose() {
+    if (waiting) return;
     setError(null);
     setPicking(true);
     const picked = await pickFolder();
     if (!alive.current) return;
     setPicking(false);
+    recheckWait();
     if (picked.kind === "failed") setError("welcome.picker_failed");
     else if (picked.kind === "picked") onPicked(picked.path);
   }
 
   const errorId = `${id}-error`;
+  const waitId = `${id}-wait`;
+  const describedBy = [`${id}-hint`, error ? errorId : null, waiting ? waitId : null].filter(Boolean).join(" ");
   return (
     <>
       <div className="mt-3">
@@ -78,12 +85,13 @@ function ChooseFolder({ chosen, onPicked }: { chosen: boolean; onPicked: (folder
         <Button
           variant="ghost"
           className="mt-2"
-          aria-describedby={error ? `${id}-hint ${errorId}` : `${id}-hint`}
-          disabled={picking}
+          aria-describedby={describedBy}
+          disabled={picking || waiting}
           onClick={() => void choose()}
         >
           {t("newtask.choose")}
         </Button>
+        {waiting && <p id={waitId} className="mt-2 text-sm text-muted">{t(PICKER_WAIT)}</p>}
       </div>
       {error && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(error)}</p>}
       {/* Always mounted, so the confirmation is announced. */}

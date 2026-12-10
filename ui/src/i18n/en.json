@@ -60,6 +60,7 @@
   "newtask.type": "Or type a folder path",
   "newtask.choose": "Choose a folder…",
   "newtask.picker_failed": "The folder dialog couldn't open. Type the folder path instead.",
+  "newtask.picker_wait": "Please wait a moment, then choose again.",
   "newtask.safety": "Safety: {{level}}",
   "newtask.change_safety": "Change in Settings",
   "newtask.start": "Start task",
