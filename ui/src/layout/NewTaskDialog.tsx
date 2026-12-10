@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { hasNativePicker, pickFolder, PICKER_FAILED } from "../bridge/desktop";
 import { FOLDER_OUTCOMES, type FolderOutcome, type Outcome } from "../bridge/manager-client";
 import { Button } from "../ui/Button";
 import { modelLabel, useModelChoice } from "./model-choice";
@@ -78,9 +79,17 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
   const submitted = useRef(false);
+  const alive = useRef(true);
+  const [picking, setPicking] = useState(false);
+  const canPick = hasNativePicker();
   const errorId = `${id}-error`;
   const modelError = error === MODEL_ERROR;
   const changeModel = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   useEffect(() => {
     // Focus the first recent folder, or the path field when there is none.
@@ -136,6 +145,23 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   // Closing is refused while the create is waiting: the outcome decides whether the dialog stays.
   function dismiss() {
     if (!inFlight) close(false);
+  }
+
+  // The picked path only fills the typed field; the bridge validates it like any typed path.
+  // Cancel changes nothing; a failure says so (fixed text) instead of looking like a cancel.
+  async function choose() {
+    setPicking(true);
+    const picked = await pickFolder();
+    if (!alive.current) return;
+    setPicking(false);
+    if (picked.kind === "picked") {
+      setTyped(picked.path);
+      setSelected(TYPED);
+      setError(null);
+    } else if (picked.kind === "failed") {
+      setError(PICKER_FAILED);
+    }
+    field.current?.focus();
   }
 
   function submit() {
@@ -230,6 +256,11 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
               onChange={(event) => { setTyped(event.target.value); setSelected(TYPED); setError(null); }}
               className={`mt-1 ${FIELD}`}
             />
+            {canPick && (
+              <Button variant="ghost" className="mt-2" disabled={picking || inFlight} onClick={() => void choose()}>
+                {t("newtask.choose")}
+              </Button>
+            )}
             {error && !modelError && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(error)}</p>}
           </fieldset>
           {mode === "choose" && (

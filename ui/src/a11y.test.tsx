@@ -3,7 +3,7 @@
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import i18n from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
@@ -53,11 +53,15 @@ function cli(token: string | null = "tok") {
 }
 const check = () => expectNoA11yViolations(document.body);
 
+const ipc = window as unknown as { __TAURI_INTERNALS__?: unknown };
+const stubIpc = (invoke: () => Promise<unknown>) => { ipc.__TAURI_INTERNALS__ = { invoke }; };
+
 describe.each(["en", "th"])("axe (%s)", (lang) => {
   beforeEach(async () => {
     localStorage.clear();
     await i18n.changeLanguage(lang);
   });
+  afterEach(() => { delete ipc.__TAURI_INTERNALS__; });
 
   describe("page level", () => {
     it("<html> has a valid lang after changeLanguage (html-has-lang runs on documentElement, not body)", async () => {
@@ -190,6 +194,34 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
       await check();
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      await check();
+    });
+    it("first-run Welcome step 2 with the native picker: button, failure, then a chosen folder", async () => {
+      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
+      let pick: () => Promise<unknown> = () => Promise.reject(new Error("denied"));
+      stubIpc(() => pick());
+      const { task } = managed({ ...choice, preferences });
+      act(() => task(first).frame(info));
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
+      const choose = screen.getByRole("button", { name: i18n.t("newtask.choose") });
+      await check();
+      await u.click(choose);
+      screen.getByRole("alert");
+      await check();
+      pick = () => Promise.resolve("/Users/a/shop2");
+      await u.click(choose);
+      screen.getByText(i18n.t("welcome.folder_chosen"));
+      await check();
+    });
+    it("New task dialog with the native picker, after a failed pick", async () => {
+      stubIpc(() => Promise.reject(new Error("denied")));
+      managed();
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      await check();
+      await u.click(screen.getByRole("button", { name: i18n.t("newtask.choose") }));
+      screen.getByText(i18n.t("newtask.picker_failed"));
       await check();
     });
     it("AI services, legacy bridge without models", async () => {

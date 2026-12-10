@@ -13,7 +13,7 @@ import { TabLabel, dotClass } from "./AttentionChip";
 import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
-import { useSafetyChoice, useSafetyMode } from "./safety";
+import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
@@ -261,6 +261,39 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
     }));
   }, [tasks, startupFailures, pendingClose, acceptedCloses]);
 
+  // Sends a create with the folder plus this session's Safety (or the given one) and model, as the New task dialog does.
+  function startIn(folder: string, sandbox?: SafetyChoice): boolean {
+    const sent = create({
+      folder,
+      ...(safetyMode === "choose" && { sandbox: sandbox ?? preset }),
+      ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
+    }) !== false;
+    if (sent) createSent.current = true;
+    return sent;
+  }
+  // The task the Welcome starts (Get started with a picked folder) is shown once it appears.
+  const follow = useRef<TaskId[] | null>(null);
+  useEffect(() => {
+    const known = follow.current;
+    if (known === null) return;
+    const added = tasks.find((task) => !known.includes(task.task));
+    if (added) {
+      follow.current = null;
+      setRequested(added.task);
+    } else if (!inFlight && outcome !== null && outcome !== "accepted") {
+      follow.current = null;
+    }
+  }, [tasks, inFlight, outcome]);
+  const welcomeStart = {
+    available: connected && tasks.length < 2,
+    start: (folder: string, sandbox: SafetyChoice | undefined) => {
+      follow.current = tasks.map((task) => task.task);
+      const sent = startIn(folder, sandbox);
+      if (!sent) follow.current = null;
+      return sent;
+    },
+  };
+
   const unlistedFailures = failedNotices.filter((id) =>
     !tasks.some((task) => task.task === id && startupFailed(task.phase)));
 
@@ -390,22 +423,14 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
       ))}
       </TaskView>
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
-      <Welcome />
+      <Welcome folderStart={welcomeStart} />
       </VisibleTask>
       {dialog && (
         <NewTaskDialog
           recent={recentFolders}
           inFlight={inFlight}
           outcome={outcome}
-          start={(folder) => {
-            const sent = create({
-              folder,
-              ...(safetyMode === "choose" && { sandbox: preset }),
-              ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
-            }) !== false;
-            if (sent) createSent.current = true;
-            return sent;
-          }}
+          start={(folder) => startIn(folder)}
           openSettings={() => { setDialog(false); show("settings", { focusHeading: true }); }}
           openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
           close={(accepted) => {

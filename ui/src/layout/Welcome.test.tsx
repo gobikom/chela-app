@@ -1,12 +1,14 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
 import { createTaskStore } from "../bridge/store";
 import { FixtureSocket } from "../test/fixture-socket";
+import en from "../i18n/en.json";
+import th from "../i18n/th.json";
 
 const first = "0000000000000001";
 const initial = { task: first, request: null, phase: "ready" };
@@ -228,4 +230,131 @@ it("is translated: Thai labels, step count and buttons", async () => {
   expect(screen.getByText("ขั้นที่ 1 จาก 3")).toBeVisible();
   expect(screen.getByRole("button", { name: "ข้าม" })).toBeVisible();
   expect(screen.getByRole("button", { name: "ต่อไป" })).toBeVisible();
+});
+
+// Step 2's native folder picker (desktop only): it records the folder; Get started starts the task.
+const ipc = window as unknown as { __TAURI_INTERNALS__?: unknown };
+afterEach(() => { delete ipc.__TAURI_INTERNALS__; });
+const stubIpc = (invoke: () => Promise<unknown>) => { ipc.__TAURI_INTERNALS__ = { invoke }; };
+const second = "0000000000000002";
+const creates = (management: FixtureSocket) =>
+  management.sent.map((line) => JSON.parse(line) as Record<string, string>).filter((c) => c.type === "create");
+async function toStep2() {
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name: "Continue" }));
+  return u;
+}
+async function pickIn(u: ReturnType<typeof userEvent.setup>) {
+  await u.click(within(dialog()).getByRole("button", { name: "Choose a folder…" }));
+}
+
+it("step 2 has no picker without the desktop shell (browser)", async () => {
+  setup();
+  await toStep2();
+  expect(within(dialog()).queryByRole("button", { name: "Choose a folder…" })).toBeNull();
+  expect(within(dialog()).queryByText(en["welcome.choose_hint"])).toBeNull();
+});
+
+it("step 2 picker only records the folder: it is shown and announced, and nothing is sent", async () => {
+  const invoke = vi.fn().mockResolvedValue("/Users/a/shop2");
+  stubIpc(invoke);
+  const { management } = setup();
+  const u = await toStep2();
+  const choose = within(dialog()).getByRole("button", { name: "Choose a folder…" });
+  expect(choose).toHaveAccessibleDescription(en["welcome.choose_hint"]);
+  await pickIn(u);
+  expect(invoke).toHaveBeenCalledWith("pick_folder");
+  expect(within(dialog()).getByText("/Users/a/shop2")).toBeVisible();
+  expect(within(dialog()).getByRole("status")).toHaveTextContent(en["welcome.folder_chosen"]);
+  expect(management.sent).toEqual([]);
+  // Moving through the steps still sends nothing.
+  await u.click(screen.getByRole("button", { name: "Continue" }));
+  await u.click(screen.getByRole("button", { name: "Back" }));
+  expect(management.sent).toEqual([]);
+});
+
+it("Get started creates the task once, in the picked folder, with the step-3 Safety choice, then shows it", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  const { management } = setup();
+  const u = await toStep2();
+  await pickIn(u);
+  await u.click(screen.getByRole("button", { name: "Continue" }));
+  await u.click(within(dialog()).getByRole("radio", { name: /Read only/ }));
+  expect(creates(management)).toEqual([]);
+  await u.click(screen.getByRole("button", { name: "Get started" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const sent = creates(management);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ type: "create", folder: "/Users/a/shop2", sandbox: "read-only" });
+  expect(sent[0]).not.toHaveProperty("model");
+  // The preferences save waits for the create (one command at a time), then goes out once.
+  act(() => management.frame({ type: "result", operation: "create", id: sent[0]!.request, disposition: "accepted" }));
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial, { task: second, request: sent[0]!.request, phase: "starting" }], recent_folders: ["~/shop2", "~/shop"],
+    sandbox_choice: true, models: [CLAUDE, GPT], default_model: CLAUDE.id, preferences: prefs({ first_run: false }),
+  }));
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ sandbox: "read-only" });
+  expect(creates(management)).toHaveLength(1);
+  expect(screen.getByRole("tab", { name: /Task 2/ })).toHaveAttribute("aria-selected", "true");
+});
+
+it("Get started without a pick in step 2 creates no task", async () => {
+  stubIpc(() => Promise.resolve(null));
+  const { management } = setup();
+  const u = await toStep2();
+  await pickIn(u); // cancelled
+  await u.click(screen.getByRole("button", { name: "Continue" }));
+  await u.click(screen.getByRole("button", { name: "Get started" }));
+  expect(creates(management)).toEqual([]);
+});
+
+it.each(["Skip", "Escape"])("after a pick, %s creates no task (save nothing new)", async (how) => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  const { management } = setup();
+  const u = await toStep2();
+  await pickIn(u);
+  if (how === "Skip") await u.click(screen.getByRole("button", { name: "Skip" }));
+  else await u.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(creates(management)).toEqual([]);
+  expect(screen.getByRole("tab", { name: /Task 1/ })).toHaveAttribute("aria-selected", "true");
+});
+
+it("step 2 picker: cancel changes nothing", async () => {
+  stubIpc(() => Promise.resolve(null));
+  const { management } = setup();
+  const u = await toStep2();
+  await pickIn(u);
+  expect(management.sent).toEqual([]);
+  expect(within(dialog()).queryByRole("alert")).toBeNull();
+  expect(within(dialog()).getByText("~/shop")).toBeVisible();
+  expect(within(dialog()).getByRole("status")).toHaveTextContent("");
+});
+
+it("step 2 picker: a failure shows the fixed text (no path, no system text) and records nothing", async () => {
+  stubIpc(() => Promise.reject(new Error("not allowed by ACL /Users/secret")));
+  const { management } = setup();
+  const u = await toStep2();
+  const choose = within(dialog()).getByRole("button", { name: "Choose a folder…" });
+  await pickIn(u);
+  const alert = within(dialog()).getByRole("alert");
+  expect(alert).toHaveTextContent(en["welcome.picker_failed"]);
+  expect(alert.textContent).not.toMatch(/ACL|\/Users/);
+  expect(choose).toHaveAccessibleDescription(`${en["welcome.choose_hint"]} ${en["welcome.picker_failed"]}`);
+  await u.click(screen.getByRole("button", { name: "Continue" }));
+  await u.click(screen.getByRole("button", { name: "Get started" }));
+  expect(creates(management)).toEqual([]);
+});
+
+it("step 2 picker copy is translated to Thai", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  setup();
+  await act(async () => { await i18n.changeLanguage("th"); });
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("button", { name: th["welcome.continue"] }));
+  const d = screen.getByRole("dialog");
+  expect(within(d).getByText(th["welcome.choose_hint"])).toBeVisible();
+  await u.click(within(d).getByRole("button", { name: th["newtask.choose"] }));
+  expect(within(d).getByRole("status")).toHaveTextContent(th["welcome.folder_chosen"]);
 });

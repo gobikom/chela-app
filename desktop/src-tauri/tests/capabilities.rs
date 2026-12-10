@@ -1,5 +1,6 @@
 //! BC5: the remote bridge page (`chat` window) has no IPC. Every capability file names only
-//! the local `setup` window and has no `remote` scope.
+//! the local `setup` window and has no `remote` scope. The one chat grant (`pick_folder`) is added
+//! at runtime by `picker::capability`, which has its own unit test.
 use serde_json::Value;
 
 #[test]
