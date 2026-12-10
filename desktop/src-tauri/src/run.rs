@@ -1637,7 +1637,9 @@ pub(crate) fn reason_code(text: &str) -> &'static str {
 /// text instead, so an error is never invisible. Debug builds with the smoke file set then report
 /// what was rendered where (`smoke_rendered`). `CHELA_APP_SMOKE_DROP_STATUS` (debug only) removes
 /// `#status` first, the smoke's negative control.
-fn render_script(code_json: &str, smoke: bool, drop_status: bool) -> String {
+/// `version`: the backend version of this code (`setup_cmd::delivered`), set before the code so
+/// the page reads both when the code changes.
+fn render_script(code_json: &str, version: u64, smoke: bool, drop_status: bool) -> String {
     let drop = if drop_status {
         "var d=document.getElementById('status');if(d){d.remove();}"
     } else {
@@ -1650,7 +1652,7 @@ fn render_script(code_json: &str, smoke: bool, drop_status: bool) -> String {
     };
     format!(
         "(function(){{{drop}var s=document.getElementById('status');var r=null,f=null;\
-if(s){{s.textContent='';s.setAttribute('data-status',{code_json});r=s.getAttribute('data-status');}}\
+if(s){{s.textContent='';s.setAttribute('data-version','{version}');s.setAttribute('data-status',{code_json});r=s.getAttribute('data-status');}}\
 else if(document.body){{document.body.textContent={code_json};f=document.body.textContent;}}{report}}})()"
     )
 }
@@ -1677,12 +1679,14 @@ fn deliver(
             return Err(RETRYABLE_SETUP);
         }
     }
-    let text = serde_json::to_string(&page_code(reason, outcome))
+    let code = page_code(reason, outcome);
+    let version = setup_cmd::delivered(handle, &code);
+    let text = serde_json::to_string(&code)
         .map_err(|_| "could not encode the error for the setup page")?;
     let smoke =
         cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
     let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
-    w.eval(render_script(&text, smoke, drop))
+    w.eval(render_script(&text, version, smoke, drop))
         .map_err(|_| RETRYABLE_SETUP)
 }
 
@@ -2660,17 +2664,19 @@ exec sleep 60
 
     #[test]
     fn render_script_reads_back_only_when_armed() {
-        let plain = render_script("\"x\"", false, false);
-        assert!(plain.contains("s.textContent='';s.setAttribute('data-status',\"x\")"));
+        let plain = render_script("\"x\"", 7, false, false);
+        assert!(plain.contains(
+            "s.textContent='';s.setAttribute('data-version','7');s.setAttribute('data-status',\"x\")"
+        ));
         assert!(!plain.contains("smoke_rendered") && !plain.contains("remove()"));
-        let armed = render_script("\"x\"", true, true);
+        let armed = render_script("\"x\"", 7, true, true);
         assert!(armed.contains("smoke_rendered") && armed.contains("d.remove()"));
     }
 
     #[test]
     fn a_missing_status_falls_back_to_the_body() {
         for smoke in [false, true] {
-            let js = render_script("\"x\"", smoke, false);
+            let js = render_script("\"x\"", 1, smoke, false);
             assert!(js.contains("else if(document.body){document.body.textContent=\"x\""));
         }
     }

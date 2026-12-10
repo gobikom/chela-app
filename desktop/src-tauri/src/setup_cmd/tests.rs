@@ -1071,3 +1071,106 @@ fn a_save_stores_exactly_the_requested_chela_after_checking_it() {
         Some("chela_unsupported")
     );
 }
+
+/// The page orders everything by this one backend version: it goes up on every change of the
+/// setup state, and only then.
+#[test]
+fn the_version_goes_up_on_every_setup_state_change() {
+    let gate = Gate::default();
+    let last = std::cell::Cell::new(gate.snapshot().version);
+    let up = |what: &str, gate: &Gate| {
+        let now = gate.snapshot().version;
+        assert!(now > last.get(), "{what}: {now} > {}", last.get());
+        last.set(now);
+    };
+    // A problem opened (the form), offers, a save begun and refused.
+    let v = gate.open(Mode::Needed(Need::Missing));
+    assert_eq!(v, gate.snapshot().version);
+    up("problem opened", &gate);
+    gate.offer_executable(Path::new("/x/chela"));
+    up("chela offered", &gate);
+    gate.offer_folder(Path::new("/x/work"));
+    up("folder offered", &gate);
+    let (prev, _, session) = gate.begin_save().unwrap();
+    up("save begun", &gate);
+    assert_eq!(
+        settle(&gate, session, prev, Err("save_failed")),
+        Err("save_failed")
+    );
+    up("save refused (form back)", &gate);
+    // A save accepted: the start drops the old code.
+    let v = gate.deliver("failed:settings_missing");
+    assert_eq!(v, gate.snapshot().version);
+    up("code delivered", &gate);
+    let (_, _, session) = gate.begin_save().unwrap();
+    up("save begun again", &gate);
+    assert!(gate.finish(session, Mode::Idle));
+    up("save accepted, launch started", &gate);
+    assert_eq!(
+        gate.snapshot().code,
+        None,
+        "a saved start drops the old launch's code"
+    );
+    // The launch failed, its code arrived, a recovery save.
+    gate.open(Mode::Failed(Failure::NotReady, true));
+    up("launch failed", &gate);
+    gate.deliver("failed:readiness_timeout+stop_unconfirmed");
+    up("failure code delivered", &gate);
+    let (_, _, session) = gate.begin_save().unwrap();
+    up("recovery save begun", &gate);
+    assert!(gate.finish(session, Mode::Saved(Failure::NotReady)));
+    up("recovery saved", &gate);
+    let snap = gate.snapshot();
+    assert_eq!(snap.mode, Mode::Saved(Failure::NotReady));
+    assert_eq!(
+        snap.code.as_deref(),
+        Some("failed:readiness_timeout+stop_unconfirmed"),
+        "a recovery save keeps the warning"
+    );
+    // Nothing changes: no new version.
+    gate.offer_folder(Path::new("/x/other"));
+    assert_eq!(gate.snapshot().version, last.get(), "no offers once saved");
+    assert_eq!(gate.begin_save().map(|(p, _, _)| p), Err("busy"));
+    assert!(
+        !gate.finish(session, Mode::Idle),
+        "a stale finish changes nothing"
+    );
+    assert_eq!(gate.snapshot().version, last.get());
+    gate.deliver("failed:readiness_timeout+stop_unconfirmed");
+    up("a late code (same text) is still a new delivery", &gate);
+
+    // Every status carries the version, session and code it was read from.
+    let snap = gate.snapshot();
+    let json = serde_json::to_value(status_at(&snap, None, None, None)).unwrap();
+    assert_eq!(json["version"], snap.version);
+    assert_eq!(json["session"], snap.session);
+    assert_eq!(json["mode"], "saved");
+    assert_eq!(json["code"], "failed:readiness_timeout+stop_unconfirmed");
+}
+
+#[test]
+fn save_replies_carry_the_state_they_left() {
+    let gate = Gate::default();
+    gate.open(Mode::Needed(Need::Missing));
+    let snap = gate.snapshot();
+    let reply = SaveReply {
+        next: "starting",
+        status: status_at(&snap, None, None, None),
+    };
+    let json = serde_json::to_value(&reply).unwrap();
+    assert_eq!(json["next"], "starting");
+    assert_eq!(json["status"]["version"], snap.version);
+    let refused = SaveError {
+        error: "folder_home",
+        status: Some(Box::new(status_at(&snap, None, None, None))),
+    };
+    let json = serde_json::to_value(&refused).unwrap();
+    assert_eq!(json["error"], "folder_home");
+    assert_eq!(json["status"]["mode"], "setup");
+    let outside = serde_json::to_value(SaveError {
+        error: "not_allowed",
+        status: None,
+    })
+    .unwrap();
+    assert!(outside["status"].is_null());
+}

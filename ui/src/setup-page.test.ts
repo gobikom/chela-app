@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 declare global {
   interface Window {
-    chelaSetupRefresh?: () => Promise<void>;
+    chelaSetupRefresh?: (version?: number) => Promise<void>;
   }
 }
 
@@ -24,7 +24,11 @@ const MODELS = [
 ];
 
 type Status = {
-  mode: "starting" | "setup" | "failed";
+  /** Filled by the fake backend when a test leaves them out (see `backend`). */
+  version?: number;
+  session?: number;
+  code?: string | null;
+  mode: "starting" | "setup" | "failed" | "saved";
   need: "missing" | "invalid" | null;
   failure: string | null;
   editable: boolean;
@@ -56,21 +60,61 @@ type Handler = (args: Record<string, unknown>) => unknown;
 let handlers: Record<string, Handler>;
 let invoke: ReturnType<typeof vi.fn>;
 
+/**
+ * The fake backend's ordering (setup_cmd `State`): one version that goes up on every change, the
+ * last delivered code, and the last status read. A handler's status without a version gets the
+ * next one when it is read (and the current code); a handler's save reply given as a plain
+ * string (`starting`, `reopen`, or a rejected error key) becomes the real reply shape with the
+ * state it leaves. Tests that need exact versions pass full objects instead.
+ */
+const backend = { version: 0, code: null as string | null, status: null as Status | null };
+const next = () => ++backend.version;
+const stamp = (st: Status): Status => ({
+  session: 1,
+  ...st,
+  code: st.code === undefined ? backend.code : st.code,
+  version: st.version ?? next(),
+});
+const asSaveReply = (out: unknown) => {
+  if (out === "starting") {
+    backend.code = null;
+    return { next: out, status: stamp({ ...(backend.status ?? setupStatus()), mode: "starting", need: null, version: undefined, code: null }) };
+  }
+  if (out === "reopen") {
+    return { next: out, status: stamp({ ...(backend.status ?? setupStatus()), mode: "saved", version: undefined }) };
+  }
+  return out;
+};
+const asSaveError = (e: unknown) =>
+  typeof e === "string" ? { error: e, status: stamp({ ...(backend.status ?? setupStatus()), version: undefined }) } : e;
+
 function mount(status: Status, more: Record<string, Handler> = {}) {
   handlers = {
     setup_status: () => status,
     setup_find_chela: () => ({ path: "/home/u/.local/bin/chela", status: "ok" }),
     ...more,
   };
+  backend.code = null;
+  backend.status = null;
   invoke = vi.fn((cmd: string, args: Record<string, unknown>) => {
     const h = handlers[cmd];
     if (!h) return Promise.reject("not_allowed");
+    let out: Promise<unknown>;
     try {
-      const out = h(args);
-      return out instanceof Promise ? out : Promise.resolve(out);
+      const value = h(args);
+      out = value instanceof Promise ? value : Promise.resolve(value);
     } catch (e) {
-      return Promise.reject(e);
+      out = Promise.reject(e);
     }
+    if (cmd === "setup_status") {
+      return out.then((st) => {
+        const stamped = stamp(st as Status);
+        backend.status = stamped;
+        return stamped;
+      });
+    }
+    if (cmd === "setup_save") return out.then(asSaveReply, (e) => Promise.reject(asSaveError(e)));
+    return out;
   });
   const doc = new DOMParser().parseFromString(html, "text/html");
   document.documentElement.lang = "en";
@@ -97,10 +141,12 @@ const submit = async () => {
   byId("view-setup").dispatchEvent(new Event("submit", { cancelable: true }));
   await flush();
 };
-/** What run.rs `render_script` does: a fixed code in data-status, the text cleared. */
-const deliver = (code: string) => {
+/** What run.rs `render_script` does: the code's version, then the fixed code, the text cleared. */
+const deliver = (code: string, version = next()) => {
+  backend.code = code;
   const s = byId("status");
   s.textContent = "";
+  s.setAttribute("data-version", String(version));
   s.setAttribute("data-status", code);
 };
 /** Text a launch error could carry (chela cause codes, paths, OS messages): never on the page. */
@@ -173,8 +219,9 @@ describe("setup page: missing settings", () => {
     ]);
     expect(visible("view-starting")).toBe(true);
     expect(text("title")).toBe("Starting chela…");
-    // The old launch error is cleared.
-    expect(byId("status").hasAttribute("data-status")).toBe(false);
+    // The old launch error no longer applies (the saved start dropped it).
+    expect(visible("view-error")).toBe(false);
+    expect(visible("stop-note")).toBe(false);
     expect(document.activeElement).toBe(byId("title"));
   });
 
@@ -398,29 +445,6 @@ describe("setup page: choices", () => {
     expect(ipc.most()).toBe(1);
   });
 
-  it("a reply that no longer owns the request slot changes nothing", async () => {
-    // Save in flight, then the app pushes a newer failure: the late save reply is dropped,
-    // and "Check settings" waits until the slot is free.
-    const ipc = deferredIpc({ setup_find_chela: FOUND, setup_save: "starting" });
-    mount(setupStatus({ working_directory: "/home/u/w" }), ipc.handlers);
-    await flush();
-    await ipc.release("setup_find_chela");
-    await submit();
-    handlers.setup_status = () =>
-      setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" });
-    await window.chelaSetupRefresh?.();
-    await flush();
-    expect(visible("view-failed")).toBe(true);
-    blocked("failed-change");
-    await click("failed-change");
-    expect(visible("view-failed")).toBe(true);
-    await ipc.release("setup_save");
-    expect(visible("view-failed")).toBe(true);
-    expect(byId("failed-change").getAttribute("aria-disabled")).toBeNull();
-    await click("failed-change");
-    expect(visible("view-setup")).toBe(true);
-  });
-
   it("offers ~/chela, made only on save, and only when the person picks it", async () => {
     mount(setupStatus({ suggested_folder: "/home/u/chela", suggested_folder_exists: false }), {
       setup_save: () => "starting",
@@ -580,119 +604,6 @@ describe("setup page: chela did not start", () => {
     expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: "/opt/new/chela" } });
   });
 
-  it("codex reproductions: a late code-only error after Save, and Save during a picker check", async () => {
-    /** A form on screen is never disabled unless a save is running. */
-    const noStuckForm = () => {
-      if (visible("view-setup") && text("save") !== "Saving…") {
-        expect(byId("save").getAttribute("aria-disabled")).toBeNull();
-        expect(byId("chela-pick").getAttribute("aria-disabled")).toBeNull();
-      }
-    };
-    // 1a. Save, then a code-only launch error before the save reply: the error wins, the late
-    // reply is dropped, and the page never goes back to a disabled form.
-    let finish: (v: string) => void = () => {};
-    mount(setupStatus({ working_directory: "/home/u/w" }), {
-      setup_save: () => new Promise<string>((r) => (finish = r)),
-    });
-    await flush();
-    await submit();
-    expect(byId("save").getAttribute("aria-disabled")).toBe("true");
-    deliver("failed:ui_missing");
-    await flush();
-    expect(visible("view-error")).toBe(true);
-    expect(visible("view-setup")).toBe(false);
-    expect(text("error-text")).toBe("Part of chela-app is missing. Please install the app again, then open it.");
-    finish("starting");
-    await flush();
-    expect(visible("view-error")).toBe(true);
-    noStuckForm();
-    // 1b. Save, the reply, then a code-only error: starting -> failed.
-    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => "starting" });
-    await flush();
-    await submit();
-    expect(visible("view-starting")).toBe(true);
-    deliver("failed:chela_ended+stop_unconfirmed");
-    await flush();
-    expect(visible("view-error")).toBe(true);
-    expect(text("error-text")).toMatch(/^chela stopped while starting/);
-    expect(visible("stop-note")).toBe(true);
-    noStuckForm();
-    // 1c. The app then reopens the form (a settings problem): it is usable.
-    handlers.setup_status = () => setupStatus({ need: "invalid", working_directory: "/home/u/w" });
-    await window.chelaSetupRefresh?.();
-    await flush();
-    expect(visible("view-setup")).toBe(true);
-    noStuckForm();
-    await submit();
-    expect(saveCalls()).toHaveLength(2);
-
-    // 2. A picked chela is still being checked: Save waits, then sends the new one.
-    let picked: (v: { path: string; status: string }) => void = () => {};
-    mount(setupStatus({ working_directory: "/home/u/w" }), {
-      setup_pick_chela: () => new Promise((r) => (picked = r)),
-      setup_save: () => "starting",
-    });
-    await flush();
-    expect(text("chela-path")).toBe("/home/u/.local/bin/chela");
-    await click("chela-pick");
-    expect(byId("save").getAttribute("aria-disabled")).toBe("true");
-    await submit();
-    expect(saveCalls()).toHaveLength(0);
-    picked({ path: "/opt/new/chela", status: "ok" });
-    await flush();
-    expect(byId("save").getAttribute("aria-disabled")).toBeNull();
-    await submit();
-    expect(saveCalls()).toHaveLength(1);
-    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: "/opt/new/chela" } });
-
-    // 3. A late teardown code after a recovery save keeps the saved confirmation (and warns).
-    mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
-      setup_save: () => "reopen",
-    });
-    await flush();
-    await click("failed-change");
-    await submit();
-    expect(visible("view-saved")).toBe(true);
-    deliver("failed:readiness_timeout+stop_unconfirmed");
-    await flush();
-    expect(visible("view-saved")).toBe(true);
-    expect(visible("stop-note")).toBe(true);
-  });
-
-  it("a late save reply never replaces a newer failure, its settings action or its warning", async () => {
-    for (const late of [() => "starting", () => Promise.reject("save_failed"), () => Promise.reject("busy")]) {
-      let finish: () => void = () => {};
-      mount(setupStatus({ working_directory: "/home/u/w" }), {
-        setup_save: () => new Promise<void>((r) => (finish = r)).then(late),
-      });
-      await flush();
-      await submit();
-      expect(text("save")).toBe("Saving…");
-      // The app pushes a newer failure while the save is still waiting.
-      handlers.setup_status = () =>
-        setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" });
-      await window.chelaSetupRefresh?.();
-      deliver("failed:readiness_timeout+stop_unconfirmed");
-      await flush();
-      finish();
-      await flush();
-      expect(visible("view-failed")).toBe(true);
-      expect(visible("failed-change")).toBe(true);
-      expect(visible("stop-note")).toBe(true);
-      expect(byId("status").getAttribute("data-status")).toBe("failed:readiness_timeout+stop_unconfirmed");
-      expect(text("save-msg")).toBe("");
-      await click("failed-change");
-      expect(visible("view-setup")).toBe(true);
-      expect(text("save")).not.toBe("Saving…");
-    }
-    // The app's own "superseded" reply is ignored the same way.
-    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => Promise.reject("superseded") });
-    await flush();
-    await submit();
-    expect(visible("view-setup")).toBe(true);
-    expect(text("save-msg")).toBe("");
-  });
-
   it("explains the fixed sandbox and approval refusals, and offers settings only where they help", async () => {
     mount(setupStatus({ mode: "failed", need: null, failure: "sandbox", editable: true }));
     await flush();
@@ -746,37 +657,6 @@ describe("setup page: chela did not start", () => {
 });
 
 describe("setup page: starting and other errors", () => {
-  it("an older status reply never undoes a newer one (deferred replies)", async () => {
-    const replies: Array<(v: unknown) => void> = [];
-    mount(setupStatus({ mode: "starting", need: null }));
-    handlers.setup_status = () => new Promise((r) => replies.push(r));
-    // A: a pull, B: the app's push after a readiness failure. B answers first.
-    void window.chelaSetupRefresh?.();
-    void window.chelaSetupRefresh?.();
-    expect(replies).toHaveLength(2);
-    replies[1]?.(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }));
-    await flush();
-    expect(visible("view-failed")).toBe(true);
-    expect(visible("failed-change")).toBe(true);
-    // A arrives late with an older state: nothing changes.
-    replies[0]?.(setupStatus({ mode: "starting", need: null }));
-    await flush();
-    expect(visible("view-failed")).toBe(true);
-    expect(visible("failed-change")).toBe(true);
-
-    // A save that starts the app: a status reply issued before it cannot bring the form back.
-    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => "starting" });
-    await flush();
-    const late: Array<(v: unknown) => void> = [];
-    handlers.setup_status = () => new Promise((r) => late.push(r));
-    void window.chelaSetupRefresh?.();
-    await submit();
-    expect(visible("view-starting")).toBe(true);
-    late[0]?.(setupStatus({ working_directory: "/home/u/w" }));
-    await flush();
-    expect(visible("view-starting")).toBe(true);
-  });
-
   for (const lang of ["en", "th"] as const) {
     it(`announces an async failure and moves focus to its heading (${lang})`, async () => {
       const th = lang === "th";
@@ -971,3 +851,143 @@ describe("setup page: CSP and markup rules", () => {
     expect(html).toContain('id="status"');
   });
 });
+
+describe("setup page: one ordering, the backend version", () => {
+  /** A held-back reply the test releases. */
+  function held<T>() {
+    let release: (v: T) => void = () => {};
+    let fail: (e: unknown) => void = () => {};
+    const promise = new Promise<T>((r, f) => {
+      release = r;
+      fail = f;
+    });
+    return { promise, release, fail };
+  }
+  const failedAt = (version: number, code: string | null = null) =>
+    setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w", version, code });
+
+  it("a stale status read after Save never brings the form back", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w", version: 10 }), {});
+    await flush();
+    const pull = held<Status>();
+    const saving = held<unknown>();
+    handlers.setup_status = () => pull.promise;
+    handlers.setup_save = () => saving.promise;
+    void window.chelaSetupRefresh?.(11);
+    await submit();
+    expect(text("save")).toBe("Saving…");
+    saving.release({ next: "starting", status: setupStatus({ mode: "starting", need: null, version: 13, code: null }) });
+    await flush();
+    expect(visible("view-starting")).toBe(true);
+    // The pull was read at version 11 (before the save was accepted): ignored.
+    pull.release(setupStatus({ working_directory: "/home/u/w", version: 11 }));
+    await flush();
+    expect(visible("view-starting")).toBe(true);
+    expect(visible("view-setup")).toBe(false);
+  });
+
+  it("a fresh launch failure wins over the save reply that started it, in either order", async () => {
+    for (const order of ["failure first", "reply first"] as const) {
+      mount(setupStatus({ working_directory: "/home/u/w", version: 20 }), {});
+      await flush();
+      const saving = held<unknown>();
+      handlers.setup_save = () => saving.promise;
+      await submit();
+      // The backend: the save was accepted at 21 (the launch starts), the launch failed at 22,
+      // its code was delivered at 23.
+      const reply = { next: "starting", status: setupStatus({ mode: "starting", need: null, version: 21, code: null }) };
+      const failure = failedAt(23, "failed:readiness_timeout+stop_unconfirmed");
+      if (order === "reply first") {
+        saving.release(reply);
+        await flush();
+        expect(visible("view-starting"), order).toBe(true);
+      }
+      handlers.setup_status = () => failure;
+      await window.chelaSetupRefresh?.(22);
+      deliver("failed:readiness_timeout+stop_unconfirmed", 23);
+      await flush();
+      if (order === "failure first") {
+        saving.release(reply);
+        await flush();
+      }
+      expect(visible("view-failed"), order).toBe(true);
+      expect(visible("failed-change"), order).toBe(true);
+      expect(byId("failed-change").getAttribute("aria-disabled"), order).toBeNull();
+      expect(visible("stop-note"), order).toBe(true);
+      expect(text("failed-text"), order).toMatch(/^chela didn’t get ready in time/);
+      await click("failed-change");
+      expect(visible("view-setup"), order).toBe(true);
+    }
+  });
+
+  it("a late code: a newer one updates the view, an older one changes nothing", async () => {
+    // A code-only launch error that arrives while Save is still waiting (its reply is older).
+    mount(setupStatus({ working_directory: "/home/u/w", version: 30 }), {});
+    await flush();
+    const saving = held<unknown>();
+    handlers.setup_save = () => saving.promise;
+    handlers.setup_status = () => setupStatus({ mode: "starting", need: null, version: 33, code: "failed:ui_missing" });
+    await submit();
+    deliver("failed:ui_missing", 32);
+    await flush();
+    expect(visible("view-error")).toBe(true);
+    expect(text("error-text")).toBe("Part of chela-app is missing. Please install the app again, then open it.");
+    saving.release({ next: "starting", status: setupStatus({ mode: "starting", need: null, version: 31, code: null }) });
+    await flush();
+    expect(visible("view-error")).toBe(true);
+    expect(visible("view-setup")).toBe(false);
+
+    // A recovery save, then the old launch's teardown code: the saved view stays, with the warning.
+    mount(failedAt(40), {});
+    await flush();
+    await click("failed-change");
+    handlers.setup_save = () => ({ next: "reopen", status: setupStatus({ ...failedAt(42), mode: "saved" }) });
+    handlers.setup_status = () => setupStatus({ ...failedAt(44, "failed:readiness_timeout+stop_unconfirmed"), mode: "saved" });
+    await submit();
+    expect(visible("view-saved")).toBe(true);
+    deliver("failed:readiness_timeout+stop_unconfirmed", 43);
+    await flush();
+    expect(visible("view-saved")).toBe(true);
+    expect(visible("stop-note")).toBe(true);
+    // A code older than what the page has is ignored.
+    deliver("failed:chat_failed", 41);
+    await flush();
+    expect(visible("view-saved")).toBe(true);
+    expect(visible("view-error")).toBe(false);
+  });
+
+  it("a status of the same version as one already applied is ignored", async () => {
+    mount(failedAt(50), {});
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    handlers.setup_status = () => setupStatus({ working_directory: "/home/u/w", version: 50 });
+    await window.chelaSetupRefresh?.();
+    expect(visible("view-failed")).toBe(true);
+    // A push that says nothing newer does not even read.
+    const reads = invoke.mock.calls.filter(([c]) => c === "setup_status").length;
+    await window.chelaSetupRefresh?.(50);
+    expect(invoke.mock.calls.filter(([c]) => c === "setup_status").length).toBe(reads);
+  });
+
+  it("while a save is in flight, Check settings waits for the slot (and the late reply is ignored)", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w", version: 60 }), {});
+    await flush();
+    const saving = held<unknown>();
+    handlers.setup_save = () => saving.promise;
+    await submit();
+    handlers.setup_status = () => failedAt(62);
+    await window.chelaSetupRefresh?.(62);
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(byId("failed-change").getAttribute("aria-disabled")).toBe("true");
+    await click("failed-change");
+    expect(visible("view-failed")).toBe(true);
+    saving.release({ next: "starting", status: setupStatus({ mode: "starting", need: null, version: 61, code: null }) });
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(byId("failed-change").getAttribute("aria-disabled")).toBeNull();
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
+  });
+});
+

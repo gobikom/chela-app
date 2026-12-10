@@ -180,33 +180,40 @@
   ];
   var ERRORS = ['model_invalid', 'save_failed', 'busy', 'not_allowed', 'picker_failed', 'not_offered', 'failed'];
 
-  // The page is in exactly one view state; `render` derives every element from it.
+  // The page shows exactly one view, derived in `render` from the backend's state (`S.status`,
+  // `S.code`) and two local facts (the person opened the form from a failure; a save is in
+  // flight). Every element's visibility and disabled state comes from it.
   //   form      the settings form, controls enabled unless a request is in flight
-  //   saving    the form, every control disabled, one save request in flight
+  //   saving    the form, every control disabled, the save request in flight
   //   starting  the app is starting chela
   //   failed    chela-app could not start: the app's failure (with "Check settings" when the
   //             form can help) or, without one, the fixed text of its delivered code
   //   saved     the settings were saved; the person reopens the app
-  var VIEWS = ['form', 'saving', 'starting', 'failed', 'saved'];
+  //
+  // Ordering: the backend owns one version that goes up on every setup change. Every status,
+  // save reply and push carries it; the page applies only what is newer than what it has.
 
   var S = {
     view: 'starting',
     lang: /^th\b/i.test(navigator.language || '') ? 'th' : 'en',
     langChosen: false,
+    // The backend's last applied status and its version.
     status: null,
+    version: -1,
+    // The app's fixed code (from that status or a newer push) and its version.
+    code: null,
+    codeVersion: -1,
+    // The person opened the form from the failure of this backend session ("Check settings").
+    editing: false,
+    editingSession: null,
     formReady: false,
-    // The one request the page may have in flight (discovery, a picker, a save): `{ id }` or
-    // null. While it is set, every control that would start another request is disabled and
-    // its handler returns early; a reply applies only if its id is still the busy one.
+    // The one user action the page may have in flight (discovery, a picker, a save): `{ id,
+    // save }` or null. While it is set, every control that would start another is disabled and
+    // its handler returns early.
     busy: null,
-    requestSeq: 0,
-    // Status requests (pulls and pushes) are numbered; a reply applies only if it is newer than
-    // the last status applied, so an older reply never undoes a newer state.
-    statusSeq: 0,
-    statusApplied: 0,
+    busyId: 0,
     // What was last announced (a view and its failure), so a change is announced once.
     announced: null,
-    loaded: false,
     chela: { searching: false, path: null, status: null },
     folder: null,
     // Fixed keys only; the text is looked up at render time, so a language switch re-renders it.
@@ -271,11 +278,10 @@
     else el.removeAttribute('aria-disabled');
   }
 
-  /** The app's fixed code (`failed:<reason>[+stop_unconfirmed]`) or null. */
+  /** The current fixed code (`failed:<reason>[+stop_unconfirmed]`), parsed, or null. */
   function statusCode() {
-    var s = $('status');
-    var code = s ? s.getAttribute('data-status') : null;
-    if (!code || !/^failed:[a-z_]+(\+stop_unconfirmed)?$/.test(code)) return null;
+    var code = S.code;
+    if (typeof code !== 'string' || !/^failed:[a-z_]+(\+stop_unconfirmed)?$/.test(code)) return null;
     var reason = code.slice('failed:'.length).replace('+stop_unconfirmed', '');
     return {
       reason: CODES.indexOf(reason) >= 0 ? reason : 'app_failed',
@@ -288,20 +294,31 @@
     return !!S.status && S.status.mode === 'failed';
   }
 
+  /** The view for the current state (see the list at the top). */
+  function viewFor() {
+    var st = S.status;
+    var mode = st ? st.mode : 'starting';
+    if (mode === 'saved') return 'saved';
+    var inForm = mode === 'setup' || (mode === 'failed' && st.editable === true && S.editing);
+    if (inForm) return S.busy && S.busy.save ? 'saving' : 'form';
+    if (mode === 'failed') return 'failed';
+    return statusCode() ? 'failed' : 'starting';
+  }
+
   /** Save is possible only in `form`, with no request in flight. */
   function canSave() {
     return S.view === 'form' && !S.busy;
   }
 
   /**
-   * Starts `cmd` in the page's single request slot, or does nothing (returns false) when a
-   * request is already in flight. `done(ok, value)` runs only if this request still owns the
-   * slot when it replies; the slot is freed first, then the page re-renders.
+   * Starts a user action's request in the page's single slot, or does nothing (returns false)
+   * when one is already in flight. `done(ok, value)` runs when it replies; the slot is freed
+   * first, then the page re-renders.
    */
-  function request(cmd, args, done) {
+  function request(cmd, args, done, save) {
     if (S.busy) return false;
-    var id = ++S.requestSeq;
-    S.busy = { id: id };
+    var id = ++S.busyId;
+    S.busy = { id: id, save: !!save };
     render();
     function reply(ok, value) {
       if (!S.busy || S.busy.id !== id) return;
@@ -320,31 +337,25 @@
     return true;
   }
 
-  // ---- transitions: each one sets S.view, then renders ----
+  // ---- the backend's state, ordered by its version ----
 
-  /** Sets the view state (the caller renders). */
-  function setView(view) {
-    S.view = VIEWS.indexOf(view) >= 0 ? view : 'failed';
-    // Leaving the form or a failure for another view: the next failure or reopened form is news.
-    if (S.announced !== null && S.view !== 'failed' && S.view !== 'form') S.announced = 'view:' + S.view;
-  }
-
-  function go(view) {
-    setView(view);
-    render();
-  }
-
-  /** What the app says now (a pull on load, or its push): its mode decides the view. */
+  /**
+   * A full status from the backend (a pull, or the state a save left). Applied only if its
+   * version is newer than the last status applied and not older than the last code pushed (a
+   * status of the same version as a push already includes that code). Returns whether applied.
+   */
   function applyStatus(st) {
+    if (!st || typeof st.version !== 'number') return false;
+    if (!(st.version > S.version && st.version >= S.codeVersion)) return false;
+    S.version = st.version;
     S.status = st;
-    S.loaded = true;
+    S.code = typeof st.code === 'string' ? st.code : null;
+    S.codeVersion = st.version;
+    if (st.session !== S.editingSession) S.editing = false;
     if (!S.langChosen && (st.language === 'en' || st.language === 'th')) S.lang = st.language;
     var formNeeded = st.mode === 'setup' || (st.mode === 'failed' && st.editable);
     if (formNeeded && !S.formReady) initForm(st);
-    if (st.mode === 'setup') go('form');
-    else if (st.mode === 'failed') go('failed');
-    else go(statusCode() ? 'failed' : 'starting');
-    announce();
+    return true;
   }
 
   /**
@@ -377,31 +388,32 @@
     focusTitle();
   }
 
-  /**
-   * The app delivered a fixed code. While the app is starting (also during a save that starts
-   * it) the code is the outcome: `failed`. The form (the fix), the failure view and the saved
-   * confirmation stay; their texts and the stop warning update. Anything that is not a fixed
-   * code is never shown.
-   */
-  function onCode() {
-    if (!statusCode()) {
-      // No (valid) code any more: a code-only failure has nothing left to show.
-      if (S.view === 'failed' && !fromFailure()) go('starting');
-      else render();
-      return;
-    }
-    if (S.view === 'starting' || (S.view === 'saving' && !fromFailure())) go('failed');
-    else render();
+  /** The app changed something: render it and announce what is news. */
+  function changed() {
+    render();
     announce();
   }
 
-  function refresh() {
-    var seq = ++S.statusSeq;
+  /**
+   * The app delivered a fixed code with its version (`#status` data-status, data-version).
+   * Applied if newer than everything applied so far; then the full status is read again.
+   */
+  function onPush() {
+    var el = $('status');
+    var version = el ? Number(el.getAttribute('data-version')) : NaN;
+    if (!(version > S.version && version > S.codeVersion)) return;
+    S.code = el.getAttribute('data-status');
+    S.codeVersion = version;
+    changed();
+    refresh();
+  }
+
+  /** Reads the status (on load, and when the app says it changed, with that version). */
+  function refresh(version) {
+    if (typeof version === 'number' && version <= S.version) return Promise.resolve();
     return invoke('setup_status').then(
       function (st) {
-        if (seq <= S.statusApplied) return; // an older reply: a newer status already applied
-        S.statusApplied = seq;
-        applyStatus(st);
+        if (applyStatus(st)) changed();
       },
       function () {
         render();
@@ -481,8 +493,25 @@
   function checkSettings() {
     if (S.view !== 'failed' || !fromFailure() || !S.status.editable || S.busy) return;
     if (!S.formReady) initForm(S.status);
-    go('form');
+    S.editing = true;
+    S.editingSession = S.status.session;
+    render();
     focusTitle();
+  }
+
+  /** A refused save's key on the field it is about (the form is on screen again). */
+  function saveRefused(key) {
+    if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
+      S.folderError = key.slice('folder_'.length);
+      render();
+      $('folder-pick').focus();
+    } else if (/^chela_(unsupported|not_chela|not_runnable)$/.test(key)) {
+      S.chela = { searching: false, path: S.chela.path, status: key.slice('chela_'.length) };
+      render();
+      $('chela-pick').focus();
+    } else {
+      S.saveError = 'err.' + errKey(key);
+    }
   }
 
   function save(ev) {
@@ -499,41 +528,29 @@
     S.chelaError = null;
     S.saveError = null;
     var req = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
-    setView('saving');
-    request('setup_save', { request: req }, function (ok, value) {
-      // Still `saving` only if nothing the app pushed meanwhile (a newer status or a launch
-      // code) already moved the page on.
-      if (S.view !== 'saving') return;
-      var key = typeof value === 'string' ? value : 'failed';
-      if (key === 'superseded') {
-        setView('starting');
-        refresh();
-      } else if (ok && key === 'reopen') {
-        setView('saved');
-        focusTitle();
-      } else if (ok) {
-        // The app starts now: the old launch code no longer applies.
-        var s = $('status');
-        if (s) s.removeAttribute('data-status');
-        S.status = Object.assign({}, S.status, { mode: 'starting' });
-        S.statusApplied = S.statusSeq;
-        setView('starting');
-        focusTitle();
-      } else {
-        setView('form');
-        if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
-          S.folderError = key.slice('folder_'.length);
-          render();
-          $('folder-pick').focus();
-        } else if (/^chela_(unsupported|not_chela|not_runnable)$/.test(key)) {
-          S.chela = { searching: false, path: S.chela.path, status: key.slice('chela_'.length) };
-          render();
-          $('chela-pick').focus();
-        } else {
-          S.saveError = 'err.' + errKey(key);
+    request(
+      'setup_save',
+      { request: req },
+      function (ok, value) {
+        var reply = value && typeof value === 'object' ? value : null;
+        // The state the save left, ordered like everything else: an older one (the app already
+        // moved on, e.g. a newer failure) changes nothing.
+        if (reply && reply.status) {
+          if (!applyStatus(reply.status)) return;
+        } else if (ok) {
+          return;
         }
-      }
-    });
+        S.view = viewFor();
+        if (ok && reply.next === 'superseded') {
+          announce();
+        } else if (ok) {
+          focusTitle(); // starting, or saved
+        } else {
+          saveRefused(reply && typeof reply.error === 'string' ? reply.error : String(value));
+        }
+      },
+      true,
+    );
   }
 
   // ---- rendering: everything on screen comes from S.view and the data above ----
@@ -621,7 +638,9 @@
   }
 
   function render() {
-    var view = S.view;
+    var view = (S.view = viewFor());
+    // Leaving the form or a failure for another view: the next failure or reopened form is news.
+    if (S.announced !== null && view !== 'failed' && view !== 'form') S.announced = 'view:' + view;
     var code = statusCode();
     document.documentElement.lang = S.lang;
     setText('lang', t('lang.switch'));
@@ -694,11 +713,17 @@
     $('failed-change').addEventListener('click', checkSettings);
     var status = $('status');
     if (status && typeof MutationObserver === 'function') {
-      new MutationObserver(onCode).observe(status, { attributes: true, attributeFilter: ['data-status'] });
+      new MutationObserver(onPush).observe(status, {
+        attributes: true,
+        attributeFilter: ['data-status', 'data-version'],
+      });
     }
-    window.chelaSetupRefresh = refresh;
-    // Before the first status: a code already delivered is the outcome.
-    go(statusCode() ? 'failed' : 'starting');
+    window.chelaSetupRefresh = function (version) {
+      return refresh(version);
+    };
+    render();
+    // A code delivered before this script ran is applied like any push.
+    if (status && status.hasAttribute('data-status')) onPush();
     refresh();
   }
 

@@ -24,6 +24,9 @@ async function expectAxeClean(page: Page, step: string) {
 type Status = Record<string, unknown>;
 
 const base: Status = {
+  version: 1,
+  session: 1,
+  code: null,
   mode: "setup",
   need: "missing",
   failure: null,
@@ -48,7 +51,8 @@ async function open(page: Page, status: Status, lang: "en" | "th") {
     const replies: Record<string, unknown> = {
       setup_status: st,
       setup_find_chela: { path: "/home/u/.local/bin/chela", status: "ok" },
-      setup_save: "reopen",
+      // A recovery save: the state it leaves, with a newer version.
+      setup_save: { next: "reopen", status: { ...st, mode: "saved", version: 10 } },
     };
     (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       invoke: (cmd: string) => (cmd in replies ? Promise.resolve(replies[cmd]) : Promise.reject("not_allowed")),
@@ -124,7 +128,10 @@ for (const size of SIZES) {
       await page.unrouteAll();
       await open(page, { ...base, mode: "failed", need: null, failure: "not_ready" }, lang);
       await expect(page.locator("#view-failed")).toBeVisible();
-      await page.locator("#status").evaluate((s) => s.setAttribute("data-status", "failed:readiness_timeout+stop_unconfirmed"));
+      await page.locator("#status").evaluate((s) => {
+      s.setAttribute("data-version", "5");
+      s.setAttribute("data-status", "failed:readiness_timeout+stop_unconfirmed");
+    });
       await expect(page.locator("#stop-note")).toBeVisible();
       await expectAxeClean(page, `failed ${lang} ${size.width}`);
 

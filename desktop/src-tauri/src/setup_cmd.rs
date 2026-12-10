@@ -93,6 +93,8 @@ enum Mode {
     Failed(Failure, bool),
     /// A save is in progress; `prev` comes back if it fails.
     Saving(Prev),
+    /// Saved after chela had failed this run: the person reopens the app.
+    Saved(Failure),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +148,28 @@ struct State {
     /// Bumped by every new form session ([`Gate::open`]): a save that began in an older one
     /// never overwrites the newer state ([`Gate::finish`]).
     session: u64,
+    /// The one ordering the page trusts: bumped on every change of this state (a problem
+    /// opened, an offer, a save begun or settled, a code delivered). Every status, save reply
+    /// and push carries it; the page applies only what is newer than what it has.
+    version: u64,
+    /// The last fixed code delivered to the page (`failed:<reason>[+stop_unconfirmed]`), until
+    /// a saved start replaces the launch it described.
+    code: Option<String>,
+}
+
+impl State {
+    fn touch(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
+/// One consistent reading of the page-visible state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Snapshot {
+    mode: Mode,
+    session: u64,
+    version: u64,
+    code: Option<String>,
 }
 
 /// What the setup page may do now, and which paths it was offered. Managed app state.
@@ -157,6 +181,8 @@ impl Default for Gate {
             mode: Mode::Idle,
             offered: Offered::default(),
             session: 0,
+            version: 0,
+            code: None,
         }))
     }
 }
@@ -166,31 +192,59 @@ impl Gate {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
     fn mode(&self) -> Mode {
         self.lock().mode
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let state = self.lock();
+        Snapshot {
+            mode: state.mode,
+            session: state.session,
+            version: state.version,
+            code: state.code.clone(),
+        }
     }
 
     /// Same form session, no new session (tests).
     #[cfg(test)]
     fn set(&self, mode: Mode) {
-        self.lock().mode = mode;
+        let mut state = self.lock();
+        state.mode = mode;
+        state.touch();
     }
 
     /// A new form session (the app found a new problem): nothing is offered yet.
-    fn open(&self, mode: Mode) {
+    fn open(&self, mode: Mode) -> u64 {
         let mut state = self.lock();
         state.mode = mode;
         state.offered = Offered::default();
         state.session = state.session.wrapping_add(1);
+        state.touch();
+        state.version
+    }
+
+    /// The fixed code just delivered to the page; its version.
+    fn deliver(&self, code: &str) -> u64 {
+        let mut state = self.lock();
+        state.code = Some(code.to_owned());
+        state.touch();
+        state.version
     }
 
     /// Ends a save begun in `session`: sets `mode` only if no newer session opened since (a
-    /// newer failure, its "Check settings" and its warning stay). `false`: superseded.
+    /// newer failure, its "Check settings" and its warning stay). `false`: superseded. A saved
+    /// start (`Idle`) also drops the old launch's code: it no longer describes anything.
     fn finish(&self, session: u64, mode: Mode) -> bool {
         let mut state = self.lock();
         let current = state.session == session && matches!(state.mode, Mode::Saving(_));
         if current {
             state.mode = mode;
+            if mode == Mode::Idle {
+                state.code = None;
+            }
+            state.touch();
         }
         current
     }
@@ -206,16 +260,24 @@ impl Gate {
     /// Records a chela path the backend produced, while the form is offered.
     fn offer_executable(&self, path: &Path) {
         let mut state = self.lock();
-        if !matches!(state.mode, Mode::Idle | Mode::Failed(_, false)) {
+        if !matches!(
+            state.mode,
+            Mode::Idle | Mode::Failed(_, false) | Mode::Saved(_)
+        ) {
             Offered::push(&mut state.offered.executables, path.to_path_buf());
+            state.touch();
         }
     }
 
     /// Records a folder path the backend produced, while the form is offered.
     fn offer_folder(&self, path: &Path) {
         let mut state = self.lock();
-        if !matches!(state.mode, Mode::Idle | Mode::Failed(_, false)) {
+        if !matches!(
+            state.mode,
+            Mode::Idle | Mode::Failed(_, false) | Mode::Saved(_)
+        ) {
             Offered::push(&mut state.offered.folders, path.to_path_buf());
+            state.touch();
         }
     }
 
@@ -226,9 +288,12 @@ impl Gate {
         let prev = match state.mode {
             Mode::Needed(need) => Prev::Needed(need),
             Mode::Failed(failure, true) => Prev::Failed(failure),
-            Mode::Idle | Mode::Failed(_, false) | Mode::Saving(_) => return Err("busy"),
+            Mode::Idle | Mode::Failed(_, false) | Mode::Saving(_) | Mode::Saved(_) => {
+                return Err("busy");
+            }
         };
         state.mode = Mode::Saving(prev);
+        state.touch();
         Ok((prev, state.offered.clone(), state.session))
     }
 }
@@ -274,8 +339,8 @@ pub(crate) fn permitted(canonical: &Path) -> bool {
 
 /// The launch stopped on a settings problem the form can fix (main thread).
 pub(crate) fn needed(handle: &AppHandle, need: Need) {
-    handle.state::<Gate>().open(Mode::Needed(need));
-    refresh(handle);
+    let version = handle.state::<Gate>().open(Mode::Needed(need));
+    refresh(handle, version);
 }
 
 /// chela did not start (main thread). Set before the stop wait, so the page is already plain.
@@ -288,15 +353,23 @@ pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool) {
 /// `editable` is also false when the settings cannot fix this failure.
 pub(crate) fn failed_with(handle: &AppHandle, failure: Failure, editable: bool) {
     let editable = editable && failure.settings_can_fix();
-    handle.state::<Gate>().open(Mode::Failed(failure, editable));
-    refresh(handle);
+    let version = handle.state::<Gate>().open(Mode::Failed(failure, editable));
+    refresh(handle, version);
+}
+
+/// The fixed code `run` delivers to the page now: recorded (so a status read returns it) and
+/// versioned like every other change. The version goes to the page with the code.
+pub(crate) fn delivered(handle: &AppHandle, code: &str) -> u64 {
+    handle.state::<Gate>().deliver(code)
 }
 
 /// Asks a loaded page to read the status again. A page that is not loaded yet reads it on load.
-fn refresh(handle: &AppHandle) {
+fn refresh(handle: &AppHandle, version: u64) {
     if let Some(window) = handle.get_webview_window(SETUP)
         && window
-            .eval("window.chelaSetupRefresh&&window.chelaSetupRefresh()")
+            .eval(format!(
+                "window.chelaSetupRefresh&&window.chelaSetupRefresh({version})"
+            ))
             .is_err()
     {
         stop_log::warning("chela-app: could not update the setup page\n".into());
@@ -523,7 +596,13 @@ fn saved(dir: Option<&Path>) -> Option<Settings> {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Status {
-    /// `starting` (show `#status` if it has text), `setup` (the form) or `failed`.
+    /// The backend version of this state: the page applies only a newer one.
+    version: u64,
+    /// The form session: a new problem is a new session.
+    session: u64,
+    /// The last fixed code delivered (`failed:<reason>[+stop_unconfirmed]`), if any.
+    code: Option<String>,
+    /// `starting`, `setup` (the form), `failed` or `saved` (saved after a failure: reopen).
     mode: &'static str,
     need: Option<Need>,
     failure: Option<Failure>,
@@ -568,6 +647,7 @@ fn status_from(
         Mode::Failed(failure, editable) => ("failed", None, Some(failure), editable),
         Mode::Saving(Prev::Failed(failure)) => ("failed", None, Some(failure), true),
         Mode::Idle => ("starting", None, None, false),
+        Mode::Saved(failure) => ("saved", None, Some(failure), false),
     };
     let saved_model = record
         .map(|r| r.model.clone())
@@ -582,6 +662,9 @@ fn status_from(
         .and_then(|r| r.working_directory.to_str().map(str::to_owned))
         .filter(|_| record.is_some_and(|r| r.working_directory.is_dir()));
     Status {
+        version: 0,
+        session: 0,
+        code: None,
         mode,
         need,
         failure,
@@ -603,9 +686,14 @@ fn status_from(
 #[tauri::command]
 pub(crate) fn setup_status(window: WebviewWindow) -> Result<Status, &'static str> {
     authorized(&window)?;
-    let handle = window.app_handle();
+    Ok(current_status(window.app_handle()))
+}
+
+/// The page-visible state now, with its version. The offers it makes come first, so the
+/// version read last covers them.
+fn current_status(handle: &AppHandle) -> Status {
     let gate = handle.state::<Gate>();
-    let mode = gate.mode();
+    let mode = gate.snapshot().mode;
     let dir = config_dir(handle);
     let record = if matches!(mode, Mode::Idle) {
         None
@@ -624,12 +712,43 @@ pub(crate) fn setup_status(window: WebviewWindow) -> Result<Status, &'static str
     let language = dir
         .and_then(|d| PreferencesStore::in_dir(&d).load().ok().flatten())
         .and_then(|r| r.language);
-    Ok(status_from(
-        mode,
+    status_at(
+        &gate.snapshot(),
         record.as_ref(),
         language,
         suggested.as_deref(),
-    ))
+    )
+}
+
+/// [`status_from`] for a snapshot: its mode, version, session and code.
+fn status_at(
+    snapshot: &Snapshot,
+    record: Option<&Settings>,
+    language: Option<Language>,
+    suggested: Option<&Path>,
+) -> Status {
+    Status {
+        version: snapshot.version,
+        session: snapshot.session,
+        code: snapshot.code.clone(),
+        ..status_from(snapshot.mode, record, language, suggested)
+    }
+}
+
+/// What a save answers: what happens next, and the state it left (with its version).
+#[derive(Debug, Serialize)]
+pub(crate) struct SaveReply {
+    /// `starting` (the app starts now), `reopen` (saved after a failure) or `superseded` (a
+    /// newer problem replaced the form; `status` shows it).
+    next: &'static str,
+    status: Status,
+}
+
+/// A refused save: a fixed key, and the state it left (absent when not authorized).
+#[derive(Debug, Serialize)]
+pub(crate) struct SaveError {
+    error: &'static str,
+    status: Option<Box<Status>>,
 }
 
 fn form_window(window: &WebviewWindow) -> Result<(), &'static str> {
@@ -855,10 +974,17 @@ const SUPERSEDED: &str = "superseded";
 pub(crate) async fn setup_save(
     window: WebviewWindow,
     request: SaveRequest,
-) -> Result<&'static str, &'static str> {
-    authorized(&window)?;
+) -> Result<SaveReply, SaveError> {
+    authorized(&window).map_err(|error| SaveError {
+        error,
+        status: None,
+    })?;
     let handle = window.app_handle().clone();
-    let (prev, offered, session) = handle.state::<Gate>().begin_save()?;
+    let refused = |error: &'static str| SaveError {
+        error,
+        status: Some(Box::new(current_status(&handle))),
+    };
+    let (prev, offered, session) = handle.state::<Gate>().begin_save().map_err(refused)?;
     let target = handle.clone();
     let written = tauri::async_runtime::spawn_blocking(move || {
         let dir = config_dir(&target).ok_or("save_failed")?;
@@ -878,14 +1004,20 @@ pub(crate) async fn setup_save(
     .await
     .unwrap_or(Err("save_failed"));
     let gate = handle.state::<Gate>();
-    settle(&gate, session, prev, written)?;
+    settle(&gate, session, prev, written).map_err(refused)?;
     let next = match prev {
         Prev::Needed(_) => Mode::Idle,
-        Prev::Failed(failure) => Mode::Failed(failure, true),
+        Prev::Failed(failure) => Mode::Saved(failure),
     };
     if !gate.finish(session, next) {
-        return Err(SUPERSEDED);
+        return Ok(SaveReply {
+            next: SUPERSEDED,
+            status: current_status(&handle),
+        });
     }
+    // The reply's state is read before the start is queued: everything the start changes
+    // later carries a newer version.
+    let status = current_status(&handle);
     match prev {
         Prev::Needed(_) => {
             let target = handle.clone();
@@ -895,9 +1027,15 @@ pub(crate) async fn setup_save(
             {
                 stop_log::warning("chela-app: the app loop ended before the saved start\n".into());
             }
-            Ok("starting")
+            Ok(SaveReply {
+                next: "starting",
+                status,
+            })
         }
-        Prev::Failed(_) => Ok("reopen"),
+        Prev::Failed(_) => Ok(SaveReply {
+            next: "reopen",
+            status,
+        }),
     }
 }
 
