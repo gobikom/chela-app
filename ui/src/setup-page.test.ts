@@ -32,6 +32,8 @@ type Status = {
   models: string[];
   model: string | null;
   working_directory: string | null;
+  suggested_folder: string | null;
+  suggested_folder_exists: boolean;
 };
 
 const setupStatus = (over: Partial<Status> = {}): Status => ({
@@ -43,6 +45,8 @@ const setupStatus = (over: Partial<Status> = {}): Status => ({
   models: MODELS,
   model: null,
   working_directory: null,
+  suggested_folder: null,
+  suggested_folder_exists: false,
   ...over,
 });
 
@@ -91,6 +95,17 @@ const submit = async () => {
   byId("view-setup").dispatchEvent(new Event("submit", { cancelable: true }));
   await flush();
 };
+/** What run.rs `render_script` does: a fixed code in data-status, the text cleared. */
+const deliver = (code: string) => {
+  const s = byId("status");
+  s.textContent = "";
+  s.setAttribute("data-status", code);
+};
+/** Text a launch error could carry (chela cause codes, paths, OS messages): never on the page. */
+const RAW = ["no cause reported", "readiness timed out", "config.json", "/home/u/secret", "CHELA_APP_"];
+const expectNoRaw = () => {
+  for (const raw of RAW) expect(document.documentElement.outerHTML).not.toContain(raw);
+};
 const saveCalls = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_save");
 
 beforeEach(() => {
@@ -127,7 +142,7 @@ describe("setup page: missing settings", () => {
       setup_pick_folder: () => "/home/u/chela work",
       setup_save: () => "starting",
     });
-    byId("status").textContent = "no settings: create config.json in the app config directory";
+    deliver("failed:settings_missing");
     await flush();
     expect(visible("view-error")).toBe(false);
     await submit();
@@ -157,7 +172,7 @@ describe("setup page: missing settings", () => {
     expect(visible("view-starting")).toBe(true);
     expect(text("title")).toBe("Starting chela…");
     // The old launch error is cleared.
-    expect(text("status")).toBe("");
+    expect(byId("status").hasAttribute("data-status")).toBe(false);
     expect(document.activeElement).toBe(byId("title"));
   });
 
@@ -216,7 +231,7 @@ describe("setup page: missing settings", () => {
     await flush();
     await submit();
     expect(text("save-msg")).toBe("The settings couldn’t be saved. Please try again.");
-    // Anything that is not a short fixed key is never shown.
+    // A refusal the page does not know is never shown as is.
     reply = "Error: /secret/path denied";
     await submit();
     expect(text("save-msg")).toBe("Something went wrong. Please try again.");
@@ -249,19 +264,83 @@ describe("setup page: missing settings", () => {
   });
 });
 
+describe("setup page: choices", () => {
+  it("a late discovery result never replaces chela the person chose", async () => {
+    let found: (v: unknown) => void = () => {};
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_find_chela: () => new Promise((r) => (found = r)),
+      setup_pick_chela: () => ({ path: "/opt/mine/chela", status: "ok" }),
+      setup_save: () => "starting",
+    });
+    await flush();
+    expect(text("chela-name")).toBe("Looking for chela…");
+    await click("chela-pick");
+    expect(text("chela-path")).toBe("/opt/mine/chela");
+    found({ path: "/home/u/.local/bin/chela", status: "ok" });
+    await flush();
+    expect(text("chela-path")).toBe("/opt/mine/chela");
+    await submit();
+    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: "/opt/mine/chela" } });
+  });
+
+  it("offers ~/chela, made only on save, and only when the person picks it", async () => {
+    mount(setupStatus({ suggested_folder: "/home/u/chela", suggested_folder_exists: false }), {
+      setup_save: () => "starting",
+    });
+    await flush();
+    expect(text("folder-name")).toBe("No folder chosen yet");
+    expect(visible("folder-suggest")).toBe(true);
+    expect(text("folder-suggest")).toBe("Use a folder named “chela” in your home folder");
+    expect(visible("folder-new")).toBe(false);
+    await submit();
+    expect(saveCalls()).toHaveLength(0);
+    await click("folder-suggest");
+    expect(text("folder-path")).toBe("/home/u/chela");
+    expect(visible("folder-suggest")).toBe(false);
+    expect(text("folder-new")).toBe("This folder doesn’t exist yet. It will be made when you save.");
+    expect(visible("folder-new")).toBe(true);
+    await submit();
+    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { working_directory: "/home/u/chela" } });
+  });
+
+  it("says where chela may write, in the 1b wording", async () => {
+    mount(setupStatus({ language: "th" }));
+    await flush();
+    expect(text("folder-help")).toMatch(/^chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้/);
+    await click("lang");
+    expect(text("folder-help")).toMatch(/^chela can create, edit and move files only in this folder\./);
+  });
+
+  it("re-renders an error already on screen when the language changes", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_save: () => Promise.reject("not_offered"),
+      setup_pick_folder: () => Promise.reject("picker_failed"),
+    });
+    await flush();
+    await submit();
+    expect(text("save-msg")).toBe("Please choose it again with the Choose… button.");
+    await click("folder-pick");
+    expect(text("folder-msg")).toBe("The window for choosing couldn’t open. Please try again.");
+    await click("lang");
+    expect(text("save-msg")).toBe("กรุณาเลือกใหม่อีกครั้งด้วยปุ่ม “เลือก…”");
+    expect(text("folder-msg")).toBe("เปิดหน้าต่างเลือกไม่ได้ กรุณาลองอีกครั้ง");
+  });
+});
+
 describe("setup page: chela did not start", () => {
   it("explains a readiness timeout plainly and offers the settings", async () => {
     mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
       setup_save: () => "reopen",
     });
-    byId("status").textContent = "chela readiness timed out: no cause reported";
+    deliver("failed:readiness_timeout");
     await flush();
     expect(visible("view-failed")).toBe(true);
     expect(visible("view-error")).toBe(false);
     expect(text("title")).toBe("chela didn’t start");
     expect(text("failed-text")).toMatch(/didn’t get ready in time/);
-    // The raw text stays only in the hidden #status (smoke and log), not on screen.
-    expect(byId("status").closest("[hidden]")).not.toBeNull();
+    // Rule #21: the chela-derived text is absent from the whole document, hidden parts included.
+    expect(byId("status").textContent).toBe("");
+    expectNoRaw();
     await click("failed-change");
     expect(visible("view-setup")).toBe(true);
     expect(text("save")).toBe("Save");
@@ -291,10 +370,45 @@ describe("setup page: starting and other errors", () => {
     await flush();
     expect(visible("view-starting")).toBe(true);
     expect(invoke).not.toHaveBeenCalledWith("setup_find_chela", expect.anything());
-    byId("status").textContent = "the desktop app needs the built UI: reinstall the app, then reopen it";
+    deliver("failed:ui_missing");
     await flush();
     expect(visible("view-error")).toBe(true);
     expect(text("title")).toBe("chela-app can’t start");
+    expect(text("error-text")).toBe("Part of chela-app is missing. Please install the app again, then open it.");
+    expectNoRaw();
+  });
+
+  it("shows fixed text for every code, adds the unconfirmed stop, and ignores anything else", async () => {
+    mount(setupStatus({ mode: "starting", need: null }));
+    await flush();
+    deliver("failed:chat_failed+stop_unconfirmed");
+    await flush();
+    expect(text("error-text")).toBe(
+      "chela-app couldn’t open its main window. Close this window and open it again. chela may still be running. If your computer seems slow, restart it.",
+    );
+    deliver("failed:some_new_reason");
+    await flush();
+    expect(text("error-text")).toMatch(/^Something went wrong while starting\./);
+    deliver("chela readiness timed out: no cause reported");
+    await flush();
+    expect(visible("view-starting")).toBe(true);
+    expect(visible("view-error")).toBe(false);
+    await click("lang");
+    deliver("failed:readiness_timeout");
+    await flush();
+    expect(text("error-text")).toMatch(/^chela ไม่พร้อมทำงาน/);
+  });
+
+  it("knows every code the app can send (run::notice_code), in English and Thai", () => {
+    const rust = read("desktop/src-tauri/src/run.rs");
+    const block = /const CODES: \[\(&str, &str\); \d+\] = \[([\s\S]*?)\n {4}\];/.exec(rust)?.[1] ?? "";
+    const codes = new Set(Array.from(block.matchAll(/\(\s*"[^"]*",\s*"([a-z_]+)"\s*,?\s*\)/g), (m) => m[1]));
+    codes.add("app_failed");
+    expect(codes.size).toBeGreaterThan(10);
+    for (const code of codes) {
+      expect(script, code).toContain(`'code.${code}':`);
+      expect(script.split(`'code.${code}':`).length - 1, code).toBe(2);
+    }
   });
 
   it("switches to the form when the app pushes a refresh", async () => {

@@ -1444,7 +1444,7 @@ fn submit_notice(handle: &AppHandle, setup: &Setup) {
         let attempt = setup.notice().begin();
         let Some(attempt) = attempt else { return };
         smoke_notice_status("setup submission attempted");
-        let result = deliver(handle, &attempt.text);
+        let result = deliver(handle, &attempt.text, attempt.outcome.as_ref());
         let mut notice = setup.notice();
         let (cleared, replaced) = notice.finish(&attempt, result.is_ok());
         let retry = result == Err(RETRYABLE_SETUP) && notice.reserve_retry(&attempt);
@@ -1538,11 +1538,53 @@ fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
     win.ok_or(NO_SETUP)
 }
 
-/// The script run on the setup page. The text goes into `#status`; if the page has no `#status`
-/// it goes into the body instead, so an error is never invisible. Debug builds with the smoke file
-/// set then report what was rendered where (`smoke_rendered`). `CHELA_APP_SMOKE_DROP_STATUS` (debug
-/// only) removes `#status` first, the smoke's negative control.
-fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
+/// What the setup page may know about a launch error (rule #21): one code from a fixed set,
+/// `failed:<reason>`, plus `+stop_unconfirmed` when chela's exit was not observed. The full
+/// (scrubbed) text stays in the log only; nothing derived from chela's output or a path reaches
+/// the page. The page shows fixed EN/TH text per code. Most specific fragment first.
+pub(crate) fn notice_code(text: &str, outcome: Option<&Teardown>) -> String {
+    const CODES: [(&str, &str); 17] = [
+        ("no settings: create config.json", "settings_missing"),
+        (
+            "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together",
+            "settings_partial",
+        ),
+        (
+            "the app config directory could not be resolved",
+            "config_dir",
+        ),
+        ("config.json", "settings_invalid"),
+        ("needs the built UI", "ui_missing"),
+        ("chela readiness timed out", "readiness_timeout"),
+        ("unsupported chela version", "chela_version"),
+        ("cannot start chela", "chela_cannot_start"),
+        ("refused its approval channel", "approval_refused"),
+        ("refused its sandbox setting", "sandbox_refused"),
+        ("before process_start", "chela_ended"),
+        ("before readiness", "chela_ended"),
+        ("closed before", "chela_ended"),
+        ("cannot start:", "app_init"),
+        ("could not show the chat window", "chat_failed"),
+        ("readiness", "chela_failed"),
+        ("chela", "chela_failed"),
+    ];
+    let code = CODES
+        .iter()
+        .find(|(fragment, _)| text.contains(fragment))
+        .map_or("app_failed", |(_, code)| code);
+    let stop = match outcome {
+        Some(Teardown::TimedOut | Teardown::Unconfirmed(_)) => "+stop_unconfirmed",
+        _ => "",
+    };
+    format!("failed:{code}{stop}")
+}
+
+/// The script run on the setup page. The fixed code (`notice_code`) goes into `#status` as
+/// `data-status` (its text is cleared); if the page has no `#status` the code goes into the body
+/// text instead, so an error is never invisible. Debug builds with the smoke file set then report
+/// what was rendered where (`smoke_rendered`). `CHELA_APP_SMOKE_DROP_STATUS` (debug only) removes
+/// `#status` first, the smoke's negative control.
+fn render_script(code_json: &str, smoke: bool, drop_status: bool) -> String {
     let drop = if drop_status {
         "var d=document.getElementById('status');if(d){d.remove();}"
     } else {
@@ -1555,12 +1597,12 @@ fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
     };
     format!(
         "(function(){{{drop}var s=document.getElementById('status');var r=null,f=null;\
-if(s){{s.textContent={text_json};r=s.textContent;}}\
-else if(document.body){{document.body.textContent={text_json};f=document.body.textContent;}}{report}}})()"
+if(s){{s.textContent='';s.setAttribute('data-status',{code_json});r=s.getAttribute('data-status');}}\
+else if(document.body){{document.body.textContent={code_json};f=document.body.textContent;}}{report}}})()"
     )
 }
 
-fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
+fn deliver(handle: &AppHandle, msg: &str, outcome: Option<&Teardown>) -> Result<(), &'static str> {
     let target =
         if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_MISSING_SETUP").is_some() {
             None
@@ -1578,8 +1620,8 @@ fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
             return Err(RETRYABLE_SETUP);
         }
     }
-    let text =
-        serde_json::to_string(msg).map_err(|_| "could not encode the error for the setup page")?;
+    let text = serde_json::to_string(&notice_code(msg, outcome))
+        .map_err(|_| "could not encode the error for the setup page")?;
     let smoke =
         cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
     let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
@@ -2562,7 +2604,7 @@ exec sleep 60
     #[test]
     fn render_script_reads_back_only_when_armed() {
         let plain = render_script("\"x\"", false, false);
-        assert!(plain.contains("s.textContent=\"x\""));
+        assert!(plain.contains("s.textContent='';s.setAttribute('data-status',\"x\")"));
         assert!(!plain.contains("smoke_rendered") && !plain.contains("remove()"));
         let armed = render_script("\"x\"", true, true);
         assert!(armed.contains("smoke_rendered") && armed.contains("d.remove()"));
@@ -2573,6 +2615,75 @@ exec sleep 60
         for smoke in [false, true] {
             let js = render_script("\"x\"", smoke, false);
             assert!(js.contains("else if(document.body){document.body.textContent=\"x\""));
+        }
+    }
+
+    /// Rule #21: the page gets a fixed code, never the text (which can carry chela's cause codes,
+    /// a path or an OS message).
+    #[test]
+    fn the_setup_page_gets_only_fixed_codes() {
+        let cases = [
+            (NO_FILE, "failed:settings_missing"),
+            (NO_FILE_INSTALLED, "failed:settings_missing"),
+            (PARTIAL, "failed:settings_partial"),
+            (NO_DIR, "failed:config_dir"),
+            (NO_DIR_INSTALLED, "failed:config_dir"),
+            (
+                "config.json: executable is not a runnable file",
+                "failed:settings_invalid",
+            ),
+            (NO_UI, "failed:ui_missing"),
+            (NO_UI_INSTALLED, "failed:ui_missing"),
+            (
+                "chela readiness timed out: provider_auth_secret_xyz",
+                "failed:readiness_timeout",
+            ),
+            (
+                "unsupported chela version \"0.0.0\" (need >=1.49.1, <2.0.0)",
+                "failed:chela_version",
+            ),
+            (
+                "cannot start chela /home/u/secret/chela: Permission denied",
+                "failed:chela_cannot_start",
+            ),
+            (
+                "chela stdout closed before process_start",
+                "failed:chela_ended",
+            ),
+            (
+                "chela ended before readiness: 1 (boom)",
+                "failed:chela_ended",
+            ),
+            (
+                "cannot start: diagnostics redaction could not be installed",
+                "failed:app_init",
+            ),
+            ("could not show the chat window", "failed:chat_failed"),
+            ("could not reserve the initial task", "failed:app_failed"),
+            ("anything else /tmp/x", "failed:app_failed"),
+        ];
+        for (text, code) in cases {
+            assert_eq!(notice_code(text, None), code, "{text}");
+        }
+        assert_eq!(
+            notice_code(
+                "chela did not stop within 5 s; it may still be running; could not show the chat window",
+                Some(&Teardown::TimedOut)
+            ),
+            "failed:chat_failed+stop_unconfirmed"
+        );
+        assert_eq!(
+            notice_code(NO_FILE, Some(&Teardown::NotSpawned)),
+            "failed:settings_missing"
+        );
+        // Every code is the fixed shape the page and the smoke rely on.
+        for (text, _) in cases {
+            let code = notice_code(text, Some(&Teardown::TimedOut));
+            assert!(
+                code.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b"_:+".contains(&b)),
+                "{code}"
+            );
         }
     }
 

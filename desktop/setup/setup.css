@@ -47,6 +47,8 @@ html[lang=th] .lbl { letter-spacing: .01em; font-size: 12.5px }
 .wide { width: 100% }
 .ghost { border: none; background: transparent; color: var(--muted); font-size: 13px; padding: 0 8px; min-height: 28px; min-width: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap }
 .ghost:hover { color: var(--text); background: var(--ctl-h) }
+.ghost.link { color: var(--chela-t) }
+.start { align-self: flex-start; white-space: normal; text-align: left; min-height: 28px }
 
 .group { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden }
 .row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 58px; line-height: 1.4 }

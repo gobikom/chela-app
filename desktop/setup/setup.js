@@ -11,7 +11,26 @@
       'starting.title': 'Starting chela…',
       'starting.wait': 'This usually takes a few seconds.',
       'error.title': 'chela-app can’t start',
-      'error.sub': 'The reason is below (in English).',
+      'error.sub': 'Here is what went wrong, and what to do.',
+      'code.settings_missing': 'chela-app has no settings yet.',
+      'code.settings_partial': 'The settings given to chela-app are incomplete. Set all three, or none.',
+      'code.config_dir': 'chela-app can’t find its settings folder on this computer.',
+      'code.settings_invalid': 'The saved settings can’t be used.',
+      'code.ui_missing': 'Part of chela-app is missing. Please install the app again, then open it.',
+      'code.readiness_timeout': 'chela didn’t get ready in time. Close this window and open chela-app again.',
+      'code.chela_version': 'This version of chela doesn’t work with chela-app. Please update chela.',
+      'code.chela_cannot_start': 'chela-app couldn’t run chela. It may have been moved or removed.',
+      'code.approval_refused': 'chela can’t ask for your approval on this computer.',
+      'code.sandbox_refused': 'This chela can’t keep its work inside the folder. Please update chela.',
+      'code.chela_ended': 'chela stopped while starting. Close this window and open chela-app again.',
+      'code.app_init': 'chela-app couldn’t prepare itself to start. Close this window and open it again.',
+      'code.chat_failed': 'chela-app couldn’t open its main window. Close this window and open it again.',
+      'code.chela_failed': 'Something went wrong while starting chela. Close this window and open chela-app again.',
+      'code.app_failed': 'Something went wrong while starting. Close this window and open chela-app again.',
+      'code.stop_unconfirmed': 'chela may still be running. If your computer seems slow, restart it.',
+      'folder.suggest': 'Use a folder named “chela” in your home folder',
+      'folder.new': 'This folder doesn’t exist yet. It will be made when you save.',
+      'err.not_offered': 'Please choose it again with the Choose… button.',
       'setup.title': 'Set up chela-app',
       'setup.sub': 'Three quick choices, then you’re ready. You can change them later.',
       'setup.invalid': 'Your saved settings don’t work any more. Please check them below.',
@@ -28,7 +47,7 @@
       'folder.label': 'Work folder',
       'folder.none': 'No folder chosen yet',
       'folder.choose': 'Choose…',
-      'folder.help': 'chela can only see and change files inside this folder. Don’t use your whole home folder. You can make a new folder in the window that opens.',
+      'folder.help': 'chela can create, edit and move files only in this folder. Don’t use your whole home folder. You can make a new folder in the window that opens.',
       'folder.home': 'That is your whole home folder. Please choose or make a folder inside it.',
       'folder.invalid': 'This folder can’t be used. Please choose another one.',
       'model.label': 'AI model for new tasks',
@@ -66,7 +85,26 @@
       'starting.title': 'กำลังเปิด chela…',
       'starting.wait': 'ปกติใช้เวลาไม่กี่วินาที',
       'error.title': 'เปิด chela-app ไม่ได้',
-      'error.sub': 'สาเหตุอยู่ด้านล่าง (เป็นภาษาอังกฤษ)',
+      'error.sub': 'สิ่งที่เกิดขึ้นและสิ่งที่ควรทำ',
+      'code.settings_missing': 'chela-app ยังไม่มีการตั้งค่า',
+      'code.settings_partial': 'การตั้งค่าที่ส่งให้ chela-app ไม่ครบ ต้องตั้งให้ครบทั้ง 3 ค่า หรือไม่ตั้งเลย',
+      'code.config_dir': 'chela-app หาโฟลเดอร์การตั้งค่าในเครื่องนี้ไม่พบ',
+      'code.settings_invalid': 'การตั้งค่าที่บันทึกไว้ใช้ไม่ได้',
+      'code.ui_missing': 'ส่วนหนึ่งของ chela-app หายไป กรุณาติดตั้งแอปใหม่ แล้วเปิดอีกครั้ง',
+      'code.readiness_timeout': 'chela ไม่พร้อมทำงานภายในเวลาที่กำหนด ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
+      'code.chela_version': 'chela รุ่นนี้ใช้กับ chela-app ไม่ได้ กรุณาอัปเดต chela',
+      'code.chela_cannot_start': 'chela-app เปิด chela ไม่ได้ อาจถูกย้ายหรือลบไปแล้ว',
+      'code.approval_refused': 'chela ขออนุมัติจากคุณในเครื่องนี้ไม่ได้',
+      'code.sandbox_refused': 'chela ตัวนี้จำกัดงานให้อยู่ในโฟลเดอร์ไม่ได้ กรุณาอัปเดต chela',
+      'code.chela_ended': 'chela หยุดทำงานระหว่างเริ่ม ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
+      'code.app_init': 'chela-app เตรียมตัวเริ่มทำงานไม่สำเร็จ ปิดหน้าต่างนี้แล้วเปิดอีกครั้ง',
+      'code.chat_failed': 'chela-app เปิดหน้าต่างหลักไม่ได้ ปิดหน้าต่างนี้แล้วเปิดอีกครั้ง',
+      'code.chela_failed': 'เกิดข้อผิดพลาดระหว่างเปิด chela ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
+      'code.app_failed': 'เกิดข้อผิดพลาดระหว่างเริ่มทำงาน ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
+      'code.stop_unconfirmed': 'chela อาจยังทำงานอยู่ ถ้าเครื่องช้าผิดปกติ ให้รีสตาร์ทเครื่อง',
+      'folder.suggest': 'ใช้โฟลเดอร์ชื่อ “chela” ในโฟลเดอร์บ้าน',
+      'folder.new': 'ยังไม่มีโฟลเดอร์นี้ ระบบจะสร้างให้เมื่อกดบันทึก',
+      'err.not_offered': 'กรุณาเลือกใหม่อีกครั้งด้วยปุ่ม “เลือก…”',
       'setup.title': 'ตั้งค่า chela-app',
       'setup.sub': 'เลือก 3 อย่าง แล้วเริ่มใช้งานได้เลย เปลี่ยนภายหลังได้',
       'setup.invalid': 'การตั้งค่าที่บันทึกไว้ใช้ไม่ได้แล้ว กรุณาตรวจด้านล่างอีกครั้ง',
@@ -83,7 +121,7 @@
       'folder.label': 'โฟลเดอร์งาน',
       'folder.none': 'ยังไม่ได้เลือกโฟลเดอร์',
       'folder.choose': 'เลือก…',
-      'folder.help': 'chela จะเห็นและแก้ไขได้เฉพาะไฟล์ในโฟลเดอร์นี้ อย่าเลือกทั้งโฟลเดอร์บ้าน (โฮม) สร้างโฟลเดอร์ใหม่ได้ในหน้าต่างที่เปิดขึ้น',
+      'folder.help': 'chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้ อย่าเลือกทั้งโฟลเดอร์บ้าน (โฮม) สร้างโฟลเดอร์ใหม่ได้ในหน้าต่างที่เปิดขึ้น',
       'folder.home': 'นั่นคือโฟลเดอร์บ้านทั้งหมด กรุณาเลือกหรือสร้างโฟลเดอร์ย่อยข้างใน',
       'folder.invalid': 'ใช้โฟลเดอร์นี้ไม่ได้ กรุณาเลือกโฟลเดอร์อื่น',
       'model.label': 'โมเดล AI สำหรับงานใหม่',
@@ -119,6 +157,12 @@
 
   var CHELA_STATUS = ['ok', 'unsupported', 'not_chela', 'not_runnable', 'not_found'];
   var FAILURES = ['not_ready', 'version', 'cannot_start', 'other'];
+  var CODES = [
+    'settings_missing', 'settings_partial', 'config_dir', 'settings_invalid', 'ui_missing',
+    'readiness_timeout', 'chela_version', 'chela_cannot_start', 'approval_refused',
+    'sandbox_refused', 'chela_ended', 'app_init', 'chat_failed', 'chela_failed', 'app_failed',
+  ];
+  var ERRORS = ['model_invalid', 'save_failed', 'busy', 'not_allowed', 'picker_failed', 'not_offered', 'failed'];
 
   var S = {
     lang: /^th\b/i.test(navigator.language || '') ? 'th' : 'en',
@@ -130,8 +174,13 @@
     saving: false,
     view: null,
     chela: { searching: false, path: null, status: null },
+    // Set once the person chose chela themselves: a late discovery result never replaces it.
+    chelaPicked: false,
     folder: null,
+    // Fixed keys only; the text is looked up at render time, so a language switch re-renders it.
     folderError: null,
+    chelaError: null,
+    saveError: null,
     models: [],
     savedModel: null,
     model: null,
@@ -154,13 +203,9 @@
     return internals.invoke(cmd, args || {});
   }
 
-  /** A fixed error key from a rejected command; anything else is `failed`. */
+  /** A known fixed error key from a rejected command; anything else is `failed`. */
   function errKey(e) {
-    return typeof e === 'string' && /^[a-z_]{1,32}$/.test(e) ? e : 'failed';
-  }
-
-  function errText(key) {
-    return t('err.' + key) || t('err.failed');
+    return typeof e === 'string' && ERRORS.indexOf(e) >= 0 ? e : 'failed';
   }
 
   function basename(path) {
@@ -183,13 +228,21 @@
   function setMsg(id, text, tone) {
     var el = $(id);
     if (!el) return;
-    el.textContent = text || '';
-    el.className = 'vmsg' + (tone ? ' ' + tone : '');
+    if (el.textContent !== (text || '')) el.textContent = text || '';
+    var cls = 'vmsg' + (tone ? ' ' + tone : '');
+    if (el.className !== cls) el.className = cls;
   }
 
-  function statusText() {
+  /** The app's fixed code (`failed:<reason>[+stop_unconfirmed]`) or null. */
+  function statusCode() {
     var s = $('status');
-    return s ? (s.textContent || '').trim() : '';
+    var code = s ? s.getAttribute('data-status') : null;
+    if (!code || !/^failed:[a-z_]+(\+stop_unconfirmed)?$/.test(code)) return null;
+    var reason = code.slice('failed:'.length).replace('+stop_unconfirmed', '');
+    return {
+      reason: CODES.indexOf(reason) >= 0 ? reason : 'app_failed',
+      stop: code.indexOf('+stop_unconfirmed') > 0,
+    };
   }
 
   function currentView() {
@@ -197,7 +250,7 @@
     var st = S.status;
     if (st && st.mode === 'setup') return 'setup';
     if (st && st.mode === 'failed') return S.editing && st.editable ? 'setup' : 'failed';
-    return statusText() ? 'error' : 'starting';
+    return statusCode() ? 'error' : 'starting';
   }
 
   function findChela() {
@@ -205,10 +258,12 @@
     render();
     invoke('setup_find_chela').then(
       function (found) {
+        if (S.chelaPicked) return; // the person's own choice wins over a late discovery
         S.chela = { searching: false, path: found.path || null, status: found.status };
         render();
       },
       function () {
+        if (S.chelaPicked) return;
         S.chela = { searching: false, path: null, status: 'not_found' };
         render();
       },
@@ -259,6 +314,11 @@
     });
   }
 
+  function suggested() {
+    var st = S.status || {};
+    return typeof st.suggested_folder === 'string' && st.suggested_folder ? st.suggested_folder : null;
+  }
+
   function renderForm() {
     var st = S.status || {};
     $('setup-invalid').hidden = st.need !== 'invalid';
@@ -272,9 +332,10 @@
     } else {
       setText('chela-name', c.path ? t('chela.name') : t('chela.none'));
       setText('chela-path', c.path || '');
-      var known = CHELA_STATUS.indexOf(c.status) >= 0;
-      if (!known) setMsg('chela-msg', '');
-      else setMsg('chela-msg', t('chela.' + c.status), c.status === 'ok' ? 'ok' : 'bad');
+      if (S.chelaError) setMsg('chela-msg', t('err.' + S.chelaError), 'bad');
+      else if (CHELA_STATUS.indexOf(c.status) >= 0)
+        setMsg('chela-msg', t('chela.' + c.status), c.status === 'ok' ? 'ok' : 'bad');
+      else setMsg('chela-msg', '');
     }
     setText('chela-pick', t('chela.choose'));
     // The name starts with the visible text (WCAG 2.5.3), then says what is chosen.
@@ -287,13 +348,22 @@
     setText('folder-pick', t('folder.choose'));
     $('folder-pick').setAttribute('aria-label', t('folder.choose') + ' ' + t('folder.label'));
     $('folder-pick').removeAttribute('aria-describedby');
+    var sug = suggested();
+    $('folder-suggest').hidden = !sug || !!S.folder;
+    setText('folder-suggest', t('folder.suggest'));
+    $('folder-new').hidden = !(sug && S.folder === sug && !st.suggested_folder_exists);
+    setText('folder-new', t('folder.new'));
     setText('folder-help', t('folder.help'));
-    setMsg('folder-msg', S.folderError ? t('folder.' + S.folderError) : '', 'bad');
+    var folderMsg = '';
+    if (S.folderError === 'home' || S.folderError === 'invalid') folderMsg = t('folder.' + S.folderError);
+    else if (S.folderError) folderMsg = t('err.' + S.folderError);
+    setMsg('folder-msg', folderMsg, 'bad');
 
     setText('model-label', t('model.label'));
     setText('model-honest', t('model.honest'));
     renderModels();
 
+    setMsg('save-msg', S.saveError ? t(S.saveError) : '', 'bad');
     var save = $('save');
     var fromFailed = st.mode === 'failed';
     setText('save', S.saving ? t('save.busy') : fromFailed ? t('save.only') : t('save.start'));
@@ -317,8 +387,10 @@
       title = t('starting.title');
       setText('starting-text', t('starting.wait'));
     } else if (view === 'error') {
+      var code = statusCode();
       title = t('error.title');
       sub = t('error.sub');
+      setText('error-text', t('code.' + code.reason) + (code.stop ? ' ' + t('code.stop_unconfirmed') : ''));
     } else if (view === 'setup') {
       title = t('setup.title');
       sub = t('setup.sub');
@@ -351,12 +423,17 @@
   function pickChela() {
     invoke('setup_pick_chela').then(
       function (found) {
-        if (found) S.chela = { searching: false, path: found.path || null, status: found.status };
-        setMsg('save-msg', '');
+        if (found) {
+          S.chelaPicked = true;
+          S.chela = { searching: false, path: found.path || null, status: found.status };
+        }
+        S.chelaError = null;
+        S.saveError = null;
         render();
       },
       function (e) {
-        setMsg('chela-msg', errText(errKey(e)), 'bad');
+        S.chelaError = errKey(e);
+        render();
       },
     );
   }
@@ -364,40 +441,42 @@
   function pickFolder() {
     invoke('setup_pick_folder').then(
       function (path) {
-        if (path) {
-          S.folder = path;
-          S.folderError = null;
-        }
-        setMsg('save-msg', '');
+        if (path) S.folder = path;
+        S.folderError = null;
+        S.saveError = null;
         render();
       },
       function (e) {
-        setMsg('folder-msg', errText(errKey(e)), 'bad');
+        S.folderError = errKey(e);
+        render();
       },
     );
+  }
+
+  function useSuggested() {
+    var sug = suggested();
+    if (!sug) return;
+    S.folder = sug;
+    S.folderError = null;
+    S.saveError = null;
+    render();
+    $('folder-pick').focus();
   }
 
   function save(ev) {
     if (ev) ev.preventDefault();
     if (S.saving) return;
-    if (!S.chela.path) {
-      setMsg('save-msg', t('need.chela'), 'bad');
-      $('chela-pick').focus();
-      return;
-    }
-    if (S.chela.status !== 'ok') {
-      setMsg('save-msg', t('need.chela_ok'), 'bad');
-      $('chela-pick').focus();
-      return;
-    }
-    if (!S.folder) {
-      setMsg('save-msg', t('need.folder'), 'bad');
-      $('folder-pick').focus();
+    var need = !S.chela.path ? 'need.chela' : S.chela.status !== 'ok' ? 'need.chela_ok' : !S.folder ? 'need.folder' : null;
+    if (need) {
+      S.saveError = need;
+      render();
+      $(need === 'need.folder' ? 'folder-pick' : 'chela-pick').focus();
       return;
     }
     S.saving = true;
     S.folderError = null;
-    setMsg('save-msg', '');
+    S.chelaError = null;
+    S.saveError = null;
     render();
     var request = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
     invoke('setup_save', { request: request }).then(
@@ -406,9 +485,9 @@
         if (next === 'reopen') {
           S.saved = true;
         } else {
-          // The app starts now: the old launch error no longer applies.
+          // The app starts now: the old launch code no longer applies.
           var s = $('status');
-          if (s) s.textContent = '';
+          if (s) s.removeAttribute('data-status');
           S.status = Object.assign({}, S.status, { mode: 'starting' });
         }
         render();
@@ -416,18 +495,18 @@
       },
       function (e) {
         S.saving = false;
-        var key = errKey(e);
+        var key = typeof e === 'string' ? e : 'failed';
         if (key === 'folder_home' || key === 'folder_invalid') {
           S.folderError = key.slice('folder_'.length);
           render();
           $('folder-pick').focus();
-        } else if (key.indexOf('chela_') === 0) {
+        } else if (/^chela_(unsupported|not_chela|not_runnable)$/.test(key)) {
           S.chela = { searching: false, path: S.chela.path, status: key.slice('chela_'.length) };
           render();
           $('chela-pick').focus();
         } else {
+          S.saveError = 'err.' + errKey(key);
           render();
-          setMsg('save-msg', errText(key), 'bad');
         }
       },
     );
@@ -441,6 +520,7 @@
     });
     $('chela-pick').addEventListener('click', pickChela);
     $('folder-pick').addEventListener('click', pickFolder);
+    $('folder-suggest').addEventListener('click', useSuggested);
     $('model').addEventListener('change', function (ev) {
       S.model = ev.target.value;
     });
@@ -454,7 +534,7 @@
     if (status && typeof MutationObserver === 'function') {
       new MutationObserver(function () {
         render();
-      }).observe(status, { childList: true, characterData: true, subtree: true });
+      }).observe(status, { attributes: true, attributeFilter: ['data-status'] });
     }
     window.chelaSetupRefresh = refresh;
     render();

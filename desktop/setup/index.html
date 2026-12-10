@@ -25,10 +25,13 @@
           <p class="vmsg center"><span class="ms" aria-hidden="true"></span><span id="starting-text">chela-app: starting…</span></p>
         </section>
 
+        <!-- The app puts a fixed code here (data-status), never text (rule #21). -->
+        <p id="status" hidden></p>
+
         <section id="view-error" class="view" hidden>
           <div class="note bad">
             <svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2z M12 10v5 M12 18h.01" /></svg>
-            <p id="status" role="alert"></p>
+            <p id="error-text" role="alert"></p>
           </div>
         </section>
 
@@ -66,6 +69,8 @@
                 <button type="button" class="btn" id="folder-pick" aria-describedby="folder-label"></button>
               </div>
             </div>
+            <button type="button" class="ghost link start" id="folder-suggest" hidden></button>
+            <p class="muted sm" id="folder-new" hidden></p>
             <p class="muted sm" id="folder-help"></p>
             <p class="vmsg" id="folder-msg" aria-live="polite"></p>
           </div>

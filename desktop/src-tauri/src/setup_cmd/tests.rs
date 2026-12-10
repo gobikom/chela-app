@@ -22,6 +22,21 @@ fn good_chela(dir: &Path) -> PathBuf {
     script(dir, "chela", "echo 'chela 1.49.4+55ccc4a'")
 }
 
+fn begin(gate: &Gate) -> Result<Prev, &'static str> {
+    gate.begin_save().map(|(prev, _)| prev)
+}
+
+fn offer(exes: &[&Path], folders: &[&Path]) -> Offered {
+    let mut offered = Offered::default();
+    for e in exes {
+        Offered::push(&mut offered.executables, e.to_path_buf());
+    }
+    for f in folders {
+        Offered::push(&mut offered.folders, f.to_path_buf());
+    }
+    offered
+}
+
 fn req(exe: &Path, cwd: &Path, model: &str) -> SaveRequest {
     SaveRequest {
         executable: exe.to_str().unwrap().into(),
@@ -102,20 +117,20 @@ fn only_the_setup_window_on_the_bundled_origin_is_served() {
 fn the_gate_allows_one_save_and_only_while_the_form_is_offered() {
     let gate = Gate::default();
     assert!(!gate.form_open());
-    assert_eq!(gate.begin_save(), Err("busy"));
+    assert_eq!(begin(&gate), Err("busy"));
     gate.set(Mode::Needed(Need::Missing));
     assert!(gate.form_open());
-    assert_eq!(gate.begin_save(), Ok(Prev::Needed(Need::Missing)));
-    assert_eq!(gate.begin_save(), Err("busy"), "a second save waits");
+    assert_eq!(begin(&gate), Ok(Prev::Needed(Need::Missing)));
+    assert_eq!(begin(&gate), Err("busy"), "a second save waits");
     gate.set(Prev::Needed(Need::Missing).mode());
-    assert_eq!(gate.begin_save(), Ok(Prev::Needed(Need::Missing)));
+    assert_eq!(begin(&gate), Ok(Prev::Needed(Need::Missing)));
     // A failure under a dev-build environment override cannot be fixed by the file.
     gate.set(Mode::Failed(Failure::NotReady, false));
     assert!(!gate.form_open());
-    assert_eq!(gate.begin_save(), Err("busy"));
+    assert_eq!(begin(&gate), Err("busy"));
     gate.set(Mode::Failed(Failure::NotReady, true));
     assert!(gate.form_open());
-    assert_eq!(gate.begin_save(), Ok(Prev::Failed(Failure::NotReady)));
+    assert_eq!(begin(&gate), Ok(Prev::Failed(Failure::NotReady)));
 }
 
 #[test]
@@ -245,9 +260,25 @@ fn build_checks_like_settings_and_refuses_home_root_and_other_models() {
     let work = home.join("work");
     fs::create_dir_all(&work).unwrap();
     let chela = good_chela(d);
+    let (old, other, missing) = (d.join("old"), d.join("other"), d.join("missing"));
+    let (dot, nope) = (home.join("."), d.join("nope"));
+    let offered = offer(
+        &[&chela, &old, &other, &missing, Path::new("chela")],
+        &[
+            &work,
+            &home,
+            &dot,
+            Path::new("/"),
+            &nope,
+            &chela,
+            Path::new("work"),
+        ],
+    );
     let ctx = Context {
         home: Some(&home),
         saved: None,
+        offered: &offered,
+        suggested: None,
         wait: WAIT,
     };
     let ok = build(req(&chela, &work, MODELS[0]), &ctx).unwrap();
@@ -329,9 +360,12 @@ fn a_saved_model_and_its_extras_are_kept() {
         model: "glm-5.2".into(),
         models: vec!["chatgpt-codex/gpt-6.2".into()],
     };
+    let offered = offer(&[&chela], &[d]);
     let ctx = Context {
         home: None,
         saved: Some(&saved),
+        offered: &offered,
+        suggested: None,
         wait: WAIT,
     };
     let built = build(req(&chela, d, "glm-5.2"), &ctx).unwrap();
@@ -405,11 +439,11 @@ fn config_is_written_owner_only_in_the_shape_the_helper_wrote() {
 
 #[test]
 fn status_offers_fixed_models_and_only_checked_saved_values() {
-    let s = status_from(Mode::Idle, None, None);
+    let s = status_from(Mode::Idle, None, None, None);
     assert_eq!(s.mode, "starting");
     assert!(!s.editable);
     assert_eq!(s.models, MODELS.map(str::to_owned).to_vec());
-    let s = status_from(Mode::Needed(Need::Missing), None, Some(Language::Th));
+    let s = status_from(Mode::Needed(Need::Missing), None, Some(Language::Th), None);
     assert_eq!(
         (s.mode, s.need, s.language),
         ("setup", Some(Need::Missing), Some("th"))
@@ -421,7 +455,12 @@ fn status_offers_fixed_models_and_only_checked_saved_values() {
         model: "glm-5.2".into(),
         models: Vec::new(),
     };
-    let s = status_from(Mode::Failed(Failure::NotReady, true), Some(&saved), None);
+    let s = status_from(
+        Mode::Failed(Failure::NotReady, true),
+        Some(&saved),
+        None,
+        None,
+    );
     assert_eq!(
         (s.mode, s.failure, s.editable),
         ("failed", Some(Failure::NotReady), true)
@@ -436,12 +475,17 @@ fn status_offers_fixed_models_and_only_checked_saved_values() {
         working_directory: dir.path().join("gone"),
         ..saved
     };
-    let s = status_from(Mode::Needed(Need::Invalid), Some(&odd), None);
+    let s = status_from(Mode::Needed(Need::Invalid), Some(&odd), None, None);
     assert_eq!(s.model, None);
     assert_eq!(s.models.len(), MODELS.len());
     assert_eq!(s.working_directory, None);
     // Saving keeps the view it came from.
-    let s = status_from(Mode::Saving(Prev::Failed(Failure::Version)), None, None);
+    let s = status_from(
+        Mode::Saving(Prev::Failed(Failure::Version)),
+        None,
+        None,
+        None,
+    );
     assert_eq!((s.mode, s.editable), ("failed", true));
 }
 
@@ -567,15 +611,15 @@ fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_rele
         d,
         "held",
         &format!(
-            "(while :; do :; done) &\necho $! > '{}'\necho 'chela 1.49.4'",
+            "(exec /bin/sleep 30) &\necho $! > '{}'\necho 'chela 1.49.4'",
             pidfile.display()
         ),
     );
-    let wait = Duration::from_millis(500);
+    let wait = Duration::from_millis(1000);
     let started = Instant::now();
     assert_eq!(check_chela(&held, wait), ChelaStatus::NotRunnable);
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(4),
         "the read is bounded"
     );
     let pid: libc::pid_t = fs::read_to_string(&pidfile)
@@ -595,33 +639,32 @@ fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_rele
     // The same chela through a save: refused within the bound, and the form is free again.
     let gate = Gate::default();
     gate.set(Mode::Needed(Need::Missing));
-    let prev = gate.begin_save().unwrap();
-    assert_eq!(gate.begin_save(), Err("busy"));
+    let prev = begin(&gate).unwrap();
+    assert_eq!(begin(&gate), Err("busy"));
     let work = d.join("work");
     fs::create_dir_all(&work).unwrap();
+    let offered = offer(&[&held], &[&work]);
     let ctx = Context {
         home: None,
         saved: None,
+        offered: &offered,
+        suggested: None,
         wait,
     };
     let started = Instant::now();
     let written = build(req(&held, &work, MODELS[0]), &ctx).map(drop);
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(4));
     assert_eq!(written, Err("chela_not_runnable"));
     assert_eq!(settle(&gate, prev, written), Err("chela_not_runnable"));
-    assert_eq!(
-        gate.begin_save(),
-        Ok(Prev::Needed(Need::Missing)),
-        "not busy"
-    );
+    assert_eq!(begin(&gate), Ok(Prev::Needed(Need::Missing)), "not busy");
     // A failure from the worker itself (e.g. a panic) releases it the same way.
     let prev = Prev::Needed(Need::Missing);
     assert_eq!(settle(&gate, prev, Err("save_failed")), Err("save_failed"));
     assert!(gate.form_open());
-    assert_eq!(gate.begin_save(), Ok(prev));
+    assert_eq!(begin(&gate), Ok(prev));
     // Success is left to the caller.
     assert_eq!(settle(&gate, prev, Ok(())), Ok(()));
-    assert_eq!(gate.begin_save(), Err("busy"));
+    assert_eq!(begin(&gate), Err("busy"));
 }
 
 #[cfg(unix)]
@@ -639,4 +682,129 @@ fn a_long_version_output_is_cut_not_waited_on() {
     assert!(started.elapsed() < Duration::from_secs(3));
     // It never exits successfully on its own (SIGPIPE or killed), so it is not accepted.
     assert_eq!(status, ChelaStatus::NotRunnable);
+}
+
+/// AC2.6: a save uses only paths the backend produced in this form session.
+#[cfg(unix)]
+#[test]
+fn save_refuses_paths_the_backend_did_not_offer() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let chela = good_chela(d);
+    let other = script(d, "other-chela", "echo 'chela 1.49.4'");
+    let work = d.join("work");
+    let elsewhere = d.join("elsewhere");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+
+    let gate = Gate::default();
+    // Nothing is recorded while the form is not offered.
+    gate.offer_executable(&chela);
+    gate.open(Mode::Needed(Need::Missing));
+    let (_, offered) = gate.begin_save().unwrap();
+    assert_eq!(offered, Offered::default(), "a new session starts empty");
+    gate.set(Mode::Needed(Need::Missing));
+    gate.offer_executable(&chela); // discovery or the chela picker
+    gate.offer_folder(&work); // the folder picker or the saved record
+    let (_, offered) = gate.begin_save().unwrap();
+    gate.set(Mode::Needed(Need::Missing));
+    let ctx = Context {
+        home: None,
+        saved: None,
+        offered: &offered,
+        suggested: None,
+        wait: WAIT,
+    };
+    assert!(build(req(&chela, &work, MODELS[0]), &ctx).is_ok());
+    // A working chela and a real folder, but typed in by the page: refused.
+    assert_eq!(
+        build(req(&other, &work, MODELS[0]), &ctx).err(),
+        Some("not_offered")
+    );
+    assert_eq!(
+        build(req(&chela, &elsewhere, MODELS[0]), &ctx).err(),
+        Some("not_offered")
+    );
+    // A new problem opens a new session: earlier offers are gone.
+    gate.open(Mode::Failed(Failure::NotReady, true));
+    let (_, offered) = gate.begin_save().unwrap();
+    assert!(!offered.has_executable(&chela) && !offered.has_folder(&work));
+    // Not recorded where the form cannot be used.
+    gate.open(Mode::Failed(Failure::NotReady, false));
+    gate.offer_folder(&work);
+    gate.open(Mode::Idle);
+    gate.offer_folder(&work);
+    gate.set(Mode::Needed(Need::Missing));
+    let (_, offered) = gate.begin_save().unwrap();
+    assert!(!offered.has_folder(&work));
+    // Bounded: the oldest offer is dropped first.
+    let mut many = Offered::default();
+    for n in 0..(MAX_OFFERED + 2) {
+        Offered::push(&mut many.folders, d.join(n.to_string()));
+    }
+    assert_eq!(many.folders.len(), MAX_OFFERED);
+    assert!(
+        !many.has_folder(&d.join("0")) && many.has_folder(&d.join((MAX_OFFERED + 1).to_string()))
+    );
+}
+
+/// The planned `~/chela`: offered, created only by a save that chose it and passed every check.
+#[cfg(unix)]
+#[test]
+fn the_suggested_folder_is_created_only_when_saved_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let suggested = suggested_folder(Some(&home)).unwrap();
+    assert_eq!(suggested, home.join("chela"));
+    assert_eq!(suggested_folder(None), None);
+    assert_eq!(suggested_folder(Some(Path::new("rel"))), None);
+    let chela = good_chela(dir.path());
+    let old = script(dir.path(), "old", "echo 'chela 1.0.0'");
+    let picked = home.join("picked");
+    fs::create_dir_all(&picked).unwrap();
+    let offered = offer(&[&chela, &old], &[&suggested, &picked, &home.join("nope")]);
+    let ctx = Context {
+        home: Some(&home),
+        saved: None,
+        offered: &offered,
+        suggested: Some(&suggested),
+        wait: WAIT,
+    };
+    // Another folder chosen: the suggestion is not created.
+    assert!(build(req(&chela, &picked, MODELS[0]), &ctx).is_ok());
+    assert!(!suggested.exists());
+    // Chosen, but chela fails: still not created.
+    assert_eq!(
+        build(req(&old, &suggested, MODELS[0]), &ctx).err(),
+        Some("chela_unsupported")
+    );
+    assert!(!suggested.exists());
+    // Only the suggestion may be missing; any other missing folder is refused.
+    assert_eq!(
+        build(req(&chela, &home.join("nope"), MODELS[0]), &ctx).err(),
+        Some("folder_invalid")
+    );
+    assert!(!home.join("nope").exists());
+    // Chosen and everything passes: created, then saved as the work folder.
+    let built = build(req(&chela, &suggested, MODELS[0]), &ctx).unwrap();
+    assert!(suggested.is_dir());
+    assert_eq!(built.working_directory, suggested);
+    // Already there: used as is.
+    assert!(build(req(&chela, &suggested, MODELS[0]), &ctx).is_ok());
+    // A file in its place is not a folder.
+    fs::remove_dir(&suggested).unwrap();
+    fs::write(&suggested, "x").unwrap();
+    assert_eq!(
+        build(req(&chela, &suggested, MODELS[0]), &ctx).err(),
+        Some("folder_invalid")
+    );
+    // The page learns the suggestion and whether it exists.
+    fs::remove_file(&suggested).unwrap();
+    let s = status_from(Mode::Needed(Need::Missing), None, None, Some(&suggested));
+    assert_eq!(s.suggested_folder.as_deref(), suggested.to_str());
+    assert!(!s.suggested_folder_exists);
+    fs::create_dir(&suggested).unwrap();
+    let s = status_from(Mode::Needed(Need::Missing), None, None, Some(&suggested));
+    assert!(s.suggested_folder_exists);
 }

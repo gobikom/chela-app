@@ -95,42 +95,109 @@ impl Prev {
     }
 }
 
-/// What the setup page may do now. Managed app state.
-pub(crate) struct Gate(Mutex<Mode>);
+/// Paths the backend itself handed to this form session (AC2.6): discovery results, native
+/// picker results, the saved `config.json` values and the suggested `~/chela`. A save may use only
+/// these; a path the page made up is refused. Bounded, oldest dropped first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Offered {
+    executables: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+}
+
+const MAX_OFFERED: usize = 16;
+
+impl Offered {
+    fn push(list: &mut Vec<PathBuf>, path: PathBuf) {
+        if !list.contains(&path) {
+            if list.len() >= MAX_OFFERED {
+                list.remove(0);
+            }
+            list.push(path);
+        }
+    }
+
+    fn has_executable(&self, path: &Path) -> bool {
+        self.executables.iter().any(|p| p == path)
+    }
+
+    fn has_folder(&self, path: &Path) -> bool {
+        self.folders.iter().any(|p| p == path)
+    }
+}
+
+struct State {
+    mode: Mode,
+    offered: Offered,
+}
+
+/// What the setup page may do now, and which paths it was offered. Managed app state.
+pub(crate) struct Gate(Mutex<State>);
 
 impl Default for Gate {
     fn default() -> Self {
-        Self(Mutex::new(Mode::Idle))
+        Self(Mutex::new(State {
+            mode: Mode::Idle,
+            offered: Offered::default(),
+        }))
     }
 }
 
 impl Gate {
-    fn lock(&self) -> MutexGuard<'_, Mode> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn mode(&self) -> Mode {
+        self.lock().mode
+    }
+
+    /// Same form session (a failed save goes back, a success moves on).
     fn set(&self, mode: Mode) {
-        *self.lock() = mode;
+        self.lock().mode = mode;
+    }
+
+    /// A new form session (the app found a new problem): nothing is offered yet.
+    fn open(&self, mode: Mode) {
+        let mut state = self.lock();
+        state.mode = mode;
+        state.offered = Offered::default();
     }
 
     /// The form may be on screen (a save may be in progress).
     fn form_open(&self) -> bool {
         matches!(
-            *self.lock(),
+            self.lock().mode,
             Mode::Needed(_) | Mode::Failed(_, true) | Mode::Saving(_)
         )
     }
 
-    /// Needed/Failed -> Saving. Anything else is `busy` (one save at a time, none while running).
-    fn begin_save(&self) -> Result<Prev, &'static str> {
-        let mut mode = self.lock();
-        let prev = match *mode {
+    /// Records a chela path the backend produced, while the form is offered.
+    fn offer_executable(&self, path: &Path) {
+        let mut state = self.lock();
+        if !matches!(state.mode, Mode::Idle | Mode::Failed(_, false)) {
+            Offered::push(&mut state.offered.executables, path.to_path_buf());
+        }
+    }
+
+    /// Records a folder path the backend produced, while the form is offered.
+    fn offer_folder(&self, path: &Path) {
+        let mut state = self.lock();
+        if !matches!(state.mode, Mode::Idle | Mode::Failed(_, false)) {
+            Offered::push(&mut state.offered.folders, path.to_path_buf());
+        }
+    }
+
+    /// Needed/Failed -> Saving, with what was offered. Anything else is `busy` (one save at a
+    /// time, none while running).
+    fn begin_save(&self) -> Result<(Prev, Offered), &'static str> {
+        let mut state = self.lock();
+        let prev = match state.mode {
             Mode::Needed(need) => Prev::Needed(need),
             Mode::Failed(failure, true) => Prev::Failed(failure),
             Mode::Idle | Mode::Failed(_, false) | Mode::Saving(_) => return Err("busy"),
         };
-        *mode = Mode::Saving(prev);
-        Ok(prev)
+        state.mode = Mode::Saving(prev);
+        Ok((prev, state.offered.clone()))
     }
 }
 
@@ -162,7 +229,7 @@ pub(crate) fn failure_for(why: &str) -> Failure {
 
 /// The launch stopped on a settings problem the form can fix (main thread).
 pub(crate) fn needed(handle: &AppHandle, need: Need) {
-    handle.state::<Gate>().set(Mode::Needed(need));
+    handle.state::<Gate>().open(Mode::Needed(need));
     refresh(handle);
 }
 
@@ -171,7 +238,7 @@ pub(crate) fn needed(handle: &AppHandle, need: Need) {
 pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool) {
     handle
         .state::<Gate>()
-        .set(Mode::Failed(failure_for(why), editable));
+        .open(Mode::Failed(failure_for(why), editable));
     refresh(handle);
 }
 
@@ -419,9 +486,23 @@ pub(crate) struct Status {
     /// Saved values to start from (paths and a checked model id only).
     model: Option<String>,
     working_directory: Option<String>,
+    /// The planned default, `~/chela`: offered as a choice, created only if saved with it.
+    suggested_folder: Option<String>,
+    /// Whether that folder already exists (else saving with it creates it).
+    suggested_folder_exists: bool,
 }
 
-fn status_from(mode: Mode, record: Option<&Settings>, language: Option<Language>) -> Status {
+/// The suggested work folder: `chela` in the home folder.
+pub(crate) fn suggested_folder(home: Option<&Path>) -> Option<PathBuf> {
+    home.filter(|h| h.is_absolute()).map(|h| h.join("chela"))
+}
+
+fn status_from(
+    mode: Mode,
+    record: Option<&Settings>,
+    language: Option<Language>,
+    suggested: Option<&Path>,
+) -> Status {
     let (mode, need, failure, editable) = match mode {
         Mode::Needed(need) | Mode::Saving(Prev::Needed(need)) => ("setup", Some(need), None, true),
         Mode::Failed(failure, editable) => ("failed", None, Some(failure), editable),
@@ -452,6 +533,8 @@ fn status_from(mode: Mode, record: Option<&Settings>, language: Option<Language>
         models: offered,
         model: saved_model,
         working_directory,
+        suggested_folder: suggested.and_then(|p| p.to_str()).map(str::to_owned),
+        suggested_folder_exists: suggested.is_some_and(Path::is_dir),
     }
 }
 
@@ -460,17 +543,32 @@ fn status_from(mode: Mode, record: Option<&Settings>, language: Option<Language>
 pub(crate) fn setup_status(window: WebviewWindow) -> Result<Status, &'static str> {
     authorized(&window)?;
     let handle = window.app_handle();
-    let mode = *handle.state::<Gate>().lock();
+    let gate = handle.state::<Gate>();
+    let mode = gate.mode();
     let dir = config_dir(handle);
     let record = if matches!(mode, Mode::Idle) {
         None
     } else {
         saved(dir.as_deref())
     };
+    let suggested = suggested_folder(home(handle).as_deref());
+    // The saved values and the suggestion are paths the backend produced (AC2.6).
+    if let Some(record) = &record {
+        gate.offer_executable(&record.executable);
+        gate.offer_folder(&record.working_directory);
+    }
+    if let Some(folder) = &suggested {
+        gate.offer_folder(folder);
+    }
     let language = dir
         .and_then(|d| PreferencesStore::in_dir(&d).load().ok().flatten())
         .and_then(|r| r.language);
-    Ok(status_from(mode, record.as_ref(), language))
+    Ok(status_from(
+        mode,
+        record.as_ref(),
+        language,
+        suggested.as_deref(),
+    ))
 }
 
 fn form_window(window: &WebviewWindow) -> Result<(), &'static str> {
@@ -493,21 +591,27 @@ pub(crate) async fn setup_find_chela(window: WebviewWindow) -> Result<Found, &'s
     let handle = window.app_handle().clone();
     let known = saved(config_dir(&handle).as_deref()).map(|r| r.executable);
     let places = candidates(home(&handle).as_deref());
-    tauri::async_runtime::spawn_blocking(move || find(known, places, VERSION_WAIT))
+    let found = tauri::async_runtime::spawn_blocking(move || find(known, places, VERSION_WAIT))
         .await
-        .map_err(|_| "failed")
+        .map_err(|_| "failed")?;
+    if let Some(path) = &found.path {
+        handle.state::<Gate>().offer_executable(Path::new(path));
+    }
+    Ok(found)
 }
 
 /// The person chooses chela themselves; the choice is checked like a found one. `None`: cancelled.
 #[tauri::command]
 pub(crate) async fn setup_pick_chela(window: WebviewWindow) -> Result<Option<Found>, &'static str> {
     form_window(&window)?;
-    let start = home(window.app_handle())
+    let handle = window.app_handle().clone();
+    let start = home(&handle)
         .map(|h| h.join(".local/bin"))
         .filter(|d| d.is_dir());
     let Some(path) = picker::open(window, Dialog::File(start)).await? else {
         return Ok(None);
     };
+    handle.state::<Gate>().offer_executable(Path::new(&path));
     let found = tauri::async_runtime::spawn_blocking(move || {
         let status = check_chela(Path::new(&path), VERSION_WAIT);
         Found {
@@ -526,7 +630,12 @@ pub(crate) async fn setup_pick_folder(
     window: WebviewWindow,
 ) -> Result<Option<String>, &'static str> {
     form_window(&window)?;
-    picker::open(window, Dialog::Folder).await
+    let handle = window.app_handle().clone();
+    let picked = picker::open(window, Dialog::Folder).await?;
+    if let Some(path) = &picked {
+        handle.state::<Gate>().offer_folder(Path::new(path));
+    }
+    Ok(picked)
 }
 
 /// The three strings the page sends. Unknown fields are refused.
@@ -538,10 +647,13 @@ pub(crate) struct SaveRequest {
     model: String,
 }
 
-/// What the checks may use: the home folder (refused as a work folder) and the saved record.
+/// What the checks may use: the home folder (refused as a work folder), the saved record, the
+/// paths offered in this form session and the suggested folder (which a save may create).
 struct Context<'a> {
     home: Option<&'a Path>,
     saved: Option<&'a Settings>,
+    offered: &'a Offered,
+    suggested: Option<&'a Path>,
     wait: Duration,
 }
 
@@ -552,9 +664,11 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Checks the request like `Settings::validate` and more: an offered model (or the saved one), a
-/// work folder that is neither the home folder nor the root, and a chela that passes the version
-/// rule. Extra `models` of a saved record that still loads are kept. Cheap checks run first.
+/// Checks the request like `Settings::validate` and more: both paths were offered by the
+/// backend in this session (AC2.6), an offered model (or the saved one), a work folder that is
+/// neither the home folder nor the root, and a chela that passes the version rule. Only then is
+/// the suggested `~/chela` created, if it was chosen and is missing. Extra `models` of a saved
+/// record that still loads are kept.
 fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
     let saved_model = ctx.saved.map(|s| s.model.as_str());
     if !(MODELS.contains(&req.model.as_str()) || saved_model == Some(req.model.as_str()))
@@ -564,13 +678,32 @@ fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
     }
     let executable = PathBuf::from(req.executable);
     let working_directory = PathBuf::from(req.working_directory);
-    if !working_directory.is_absolute() || !working_directory.is_dir() {
+    if !ctx.offered.has_executable(&executable) || !ctx.offered.has_folder(&working_directory) {
+        return Err("not_offered");
+    }
+    if !working_directory.is_absolute() {
+        return Err("folder_invalid");
+    }
+    let create = ctx.suggested == Some(working_directory.as_path())
+        && fs::symlink_metadata(&working_directory)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if !create && !working_directory.is_dir() {
         return Err("folder_invalid");
     }
     if working_directory.parent().is_none()
         || ctx.home.is_some_and(|h| same_dir(&working_directory, h))
     {
         return Err("folder_home");
+    }
+    match check_chela(&executable, ctx.wait) {
+        ChelaStatus::Ok => {}
+        ChelaStatus::Unsupported => return Err("chela_unsupported"),
+        ChelaStatus::NotChela => return Err("chela_not_chela"),
+        ChelaStatus::NotRunnable | ChelaStatus::NotFound => return Err("chela_not_runnable"),
+    }
+    if create {
+        // Not recursive: only the one suggested folder inside the existing home folder.
+        fs::create_dir(&working_directory).map_err(|_| "folder_invalid")?;
     }
     let settings = Settings {
         executable,
@@ -586,12 +719,7 @@ fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
             _ => "chela_not_runnable",
         }
     })?;
-    match check_chela(&settings.executable, ctx.wait) {
-        ChelaStatus::Ok => Ok(settings),
-        ChelaStatus::Unsupported => Err("chela_unsupported"),
-        ChelaStatus::NotChela => Err("chela_not_chela"),
-        ChelaStatus::NotRunnable | ChelaStatus::NotFound => Err("chela_not_runnable"),
-    }
+    Ok(settings)
 }
 
 /// Creates the app config folder owner-only (and narrows an existing one), then saves
@@ -634,15 +762,18 @@ pub(crate) async fn setup_save(
 ) -> Result<&'static str, &'static str> {
     authorized(&window)?;
     let handle = window.app_handle().clone();
-    let prev = handle.state::<Gate>().begin_save()?;
+    let (prev, offered) = handle.state::<Gate>().begin_save()?;
     let target = handle.clone();
     let written = tauri::async_runtime::spawn_blocking(move || {
         let dir = config_dir(&target).ok_or("save_failed")?;
         let saved = saved(Some(&dir));
         let home = home(&target);
+        let suggested = suggested_folder(home.as_deref());
         let ctx = Context {
             home: home.as_deref(),
             saved: saved.as_ref(),
+            offered: &offered,
+            suggested: suggested.as_deref(),
             wait: VERSION_WAIT,
         };
         let settings = build(request, &ctx)?;
