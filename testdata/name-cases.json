@@ -5,7 +5,8 @@
     "Mirrored byte for byte for the UI rule in ui/src/layout/changes-data.ts (PR #245); edit here, then copy.",
     "name is a relative path; shown says whether the whole name is drawn. Unshown names escape every non-ASCII character.",
     "Item 5: a look-alike symbol (scripts/name-lookalikes.json symbols) anywhere is unshown. A look-alike letter (letters) stays shown only if it has a neighbour in the part (the code point right before or after it) and every neighbour is a non-mark character inside the ranges of the letter's home set in scripts/name-home-scripts.json (no runtime script properties).",
-    "Not here: the Unicode 15.1 pin (bridge only: the UI engine may know newer letters) and the Windows-only items 7-9."
+    "Character classes come from scripts/name-chars.json, scripts/name-home-scripts.json and scripts/name-lookalikes.json (Unicode 15.1 data on both sides); only NFC uses the runtime, which is stable for 15.1 code points.",
+    "Not here: the Windows-only items 7-9."
   ],
   "cases": [
     {"name": "a.txt", "shown": true, "rule": "ok", "note": "plain ASCII"},
@@ -32,6 +33,8 @@
     {"name": "a\u202Etxt.exe", "shown": false, "rule": "1-allowed", "note": "right-to-left override (Cf)"},
     {"name": "a\uE000b.txt", "shown": false, "rule": "1-allowed", "note": "private use (Co)"},
     {"name": "a\u0378b.txt", "shown": false, "rule": "1-allowed", "note": "unassigned (Cn)"},
+    {"name": "a\u1C89b.txt", "shown": false, "rule": "1-allowed", "note": "assigned after Unicode 15.1 (16.0): outside the pinned ranges"},
+    {"name": "𮯰.txt", "shown": true, "rule": "1-allowed", "note": "CJK Extension I, assigned in 15.1: shown even by an older engine"},
     {"name": "a\u034Fb.txt", "shown": false, "rule": "2-invisible", "note": "combining grapheme joiner U+034F"},
     {"name": "a\u17B4b.txt", "shown": false, "rule": "2-invisible", "note": "Khmer inherent vowel U+17B4"},
     {"name": "a\u2060b.txt", "shown": false, "rule": "2-invisible", "note": "word joiner U+2060"},
@@ -99,6 +102,7 @@
     {"name": "fo\uFF61\uFF89\uFF61ld.txt", "shown": false, "rule": "5-lookalike", "note": "half-width full stop U+FF61 (Common) on both sides"},
     {"name": "\u30CE\u00B7x", "shown": false, "rule": "5-lookalike", "note": "middle dot U+00B7 (Script Common)"},
     {"name": "\u6771\u30CE\u0323", "shown": false, "rule": "5-lookalike", "note": "mark veto alone: Han before, non-composing U+0323 after"},
+    {"name": "\u6771\u30CE\u3099", "shown": false, "rule": "5-lookalike", "note": "mark veto: combining voiced mark U+3099 (scx Hira Kana, no composite with NO) after the letter"},
     {"name": "100%.txt", "shown": true, "rule": "5-lookalike", "note": "ASCII percent sign is not a look-alike (excluded)"},
     {"name": "e\u0301.txt", "shown": false, "rule": "6-nfc", "note": "decomposed e + combining acute"},
     {"name": "é.txt", "shown": true, "rule": "6-nfc", "note": "precomposed e acute"},
