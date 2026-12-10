@@ -1,0 +1,390 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import i18n from "../i18n";
+import { plusButton, startFromHome } from "../test/header";
+import { ManagedApp } from "../ManagedApp";
+import { FixtureSocket } from "../test/fixture-socket";
+import en from "../i18n/en.json";
+import th from "../i18n/th.json";
+import { SUGGESTIONS } from "./Home";
+
+const first = "0000000000000001";
+const second = "0000000000000002";
+const initial = { task: first, request: null, phase: "ready" };
+const other = { task: second, request: "001122aabbccddee", phase: "ready" };
+const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
+const user = () => userEvent.setup();
+
+function managed(extra: object = {}, tasks: object[] = [initial]) {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks, sandbox_choice: true, recent_folders: ["~/Downloads", "~/Documents/shop"], ...extra }));
+  return { management, task: (id: string) => sockets.get(`ws://127.0.0.1:44125/task/${id}/ws`)! };
+}
+const message = () => screen.getByRole("textbox", { name: "Message to chela" });
+const send = () => screen.getByRole("button", { name: "Send" });
+const folderChip = () => screen.getByRole("button", { name: /^Folder for this task:/ });
+const safetyChip = () => screen.getByRole("button", { name: /^Safety for this task:/ });
+const sentCreate = (management: FixtureSocket) => JSON.parse(management.sent.find((line) => line.includes('"create"'))!) as Record<string, string>;
+const stubIpc = (invoke: () => Promise<unknown>) => {
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+};
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+});
+afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
+
+it("is the page when no task is open, and + / the rail open it over a running task", async () => {
+  managed({}, []);
+  expect(screen.getByRole("heading", { level: 1, name: "What can I help with today?" })).toBeVisible();
+  expect(screen.getAllByRole("button").filter((b) => b.hasAttribute("data-suggest"))).toHaveLength(4);
+});
+
+it("shows the title, the composer with its chips, and four suggestion cards, and no forbidden control", async () => {
+  managed();
+  await user().click(plusButton());
+  expect(screen.getByRole("heading", { level: 1, name: "What can I help with today?" })).toBeVisible();
+  expect(message()).toHaveFocus();
+  expect(message()).toHaveAttribute("placeholder", en["home.placeholder"]);
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: ~/Downloads");
+  expect(folderChip()).toHaveTextContent("Downloads");
+  expect(safetyChip()).toHaveAccessibleName("Safety for this task: Edits in folder");
+  expect(screen.getByRole("button", { name: /^Skills/ })).toBeVisible();
+  const cards = SUGGESTIONS.map(({ key }) => screen.getByRole("button", { name: new RegExp(en[`home.suggest.${key}.title` as keyof typeof en]) }));
+  expect(cards).toHaveLength(4);
+  const body = document.body.textContent ?? "";
+  for (const text of ["Full access", "Compact", "Attach", "technical details", "Verified"]) expect(body).not.toContain(text);
+  expect(screen.queryByRole("button", { name: /attach|paperclip/i })).toBeNull();
+});
+
+it("a suggestion card fills the draft and focuses it; it sends nothing", async () => {
+  const { management } = managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(screen.getByRole("button", { name: /Sort files/ }));
+  expect(message()).toHaveValue(en["home.suggest.sort.prompt"]);
+  expect(message()).toHaveFocus();
+  expect(management.sent).toHaveLength(0);
+});
+
+it("Send is disabled with a reason while the draft is empty, and no folder is a reason too", async () => {
+  const { management } = managed({ recent_folders: [] });
+  const u = user();
+  await u.click(plusButton());
+  expect(send()).toHaveAttribute("aria-disabled", "true");
+  expect(send()).toHaveAccessibleDescription("Choose a folder first.");
+  expect(folderChip()).toHaveTextContent("Choose folder");
+  await u.type(message(), "hello{Enter}");
+  expect(management.sent).toHaveLength(0);
+  await u.click(folderChip());
+  await u.type(screen.getByRole("textbox", { name: "Or type a folder path" }), "~/x{Enter}");
+  await u.keyboard("{Escape}");
+  expect(send()).not.toHaveAttribute("aria-disabled");
+  await u.clear(message());
+  expect(send()).toHaveAccessibleDescription("Type what you need first.");
+});
+
+it("two open tasks: Home says so in words and Send is refused", async () => {
+  const { management } = managed({}, [initial, other]);
+  const u = user();
+  await u.click(plusButton());
+  expect(document.querySelector("[data-home-full]")).toHaveTextContent(en["home.full"]);
+  await u.type(message(), "hello");
+  expect(send()).toHaveAttribute("aria-disabled", "true");
+  expect(send()).toHaveAccessibleDescription(en["tabs.reason.limit"]);
+  await u.click(send());
+  expect(management.sent).toHaveLength(0);
+});
+
+it("Send creates the task with the chosen folder, Safety and (non-default) model, and the message goes out once as its first prompt", async () => {
+  const gpt = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
+  const { management, task } = managed({ models: [CLAUDE, gpt], default_model: CLAUDE.id });
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  // A pick closes the popover and focus goes back to the chip that opened it.
+  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(safetyChip()).toHaveFocus();
+  await u.click(folderChip());
+  await u.click(screen.getByRole("radio", { name: "~/Documents/shop" }));
+  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(folderChip()).toHaveFocus();
+  await u.click(screen.getByRole("button", { name: /^Model:/ }));
+  await u.click(screen.getByRole("radio", { name: /gpt-6.2/ }));
+  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: /^Model:/ })).toHaveFocus();
+  await u.type(message(), "Tidy this folder{Enter}");
+  const create = sentCreate(management);
+  expect(create).toMatchObject({ type: "create", folder: "~/Documents/shop", sandbox: "read-only", model: gpt.id });
+  // Waiting: the box is frozen and says so.
+  expect(document.body).toHaveTextContent("Starting your task…");
+  act(() => management.frame({ type: "result", operation: "create", id: create.request, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [initial, { task: second, request: create.request, phase: "ready" }], sandbox_choice: true, recent_folders: [] }));
+  // The new task is shown; its message waits for the socket.
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
+  expect(task(second).sent).toHaveLength(0);
+  act(() => task(second).onopen?.());
+  const prompts = task(second).sent.map((line) => JSON.parse(line) as { type: string; text?: string });
+  expect(prompts).toEqual([{ type: "managed_prompt", id: 1, text: "Tidy this folder" }]);
+  // Delivered once: a re-render or reconnect does not send it again.
+  act(() => task(second).frame({ type: "turn_started" }));
+  expect(task(second).sent).toHaveLength(1);
+  // Home gave the draft up; nothing was sent to the other task.
+  expect(task(first).sent).toHaveLength(0);
+  await u.click(plusButton());
+  expect(message()).toHaveValue("");
+});
+
+it("a refused create keeps the draft, shows the fixed error beside the composer, and sends no prompt", async () => {
+  const { management } = managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "Tidy this folder{Enter}");
+  act(() => management.frame({ type: "rejected", reason: "folder_missing" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("This folder doesn't exist. Check the path and try again.");
+  expect(message()).toHaveValue("Tidy this folder");
+  expect(folderChip()).toHaveFocus();
+  expect(folderChip()).toHaveAccessibleDescription("This folder doesn't exist. Check the path and try again.");
+  expect(document.body).not.toHaveTextContent("The task action was invalid");
+  expect(send()).not.toHaveAttribute("aria-disabled");
+  // Choosing another folder clears the error.
+  await u.click(folderChip());
+  await u.click(screen.getByRole("radio", { name: "~/Documents/shop" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("an unconfirmed create says so and keeps the draft", async () => {
+  const { management } = managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "Tidy{Enter}");
+  act(() => management.onclose?.());
+  expect(screen.getByRole("alert")).toHaveTextContent(en["folder.error.unconfirmed"]);
+  expect(message()).toHaveValue("Tidy");
+});
+
+it("if the first prompt cannot be written, the task shows a read-only Message not sent card and its composer is untouched", async () => {
+  const { management, task } = managed({}, [initial]);
+  const u = user();
+  await startFromHome(u, { screen, within }, "~/shop", "Tidy this folder");
+  const create = sentCreate(management);
+  act(() => management.frame({ type: "result", operation: "create", id: create.request, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [initial, { task: second, request: create.request, phase: "ready" }], sandbox_choice: true, recent_folders: [] }));
+  const socket = task(second);
+  // The socket opens, but is no longer writable when the prompt is sent.
+  socket.send = () => { throw new Error("closed"); };
+  act(() => socket.onopen?.());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+  const box = document.getElementById(`composer-${second}`) as HTMLTextAreaElement;
+  expect(box).toHaveValue("");
+  const card = document.querySelector("[data-not-sent]")!;
+  expect(card).toHaveTextContent(en["notsent.title"]);
+  expect(card.querySelector("[data-held-text]")).toHaveTextContent("Tidy this folder");
+});
+
+it("the folder popover: recents, Escape returns focus to the chip, an outside press closes it", async () => {
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(folderChip());
+  const popover = screen.getByRole("dialog", { name: "Folder for this task" });
+  expect(folderChip()).toHaveAttribute("aria-expanded", "true");
+  const radios = within(popover).getAllByRole("radio").filter((r) => (r as HTMLInputElement).name.endsWith("-folder"));
+  expect(radios.map((r) => r.getAttribute("value"))).toEqual(["~/Downloads", "~/Documents/shop"]);
+  expect(radios[0]).toBeChecked();
+  expect(radios[0]).toHaveFocus();
+  expect(within(popover).getByText("chela can create, edit and move files only in this folder.")).toBeVisible();
+  await u.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(folderChip()).toHaveFocus();
+  await u.click(folderChip());
+  await u.click(document.body);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("the Safety radios offer the two levels, never Full access; the choice is the preset for the create", async () => {
+  const { management } = managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const popover = screen.getByRole("dialog");
+  const group = within(popover).getByRole("radiogroup", { name: "Safety for this task" });
+  expect(within(group).getAllByRole("radio")).toHaveLength(2);
+  expect(within(group).getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
+  expect(popover).not.toHaveTextContent("Full access");
+  await u.click(within(group).getByRole("radio", { name: /Read only/ }));
+  await u.keyboard("{Escape}");
+  expect(safetyChip()).toHaveAccessibleName("Safety for this task: Read only");
+  await u.type(message(), "hi{Enter}");
+  expect(sentCreate(management)).toMatchObject({ sandbox: "read-only" });
+});
+
+it("without Safety presets on the host there is no Safety chip and no sandbox in the create", async () => {
+  const { management } = managed({ sandbox_choice: false });
+  const u = user();
+  await u.click(plusButton());
+  expect(screen.queryByRole("button", { name: /^Safety for this task/ })).toBeNull();
+  await u.type(message(), "hi{Enter}");
+  expect(sentCreate(management)).not.toHaveProperty("sandbox");
+});
+
+it("Tab stays inside the popover (it is portaled to the end of the page)", async () => {
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(folderChip());
+  const popover = screen.getByRole("dialog");
+  for (let i = 0; i < 8; i++) {
+    await u.tab();
+    expect(popover.contains(document.activeElement)).toBe(true);
+  }
+  await u.tab({ shift: true });
+  expect(popover.contains(document.activeElement)).toBe(true);
+});
+
+it("without a native picker the popover has the typed path; an empty one shows the local error", async () => {
+  const { management } = managed({ recent_folders: [] });
+  const u = user();
+  await u.click(plusButton());
+  await u.click(folderChip());
+  const popover = screen.getByRole("dialog");
+  expect(within(popover).queryByRole("button", { name: "Choose folder…" })).toBeNull();
+  await u.click(within(popover).getByRole("button", { name: "Use this folder" }));
+  expect(within(popover).getByRole("alert")).toHaveTextContent(en["folder.error.empty"]);
+  const field = within(popover).getByRole("textbox", { name: "Or type a folder path" });
+  expect(field).toHaveAccessibleDescription(en["folder.error.empty"]);
+  await u.type(field, "  ~/Documents/proj {Enter}");
+  await u.keyboard("{Escape}");
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: ~/Documents/proj");
+  await u.type(message(), "hi{Enter}");
+  expect(sentCreate(management)).toMatchObject({ type: "create", folder: "~/Documents/proj" });
+});
+
+it("with the native picker: Choose folder… sets the folder, a cancel changes nothing, a failure shows fixed text", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(folderChip());
+  const popover = screen.getByRole("dialog");
+  expect(within(popover).queryByRole("textbox")).toBeNull();
+  await u.click(within(popover).getByRole("button", { name: "Choose folder…" }));
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: /Users/a/shop2");
+  // A picked folder closes the popover, and focus goes back to the chip the system dialog took it from.
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(folderChip()).toHaveFocus();
+  await u.click(folderChip());
+  stubIpc(() => Promise.resolve(null));
+  await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: /Users/a/shop2");
+  stubIpc(() => Promise.reject(new Error("Command pick_folder not allowed by ACL /Users/secret")));
+  await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
+  expect(folderChip()).toHaveFocus();
+  const alert = within(screen.getByRole("dialog")).getByRole("alert");
+  expect(alert).toHaveTextContent(en["newtask.picker_failed"]);
+  expect(alert.textContent).not.toMatch(/ACL|\/Users/);
+});
+
+it("a running task has a locked chip and a static model: no radio, no picker, no folder change", async () => {
+  const { task } = managed({ models: [CLAUDE, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }], default_model: CLAUDE.id });
+  act(() => task(first).onopen?.());
+  act(() => task(first).frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null }));
+  const panel = within(document.getElementById(`panel-${first}`) as HTMLElement);
+  const chip = panel.getByRole("button", { name: /Locked for this task$/ });
+  expect(chip).toHaveAccessibleName("Downloads Edits in folder, Locked for this task");
+  expect(chip).toHaveAttribute("title", "~/Downloads");
+  expect(panel.queryByRole("radio")).toBeNull();
+  const model = document.querySelector('[data-chip="task-model"]') as HTMLElement;
+  expect(model).toHaveTextContent("claude-sonnet-5");
+  expect(model).toHaveAttribute("title", CLAUDE.id);
+  // Focusable, aria-disabled, with its reason described and shown (not hover-only `title`).
+  expect(model).toHaveAttribute("aria-disabled", "true");
+  expect(model).not.toHaveAttribute("aria-haspopup");
+  expect(model).toHaveAccessibleDescription(en["model.fixed"]);
+  expect(model.querySelector("[data-tip]")).toHaveAttribute("data-reason", en["model.fixed"]);
+  const u = user();
+  await u.click(chip);
+  const popover = screen.getByRole("dialog", { name: "Locked for this task" });
+  expect(within(popover).getByText(en["ctx.locked"])).toBeVisible();
+  expect(within(popover).queryByRole("radio")).toBeNull();
+  expect(within(popover).queryByRole("textbox")).toBeNull();
+  await u.click(within(popover).getByRole("button", { name: "New task in another folder…" }));
+  expect(screen.getByRole("heading", { level: 1, name: "What can I help with today?" })).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("a running task's Skills chip opens Customize › Skills", async () => {
+  managed();
+  const u = user();
+  const panel = within(document.getElementById(`panel-${first}`) as HTMLElement);
+  await u.click(panel.getByRole("button", { name: /^Skills/ }));
+  expect(screen.getByRole("heading", { level: 1, name: "Customize" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Skills" })).toHaveAttribute("aria-selected", "true");
+});
+
+it("is localized in Thai, with matching keys", async () => {
+  await i18n.changeLanguage("th");
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  expect(screen.getByRole("heading", { level: 1, name: "วันนี้ให้ช่วยอะไรดี?" })).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "ข้อความถึง chela" })).toHaveAttribute("placeholder", th["home.placeholder"]);
+  expect(screen.getByRole("button", { name: "โฟลเดอร์ของงานนี้: ~/Downloads" })).toBeVisible();
+  await u.click(screen.getByRole("button", { name: /^ความปลอดภัยของงานนี้/ }));
+  expect(screen.getByRole("dialog", { name: "โฟลเดอร์ของงานนี้" })).toBeVisible();
+  const wanted = (catalogue: Record<string, string>) => Object.keys(catalogue).filter((key) => /^(home|ctx|model)\./.test(key)).sort();
+  expect(wanted(th)).toEqual(wanted(en));
+});
+
+it("the confinement note shows only where a preset is really chosen", async () => {
+  managed({}, []);
+  const u = user();
+  await u.click(folderChip());
+  expect(screen.getByRole("dialog").querySelector("[data-boundary]")).not.toBeNull();
+});
+
+it("with no preset enforced (no Safety choice), the popover does not claim a confinement", async () => {
+  managed({ sandbox_choice: false }, []);
+  const u = user();
+  await u.click(folderChip());
+  expect(screen.queryByRole("button", { name: /^Safety for this task:/ })).toBeNull();
+  expect(screen.getByRole("dialog").querySelector("[data-boundary]")).toBeNull();
+  expect(document.body).not.toHaveTextContent(en["ctx.never_outside"]);
+});
+
+it("a running task with no known preset does not claim a confinement either", async () => {
+  const { task } = managed({ sandbox_choice: false });
+  act(() => task(first).frame({ type: "task_info", folder: "~/Downloads", sandbox: null, model: null, provider: "claude_code", skills: 0, connectors: 0 }));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: /Locked for this task/ }));
+  expect(screen.getByRole("dialog").querySelector("[data-boundary]")).toBeNull();
+});
+
+it("the native picker returns focus to the chip that opened the shared dialog (Safety, not always Folder)", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
+  expect(safetyChip()).toHaveFocus();
+});
+
+it("the confinement copy states only the write boundary, in EN and TH", async () => {
+  expect(en["ctx.never_outside"]).toBe("chela can create, edit and move files only in this folder.");
+  expect(th["ctx.never_outside"]).toBe("chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้");
+  expect(en["settings.never_outside"]).toMatch(/can create, edit and move files only/);
+});

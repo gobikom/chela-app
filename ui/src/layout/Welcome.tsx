@@ -5,7 +5,7 @@ import { spoofable } from "../bridge/management";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
 import { ServiceRow, serviceProviders } from "./AiServices";
-import { tabStops } from "./NewTaskDialog";
+import { tabStops } from "./folder";
 import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";

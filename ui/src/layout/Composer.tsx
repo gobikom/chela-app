@@ -1,0 +1,97 @@
+import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useTranslation } from "react-i18next";
+import { TipButton } from "../ui/Tooltip";
+import { useSection } from "./AppShell";
+import { ContextChips } from "./FolderChip";
+import { ModelChip } from "./ModelChip";
+
+/** The box both composers sit in (v6 `.box`): the Home one here, the task one in Chat. */
+export const COMPOSER_BOX =
+  "flex shrink-0 flex-col gap-1 rounded-2xl border border-line2 bg-ctl p-2 focus-within:border-accent/45";
+export const COMPOSER_INPUT =
+  "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[14.5px] placeholder:text-muted focus:outline-none focus-visible:outline-none";
+
+/** The round Send button (v6 `.send`, 34px). A refused send stays focusable and says why. */
+export function SendGlyph() {
+  return (
+    <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
+  );
+}
+
+/**
+ * "/ Skills" (v6 P0-2): the way to the Skills page. It lists no skill names (chela does not report them) and starts
+ * no skill; typing "/" in the message is just text.
+ */
+export function SkillsChip() {
+  const { t } = useTranslation();
+  const { show } = useSection();
+  return (
+    <TipButton label={t("home.skills_hint")} side="above-start" data-chip="skills" onActivate={() => show("skills", { focusHeading: true })}
+      className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-[9px] px-2.5 text-[12.5px] font-semibold text-text2 hover:bg-ctl-h hover:text-fg">
+      <span aria-hidden="true" className="font-mono text-accent-t">/</span>
+      {t("home.skills")}
+    </TipButton>
+  );
+}
+
+type Props = {
+  value: string;
+  onChange: (text: string) => void;
+  onSend: () => void;
+  /** Why Send cannot run now (translated, null when it can); shown in its tooltip and as its description. */
+  reason: string | null;
+  folder: string | null;
+  recent: string[];
+  onFolder: (folder: string) => void;
+  /** The id of the error line that is about the folder (the chip points at it). */
+  folderErrorId?: string;
+  /** A create is waiting for the bridge: the choices are frozen. */
+  busy: boolean;
+  /** Raised each time the person opens Home (rail, "+", palette): the message box takes focus. 0 = never asked. */
+  focusKey?: number;
+};
+
+/** Home's composer (v6 `05-home`): the message box, then folder + Safety, Skills, the model picker and Send. */
+export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0 }: Props) {
+  const { t } = useTranslation();
+  const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusKey > 0) field.current?.focus();
+  }, [focusKey]);
+  // Grow with the text up to six lines, then scroll inside the box (the page never grows past the window).
+  useEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [value]);
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter sends; Shift+Enter is a new line; Enter that confirms an input-method choice (Thai, Japanese…) is not a send.
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    if (reason === null) onSend();
+  };
+  return (
+    <form className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); if (reason === null) onSend(); }}>
+      <label htmlFor="home-input" className="sr-only">{t("chat.input_label")}</label>
+      <textarea ref={field} id="home-input" rows={3} value={value} placeholder={t("home.placeholder")}
+        readOnly={busy} aria-readonly={busy || undefined}
+        onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
+        className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40`} />
+      <div className="flex items-end gap-1.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={busy} describedBy={folderErrorId} />
+          <SkillsChip />
+          <ModelChip disabled={busy} />
+        </div>
+        <TipButton type="submit" reason={reason} side="below-end" data-task-action="send"
+          className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-accent p-0 text-accent-fg hover:opacity-90 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+          >
+          <SendGlyph />
+          <span className="sr-only">{t("home.send")}</span>
+        </TipButton>
+      </div>
+    </form>
+  );
+}

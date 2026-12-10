@@ -110,9 +110,11 @@ it("navigating the steps saves nothing", async () => {
   expect(saves(management)).toEqual([]);
 });
 
-it("the new-task dialog really offers another folder (the sentence in step 2 is true)", async () => {
+it("Home really offers another folder (the sentence in step 2 is true)", async () => {
   setup({ preferences: prefs({ first_run: false }) });
-  await userEvent.setup().click(plusButton());
+  const u = userEvent.setup();
+  await u.click(plusButton());
+  await u.click(screen.getByRole("button", { name: /^Folder for this task:/ }));
   expect(screen.getByRole("radio", { name: "~/shop" })).toBeVisible();
   expect(screen.getByPlaceholderText("~/Documents/my-project")).toBeVisible();
 });

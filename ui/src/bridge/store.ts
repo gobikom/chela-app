@@ -135,7 +135,8 @@ export function createTaskStore(): TaskStore {
       return id;
     },
     settlePrompt: (id, promptStatus) => set((s) => ({
-      messages: s.messages.map((message) => message.id === id && message.promptStatus === "pending"
+      // "unknown" -> "queued": a late receipt for the same prompt id still counts.
+      messages: s.messages.map((message) => message.id === id && (message.promptStatus === "pending" || (promptStatus === "queued" && message.promptStatus === "unknown"))
         ? { ...message, promptStatus }
         : message),
     })),

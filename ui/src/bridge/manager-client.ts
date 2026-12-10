@@ -51,7 +51,8 @@ export type ManagementState = {
 };
 type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "preferenceOutcome">;
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
-export type CreateOptions = { folder: string; sandbox?: SandboxPreset; model?: string };
+/** `onRequest` is called with the create's request id just before it is sent, so the caller can match the task row that carries it (`ManagedTask.request`). */
+export type CreateOptions = { folder: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void };
 type Command =
   | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string }
   | { type: "close"; task: TaskId }
@@ -241,14 +242,18 @@ export function connectManager({ token, update, open = (url, protocols) => new W
 
   dial();
   return {
-    create: (options?: CreateOptions) => send({
-      type: "create", request: newRequest(),
+    create: (options?: CreateOptions) => {
+      const request = newRequest();
+      options?.onRequest?.(request);
+      return send({
+      type: "create", request,
       ...(options && {
         folder: options.folder,
         ...(options.sandbox && { sandbox: options.sandbox }),
         ...(options.model && { model: options.model }),
       }),
-    }),
+      });
+    },
     closeTask: (task: TaskId) => send({ type: "close", task }),
     /** Sends the full set. Anything but "sent" means nothing went out; see {@link SaveResult}. */
     savePreferences,

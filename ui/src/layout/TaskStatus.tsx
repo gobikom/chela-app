@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useTaskAttention, type Attention } from "../bridge/attention";
 import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
-import { basename } from "./NewTaskDialog";
+import { basename } from "./folder";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
 export type TabState = "need" | "run" | "done" | "blocked" | "ready" | "starting" | "closing";

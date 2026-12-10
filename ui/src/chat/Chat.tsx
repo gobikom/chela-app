@@ -9,12 +9,14 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
+import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
+import { NotSentCard } from "../layout/NotSent";
 import { useModelChoice } from "../layout/model-choice";
 import type { Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
@@ -84,12 +86,33 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
   taskScoped?: boolean;
   showStopHint?: boolean;
+  /** The chips under the message box (a task's locked folder and Safety, its model, Skills). */
+  bar?: ReactNode;
+  /** The message Home started this task with: sent once when the connection opens, or put back as a draft. */
+  firstPrompt?: string | null;
+  /** The task cannot take it (it failed to start): show it back in this box with a notice. */
+  /** The bridge definitely did not take the message: the task's view shows it in a "Message not sent" card. */
+  firstPromptFailed?: boolean;
+  onFirstPromptFailed?: () => void;
+  /** The box "Put in message box" fills is Home's (a failed task cannot take messages): empty, and the action. */
+  boxEmpty?: boolean;
+  onPutFirstPrompt?: () => void;
+  onDismissFirstPrompt?: () => void;
+  /** The socket write happened: the card says "may not have received", never "not sent". */
+  firstPromptWritten?: boolean;
+  /** The socket took the message (it is not yet receipted). */
+  firstPromptSent?: boolean;
+  /** The store id of the user message this prompt became, so its receipt is read by id, never by text. */
+  firstPromptMessage?: string | null;
+  onFirstPromptSent?: (message: string | null) => void;
+  /** The bridge's answer: "queued" (its `managed_prompt_queued` receipt, or the turn started) or "unknown" (no receipt). */
+  onFirstPromptDone?: (receipt: "queued") => void;
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
@@ -124,6 +147,40 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     },
   });
 
+  // The first prompt of a task started from Home goes out once, as soon as the connection is open. The deck keeps its
+  // own copy, silently, until the bridge receipts it (`managed_prompt_queued` with the exact prompt id). Only a definite
+  // failure (the socket was lost before the write; the task failed, is closing or is gone) shows it, as a notice card.
+  // Nothing here ever writes into a composer, and nothing is resent.
+  const firstHandled = useRef(false);
+  useEffect(() => {
+    if (firstPrompt === null) return;
+    if (firstPromptSent) { firstHandled.current = true; return; }
+    if (firstHandled.current || firstPromptFailed) return;
+    if (stopped !== null || connection === "terminal" || connection === "failed") {
+      firstHandled.current = true;
+      onFirstPromptFailed?.();
+      return;
+    }
+    if (!(interactive && connection === "open")) return;
+    firstHandled.current = true;
+    const sent = client.sendPrompt ? client.sendPrompt(firstPrompt) : client.send({ type: "prompt", text: firstPrompt });
+    if (sent !== true) onFirstPromptFailed?.();
+    else if (client.sendPrompt) onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
+    else {
+      owner.getState().addUser(firstPrompt);
+      onFirstPromptDone?.("queued");
+    }
+  }, [firstPrompt, firstPromptSent, firstPromptFailed, interactive, connection, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
+  // The receipt is the exact-id `managed_prompt_queued`: the client marks that prompt's message "queued" (even after its
+  // own timeout), and the message is found by its store id, never by text. A late receipt clears the copy and any card.
+  // No receipt yet ("unknown") shows nothing.
+  const status = firstPrompt === null || !firstPromptSent || firstPromptMessage === null ? null
+    : messages.find((m) => m.id === firstPromptMessage)?.promptStatus ?? null;
+  useEffect(() => {
+    if (firstPrompt === null) return;
+    if (status === "queued") onFirstPromptDone?.("queued");
+  }, [status, firstPrompt, onFirstPromptDone]);
+
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
   const [announce, setAnnounce] = useState("");
@@ -151,7 +208,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
     maxRows: 6,
     placeholder: t("chat.placeholder"),
-    className: "min-h-[3rem] max-h-[10rem] flex-1 resize-none overflow-y-auto bg-transparent p-1 text-sm placeholder:text-muted focus:outline-none",
+    className: "min-h-[3rem] max-h-[10rem] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none",
   };
 
   return (
@@ -182,6 +239,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             {t("status.approval_pending")}
           </p>
         )}
+        {firstPrompt !== null && firstPromptFailed && (
+          <NotSentCard id={`${composerId}-notsent`} text={firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
+            onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
+        )}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
@@ -200,31 +261,33 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div aria-live="polite" className="sr-only">
           {announce}
         </div>
-        <ComposerPrimitive.Root className="m-3 flex shrink-0 items-end gap-2 rounded-md border border-control bg-raised p-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent">
+        <ComposerPrimitive.Root className={`m-3 ${COMPOSER_BOX} focus-within:outline focus-within:outline-2 focus-within:outline-accent`}>
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
           {composerId === "composer-input"
             ? <ComposerPrimitive.Input id="composer-input" {...composerProps} />
             : <ComposerPrimitive.Input id={composerId} {...composerProps} />}
-          {running ? (
-            <ThreadPrimitive.If running>
-              <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
-                <Button variant="ghost" shape="round">
-                  <span className="sr-only">{t("chat.interrupt")}</span>
-                  <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
+          <div className="flex items-end gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{bar}</div>
+            {running ? (
+              <ThreadPrimitive.If running>
+                <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
+                  <Button variant="ghost" shape="round">
+                    <span className="sr-only">{t("chat.interrupt")}</span>
+                    <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
+                  </Button>
+                </ComposerPrimitive.Cancel>
+              </ThreadPrimitive.If>
+            ) : (
+              <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
+                <Button shape="round">
+                  <span className="sr-only">{t("chat.send")}</span>
+                  <SendGlyph />
                 </Button>
-              </ComposerPrimitive.Cancel>
-            </ThreadPrimitive.If>
-          ) : (
-            <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
-              <Button shape="round">
-                <span className="sr-only">{t("chat.send")}</span>
-                <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
-              </Button>
-            </ComposerPrimitive.Send>
-          )}
+              </ComposerPrimitive.Send>
+            )}
+          </div>
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>

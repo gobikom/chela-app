@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
-import { basename } from "./NewTaskDialog";
+import { basename } from "./folder";
 
 const NARROW = "(max-width: 800px)";
 function subscribe(notify: () => void) {

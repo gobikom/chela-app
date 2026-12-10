@@ -19,20 +19,16 @@ async function expectNoHorizontalScroll(page: Page, step: string) {
   expect(overflow, `horizontal scroll on main at: ${step}`).toBeLessThanOrEqual(0);
 }
 
-/** "+" then Start with the keyboard only: Tab until the Start button has focus, press Enter. */
-async function startTaskWithKeyboard(page: Page) {
+/** "+" opens Home; type a message and press Enter, with the keyboard only. The first recent folder is the default. */
+async function startTaskWithKeyboard(page: Page, message = "Plan my folder") {
   await page.locator('[data-task-action="new"]').focus();
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await expectAxeClean(page, "new task dialog");
-  for (let i = 0; i < 20; i++) {
-    if (await page.evaluate(() => document.activeElement?.getAttribute("data-task-action") === "create")) break;
-    await page.keyboard.press("Tab");
-  }
-  await expect(page.getByRole("button", { name: "Start task" })).toBeFocused();
+  const box = page.getByRole("textbox", { name: "Message to chela" });
+  await expect(box).toBeFocused();
+  await expectAxeClean(page, "home");
+  await page.keyboard.type(message);
   await page.keyboard.press("Enter");
-  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
 }
 
 /** The whole AC7 flow on whichever viewport and motion setting the project gave the page. */
@@ -51,12 +47,11 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   await expectAxeClean(page, `${label}: task started`);
   if (narrow) await expectNoHorizontalScroll(page, `${label}: task started`);
 
-  await composer.fill("Plan my folder");
-  await page.getByRole("button", { name: "Send" }).click();
+  // Home's message was delivered as the task's first prompt, once.
   await expect(page.getByText(REPLY)).toBeVisible();
   // The polite region is sr-only; assert its text, not its visibility.
   await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
-  expect(bridge.sent).toContainEqual({ type: "managed_prompt", id: 1, text: "Plan my folder" });
+  expect(bridge.sent.filter((c) => c.type === "managed_prompt")).toEqual([{ type: "managed_prompt", id: 1, text: "Plan my folder" }]);
   await expectAxeClean(page, `${label}: reply finished`);
   if (screenshots) await page.screenshot({ path: "e2e/out/task-en.png" });
 

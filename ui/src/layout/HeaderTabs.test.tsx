@@ -78,22 +78,30 @@ it("sums the changed files of the open tasks into the rail badge and drops a tas
   expect(document.querySelector("[data-badge]")).toHaveAttribute("data-count", "4");
 });
 
-it("the rail's New task runs the same dialog as +, and is disabled when two tasks are open", async () => {
+it("the rail's New task opens Home, the same as +", async () => {
   setup([initial]);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   const rail = within(screen.getByRole("navigation")).getByRole("button", { name: "New task" });
   expect(rail).not.toHaveAttribute("aria-disabled");
   await user.click(rail);
-  expect(screen.getByRole("dialog")).toBeVisible();
-  // The dialog opens over the task view, not over Settings.
+  expect(screen.getByRole("heading", { level: 1, name: "What can I help with today?" })).toBeVisible();
   expect(screen.queryByRole("heading", { level: 1, name: "Settings" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(plusButton());
+  expect(screen.getByRole("heading", { level: 1, name: "What can I help with today?" })).toBeVisible();
 });
 
-it("two open tasks: the rail's New task and + are both disabled", () => {
+it("two open tasks: the rail's New task and + still open Home, which says why Send is off", async () => {
   setup();
-  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
-  expect(within(screen.getByRole("navigation")).getByRole("button", { name: "New task" })).toHaveAttribute("aria-disabled", "true");
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
+  const rail = within(screen.getByRole("navigation")).getByRole("button", { name: "New task" });
+  expect(rail).not.toHaveAttribute("aria-disabled");
+  await userEvent.setup().click(rail);
+  expect(screen.getByText("Two tasks are open. Close one to start another.", { selector: "[data-home-full]" })).toBeVisible();
+  const send = screen.getByRole("button", { name: "Send" });
+  expect(send).toHaveAttribute("aria-disabled", "true");
+  expect(send).toHaveAccessibleDescription("Two tasks are open. Close one to start another.");
 });
 
 it("no capability that does not exist is offered: no Safety radio, model menu, paperclip or Full access in the shell", () => {
@@ -117,28 +125,22 @@ it("drops a closed task's share of the badge when a snapshot no longer lists it"
   expect(screen.getByRole("button", { name: "Changes" })).toBeInTheDocument();
 });
 
-it("says why New task cannot run: at the limit, in the rail and on +, to the eye and to a screen reader", () => {
-  setup();
-  const rail = within(screen.getByRole("navigation")).getByRole("button", { name: "New task" });
-  for (const button of [rail, plusButton()]) {
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    expect(button).toHaveAccessibleDescription("Two tasks are open. Close one to start another.");
-    expect(button.querySelector("[data-tip]")).toHaveAttribute("data-reason", "Two tasks are open. Close one to start another.");
-  }
-});
-
-it("says why New task cannot run while the task controls are down", () => {
+it("Home says why Send cannot run while the task controls are down", async () => {
   const { management } = setup([initial]);
   act(() => management().onclose?.());
-  const rail = within(screen.getByRole("navigation")).getByRole("button", { name: "New task" });
-  expect(rail).toHaveAccessibleDescription("Task controls aren't connected.");
-  expect(plusButton()).toHaveAccessibleDescription("Task controls aren't connected.");
+  await userEvent.setup().click(plusButton());
+  const send = screen.getByRole("button", { name: "Send" });
+  expect(send).toHaveAttribute("aria-disabled", "true");
+  expect(send).toHaveAccessibleDescription("Task controls aren't connected.");
+  expect(send.querySelector("[data-tip]")).toHaveAttribute("data-reason", "Task controls aren't connected.");
 });
 
-it("has a Thai reason for the same cases", async () => {
+it("has a Thai reason for the two-tasks case", async () => {
   setup();
   await act(() => i18n.changeLanguage("th"));
-  expect(plusButton()).toHaveAccessibleDescription("เปิดงานอยู่ 2 งานแล้ว ปิดงานหนึ่งก่อนเริ่มงานใหม่");
+  await userEvent.setup().click(plusButton());
+  expect(screen.getByRole("button", { name: "ส่ง" })).toHaveAccessibleDescription("เปิดงานอยู่ 2 งานแล้ว ปิดงานหนึ่งก่อนเริ่มงานใหม่");
+  expect(document.querySelector("[data-home-full]")).toHaveTextContent("เปิดงานไว้ 2 งานแล้ว ปิดงานหนึ่งก่อนเริ่มงานใหม่");
 });
 
 it("a task that is closing shows 'Closing', not 'Starting'", () => {
@@ -156,5 +158,6 @@ it("the chela mark is the way back to Tasks from any screen, even with no task o
   await user.click(header().getByRole("button", { name: /^chela/ }));
   expect(screen.queryByRole("heading", { level: 1, name: "Settings" })).toBeNull();
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeVisible();
-  expect(screen.getByText("No open tasks")).toBeVisible();
+  // With no task open, Home is the page.
+  expect(screen.getByRole("heading", { level: 1, name: "What can I help with today?" })).toBeVisible();
 });

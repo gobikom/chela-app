@@ -3,7 +3,6 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
-import { plusButton } from "../test/header";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
 
@@ -292,27 +291,6 @@ it("Open AI services (failed turn) moves focus to the Settings heading, on the A
 it("the rail keeps focus on its own button", async () => {
   await openScreen();
   expect(rail("Settings")).toHaveFocus();
-});
-
-it("Change in AI services (New task dialog) moves focus to the AI services heading", async () => {
-  const m = managed();
-  render(<ManagedApp token="fixture" open={m.open} />);
-  act(() => m.management().frame(snapshot(choice)));
-  const u = user();
-  await u.click(plusButton());
-  await u.click(screen.getByRole("button", { name: "Change in AI services" }));
-  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
-  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
-});
-
-it("Change in Settings moves focus to the Settings heading", async () => {
-  const m = managed();
-  render(<ManagedApp token="fixture" open={m.open} />);
-  act(() => m.management().frame(snapshot(choice)));
-  const u = user();
-  await u.click(plusButton());
-  await u.click(screen.getByRole("button", { name: "Change in Settings" }));
-  expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
 });
 
 it("managed route: no external link (the desktop denies new windows); a copy row with the address instead (F10)", async () => {
