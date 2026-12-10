@@ -21,6 +21,10 @@ tower-http = { version = "0.6", default-features = false, features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 
+[target.'cfg(unix)'.dependencies]
+# stat(2) in the spawn's pre_exec (async-signal-safe, no allocation) and F_GETPATH (#196).
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 

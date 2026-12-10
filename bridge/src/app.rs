@@ -529,18 +529,8 @@ fn launch_folder(
     config: &Config,
     sandbox: Option<wire::SandboxPreset>,
 ) -> Result<(PathBuf, String, Option<PathBuf>)> {
-    use crate::folder::{self, FolderError};
-    let canonical = std::fs::canonicalize(&config.cwd)
-        .map_err(|_| crate::error(folder::LAUNCH_FOLDER_UNAVAILABLE))?;
-    let refused = match folder::permit(&canonical, sandbox) {
-        Ok(()) => None,
-        Err(FolderError::Shared) => Some(folder::LAUNCH_FOLDER_SHARED),
-        Err(FolderError::NotAllowed) => Some(folder::LAUNCH_FOLDER_REFUSED),
-        Err(_) => Some(folder::LAUNCH_FOLDER_UNAVAILABLE),
-    };
-    if let Some(text) = refused {
-        return Err(crate::error(text).into());
-    }
+    use crate::folder;
+    let canonical = folder::check_launch(&config.cwd, sandbox).map_err(crate::error)?;
     let display = folder::display_for(&canonical);
     Ok((canonical.clone(), display, Some(canonical)))
 }
@@ -577,11 +567,9 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         None => launch_folder(config, sandbox)?,
     };
     // The folder was checked earlier (a chosen one on the blocking pool, maybe seconds ago):
-    // right before the spawn it must still resolve to the same path and still be the user's
-    // alone. A swap after this point is what `folder::exclusive` rules out (#196).
-    if !crate::folder::recheck(&cwd) {
-        return Err(crate::error(crate::folder::FOLDER_CHANGED).into());
-    }
+    // right before the spawn it is pinned (still exactly that path, still the user's alone, and
+    // its identity recorded), and the spawn runs chela only in that very directory (#196).
+    let cwd = crate::folder::pin(&cwd).map_err(|_| crate::error(crate::folder::FOLDER_CHANGED))?;
     let model = start
         .model
         .as_ref()

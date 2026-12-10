@@ -6,7 +6,7 @@ use std::{os::unix::fs::PermissionsExt, path::Path};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 // Writes a fake chela (a sh script) that insists on the host's exact argv tail from `--model m1`
-// to `--cwd /tmp` (`--sandbox P` and `--approval-channel` present exactly when the host constants
+// to `--cwd .` (`--sandbox P` and `--approval-channel` present exactly when the host constants
 // say so, absent otherwise), then plays `output`.
 async fn run(output: &str) -> Result<wire::Wire> {
     static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -21,13 +21,15 @@ async fn run(output: &str) -> Result<wire::Wire> {
     if wire::APPROVAL_CHANNEL {
         tail.push_str(" --approval-channel");
     }
-    tail.push_str(" --cwd /tmp");
+    tail.push_str(" --cwd .");
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in *'{tail}') ;; *) exit 3 ;; esac\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\ncat <<'EOT'\n{output}\nEOT\n"
     );
     std::fs::write(&child, script)?;
     std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
-    wire::start(&child, Path::new("/tmp"), "m1").await
+    let wire = wire::start(&child, dir.path(), "m1").await;
+    drop(dir);
+    wire
 }
 
 fn start(version: Option<&str>) -> String {
@@ -270,4 +272,42 @@ async fn a_chatty_stderr_is_drained_and_never_blocks_chela() {
         .expect("chela was blocked on its stderr")
         .unwrap();
     assert_eq!(event["text"], "after the flood");
+}
+
+/// `wire::start` applies the launch folder rules (#196): a folder others can change, or one
+/// that does not exist, is refused with the fixed text and nothing is spawned; the home folder
+/// and its ancestors are refused like the app's launch folder.
+#[tokio::test]
+async fn start_refuses_folders_the_launch_policy_refuses() {
+    use chela_bridge::folder;
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("fake-chela");
+    std::fs::write(&child, "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let mut cases = vec![
+        (shared.clone(), folder::LAUNCH_FOLDER_SHARED),
+        (dir.path().join("gone"), folder::LAUNCH_FOLDER_UNAVAILABLE),
+        (Path::new("/").to_owned(), folder::LAUNCH_FOLDER_REFUSED),
+    ];
+    if wire::DEFAULT_SANDBOX.is_some_and(|p| p != wire::SandboxPreset::ReadOnly)
+        && let Some(home) = std::env::home_dir()
+    {
+        cases.push((home, folder::LAUNCH_FOLDER_REFUSED));
+    }
+    // `/tmp` itself is shared (sticky, world-writable).
+    cases.push((Path::new("/tmp").to_owned(), folder::LAUNCH_FOLDER_SHARED));
+    for (cwd, text) in cases {
+        let error = wire::start(&child, &cwd, "m1")
+            .await
+            .err()
+            .expect("refused");
+        assert_eq!(error.to_string(), text, "{cwd:?}");
+    }
+    assert!(
+        !dir.path().join("fake-chela.ran").exists(),
+        "nothing was spawned"
+    );
 }

@@ -3,7 +3,9 @@ use crate::{
     Result,
     child_owner::{Owner, Policy},
     child_process::{self, Handoff},
-    codes, error, lifecycle,
+    codes, error,
+    folder::{DirId, Pinned},
+    lifecycle,
 };
 use semver::{Version, VersionReq};
 use serde_json::{Value, json};
@@ -119,6 +121,8 @@ async fn startup_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R) -> Result<O
     }
 }
 
+/// Starts chela in `cwd` under the same folder rules as the app's launch folder: checked
+/// ([`crate::folder::check_launch`]) and pinned ([`crate::folder::pin`]) on unix (#196).
 pub async fn start(executable: &Path, cwd: &Path, model: &str) -> Result<Wire> {
     start_with(executable, cwd, model, super::WRITE_TIMEOUT).await
 }
@@ -130,7 +134,10 @@ pub async fn start_with(
     model: &str,
     write_timeout: Duration,
 ) -> Result<Wire> {
-    let (owner, handshake) = prepare(executable, cwd, model, DEFAULT_SANDBOX, write_timeout)?;
+    #[cfg(unix)]
+    let cwd = &crate::folder::check_launch(cwd, DEFAULT_SANDBOX).map_err(error)?;
+    let folder = crate::folder::pin(cwd).map_err(|_| error(crate::folder::FOLDER_CHANGED))?;
+    let (owner, handshake) = prepare(executable, &folder, model, DEFAULT_SANDBOX, write_timeout)?;
     match handshake.run().await {
         Ok((events, start, input)) => Ok(Wire {
             owner,
@@ -165,14 +172,25 @@ pub(crate) struct Handshake {
 /// [`DEFAULT_SANDBOX`] when the task chose nothing.
 pub(crate) fn prepare(
     executable: &Path,
-    cwd: &Path,
+    folder: &Pinned,
     model: &str,
     sandbox: Option<SandboxPreset>,
     write_timeout: Duration,
 ) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
-    let cmd = chela_command(executable, cwd, model, sandbox, APPROVAL_CHANNEL);
+    // A relative program path (`--chela ./chela`) means the bridge's own working directory,
+    // not the work folder chela is started in.
+    let base = std::env::current_dir()?;
+    let executable = &program_path(executable, &base);
+    let cmd = chela_command(
+        executable,
+        folder.path(),
+        folder.id(),
+        model,
+        sandbox,
+        APPROVAL_CHANNEL,
+    );
     // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
     let pending = child_process::start(cmd, Policy::default())?;
     let handshake = Handshake {
@@ -184,12 +202,58 @@ pub(crate) fn prepare(
     Ok((pending.owner, handshake))
 }
 
+/// `executable` as given when it is absolute or a bare name (looked up in `PATH`); a relative
+/// path with a directory part, resolved against `base` (the bridge's working directory), so
+/// starting chela in the work folder does not change which program runs.
+fn program_path(executable: &Path, base: &Path) -> PathBuf {
+    if executable.is_absolute() || executable.components().count() <= 1 {
+        executable.to_owned()
+    } else {
+        base.join(executable)
+    }
+}
+
+/// The spawn's step in the child, before chela is executed: enter `dir` and require that `.`
+/// is the pinned directory. Async-signal-safe (`chdir(2)` and `stat(2)` on a path built before
+/// the fork, no allocation). Any failure fails the spawn with `ESTALE`, which [`handoff`]
+/// reports as [`crate::folder::FOLDER_CHANGED`]; chela never runs (#196). Doing the `chdir`
+/// here, not through `Command::current_dir`, keeps a vanished folder from reading as a missing
+/// chela program.
+#[cfg(unix)]
+fn enter_pinned(dir: &std::ffi::CStr, id: DirId) -> io::Result<()> {
+    let changed = || Err(io::Error::from_raw_os_error(libc::ESTALE));
+    // SAFETY: a NUL-terminated path that lives as long as the closure.
+    if unsafe { libc::chdir(dir.as_ptr()) } != 0 {
+        return changed();
+    }
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: a static NUL-terminated path and a properly sized out-buffer.
+    if unsafe { libc::stat(c".".as_ptr(), st.as_mut_ptr()) } != 0 {
+        return changed();
+    }
+    // SAFETY: `stat` returned 0, so it filled `st`.
+    let st = unsafe { st.assume_init() };
+    #[allow(clippy::unnecessary_cast)] // `st_dev`/`st_ino` widths differ between OSes
+    let here = DirId {
+        dev: st.st_dev as u64,
+        ino: st.st_ino as u64,
+    };
+    if here == id { Ok(()) } else { changed() }
+}
+
 /// Argv order is load-bearing for the test fixtures: the model stays at `$7` and `--cwd DIR`
 /// stays last on every OS, so the optional flags sit between them: `--sandbox P`, then
 /// `--approval-channel`.
+///
+/// Unix (#196): chela is started in `cwd` (the pinned canonical folder) and told `--cwd .`, so
+/// it never resolves the folder's name itself at startup: its `set_current_dir(".")` stays in
+/// the directory the spawn entered, and `id` (when given) makes the spawn refuse unless that
+/// directory is the pinned one. Windows keeps the existing behaviour: `--cwd` is the path and
+/// the working directory is inherited.
 fn chela_command(
     executable: &Path,
     cwd: &Path,
+    id: Option<DirId>,
     model: &str,
     sandbox: Option<SandboxPreset>,
     approval_channel: bool,
@@ -203,13 +267,32 @@ fn chela_command(
     if approval_channel {
         cmd.arg("--approval-channel");
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::{ffi::OsStrExt, process::CommandExt};
+        cmd.arg("--cwd").arg(".");
+        let path = std::ffi::CString::new(cwd.as_os_str().as_bytes()).ok();
+        match (id, path) {
+            (Some(id), Some(path)) => {
+                // SAFETY: `enter_pinned` is async-signal-safe and only reads `path`, built
+                // before the fork.
+                unsafe {
+                    cmd.pre_exec(move || enter_pinned(&path, id));
+                }
+            }
+            // No identity (unit tests only) or an impossible path with a NUL: plain chdir.
+            _ => {
+                cmd.current_dir(cwd);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        cmd.arg("--cwd").arg(cwd);
+    }
     // stderr is piped and drained, never inherited: chela's own text must not reach the
     // bridge's stderr or the app's logs (rule #21, #200). See [`drain_stderr`].
-    cmd.arg("--cwd").arg(cwd);
-    // chela also starts in that directory, so `--cwd` and its working directory are the same
-    // checked path (#196). Windows keeps the inherited working directory (existing behaviour).
-    #[cfg(unix)]
-    cmd.current_dir(cwd);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -303,8 +386,13 @@ async fn handoff(
             }
         }
     };
-    let handoff =
-        handoff.map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
+    let handoff = handoff.map_err(|e| match e {
+        // The spawn's identity check (`enter_pinned`): the folder's path is gone or names
+        // another directory.
+        #[cfg(unix)]
+        io::ErrorKind::StaleNetworkFileHandle => error(crate::folder::FOLDER_CHANGED),
+        e => error(&format!("cannot start chela {}: {e}", executable.display())),
+    })?;
     note_approval_channel(APPROVAL_CHANNEL); // only once chela actually spawned
     let (Some(stdin), Some(stdout), Some(stderr)) = (handoff.stdin, handoff.stdout, handoff.stderr)
     else {
@@ -429,8 +517,14 @@ mod tests {
             ];
             for sandbox in presets {
                 for channel in [false, true] {
-                    let cmd =
-                        chela_command(Path::new("chela"), Path::new("/w"), model, sandbox, channel);
+                    let cmd = chela_command(
+                        Path::new("chela"),
+                        Path::new("/w"),
+                        None,
+                        model,
+                        sandbox,
+                        channel,
+                    );
                     let args: Vec<&OsStr> = cmd.get_args().collect();
                     let mut expected: Vec<&str> = base.to_vec();
                     if let Some(p) = sandbox {
@@ -439,17 +533,120 @@ mod tests {
                     if channel {
                         expected.push("--approval-channel");
                     }
-                    expected.extend(["--cwd", "/w"]);
+                    // Unix: chela is started in the folder and told `.` (#196).
+                    let cwd = if cfg!(unix) { "." } else { "/w" };
+                    expected.extend(["--cwd", cwd]);
                     assert_eq!(
                         args, expected,
                         "model={model} sandbox={sandbox:?} channel={channel}"
                     );
                     // The fixture contract: the model is `$7` and the cwd is last.
                     assert_eq!(args[6], model);
-                    assert_eq!(args.last().copied(), Some(OsStr::new("/w")));
+                    assert_eq!(args.last().copied(), Some(OsStr::new(cwd)));
+                    #[cfg(unix)]
+                    assert_eq!(cmd.get_current_dir(), Some(Path::new("/w")));
                 }
             }
         }
+    }
+
+    /// A relative program path means the bridge's working directory, not the work folder
+    /// chela is started in; absolute paths and bare names (a `PATH` lookup) stay as given.
+    #[test]
+    fn a_relative_chela_path_resolves_against_the_bridges_working_directory() {
+        let base = Path::new("/bridge/cwd");
+        assert_eq!(
+            program_path(Path::new("./chela"), base),
+            Path::new("/bridge/cwd/./chela")
+        );
+        assert_eq!(
+            program_path(Path::new("bin/chela"), base),
+            Path::new("/bridge/cwd/bin/chela")
+        );
+        assert_eq!(
+            program_path(Path::new("../x/chela"), base),
+            Path::new("/bridge/cwd/../x/chela")
+        );
+        assert_eq!(program_path(Path::new("chela"), base), Path::new("chela"));
+        assert_eq!(
+            program_path(Path::new("/opt/chela"), base),
+            Path::new("/opt/chela")
+        );
+    }
+
+    /// End to end: `prepare` with a relative `--chela` runs the program next to the bridge's
+    /// working directory although chela starts in the work folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prepare_runs_a_relative_chela_from_the_bridges_working_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = tempfile::tempdir().unwrap();
+        // The test's working directory is the crate root; put the program under target/.
+        let bin = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let exe = bin.path().join("fake-chela");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh
+pwd -P > ran
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let base = std::env::current_dir().unwrap();
+        let relative = exe.strip_prefix(&base).unwrap();
+        assert!(relative.is_relative() && relative.components().count() > 1);
+        let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
+        let (owner, _handshake) =
+            prepare(relative, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        // It ran, in the work folder.
+        let ran = std::fs::read_to_string(work.path().join("ran")).unwrap();
+        assert_eq!(Path::new(ran.trim()), folder.path());
+    }
+
+    /// The spawn's identity check (#196): a folder pinned, then swapped for a symlink to
+    /// another directory before the spawn, makes the start fail with the fixed
+    /// `FOLDER_CHANGED` text, and chela never runs (in either directory).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_swapped_between_the_pin_and_the_spawn_never_runs_chela() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let victim = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh
+touch ran
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&work).unwrap();
+        // The test hook: the swap lands after the pin, right before the spawn.
+        std::fs::rename(&work, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(victim.path(), &work).unwrap();
+        let (owner, handshake) = prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        let error = handshake.run().await.err().expect("refused");
+        assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        assert!(!victim.path().join("ran").exists());
+        assert!(!dir.path().join("moved/ran").exists());
+        // Gone (moved away, nothing in its place): also the fixed folder text, not a missing
+        // chela program.
+        std::fs::remove_file(&work).unwrap();
+        let (owner, handshake) = prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        let error = handshake.run().await.err().expect("refused");
+        assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        // Swapped back: the same pin spawns again.
+        std::fs::rename(dir.path().join("moved"), &work).unwrap();
+        let (owner, _handshake) =
+            prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        assert!(work.join("ran").exists());
     }
 
     #[test]
@@ -520,6 +717,7 @@ mod tests {
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
         let work = dir.path().join("work");
         std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
         for sandbox in [
             Some(SandboxPreset::ReadOnly),
             Some(SandboxPreset::DangerFullAccess),
@@ -527,13 +725,13 @@ mod tests {
         ] {
             let _ = std::fs::remove_file(&out);
             let (owner, _handshake) =
-                prepare(&exe, &work, "m", sandbox, Duration::from_secs(1)).unwrap();
+                prepare(&exe, &folder, "m", sandbox, Duration::from_secs(1)).unwrap();
             let teardown = lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await;
             drop(teardown);
             let argv = std::fs::read_to_string(&out).unwrap();
             let args: Vec<&str> = argv.lines().collect();
             assert_eq!(args[6], "m");
-            assert_eq!(args.last().copied(), work.to_str());
+            assert_eq!(args.last().copied(), Some("."));
             let flag = args.iter().position(|a| *a == "--sandbox");
             match sandbox {
                 Some(p) => assert_eq!(args[flag.unwrap() + 1], p.as_arg()),

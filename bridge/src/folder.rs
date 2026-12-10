@@ -94,8 +94,9 @@ pub const LAUNCH_FOLDER_SHARED: &str = "other accounts on this computer can chan
 /// Fixed text (#21, #196).
 pub const LAUNCH_FOLDER_UNAVAILABLE: &str = "the work folder could not be opened";
 
-/// The folder no longer resolves to the path that was checked, right before chela is spawned
-/// ([`recheck`]). Fixed text (#21, #196).
+/// The folder is no longer the directory that was checked: at [`pin`], right before the spawn,
+/// or in the spawned process before chela runs (another directory has the checked path).
+/// Fixed text (#21, #196).
 pub const FOLDER_CHANGED: &str = "the work folder changed after it was checked; choose it again";
 
 /// Per-task start options, validated. `None` fields mean the launch folder (`Config.cwd`),
@@ -320,19 +321,113 @@ pub fn policy(folder: &Path, sandbox: Option<SandboxPreset>) -> Result<(), Folde
     permit_in(folder, sandbox, home.as_deref())
 }
 
-/// Right before chela is spawned in the validated canonical `folder`: whether it still resolves
-/// to exactly that path and still passes [`exclusive`] (the caller refuses with
-/// [`FOLDER_CHANGED`] otherwise). Blocking. Unix only; elsewhere the existing behaviour stays.
-pub fn recheck(folder: &Path) -> bool {
+/// A launch folder (`--cwd`, the desktop's configured folder, [`crate::wire::start`]) checked
+/// like a chosen one: its canonical form, or the fixed refusal text. Blocking. Unix only (#196).
+#[cfg(unix)]
+pub fn check_launch(
+    folder: &Path,
+    sandbox: Option<SandboxPreset>,
+) -> Result<PathBuf, &'static str> {
+    let canonical = std::fs::canonicalize(folder).map_err(|_| LAUNCH_FOLDER_UNAVAILABLE)?;
+    match permit(&canonical, sandbox) {
+        Ok(()) => Ok(canonical),
+        Err(FolderError::Shared) => Err(LAUNCH_FOLDER_SHARED),
+        Err(FolderError::NotAllowed) => Err(LAUNCH_FOLDER_REFUSED),
+        Err(_) => Err(LAUNCH_FOLDER_UNAVAILABLE),
+    }
+}
+
+/// The identity (`st_dev`, `st_ino`) of a pinned work folder: chela's spawn checks that the
+/// directory it entered is this one before chela runs (#196).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirId {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+/// A checked canonical work folder and, on unix, the identity it had when it was checked. Only
+/// [`pin`] makes one, so chela can only be spawned in a pinned folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinned {
+    path: PathBuf,
+    id: Option<DirId>,
+}
+
+impl Pinned {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// `None` on Windows (existing behaviour: no identity check).
+    pub fn id(&self) -> Option<DirId> {
+        self.id
+    }
+}
+
+/// Right before chela is spawned in the validated canonical `folder`: opens it (refusing a
+/// symlink as its last component), records the opened directory's identity, and requires that
+/// the opened directory's own path is still exactly `folder` and that it still passes
+/// [`exclusive`]. The spawn then enters `folder` and refuses to run chela unless `.` has that
+/// identity (`wire::prepare`), so chela starts in the very directory that was checked, on every
+/// kind of volume. `Err`: the caller refuses with [`FOLDER_CHANGED`]. Blocking.
+///
+/// Windows keeps the existing behaviour: no identity, no check.
+pub fn pin(folder: &Path) -> Result<Pinned, FolderError> {
     #[cfg(unix)]
     {
-        std::fs::canonicalize(folder).is_ok_and(|now| now == folder) && exclusive(folder).is_ok()
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(folder)
+            .map_err(|_| FolderError::Unavailable)?;
+        let meta = dir.metadata().map_err(|_| FolderError::Unavailable)?;
+        if !meta.is_dir() || opened_path(&dir).as_deref() != Some(folder) {
+            return Err(FolderError::Unavailable);
+        }
+        exclusive(folder)?;
+        Ok(Pinned {
+            path: folder.to_owned(),
+            id: Some(DirId {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }),
+        })
     }
     #[cfg(not(unix))]
     {
-        let _ = folder;
-        true
+        Ok(Pinned {
+            path: folder.to_owned(),
+            id: None,
+        })
     }
+}
+
+/// The path of the directory `dir` holds open, as the kernel knows it now (not a re-resolved
+/// name).
+#[cfg(target_os = "macos")]
+fn opened_path(dir: &std::fs::File) -> Option<PathBuf> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most MAXPATHLEN (= PATH_MAX) bytes, NUL included, into `buf`.
+    let rc = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if rc == -1 {
+        return None;
+    }
+    let len = buf.iter().position(|&b| b == 0)?;
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+
+#[cfg(target_os = "linux")]
+fn opened_path(dir: &std::fs::File) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())).ok()
+}
+
+/// Other unix systems: no portable way to ask for the open directory's path; refused.
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn opened_path(_dir: &std::fs::File) -> Option<PathBuf> {
+    None // refuses: only macOS and Linux are supported hosts
 }
 
 #[cfg(unix)]
@@ -477,6 +572,21 @@ const SYSTEM: (&[&str], &[&str]) = (
     &["users"],
 );
 
+/// Inside iCloud Drive (`~/Library/Mobile Documents/com~apple~CloudDocs/...`) or inside one
+/// File Provider drive (`~/Library/CloudStorage/<provider>/...`: Google Drive, OneDrive,
+/// Dropbox, ...). The drive roots themselves, `CloudStorage` and every other folder under
+/// `~/Library` are not (macOS).
+fn in_cloud_drive(folder: &Path, home: &Path) -> bool {
+    let library = home.join("Library");
+    let inside = |root: PathBuf, depth: usize| {
+        folder
+            .strip_prefix(&root)
+            .is_ok_and(|rest| rest.components().count() >= depth)
+    };
+    inside(library.join("Mobile Documents/com~apple~CloudDocs"), 1)
+        || inside(library.join("CloudStorage"), 2)
+}
+
 fn sensitive(folder: &Path, home: Option<&Path>) -> bool {
     if folder.parent().is_none() {
         return true;
@@ -486,8 +596,12 @@ fn sensitive(folder: &Path, home: Option<&Path>) -> bool {
         if home.starts_with(folder) {
             return true;
         }
-        // Login items, preferences and app data live here.
-        if cfg!(target_os = "macos") && folder.starts_with(home.join("Library")) {
+        // Login items, preferences and app data live here; only folders inside the user's
+        // cloud drives are project folders.
+        if cfg!(target_os = "macos")
+            && folder.starts_with(home.join("Library"))
+            && !in_cloud_drive(folder, home)
+        {
             return true;
         }
     }
@@ -780,6 +894,15 @@ mod tests {
             "/Volumes",
             "/Users/someone/Library",
             "/Users/someone/Library/LaunchAgents",
+            // Only folders inside a cloud drive are allowed under ~/Library.
+            "/Users/someone/Library/Mobile Documents",
+            "/Users/someone/Library/Mobile Documents/com~apple~CloudDocs",
+            "/Users/someone/Library/Mobile Documents/iCloud~com~apple~Pages",
+            "/Users/someone/Library/Mobile Documents/iCloud~com~apple~Pages/Documents",
+            "/Users/someone/Library/CloudStorage",
+            "/Users/someone/Library/CloudStorage/GoogleDrive-a@b.c",
+            "/Users/someone/Library/CloudStorageX/p/q",
+            "/Users/someone/Library/Mobile Documents/com~apple~CloudDocsX/p",
         ] {
             assert_eq!(
                 permit_in(Path::new(refused), WRITE, Some(home)),
@@ -792,8 +915,13 @@ mod tests {
                 "{refused}"
             );
         }
-        // Temp space and mounted volumes stay usable.
+        // Temp space, mounted volumes and folders inside cloud drives stay usable.
         for fine in [
+            "/Users/someone/Library/Mobile Documents/com~apple~CloudDocs/proj",
+            "/Users/someone/Library/Mobile Documents/com~apple~CloudDocs/a/b",
+            "/Users/someone/Library/CloudStorage/GoogleDrive-a@b.c/My Drive",
+            "/Users/someone/Library/CloudStorage/OneDrive-Personal/p/q",
+            "/Users/someone/Library/CloudStorage/Dropbox/proj",
             "/private/tmp/x",
             "/private/var/folders/ab/T/x",
             "/Volumes/Disk/proj",
@@ -973,24 +1101,42 @@ mod tests {
         }
     }
 
-    /// The re-check right before the spawn: a folder swapped for a symlink after it passed every
-    /// check no longer resolves to the checked path and is refused (#196).
+    /// The pin right before the spawn: a folder swapped for a symlink after it passed every
+    /// check no longer opens as the checked directory and is refused (#196).
     #[cfg(unix)]
     #[test]
-    fn a_folder_swapped_for_a_symlink_after_the_check_fails_the_recheck() {
+    fn a_folder_swapped_for_a_symlink_after_the_check_fails_the_pin() {
+        use std::os::unix::fs::MetadataExt;
         let dir = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let project = dir.path().join("p");
         fs::create_dir(&project).unwrap();
         let folder = resolve_in(project.to_str().unwrap(), None).unwrap();
         assert_eq!(permit(folder.path(), WRITE), Ok(()));
-        assert!(recheck(folder.path()));
+        let pinned = pin(folder.path()).unwrap();
+        assert_eq!(pinned.path(), folder.path());
+        let meta = fs::metadata(folder.path()).unwrap();
+        assert_eq!(
+            pinned.id(),
+            Some(DirId {
+                dev: meta.dev(),
+                ino: meta.ino()
+            })
+        );
         fs::rename(&project, dir.path().join("moved")).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), &project).unwrap();
-        assert!(!recheck(folder.path()));
+        assert_eq!(pin(folder.path()), Err(FolderError::Unavailable));
         // Gone entirely: refused too.
         fs::remove_file(&project).unwrap();
-        assert!(!recheck(folder.path()));
+        assert_eq!(pin(folder.path()), Err(FolderError::Unavailable));
+        // A non-canonical spelling (through a symlinked parent) is not the opened path.
+        let link = dir.path().join("l");
+        std::os::unix::fs::symlink(dir.path().join("moved"), &link).unwrap();
+        assert_eq!(pin(&link), Err(FolderError::Unavailable));
+        // An open folder fails the ownership rule at pin time as well.
+        let open = canon(dir.path()).join("moved");
+        chmod(&open, 0o777);
+        assert_eq!(pin(&open), Err(FolderError::Shared));
     }
 
     /// `permit` applies the ownership rule to every preset, read-only included.

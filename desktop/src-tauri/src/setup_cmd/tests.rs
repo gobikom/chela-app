@@ -1070,6 +1070,14 @@ fn a_refused_launch_folder_routes_to_setup() {
         failure_for(chela_bridge::folder::LAUNCH_FOLDER_SHARED),
         Failure::FolderShared
     );
+    // The spawn's identity check (a swapped folder) is the same failure.
+    assert_eq!(
+        failure_for(&format!(
+            "{}; chela may still be running",
+            chela_bridge::folder::FOLDER_CHANGED
+        )),
+        Failure::FolderShared
+    );
     let s = status_from(Mode::Failed(Failure::FolderShared, true), None, None, None);
     assert_eq!(
         serde_json::to_value(&s).unwrap()["failure"],
