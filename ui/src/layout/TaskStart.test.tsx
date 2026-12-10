@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import { plusButton } from "../test/header";
 import { App } from "../App";
 import { tabStops as tabStopsOf } from "./NewTaskDialog";
 import { ManagedApp } from "../ManagedApp";
@@ -40,7 +41,8 @@ function managed() {
 }
 
 const snapshot = (extra: object = {}) => ({ type: "snapshot", tasks: [initial], ...extra });
-const bar = () => document.querySelector("[data-folder-bar]");
+// Every task draws its own bar in its own panel; the one on screen is the one not inside a hidden panel.
+const bar = () => [...document.querySelectorAll("[data-folder-bar]")].find((el) => !el.closest("[hidden]")) ?? null;
 const user = () => userEvent.setup();
 
 beforeEach(async () => {
@@ -61,10 +63,11 @@ it("shows the selected task's folder and level in the top bar, even on Settings,
   act(() => task(second).frame({ type: "task_info", folder: "~/Documents/shop", sandbox: "read-only" }));
   expect(bar()).toHaveTextContent("Folder: ~/Downloads · Edits in folder");
   const u = user();
-  await u.click(screen.getByRole("tab", { name: "Task 2" }));
+  await u.click(screen.getByRole("tab", { name: /^Task 2/ }));
   expect(bar()).toHaveTextContent("Folder: ~/Documents/shop · Read only");
+  // The bar is part of the task view: behind Settings it is hidden with the rest of the task.
   await u.click(screen.getByRole("button", { name: "Settings" }));
-  expect(bar()).toHaveTextContent("Folder: ~/Documents/shop · Read only");
+  expect(bar()).toBeNull();
 });
 
 it("shows the folder only when no preset was passed, and Full access in words with the warn colour", () => {
@@ -87,7 +90,9 @@ it("the single-task page shows the folder bar and a read-only Safety line", asyn
   act(() => sockets[0]!.onopen?.());
   act(() => sockets[0]!.frame({ type: "task_info", folder: "/private/var/x", sandbox: "workspace-write" }));
   expect(bar()).toHaveTextContent("Folder: /private/var/x · Edits in folder");
-  await user().click(screen.getByRole("button", { name: "Settings" }));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "Safety" }));
   expect(screen.queryAllByRole("radio").filter((r) => (r as HTMLInputElement).name === "safety")).toHaveLength(0);
   expect(screen.getByText("Safety: Edits in folder")).toBeVisible();
   expect(screen.getByText("Set when this task started.")).toBeVisible();
@@ -99,13 +104,14 @@ it("Settings Safety: two radio cards, Recommended preselected, described, hint, 
   act(() => management().frame(snapshot({ sandbox_choice: true, recent_folders: ["~/Downloads"] })));
   const u = user();
   await u.click(screen.getByRole("button", { name: "Settings" }));
-  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Settings", "Safety", "Display", "About"]);
+  await u.click(screen.getByRole("tab", { name: "Safety" }));
+  expect(screen.getAllByRole("heading").map((h) => h.textContent)).toEqual(["Settings"]);
   const group = screen.getByRole("radiogroup", { name: "Safety" });
   const radios = within(group).getAllByRole("radio");
   expect(radios).toHaveLength(2);
   const recommended = within(group).getByRole("radio", { name: "Edit inside the work folder Recommended" });
   expect(recommended).toBeChecked();
-  expect(recommended).toHaveAccessibleDescription("Can change files only in the folder you chose. The rest of your computer stays protected.");
+  expect(recommended).toHaveAccessibleDescription("Can change files only in the folder you chose.");
   expect(within(group).getByRole("radio", { name: "Read only" })).toHaveAccessibleDescription(
     "Can look at files in the work folder, but can't change, move or delete them.");
   expect(screen.getByText("Applies to new tasks. Tasks already open keep their setting.")).toHaveClass("text-muted");
@@ -118,7 +124,9 @@ it("Settings Safety says it is unavailable, with no radios, when the host has no
   const { open, management } = managed();
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot({ sandbox_choice: false })));
-  await user().click(screen.getByRole("button", { name: "Settings" }));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "Safety" }));
   expect(screen.getByText("Safety levels can't be chosen on this computer yet.")).toBeVisible();
   expect(screen.queryByRole("radiogroup", { name: "Safety" })).toBeNull();
 });
@@ -128,7 +136,7 @@ it("+ opens a labelled modal dialog on the first recent folder; Esc closes it an
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot({ sandbox_choice: true, recent_folders: ["~/Downloads", "~/Documents/shop"] })));
   const u = user();
-  const plus = screen.getByRole("button", { name: "New task" });
+  const plus = plusButton();
   expect(plus).toHaveAttribute("data-task-action", "new");
   await u.click(plus);
   const dialog = screen.getByRole("dialog", { name: "Start a new task" });
@@ -146,7 +154,7 @@ it("traps Tab inside the dialog", async () => {
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot({ sandbox_choice: true })));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   const dialog = screen.getByRole("dialog");
   const start = within(dialog).getByRole("button", { name: "Start task" });
   start.focus();
@@ -163,8 +171,9 @@ it("starts the selected recent folder with the chosen Safety level, and closes o
   act(() => management().frame(snapshot({ sandbox_choice: true, recent_folders: ["~/Downloads"] })));
   const u = user();
   await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "Safety" }));
   await u.click(screen.getByRole("radio", { name: "Read only" }));
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Start task" }));
   const sent = JSON.parse(management().sent[0]!) as Record<string, string>;
   expect(sent).toMatchObject({ type: "create", folder: "~/Downloads", sandbox: "read-only" });
@@ -178,7 +187,7 @@ it("omits sandbox when the host has no choice, and sends the typed path", async 
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot({ sandbox_choice: false })));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   expect(screen.queryByText(/^Safety:/)).toBeNull();
   await u.type(screen.getByRole("textbox", { name: "Or type a folder path" }), "  ~/Documents/proj ");
   await u.click(screen.getByRole("button", { name: "Start task" }));
@@ -191,7 +200,7 @@ it("an empty typed path shows the local error and sends nothing", async () => {
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot()));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Start task" }));
   const alert = screen.getByRole("alert");
   expect(alert).toHaveTextContent("Type a folder path or pick one above.");
@@ -212,7 +221,7 @@ it.each([
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot({ sandbox_choice: true })));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.type(screen.getByRole("textbox", { name: "Or type a folder path" }), "/nope");
   await u.click(screen.getByRole("button", { name: "Start task" }));
   act(() => management().frame({ type: "rejected", reason }));
@@ -229,10 +238,11 @@ it("Change in Settings closes the dialog and shows Settings", async () => {
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot({ sandbox_choice: true })));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Change in Settings" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Settings");
+  expect(screen.getByRole("tab", { name: "Safety" })).toHaveAttribute("aria-selected", "true");
 });
 
 it("renders Settings Safety, the dialog and a folder error in Thai", async () => {
@@ -241,10 +251,11 @@ it("renders Settings Safety, the dialog and a folder error in Thai", async () =>
   act(() => management().frame(snapshot({ sandbox_choice: true, recent_folders: ["~/Downloads"] })));
   await act(() => i18n.changeLanguage("th"));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "การตั้งค่า" }));
+  await u.click(screen.getByRole("button", { name: "ตั้งค่า" }));
+  await u.click(screen.getByRole("tab", { name: "ความปลอดภัย" }));
   expect(screen.getByRole("radiogroup", { name: "ความปลอดภัย" })).toBeVisible();
   expect(screen.getByText("แนะนำ")).toBeVisible();
-  await u.click(screen.getByRole("button", { name: "งานใหม่" }));
+  await u.click(plusButton());
   const dialog = screen.getByRole("dialog", { name: "เริ่มงานใหม่" });
   expect(within(dialog).getByText("ความปลอดภัย: แก้ในโฟลเดอร์")).toBeVisible();
   await u.click(within(dialog).getByRole("button", { name: "เริ่มงาน" }));
@@ -266,7 +277,7 @@ async function openDialog(extra: object = {}) {
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame(snapshot({ sandbox_choice: true, recent_folders: recents, ...extra })));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   return { u, management, task, dialog: screen.getByRole("dialog") };
 }
 
@@ -284,7 +295,7 @@ it("Tab trap uses the real tab stops: with the second recent selected, Shift+Tab
 
 it("makes the background inert while the dialog is open, and restores it after", async () => {
   const { u, dialog } = await openDialog();
-  const plus = screen.getByRole("button", { name: "New task" });
+  const plus = plusButton();
   expect(plus.closest("[inert]")).not.toBeNull();
   expect(dialog.closest("[inert]")).toBeNull();
   await u.keyboard("{Escape}");
@@ -313,11 +324,11 @@ it("Cancel and backdrop close when idle; focus lands on + and never on the page 
   // false = default prevented, so a real browser does not move focus to <body> after the dialog closes.
   expect(fireEvent.mouseDown(dialog.parentElement as HTMLElement)).toBe(false);
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByRole("button", { name: "New task" })).toHaveFocus();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  expect(plusButton()).toHaveFocus();
+  await u.click(plusButton());
   // The control link drops while the dialog is open: "+" is disabled when Cancel closes it.
   act(() => management().onclose?.());
-  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   await u.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).not.toBe(document.body);

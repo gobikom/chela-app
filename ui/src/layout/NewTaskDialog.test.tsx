@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
+import { plusButton } from "../test/header";
 import { ManagedApp } from "../ManagedApp";
 import { FixtureSocket } from "../test/fixture-socket";
 
@@ -18,7 +19,7 @@ async function openDialog() {
   render(<ManagedApp token="fixture" open={open} />);
   act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [], recent_folders: ["~/Downloads"] }));
   const user = userEvent.setup();
-  const plus = screen.getByRole("button", { name: "New task" });
+  const plus = plusButton();
   await user.click(plus);
   return { user, plus, dialog: screen.getByRole("dialog") };
 }

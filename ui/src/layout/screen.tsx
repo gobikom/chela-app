@@ -1,18 +1,25 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
-export const SECTION = "mb-2 mt-8 text-xs font-semibold uppercase tracking-wide text-muted";
+export const SECTION = "lbl mb-2 mt-8";
 export const NOTE = "mt-2 text-sm text-muted";
-export const BOX = "rounded-md border border-line bg-panel px-4 py-3 text-sm";
+/** v6 `.group`: a card whose rows are separated by hairlines. */
+export const CARD = "divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card";
+export const BOX = "rounded-2xl border border-line bg-card px-4 py-3 text-sm";
 
-/** Scrollable read-only screen frame shared by Skills, Instructions and Connectors. */
-export function Screen({ title, intro, heading, children }: {
-  title: string; intro: string; heading: React.Ref<HTMLHeadingElement>; children: ReactNode;
+/**
+ * Page frame (v6 `.pagewrap` / `.page`): a column that scrolls on its own, a 900px page with the title and its one-line
+ * intro, then the page's tabs. The app body never scrolls; this does.
+ */
+export function Page({ title, intro, heading, children }: {
+  title: string; intro?: string; heading: Ref<HTMLHeadingElement>; children: ReactNode;
 }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[780px] px-6 py-8">
-        <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold outline-none">{title}</h1>
-        <p className="mt-1 text-sm text-muted">{intro}</p>
+    <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+      <div className="mx-auto flex w-full max-w-[900px] flex-col gap-[22px] px-9 pb-16 pt-7">
+        <div className="flex min-w-0 flex-col">
+          <h1 ref={heading} tabIndex={-1} className="h1 outline-none">{title}</h1>
+          {intro && <span className="text-[13px] text-muted">{intro}</span>}
+        </div>
         {children}
       </div>
     </div>

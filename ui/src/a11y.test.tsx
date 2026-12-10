@@ -9,6 +9,7 @@ import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
 import { createTaskStore } from "./bridge/store";
 import { FixtureSocket } from "./test/fixture-socket";
+import { plusButton } from "./test/header";
 import axe from "axe-core";
 import { a11yViolations, expectNoA11yViolations } from "./test/axe";
 import { TURN_FAILURE_REASONS } from "./protocol";
@@ -38,7 +39,15 @@ function managed(extra: object = choice, tasks: object[] = [initial]) {
   for (const t of tasks) act(() => task((t as { task: string }).task).onopen?.());
   return { management, task };
 }
-const rail = (key: string) => userEvent.setup().click(screen.getByRole("button", { name: i18n.t(`rail.${key}`) }));
+const press = (name: string) => userEvent.setup().click(screen.getByRole("button", { name }));
+const pickTab = (name: string) => userEvent.setup().click(screen.getByRole("tab", { name }));
+/** A screen by its old rail key: Skills, Instructions and Connectors are Customize tabs, AI services is a Settings tab. */
+async function rail(key: string) {
+  if (key === "settings") return press(i18n.t("rail.settings"));
+  if (key === "ai_services") { await press(i18n.t("rail.settings")); return pickTab(i18n.t("settings.tab.ai")); }
+  await press(i18n.t("rail.customize"));
+  return pickTab(i18n.t(`${key}.title`));
+}
 
 function cli(token: string | null = "tok") {
   const store = createTaskStore();
@@ -151,6 +160,30 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await rail("settings");
       await check();
     });
+    it.each(["safety", "display", "about"])("Settings tab: %s", async (id) => {
+      managed();
+      await rail("settings");
+      await pickTab(i18n.t(`settings.tab.${id}`));
+      await check();
+    });
+    it("Changes page with a count, and the rail with its badge and a tooltip shown", async () => {
+      const { task } = managed(choice, [initial, other]);
+      act(() => task(first).frame({ type: "changed_files", files: ["a"], more: 3, outside: 0, unshown: 0, unlisted: false }));
+      const u = userEvent.setup();
+      await u.hover(screen.getByRole("button", { name: i18n.t("rail.changes_count", { count: 4 }) }));
+      await check();
+      await u.click(screen.getByRole("button", { name: i18n.t("rail.changes_count", { count: 4 }) }));
+      await check();
+    });
+    it("every task tab state: needs OK, working, done, can't continue", async () => {
+      const { task } = managed(choice, [initial, other]);
+      act(() => task(first).frame({ type: "turn_started" }));
+      act(() => task(second).frame({ type: "approval_status", waiting: true }));
+      await check();
+      act(() => task(first).frame({ type: "turn_ended", stop_reason: "done" }));
+      act(() => task(second).frame({ type: "approval_status", waiting: false }));
+      await check();
+    });
     it("AI services with models and copy commands", async () => {
       const { task } = managed();
       act(() => task(first).frame(info));
@@ -218,7 +251,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       stubIpc(() => Promise.reject(new Error("denied")));
       managed();
       const u = userEvent.setup();
-      await u.click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      await u.click(plusButton());
       await check();
       await u.click(screen.getByRole("button", { name: i18n.t("newtask.choose") }));
       screen.getByText(i18n.t("newtask.picker_failed"));
@@ -232,14 +265,14 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
     });
     it("New task dialog with recents", async () => {
       managed();
-      await userEvent.setup().click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      await userEvent.setup().click(plusButton());
       screen.getByRole("dialog");
       await check();
     });
     it("New task dialog, empty path error", async () => {
       managed({ ...choice, recent_folders: [] });
       const u = userEvent.setup();
-      await u.click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      await u.click(plusButton());
       await u.click(screen.getByRole("button", { name: i18n.t("newtask.start") }));
       screen.getByRole("alert");
       await check();
@@ -247,7 +280,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
     it("New task dialog, model error", async () => {
       const { management } = managed();
       const u = userEvent.setup();
-      await u.click(screen.getByRole("button", { name: i18n.t("tabs.new") }));
+      await u.click(plusButton());
       await u.click(screen.getByRole("button", { name: i18n.t("newtask.start") }));
       act(() => management().frame({ type: "rejected", reason: "model_not_offered" }));
       screen.getByText(i18n.t("ai.error.model_not_offered"));

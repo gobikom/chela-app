@@ -27,7 +27,7 @@ export function FolderBar() {
   const level = info.sandbox === null ? null : t(`safety.short.${info.sandbox}`);
   const folder = spoofable(info.folder) ? null : info.folder;
   return (
-    <p data-folder-bar title={folder ?? undefined} className="ms-auto flex min-w-0 max-w-[60%] items-baseline gap-x-1 whitespace-nowrap text-sm text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
+    <p data-folder-bar title={folder ?? undefined} className="flex min-w-0 max-w-[calc(100%-40px)] items-baseline gap-x-1 whitespace-nowrap text-[12.5px] text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
       {folder !== null && <span className={narrow ? "sr-only" : "shrink-0"}>{t("folder.bar")}</span>}
       {folder !== null && " "}
       {folder !== null && (

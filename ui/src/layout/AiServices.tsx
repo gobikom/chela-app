@@ -2,13 +2,10 @@ import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import type { Provider, TurnFailureReason } from "../protocol";
 import { CopyCommand } from "../ui/CopyCommand";
-import { useHeadingFocus } from "./AppShell";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { usePreferences } from "./preferences";
+import { CARD, NOTE, SECTION } from "./screen";
 
-const SECTION = "mb-2 mt-8 text-xs font-semibold uppercase tracking-wide text-muted";
-const CARD = "divide-y divide-line rounded-md border border-line bg-panel";
-const NOTE = "mt-2 text-sm text-muted";
 
 /** Terminal commands that sign in. Constants, never translated and never text from chela. */
 const LOGIN_COMMAND: Partial<Record<Provider, string>> = { chatgpt: "chela login codex", grok: "chela login grok" };
@@ -83,7 +80,6 @@ export function serviceProviders(models: readonly { provider: Provider }[], info
 /** AI services: which model this task runs, the model for new tasks, and how to sign in. Nothing here is live status. */
 export function AiServices() {
   const { t } = useTranslation();
-  const heading = useHeadingFocus();
   const { info, failure } = useVisibleTask();
   const choice = useModelChoice();
   const preferences = usePreferences();
@@ -100,15 +96,13 @@ export function AiServices() {
   const status = failure !== null ? (STATUS[failure] ?? null) : null;
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[780px] px-6 py-8">
-        <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold outline-none">{t("ai.title")}</h1>
-        <p className="mt-1 text-sm text-muted">{t("ai.intro")}</p>
+    <div>
+        <p className="text-[13px] text-muted">{t("ai.intro")}</p>
 
         {taskLine !== null && (
           <>
             <h2 className={SECTION}>{t("ai.this_task")}</h2>
-            <div className="rounded-md border border-line bg-panel px-4 py-3 text-sm">
+            <div className="rounded-2xl border border-line bg-card px-4 py-3 text-sm">
               <p className="font-semibold" title={info?.model ?? undefined}>{taskLine}</p>
               <p className="text-muted">{t("ai.this_task_hint")}</p>
             </div>
@@ -127,7 +121,7 @@ export function AiServices() {
                       <label
                         key={model.id}
                         title={model.id}
-                        className="flex cursor-pointer items-start gap-3 rounded-md border border-line bg-panel px-4 py-3 text-sm motion-safe:transition-colors hover:bg-raised has-[:checked]:border-accent has-[:checked]:bg-accent/5 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+                        className="flex cursor-pointer items-start gap-3 min-h-[62px] rounded-[14px] border border-line bg-card px-3.5 py-3 text-sm motion-safe:transition-colors hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_rgba(34,211,238,.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
                       >
                         <input
                           type="radio"
@@ -146,7 +140,7 @@ export function AiServices() {
                           {modelValue(model.id, model.provider)}
                           {model.id === choice.defaultModel && " "}
                           {model.id === choice.defaultModel && (
-                            <span className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">{t("ai.default_badge")}</span>
+                            <span className="rounded-full bg-accent/[.12] px-[9px] py-0.5 text-xs font-semibold text-accent-t">{t("ai.default_badge")}</span>
                           )}
                         </span>
                       </label>
@@ -176,7 +170,6 @@ export function AiServices() {
           </>
         )}
         <p className={NOTE}>{t("ai.cant_check")}</p>
-      </div>
     </div>
   );
 }

@@ -98,11 +98,12 @@ describe("LanguageSwitch", () => {
     act(() => useStore.getState().addUser("kept message"));
     expect(sockets).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
     expect(screen.getByText("kept message")).not.toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "Language & display" }));
     await user.click(screen.getByRole("radio", { name: "ไทย" }));
     await user.click(screen.getByRole("radio", { name: "English" }));
-    await user.click(screen.getByRole("button", { name: "Tasks" }));
+    await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.close).not.toHaveBeenCalled();
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept message"]);
@@ -111,16 +112,16 @@ describe("LanguageSwitch", () => {
     expect(composer).toHaveValue("half-written draft");
   });
 
-  it("returns from Settings to the task when its tab is activated, but not via the disabled New task tab", async () => {
+  it("returns from Settings to the task when its tab is activated, but not via the disabled New task button", async () => {
     const { open } = stub();
     const user = userEvent.setup();
     render(<App store={useStore} token="tok" open={open as unknown as (u: string, p: string[]) => WebSocket} />);
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    await user.click(screen.getByRole("tab", { name: /New task/ }));
+    await user.click(within(screen.getByRole("banner")).getByRole("button", { name: "New task" }));
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await user.click(screen.getByRole("tab", { name: "Task 1" }));
+    await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
     expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("textbox", { name: "Message to chela" })).toBeVisible();
   });
 

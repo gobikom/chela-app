@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import { plusButton } from "../test/header";
 import { managementEvent } from "../bridge/management";
 import { ManagedDeck } from "./ManagedDeck";
 import { SafetyModeProvider } from "./safety";
@@ -11,10 +12,14 @@ import { FixtureSocket } from "../test/fixture-socket";
 
 /** "+" opens the start dialog; type a folder and press Start (no recents in these snapshots). */
 async function startTask(user: ReturnType<typeof userEvent.setup>, folder = "~/project") {
-  await user.click(screen.getByRole("button", { name: "New task" }));
+  await user.click(plusButton());
   await user.type(screen.getByRole("textbox", { name: "Or type a folder path" }), folder);
   await user.click(screen.getByRole("button", { name: "Start task" }));
 }
+
+/** A task's Close button lives in its own panel (v6: the close sits in the task's header row, not in the tab strip). */
+const closeBtn = (n: 1 | 2) =>
+  document.querySelector<HTMLButtonElement>(`#panel-000000000000000${n} [data-task-action="close"]`)!;
 
 const first = "0000000000000001";
 const second = "0000000000000002";
@@ -41,8 +46,9 @@ it("exposes one main landmark for the managed workspace, separate from its heade
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
   expect(screen.getByRole("main")).toBe(main);
   expect(within(main).getByText("Task controls connected")).toBeVisible();
-  expect(within(main).getByRole("tablist", { name: "Tasks" })).toBeVisible();
-  expect(within(main).getByRole("tabpanel", { name: "Task 1" })).toBeVisible();
+  // The task tabs live in the header (v6), not in main.
+  expect(within(header).getByRole("tablist", { name: "Tasks" })).toBeVisible();
+  expect(within(main).getByRole("tabpanel", { name: /^Task 1/ })).toBeVisible();
 });
 
 it("keeps roving tab focus, selected panel and keyboard activation in sync", async () => {
@@ -54,8 +60,8 @@ it("keeps roving tab focus, selected panel and keyboard activation in sync", asy
     open={() => new FixtureSocket() as unknown as WebSocket} create={create} close={close}
     tasks={event.tasks} />);
   const user = userEvent.setup();
-  const firstTab = screen.getByRole("tab", { name: "Task 1" });
-  const secondTab = screen.getByRole("tab", { name: "Task 2" });
+  const firstTab = screen.getByRole("tab", { name: /^Task 1/ });
+  const secondTab = screen.getByRole("tab", { name: /^Task 2/ });
   await user.tab();
   expect(firstTab).toHaveFocus();
   for (const [key, selected, other] of [
@@ -99,26 +105,31 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(await panel.findByText("reply A")).toBeVisible();
   expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
   await user.type(panel.getByRole("textbox"), "keep A");
-  await user.click(screen.getByRole("button", { name: "Close Task 2" }));
+  await user.click(closeBtn(2));
   expect(management.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: second }]);
-  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Close Task 2" })).toBeDisabled();
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
+  expect(closeBtn(2)).toHaveAttribute("aria-disabled", "true");
+  // Disabled, not hidden: still focusable, with the reason described and drawn in its tooltip.
+  expect(closeBtn(1)).toHaveAccessibleDescription("Another task action is still in progress.");
+  expect(closeBtn(1).querySelector("[data-tip]")).toHaveAttribute("data-reason", "Another task action is still in progress.");
   act(() => management.frame({ type: "result", operation: "close", id: second, disposition: "accepted" }));
-  expect(screen.getByRole("tab", { name: "Task 2" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toBeInTheDocument();
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "closing" }] }));
-  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(b.closed).toBe(true);
+  expect(closeBtn(2)).toHaveAccessibleDescription("This task is already closing.");
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "unconfirmed" }] }));
-  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeEnabled();
-  expect(screen.getByRole("button", { name: "Close Task 2" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  expect(closeBtn(2)).toHaveAccessibleDescription("This task can't be closed in its current state.");
+  expect(closeBtn(1)).not.toHaveAttribute("aria-disabled");
+  expect(closeBtn(2)).toHaveAttribute("aria-disabled", "true");
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(document.getElementById(`composer-${second}`)).toBeDisabled();
   expect(screen.getByText("Task 2: Task exit could not be confirmed")).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
-  expect(screen.queryByRole("tab", { name: "Task 2" })).toBeNull();
-  expect(screen.getByRole("tab", { name: "Task 1" })).toHaveFocus();
-  expect(screen.getByRole("button", { name: "New task" })).toBeEnabled();
+  expect(screen.queryByRole("tab", { name: /^Task 2/ })).toBeNull();
+  expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveFocus();
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   expect(panel.getByRole("textbox")).toHaveValue("keep A");
   expect(panel.getByText("reply A")).toBeVisible();
   expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
@@ -154,10 +165,10 @@ it("keeps two live clients and drafts independent across selection and closes an
   const active = () => within(screen.getByRole("tabpanel"));
   const user = userEvent.setup();
   await user.type(active().getByRole("textbox"), "draft A");
-  const tab = screen.getByRole("tab", { name: "Task 1" });
+  const tab = screen.getByRole("tab", { name: /^Task 1/ });
   tab.focus();
   await user.keyboard("{ArrowRight}");
-  expect(screen.getByRole("tab", { name: "Task 2" })).toHaveFocus();
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveFocus();
   await user.type(active().getByRole("textbox"), "prompt B");
   await user.click(active().getByRole("button", { name: "Send" }));
   expect(a.sent).toEqual([]);
@@ -173,7 +184,7 @@ it("keeps two live clients and drafts independent across selection and closes an
   expect(active().getByRole("textbox")).toHaveValue("draft A");
   expect(open).toHaveBeenCalledTimes(2);
 
-  await user.click(screen.getByRole("button", { name: "Close Task 2" }));
+  await user.click(closeBtn(2));
   expect(tab).toHaveFocus();
   expect(close).toHaveBeenCalledWith(second);
   expect(create).not.toHaveBeenCalled();
@@ -244,15 +255,15 @@ it("recovers focus as tasks arrive and leave and translates duplicate receipts",
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect(screen.getByText("Task controls connected")).toBeVisible();
   const user = userEvent.setup();
-  const newTask = screen.getByRole("button", { name: "New task" });
+  const newTask = plusButton();
   await startTask(user);
   const { request } = JSON.parse(management.sent[0]!);
   act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "duplicate" }));
   expect(screen.getByText("No open tasks")).toHaveFocus();
   expect(screen.getByText(/This task action was already received/)).toBeVisible();
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
-  expect(screen.getByRole("tab", { name: "Task 1" })).toHaveFocus();
-  await user.click(screen.getByRole("button", { name: "Close Task 1" }));
+  expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveFocus();
+  await user.click(closeBtn(1));
   act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect(newTask).toHaveFocus();
@@ -268,8 +279,8 @@ it("does not give a closure announcement the surviving task's new name", async (
   render(<ManagedApp token="fixture" open={open} />);
   const management = sockets[0]!;
   act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
-  const survivor = screen.getByRole("tab", { name: "Task 2" });
-  await userEvent.click(screen.getByRole("button", { name: "Close Task 1" }));
+  const survivor = screen.getByRole("tab", { name: /^Task 2/ });
+  await userEvent.click(closeBtn(1));
   expect(management.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: first }]);
   act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
   const updates = screen.getByRole("status", { name: "Task updates" });
@@ -277,7 +288,7 @@ it("does not give a closure announcement the surviving task's new name", async (
   act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "closing" }, other] }));
   expect(updates).not.toHaveTextContent("A task closed");
   act(() => management.frame({ type: "snapshot", tasks: [other] }));
-  expect(screen.getByRole("tab", { name: "Task 1" })).toBe(survivor);
+  expect(screen.getByRole("tab", { name: /^Task 1/ })).toBe(survivor);
   expect(survivor).toHaveFocus();
   expect(updates).toHaveTextContent("A task closed");
   expect(updates).not.toHaveTextContent("Task 1 closed");
@@ -290,7 +301,7 @@ it("announces a reported startup failure without calling it a confirmed close", 
   render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
   const updates = screen.getByRole("status", { name: "Task updates" });
   act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
-  expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
   act(() => management.frame({ type: "snapshot", tasks: [], failed: first }));
   expect.soft(within(updates).queryByText("Task could not start")).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
@@ -342,7 +353,7 @@ it.each(["receipt-first", "snapshot-first", "unknown"] as const)("attributes a c
   const receipt = () => act(() => manager.frame({ type: "result", operation: "close", id: first,
     disposition: order === "unknown" ? "unknown" : "accepted" }));
   snapshot([initial, other]);
-  await userEvent.setup().click(screen.getByRole("button", { name: "Close Task 1" }));
+  await userEvent.setup().click(closeBtn(1));
   if (order === "receipt-first") receipt();
   snapshot([other]);
   const status = screen.getByRole("status", { name: "Task updates" });
@@ -381,7 +392,7 @@ it("retains a failed startup with unresolved exit and attributes its eventual re
   expect(within(updates).getByText("Task 1: Task could not start. Its exit could not be confirmed")).toBeVisible();
   expect(within(updates).getByText("Quit Chela App.")).toBeVisible();
   expect(within(updates).queryByText(/switch to another task/i)).toBeNull();
-  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect(within(updates).getByText("Task could not start")).toBeVisible();
   expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
@@ -434,7 +445,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(screen.getByRole("textbox")).toHaveValue("unsent draft");
   expect(screen.getByRole("textbox")).toBeDisabled();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeEnabled();
+  expect(closeBtn(1)).not.toHaveAttribute("aria-disabled");
   expect(open).toHaveBeenCalledTimes(3);
   view.unmount();
 
@@ -443,10 +454,10 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   act(() => refreshed.frame({ type: "snapshot", tasks: [stopped] }));
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 1: Task stopped");
   expect(open).toHaveBeenCalledTimes(4);
-  await userEvent.click(screen.getByRole("button", { name: "Close Task 1" }));
+  await userEvent.click(closeBtn(1));
   expect(refreshed.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: first }]);
   act(() => refreshed.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
-  expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
   act(() => refreshed.frame({ type: "snapshot", tasks: [] }));
   expect(screen.queryByRole("tab")).toBeNull();
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
@@ -527,9 +538,9 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   expect(within(updates).getByText("Switch to another task or quit Chela App.")).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
   expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
-  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Close Task 2" })).toBeEnabled();
-  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
+  expect(closeBtn(2)).not.toHaveAttribute("aria-disabled");
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   try {
     await act(() => i18n.changeLanguage("th"));
     expect(within(updates).getByText("สลับไปงานอื่นหรือออกจาก Chela App")).toBeVisible();
@@ -619,9 +630,10 @@ it("keeps tab names free of the status dot and marks phases visually only", () =
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame({ type: "snapshot", tasks: [initial, { ...other, phase: "stopped" }] }));
   const tabs = screen.getAllByRole("tab");
-  expect(tabs.map((tab) => tab.textContent)).toEqual(["Task 1", "Task 2"]);
-  expect(tabs[0]).toHaveAccessibleName("Task 1");
-  expect(tabs[1]).toHaveAccessibleName("Task 2");
+  // The status icon is aria-hidden (its glyph is not in the name); its words follow the visible label.
+  expect(tabs[0]).toHaveAccessibleName("Task 1, Ready");
+  expect(tabs[1]).toHaveAccessibleName("Task 2, Can't continue");
+  expect(tabs[1]).toHaveAttribute("title", "Task 2 — Can't continue");
   for (const tab of tabs) expect(tab.querySelectorAll('span[aria-hidden="true"]')).toHaveLength(1);
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 2: Task stopped");
 });
@@ -634,8 +646,9 @@ it("offers Language only in Settings, in every managed state, without touching t
     expect(screen.queryByRole("radio", { name: "English" })).toBeNull();
     const before = sockets.size;
     await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("tab", { name: "Language & display" }));
     expect(screen.getByRole("radiogroup", { name: "Language" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Tasks" }));
+    await user.click(screen.getByRole("button", { name: "Customize" }));
     expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(sockets.size).toBe(before);
   };
@@ -644,11 +657,12 @@ it("offers Language only in Settings, in every managed state, without touching t
   view.rerender(<ManagedApp token="fixture" open={open} />);
   await settingsRoundTrip();
   act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
-  await user.click(screen.getByRole("tab", { name: "Task 2" }));
+  await user.click(screen.getByRole("tab", { name: /^Task 2/ }));
   await settingsRoundTrip();
   expect(management().closed).toBe(false);
-  expect(screen.getByRole("tab", { name: "Task 2" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tabpanel", { name: "Task 2" })).toBeVisible();
+  await user.click(screen.getByRole("tab", { name: /^Task 2/ }));
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tabpanel", { name: /^Task 2/ })).toBeVisible();
 });
 
 it("keeps the task tabs visible on Settings and returns to the activated task with its draft and sockets", async () => {
@@ -663,20 +677,20 @@ it("keeps the task tabs visible on Settings and returns to the activated task wi
   await user.click(screen.getByRole("button", { name: "Settings" }));
   expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   expect(screen.getByRole("tablist", { name: "Tasks" })).toBeVisible();
-  expect(screen.getByRole("tab", { name: "Task 1" })).toBeVisible();
-  expect(screen.queryByRole("tabpanel")).toBeNull();
+  expect(screen.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  expect(screen.queryByRole("tabpanel", { name: /^Task/ })).toBeNull();
   expect(composer).toBeInTheDocument();
   expect(composer).not.toBeVisible();
   expect(screen.getByRole("status", { name: "Task updates" })).toBeInTheDocument();
-  await user.click(screen.getByRole("tab", { name: "Task 2" }));
+  await user.click(screen.getByRole("tab", { name: /^Task 2/ }));
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("tabpanel", { name: "Task 2" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tabpanel", { name: /^Task 2/ })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Settings" }));
-  screen.getByRole("tab", { name: "Task 1" }).focus();
+  screen.getByRole("tab", { name: /^Task 1/ }).focus();
   await user.keyboard("{ArrowRight}{ArrowLeft}");
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
-  expect(screen.getByRole("tabpanel", { name: "Task 1" })).toBeVisible();
+  expect(screen.getByRole("tabpanel", { name: /^Task 1/ })).toBeVisible();
   expect(composer).toHaveValue("draft one");
   expect([...sockets.values()]).toEqual(live);
   expect(live.every((socket) => !socket.closed)).toBe(true);
@@ -702,24 +716,18 @@ it("keeps the manager notice, Retry and task updates visible and announced on Se
   expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
 });
 
-it.each(["create", "close"])("%s from Settings returns to Tasks with focus on a visible element", async (action) => {
+it("create from Settings returns to Tasks with focus on a visible element", async () => {
   const user = userEvent.setup();
   const { open, management } = managed();
   render(<ManagedApp token="fixture" open={open} />);
   act(() => management().frame({ type: "snapshot", tasks: [initial] }));
   await user.click(screen.getByRole("button", { name: "Settings" }));
-  if (action === "create") await startTask(user);
-  else await user.click(screen.getByRole("button", { name: "Close Task 1" }));
-  if (action === "create") act(() => management().frame({ type: "result", operation: "create", id: JSON.parse(management().sent[0]!).request, disposition: "accepted" }));
+  await startTask(user);
+  act(() => management().frame({ type: "result", operation: "create", id: JSON.parse(management().sent[0]!).request, disposition: "accepted" }));
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true");
   expect(document.activeElement).not.toBe(document.body);
   expect(document.activeElement).toBeVisible();
-  if (action === "close") {
-    act(() => management().frame({ type: "snapshot", tasks: [] }));
-    expect(document.activeElement).not.toBe(document.body);
-    expect(document.activeElement).toBeVisible();
-  }
 });
 
 it("keeps the management status first among status paragraphs and after the strip", () => {
@@ -741,7 +749,8 @@ it("emphasises the management status when the manager fails, not while it is rea
   render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
   expect(managementStatus()).toHaveTextContent("Task controls connected");
-  expect(managementStatus()).toHaveClass("text-muted");
+  // Connected and fine: the line is for screen readers only (v6 shows no status strip).
+  expect(managementStatus()).toHaveClass("sr-only");
   expect(managementStatus()).not.toHaveClass("text-warn");
 });
 
@@ -767,11 +776,11 @@ it("never re-shows a dismissed model refusal when a preferences save or another 
   expect(screen.queryByText(refusal)).toBeNull();
   // A save keeps New task and Close disabled while it waits, and its result raises nothing.
   view.rerender(<ManagedDeck {...props} inFlight={false} saving outcome="model_not_offered" />);
-  expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Close Task 1" })).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
   view.rerender(<ManagedDeck {...props} inFlight={false} saving={false} outcome="model_not_offered" />);
   expect(screen.queryByText(refusal)).toBeNull();
-  expect(screen.getByRole("button", { name: "New task" })).toBeEnabled();
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   // Nor does any later command this deck did not send as a create.
   view.rerender(<ManagedDeck {...props} inFlight outcome="model_not_offered" />);
   view.rerender(<ManagedDeck {...props} inFlight={false} outcome="model_not_offered" />);
@@ -810,8 +819,8 @@ it("marks the selected tab with weight and an accent bar, not only a background 
   act(() => { for (const s of sockets.values()) s.onopen?.(); });
   const [one, two] = screen.getAllByRole("tab");
   expect(one).toHaveAttribute("aria-selected", "true");
-  expect(one).toHaveClass("font-semibold", "shadow-[inset_0_-2px_0_hsl(var(--accent))]");
-  expect(two).not.toHaveClass("font-semibold");
+  expect(one).toHaveClass("bg-ctl-h", "shadow-[inset_0_-2px_0_hsl(var(--accent))]");
+  expect(two).not.toHaveClass("bg-ctl-h");
   expect(two!.className).not.toContain("shadow-");
 });
 
@@ -837,3 +846,4 @@ it("keeps the model-refusal status region mounted before its text, so it is anno
   expect(region()).toBe(before);
   expect(before).toHaveTextContent("That model is no longer offered. Pick another one.");
 });
+

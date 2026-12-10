@@ -1,80 +1,140 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
+import { TaskOwner } from "../bridge/owner";
+import { createTaskStore } from "../bridge/store";
+import { AppShell } from "./AppShell";
+import { SafetyModeProvider, type SafetyMode } from "./safety";
 import { Settings } from "./Settings";
 
 const { version } = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as { version: string };
 const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
-const row = (label: string) => screen.getByText(label, { selector: "span" }).parentElement!;
+const row = (label: string) => screen.getByText(label, { selector: "span" }).closest("[data-row]")!;
 
 beforeEach(async () => {
   localStorage.clear();
   await i18n.changeLanguage("en");
 });
 
-it("has one h1, then Safety, Display and About, and only the two Language radios are interactive", () => {
-  const { container } = render(<Settings />);
-  expect(screen.getAllByRole("heading").map((h) => [h.tagName, h.textContent])).toEqual([
-    ["H1", "Settings"],
-    ["H2", "Safety"],
-    ["H2", "Display"],
-    ["H2", "About"],
-  ]);
-  // The h1 is a programmatic focus target only (tabindex -1), not a tab stop.
-  const focusable = Array.from(container.querySelectorAll(FOCUSABLE)).filter((el) => el.getAttribute("tabindex") !== "-1");
-  expect(focusable.map((el) => (el as HTMLInputElement).type)).toEqual(["radio", "radio"]);
-  for (const role of ["button", "switch", "combobox", "checkbox", "link", "textbox"]) {
-    expect(screen.queryAllByRole(role), role).toHaveLength(0);
-  }
-  expect(screen.getAllByRole("radio")).toHaveLength(2);
+async function tab(name: string) {
+  await userEvent.setup().click(screen.getByRole("tab", { name }));
+}
+
+it("has one h1 and four page tabs; the default tab is AI services, with no fake controls", () => {
+  render(<AppShell><Settings /></AppShell>);
+  expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Settings"]);
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map((t) => t.textContent)).toEqual(["AI services", "Safety", "Language & display", "About"]);
+  expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false"]);
+  // Exactly one tab stop (roving), and the h1 is a programmatic focus target only.
+  expect(tabs.filter((t) => t.tabIndex === 0)).toHaveLength(1);
+  for (const role of ["switch", "combobox", "checkbox", "textbox"]) expect(screen.queryAllByRole(role), role).toHaveLength(0);
 });
 
-it("shows Theme as plain Dark text and Version from ui/package.json", () => {
-  render(<Settings />);
+it("Language & display: only the two Language radios are interactive, Theme is plain Dark text", async () => {
+  const { container } = render(<AppShell><Settings /></AppShell>);
+  await tab("Language & display");
+  const panel = screen.getByRole("tabpanel", { name: "Language & display" });
+  const focusable = Array.from(panel.querySelectorAll(FOCUSABLE)).filter((el) => el.getAttribute("tabindex") !== "-1");
+  expect(focusable.map((el) => (el as HTMLInputElement).type)).toEqual(["radio", "radio"]);
+  expect(screen.getAllByRole("radio")).toHaveLength(2);
   const theme = row("Theme");
   expect(theme).toHaveTextContent(/^ThemeDark$/);
   expect(theme.querySelectorAll(FOCUSABLE)).toHaveLength(0);
-  for (const role of ["radio", "switch", "button", "combobox"]) expect(within(theme).queryAllByRole(role)).toHaveLength(0);
-  expect(row("Version")).toHaveTextContent(`Versionchela app ${version}`);
+  expect(container.querySelectorAll("[role=switch]")).toHaveLength(0);
+  expect(screen.getByText("Changes every screen right away.")).toBeInTheDocument();
 });
 
-it("ends with one muted, non-focusable 'more soon' line and renders no fake controls", () => {
-  render(<Settings />);
+it("About: Version from ui/package.json, then one muted, non-focusable 'more soon' line and no fake controls", async () => {
+  render(<AppShell><Settings /></AppShell>);
+  await tab("About");
+  expect(row("Version")).toHaveTextContent(`Versionchela app ${version}`);
   const soon = screen.getByText("More settings are coming soon.");
   expect(soon.tagName).toBe("P");
   expect(soon).not.toHaveAttribute("tabindex");
   expect(soon).toHaveClass("text-muted");
   for (const text of ["Full access", "Always show technical details",
-    "Hooks", "Task history", "Open log folder", "Replay onboarding"]) {
+    "Hooks", "Task history", "Open log folder", "Replay setup"]) {
     expect(document.body).not.toHaveTextContent(text);
   }
 });
 
 it("switches language from the checked radio with the arrow keys", async () => {
-  render(<Settings />);
-  const user = userEvent.setup();
+  render(<AppShell><Settings /></AppShell>);
+  await tab("Language & display");
   screen.getByRole("radio", { name: "English" }).focus();
-  await user.keyboard("{ArrowRight}");
+  await userEvent.setup().keyboard("{ArrowRight}");
   expect(screen.getByRole("radio", { name: "ไทย" })).toBeChecked();
   expect(i18n.language).toBe("th");
 });
 
 it("renders fully in Thai", async () => {
-  render(<Settings />);
+  render(<AppShell><Settings /></AppShell>);
   await act(() => i18n.changeLanguage("th"));
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("การตั้งค่า");
-  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["ความปลอดภัย", "การแสดงผล", "เกี่ยวกับ"]);
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("ตั้งค่า");
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["บริการ AI", "ความปลอดภัย", "ภาษาและการแสดงผล", "เกี่ยวกับ"]);
+  await tab("ภาษาและการแสดงผล");
   expect(screen.getByRole("radiogroup", { name: "ภาษา" })).toBeInTheDocument();
   expect(row("ธีม")).toHaveTextContent("มืด");
+  await tab("เกี่ยวกับ");
   expect(row("เวอร์ชัน").lastChild).toHaveTextContent(/^chela app /);
   expect(screen.getByText("การตั้งค่าอื่น ๆ จะมีเพิ่มเร็ว ๆ นี้")).toBeInTheDocument();
 });
 
-it("outside managed mode (single-task page) promises nothing is remembered and shows no save status", () => {
-  render(<Settings />);
+it("outside managed mode (single-task page) promises nothing is remembered and shows no save status", async () => {
+  render(<AppShell><Settings /></AppShell>);
+  await tab("Safety");
   expect(document.body).not.toHaveTextContent("remembers these choices");
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+// The "only changes files inside the task folder" line must hold for every state it is shown in.
+function safetyPage(mode: SafetyMode, sandbox?: "read-only" | "workspace-write" | "danger-full-access" | null) {
+  const store = createTaskStore();
+  if (sandbox !== undefined) {
+    store.setState({ taskInfo: { folder: "~/shop", sandbox, model: null, provider: "chatgpt-codex", skills: [], connectors: [] } } as never);
+  }
+  render(
+    <SafetyModeProvider mode={mode}>
+      <TaskOwner store={store}><AppShell><Settings /></AppShell></TaskOwner>
+    </SafetyModeProvider>,
+  );
+}
+const BOUNDARY = "chela only changes files inside the folder you choose for a task.";
+
+it("Safety: the folder-boundary line shows where levels are chosen (both are sandboxed)", async () => {
+  safetyPage("choose");
+  await tab("Safety");
+  expect(screen.getByText(BOUNDARY)).toBeInTheDocument();
+});
+
+it("Safety: single-task page shows the line for a sandboxed task and never for Full access or an unknown level", async () => {
+  safetyPage("fixed", "workspace-write");
+  await tab("Safety");
+  expect(screen.getByText(BOUNDARY)).toBeInTheDocument();
+  cleanup();
+  safetyPage("fixed", "danger-full-access");
+  await tab("Safety");
+  expect(screen.getByText("Safety: Full access")).toBeInTheDocument();
+  expect(screen.queryByText(BOUNDARY)).toBeNull();
+  cleanup();
+  safetyPage("fixed", null);
+  await tab("Safety");
+  expect(screen.queryByText(BOUNDARY)).toBeNull();
+});
+
+it("Safety: levels the host cannot set make no boundary claim", async () => {
+  safetyPage("unavailable");
+  await tab("Safety");
+  expect(screen.getByText("Safety levels can't be chosen on this computer yet.")).toBeInTheDocument();
+  expect(screen.queryByText(BOUNDARY)).toBeNull();
+});
+
+it("Safety: nothing says the rest of the computer is protected or that chela never leaves the folder", async () => {
+  safetyPage("choose");
+  await tab("Safety");
+  expect(document.body.textContent).not.toMatch(/stays protected|never works outside/i);
 });

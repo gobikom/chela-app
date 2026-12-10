@@ -21,7 +21,7 @@ async function expectNoHorizontalScroll(page: Page, step: string) {
 
 /** "+" then Start with the keyboard only: Tab until the Start button has focus, press Enter. */
 async function startTaskWithKeyboard(page: Page) {
-  await page.getByRole("button", { name: "New task" }).focus();
+  await page.locator('[data-task-action="new"]').focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -46,7 +46,7 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   await startTaskWithKeyboard(page);
   const composer = page.getByRole("textbox", { name: "Message to chela" });
   await expect(composer).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
   await expect(page.getByText("14 files changed in this task")).toBeVisible();
   await expectAxeClean(page, `${label}: task started`);
   if (narrow) await expectNoHorizontalScroll(page, `${label}: task started`);
@@ -66,16 +66,21 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   await expectAxeClean(page, `${label}: settings EN`);
   if (narrow) await expectNoHorizontalScroll(page, `${label}: settings`);
   if (screenshots) await page.screenshot({ path: "e2e/out/settings-en.png" });
+  for (const tab of ["Safety", "Language & display", "About", "AI services"]) {
+    await page.getByRole("tab", { name: tab }).click();
+    await expectAxeClean(page, `${label}: settings tab ${tab}`);
+  }
+  await page.getByRole("tab", { name: "Language & display" }).click();
 
   // The radio is visually hidden; a user clicks its label.
   await page.getByText("ไทย", { exact: true }).click();
   await expect(page.getByRole("radio", { name: "ไทย" })).toBeChecked();
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
-  await expect(page.getByRole("heading", { name: "การตั้งค่า", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ตั้งค่า", level: 1 })).toBeVisible();
   await expectAxeClean(page, `${label}: settings TH`);
   if (screenshots) await page.screenshot({ path: "e2e/out/settings-th.png" });
 
-  await page.getByRole("button", { name: "งาน", exact: true }).click();
+  await page.getByRole("tab", { name: /^งาน 1/ }).click();
   await expect(page.getByRole("textbox", { name: "ข้อความถึง chela" })).toHaveValue("a draft that must survive");
   await expectAxeClean(page, `${label}: task TH`);
   if (narrow) await expectNoHorizontalScroll(page, `${label}: task TH`);
@@ -87,10 +92,164 @@ test("managed flow: new task, reply, settings, language, back (1280x800)", async
   await runFlow(page, "1280x800", { screenshots: true });
 });
 
-test("same flow at 640x400 (200% zoom of a 1280x800 window): no horizontal scroll on main", async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 400 });
-  await runFlow(page, "640x400", { narrow: true });
+test("same flow at the 960x640 minimum window: no horizontal scroll on main or the page", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await runFlow(page, "960x640", { narrow: true });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test("960x640: a very long draft never pushes the page: no vertical overflow and the composer stays inside the window", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  const composer = page.getByRole("textbox", { name: "Message to chela" });
+  await composer.fill(Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n"));
+  const metrics = await page.evaluate(() => ({
+    docOverflow: document.documentElement.scrollHeight - window.innerHeight,
+    bodyOverflow: document.body.scrollHeight - window.innerHeight,
+    height: window.innerHeight,
+  }));
+  expect(metrics.docOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.bodyOverflow).toBeLessThanOrEqual(0);
+  const box = await composer.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(metrics.height);
+  // The send button is inside the window too.
+  const send = await page.getByRole("button", { name: "Send" }).boundingBox();
+  expect(send!.y + send!.height).toBeLessThanOrEqual(metrics.height);
+  await expectAxeClean(page, "960x640 long draft");
+});
+
+test("tooltips: hover shows the reason on a disabled control, the pointer can move onto it, Escape dismisses it, and axe stays clean", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  const search = page.getByRole("button", { name: /Search/ });
+  await expect(search).toHaveAttribute("aria-disabled", "true");
+  await search.hover();
+  const tip = search.locator("[data-tip]");
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveAttribute("data-reason", "Coming soon");
+  await expectAxeClean(page, "disabled Search tooltip shown");
+  // Onto the label itself (hoverable) the way a pointer travels: across the bridge, then onto it. It stays.
+  await tip.locator("[data-tip-bridge]").hover();
+  await tip.hover();
+  await expect(tip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tip).toBeHidden();
+  // The rail's tooltip appears on keyboard focus too.
+  await page.locator('[data-rail="customize"]').focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator('[data-rail="settings"] [data-tip]')).toBeVisible();
+  await expectAxeClean(page, "rail tooltip on focus");
+});
+
+/** Switches the UI language through Settings, as a person would. */
+async function useThai(page: Page) {
+  await page.locator('[data-rail="settings"]').click();
+  await page.getByRole("tab", { name: "Language & display" }).click();
+  await page.getByText("ไทย", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "th");
+}
+
+/** axe's experimental label-content-name-mismatch (WCAG 2.5.3) is off by default; the rail's badge and tooltip must pass it. */
+async function expectLabelInName(page: Page, step: string) {
+  const { violations } = await new AxeBuilder({ page }).withRules(["label-content-name-mismatch"]).analyze();
+  expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`), `label in name at: ${step}`).toEqual([]);
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+    test(`rail Changes with a badge and its tooltip shown is axe-clean, label-content-name included (${lang} ${width}x${height})`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const bridge = await installFakeBridge(page);
+      await page.goto(MANAGED_ROUTE);
+      await startTaskWithKeyboard(page);
+      bridge.push({ type: "changed_files", files: ["a.md", "b.md"], more: 12, outside: 0, unshown: 0, unlisted: false });
+      if (lang === "th") await useThai(page);
+      const changes = page.locator('[data-rail="changes"]');
+      await expect(changes.locator("[data-badge]")).toHaveAttribute("data-count", "14");
+      await changes.hover();
+      await expect(changes.locator("[data-tip]")).toBeVisible();
+      await expectAxeClean(page, `badge + tooltip ${lang} ${width}x${height}`);
+      await expectLabelInName(page, `badge + tooltip ${lang} ${width}x${height}`);
+      // Same by keyboard focus.
+      await page.mouse.move(width / 2, height / 2);
+      await page.locator('[data-rail="customize"]').focus();
+      await page.keyboard.press("ArrowUp");
+      await expect(changes.locator("[data-tip]")).toBeVisible();
+      await expectLabelInName(page, `badge + focus tooltip ${lang} ${width}x${height}`);
+    });
+  }
+}
+
+for (const lang of ["en", "th"] as const) {
+  test(`960x640 (${lang}): a click aimed at the Skills tab right after hovering the rail is not caught by a tooltip`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    if (lang === "th") await useThai(page);
+    await page.locator('[data-rail="customize"]').click();
+    const skills = page.getByRole("tab", { name: lang === "en" ? "Skills" : "สกิล" });
+    const instructions = page.getByRole("tab", { name: lang === "en" ? "Instructions" : "คำสั่งประจำ" });
+    for (const rail of ["home", "customize"]) {
+      await page.locator(`[data-rail="${rail}"]`).hover();
+      await expect(page.locator(`[data-rail="${rail}"] [data-tip]`)).toBeVisible();
+      // Straight from the rail to the tab: the click must land on the tab (Playwright fails it if anything intercepts).
+      await instructions.click({ timeout: 3000 });
+      await expect(instructions).toHaveAttribute("aria-selected", "true");
+      await page.locator(`[data-rail="${rail}"]`).hover();
+      await skills.click({ timeout: 3000 });
+      await expect(skills).toHaveAttribute("aria-selected", "true");
+    }
+    // The hoverable part still works: onto the bridge, then the label, and it stays.
+    await page.locator('[data-rail="settings"]').hover();
+    const tip = page.locator('[data-rail="settings"] [data-tip]');
+    await expect(tip).toBeVisible();
+    await page.locator('[data-rail="settings"] [data-tip-bridge]').hover();
+    await tip.hover();
+    await expect(tip).toBeVisible();
+  });
+}
+
+for (const lang of ["en", "th"] as const) {
+  test(`960x640 (${lang}): the real pointer path (rail, bridge, tooltip, click Customize, then the page tabs) lands every click`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    if (lang === "th") await useThai(page);
+    const customize = page.locator('[data-rail="customize"]');
+    const tip = customize.locator("[data-tip]");
+    const skills = page.getByRole("tab", { name: lang === "en" ? "Skills" : "สกิล" });
+    const instructions = page.getByRole("tab", { name: lang === "en" ? "Instructions" : "คำสั่งประจำ" });
+    // 1-2. Hover the rail item, then travel onto the tooltip through the bridge: it is engaged and takes the pointer.
+    await customize.hover();
+    await expect(tip).toBeVisible();
+    await tip.locator("[data-tip-bridge]").hover();
+    await tip.hover();
+    await expect(tip).toHaveClass(/pointer-events-auto/);
+    // 3. Click Customize (from on the tooltip): the screen opens and the tooltip puts itself away.
+    await tip.click();
+    await expect(page.getByRole("heading", { level: 1, name: lang === "en" ? "Customize" : "ปรับแต่ง" })).toBeVisible();
+    await expect(tip).toBeHidden();
+    // 4-5. Straight on to the page tabs: each click must land on the tab, nothing in the way.
+    await skills.click({ timeout: 3000 });
+    await expect(skills).toHaveAttribute("aria-selected", "true");
+    await instructions.click({ timeout: 3000 });
+    await expect(instructions).toHaveAttribute("aria-selected", "true");
+    await skills.click({ timeout: 3000 });
+    await expect(skills).toHaveAttribute("aria-selected", "true");
+    // The pointer is still counted over the rail item's tooltip area only if it never left: leaving and entering brings it back.
+    await customize.hover();
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveClass(/pointer-events-none/);
+  });
+}
 
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
@@ -132,9 +291,11 @@ test("Skills, Instructions and Connectors screens are read-only and axe-clean", 
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTaskWithKeyboard(page);
+  await page.getByRole("button", { name: "Customize", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Customize", level: 1 })).toBeVisible();
   for (const name of ["Skills", "Instructions", "Connectors"]) {
-    await page.getByRole("button", { name, exact: true }).click();
-    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+    await page.getByRole("tab", { name, exact: true }).click();
+    await expect(page.getByRole("tabpanel", { name })).toBeVisible();
     await expect(page.locator('[role="switch"], textarea:visible')).toHaveCount(0);
     await expectAxeClean(page, `${name} screen`);
   }

@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import { plusButton } from "../test/header";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
 import { createTaskStore } from "../bridge/store";
@@ -111,7 +112,7 @@ it("navigating the steps saves nothing", async () => {
 
 it("the new-task dialog really offers another folder (the sentence in step 2 is true)", async () => {
   setup({ preferences: prefs({ first_run: false }) });
-  await click("New task");
+  await userEvent.setup().click(plusButton());
   expect(screen.getByRole("radio", { name: "~/shop" })).toBeVisible();
   expect(screen.getByPlaceholderText("~/Documents/my-project")).toBeVisible();
 });
@@ -156,6 +157,7 @@ async function pickReadOnly() {
 }
 async function presetInSettings(u: ReturnType<typeof userEvent.setup>) {
   await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "Safety" }));
   return screen.getByRole("radio", { name: /Read only/ });
 }
 

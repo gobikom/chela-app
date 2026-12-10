@@ -37,12 +37,14 @@ async function open(name: string, taskInfo: object | null = info()) {
   act(() => task.onopen?.());
   if (taskInfo) act(() => task.frame(taskInfo));
   const u = userEvent.setup();
-  await u.click(screen.getByRole("button", { name }));
+  // Customize is one rail slot; Skills, Instructions and Connectors are its page tabs.
+  await u.click(screen.getByRole("button", { name: i18n.t("rail.customize") }));
+  await u.click(screen.getByRole("tab", { name }));
   return u;
 }
 
 /** The open screen only: the task pane stays mounted (hidden) behind it and has its own composer. */
-const main = () => screen.getByRole("heading", { level: 1, name: /^(Skills|Instructions|Connectors)$/ }).parentElement!;
+const main = () => screen.getByRole("tabpanel");
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -60,7 +62,7 @@ it.each([
   [null, "chela didn't report its skills for this task."],
 ])("Skills count %s", async (skills, text) => {
   await open("Skills", info({ skills }));
-  expect(screen.getByRole("heading", { name: "Skills", level: 1 })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Skills" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText(text)).toBeInTheDocument();
   expect(screen.queryByText(en["skills.agent_model"])).toBeNull();
   expect(screen.getByText(en["skills.names_hidden"])).toBeInTheDocument();
@@ -83,7 +85,7 @@ it.each([
   [null, "chela didn't report its connectors for this task."],
 ])("Connectors count %s", async (connectors, text) => {
   await open("Connectors", info({ connectors }));
-  expect(screen.getByRole("heading", { name: "Connectors", level: 1 })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Connectors" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText(text)).toBeInTheDocument();
 });
 
@@ -97,7 +99,7 @@ it("Connectors copy writes the exact constant", async () => {
 
 it("Instructions shows the fixed path and no command or Copy", async () => {
   await open("Instructions");
-  expect(screen.getByRole("heading", { name: "Instructions", level: 1 })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Instructions" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText("~/.claude/CLAUDE.md")).toBeInTheDocument();
   expect(screen.getByText(en["instructions.global"])).toBeInTheDocument();
   expect(screen.getByText(en["instructions.edit_any"])).toBeInTheDocument();
@@ -115,10 +117,10 @@ it.each(["Skills", "Instructions", "Connectors"])("%s has no toggle, textarea or
   expect(scope.textContent).not.toMatch(/Running|\bOff\b/);
 });
 
-it.each([["Skills", "สกิล"], ["Instructions", "คำสั่งประจำ"], ["Connectors", "ตัวเชื่อมต่อ"]])("%s renders in Thai", async (name, title) => {
+it.each([["Skills", "สกิล"], ["Instructions", "คำสั่งประจำ"], ["Connectors", "การเชื่อมต่อ"]])("%s renders in Thai", async (name, title) => {
   await i18n.changeLanguage("th");
-  await open(i18n.t(`rail.${name.toLowerCase()}`));
-  expect(screen.getByRole("heading", { name: title, level: 1 })).toBeInTheDocument();
+  await open(i18n.t(`${name.toLowerCase()}.title`));
+  expect(screen.getByRole("tab", { name: title })).toHaveAttribute("aria-selected", "true");
 });
 
 it("Thai copy for the Instructions edit line is the settled text", () => {
