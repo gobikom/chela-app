@@ -62,16 +62,6 @@ it("does not mark a row for commands_blocked or unknown", async () => {
   expect(screen.queryByText("The AI service didn't work on the last task")).toBeNull();
 });
 
-it("hints for a failed turn on the single-task page keep the CLI wording and still offer the button", async () => {
-  const sockets: FixtureSocket[] = [];
-  const open = () => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; };
-  render(<App token="tok" open={open} />);
-  act(() => sockets[0]!.onopen?.());
-  act(() => { sockets[0]!.frame({ type: "turn_started" }); sockets[0]!.frame({ type: "turn_failed", reason: "usage_limit" }); sockets[0]!.frame({ type: "turn_ended", stop_reason: "error" }); });
-  expect(screen.getByText("Wait a while and try again, or restart chela with a different model.")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Open AI services" })).toBeVisible();
-});
-
 it("no button for commands_blocked or unknown", () => {
   const m = managed();
   render(<ManagedApp token="fixture" open={m.open} />);
@@ -102,18 +92,6 @@ it("single-task page: the API-key note makes no promise and offers no link or ad
 
 it("the Thai copy-failure text exists", () => {
   expect(i18n.getResource("th", "translation", "ai.copy_failed")).toBe("คัดลอกไม่ได้ เลือกคำสั่งแล้วคัดลอกเอง");
-});
-
-it("Open AI services (failed turn) moves focus to the Settings heading, on the AI services tab; the rail does not", async () => {
-  const m = managed();
-  render(<ManagedApp token="fixture" open={m.open} />);
-  act(() => m.management().frame(snapshot(choice)));
-  act(() => m.task(first).onopen?.());
-  act(() => m.task(first).frame(info()));
-  act(() => { m.task(first).frame({ type: "turn_started" }); m.task(first).frame({ type: "turn_failed", reason: "model_unavailable" }); m.task(first).frame({ type: "turn_ended", stop_reason: "error" }); });
-  await user().click(screen.getByRole("button", { name: "Open AI services" }));
-  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
-  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
 });
 
 it("the rail keeps focus on its own button", async () => {
@@ -271,21 +249,6 @@ it("a failure for an API-key service marks its row in the API-key group", async 
   const { task } = await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }], default_model: "deepseek-v4" }, info({ model: "deepseek-v4", provider: "deepseek" }));
   act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason: "usage_limit" }); });
   expect(screen.getByText("The AI service didn't work on the last task").closest("li")).toBe(groupRows("Pay-per-use API keys")[2]);
-});
-
-it("the failed-turn button opens AI services; the choice-mode hint replaces the restart hint", async () => {
-  const m = managed();
-  render(<ManagedApp token="fixture" open={m.open} />);
-  act(() => m.management().frame(snapshot(choice)));
-  act(() => m.task(first).onopen?.());
-  act(() => m.task(first).frame(info()));
-  act(() => { m.task(first).frame({ type: "turn_started" }); m.task(first).frame({ type: "turn_failed", reason: "model_unavailable" }); m.task(first).frame({ type: "turn_ended", stop_reason: "error" }); });
-  expect(screen.getByText("Start a new task with another model, then send your message there.")).toBeVisible();
-  expect(screen.queryByText(/Restart chela/)).toBeNull();
-  await user().click(screen.getByRole("button", { name: "Open AI services" }));
-  expect(rail("Settings")).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByText("The AI service didn't work on the last task")).toBeVisible();
 });
 
 it("the single-task page lists the same rows, no Defaults, no link, and the Thai screen", async () => {

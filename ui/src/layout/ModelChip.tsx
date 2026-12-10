@@ -11,7 +11,9 @@ const NOTE = "px-2.5 py-1 text-xs text-muted";
 
 /** One-letter mark of a service, drawn beside the model name (decoration: the service is also named in words). */
 function Mark({ letter }: { letter: string }) {
-  return <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-[10px] font-extrabold text-accent-t">{letter}</span>;
+  // Drawn by CSS, not DOM text: the chip's name already says the service, and a visible letter that is not in that name
+  // fails WCAG 2.5.3 (Label in Name).
+  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-[10px] font-extrabold text-accent-t after:content-[attr(data-letter)]" />;
 }
 
 /**
@@ -20,11 +22,17 @@ function Mark({ letter }: { letter: string }) {
  * so every offered model is selectable and the popover says so honestly. With one model there is nothing to pick:
  * it is shown as a label. With none, nothing is shown.
  */
-export function ModelChip({ disabled = false }: { disabled?: boolean }) {
+export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
+  disabled?: boolean;
+  /** Open the picker once (an error card sent the person here to use another AI service); `onOpened` clears the request. */
+  openRequest?: boolean;
+  onOpened?: () => void;
+}) {
   const { t } = useTranslation();
   const choice = useModelChoice();
   const preferences = usePreferences();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const chip = useRef<HTMLButtonElement>(null);
   const id = useId();
   const selected = choice.selected;
   // A create is waiting: the choice is frozen, so an open popover must not stay editable.
@@ -39,6 +47,13 @@ export function ModelChip({ disabled = false }: { disabled?: boolean }) {
     if (chip && (!onlyIfInside || inside)) setTimeout(() => { if (alive.current) chip.focus(); }, 0);
   };
   useEffect(() => { if (disabled) closeToChip(true); }, [disabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!openRequest) return;
+    // Busy (a create is waiting): keep the request until the picker can open, and keep focus on the chip meanwhile.
+    if (disabled && chip.current) { chip.current.focus(); return; }
+    if (chip.current) setAnchor(chip.current);
+    onOpened?.();
+  }, [openRequest, disabled]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!choice.managed || selected === null) return null;
   const name = modelLabel(selected.id);
   const service = t(`ai.provider.${selected.provider}`);
@@ -53,7 +68,7 @@ export function ModelChip({ disabled = false }: { disabled?: boolean }) {
   }
   return (
     <>
-      <button type="button" data-chip="model" aria-haspopup="dialog" aria-expanded={anchor !== null}
+      <button ref={chip} type="button" data-chip="model" aria-haspopup="dialog" aria-expanded={anchor !== null}
         aria-disabled={disabled || undefined} title={selected.id}
         aria-label={`${t("model.chip_label")}: ${name}, ${service}`}
         onClick={disabled ? undefined : (event) => { const next = event.currentTarget; setAnchor((now) => (now === next ? null : next)); }}

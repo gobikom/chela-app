@@ -16,7 +16,7 @@ function Badge({ count }: { count: number }) {
   return null;
 }
 function Action({ reason, open }: { reason: string | null; open: () => void }) {
-  useNewTaskAction({ reason, open });
+  useNewTaskAction({ reason, open, openWithModel: open, startingReason: null });
   return null;
 }
 

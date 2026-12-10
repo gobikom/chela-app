@@ -7,6 +7,7 @@ import { Palette, PaletteProvider, isApple, usePalette } from "./Palette";
 import { Settings, type SettingsTab } from "./Settings";
 import { SafetyProvider } from "./safety";
 import { Icon, type IconName } from "../ui/icons";
+import { useOnline } from "./online";
 import { TipButton } from "../ui/Tooltip";
 
 /** The four screens the rail reaches. `tasks` is the task view itself (no rail slot: the header tabs are its way in). */
@@ -19,7 +20,14 @@ export type Target = Section | CustomizeTab | "ai_services" | "safety_settings" 
 // The rail keeps focus on its own button, so arrowing through it is never interrupted.
 type ShowOptions = { focusHeading?: boolean };
 /** `reason` is the translated words for why it cannot run now (null while it can). */
-type NewTask = { reason: string | null; open: () => void };
+type NewTask = {
+  reason: string | null;
+  open: () => void;
+  /** The same, with the model picker open (an error card's "Start a new task with another AI service"). */
+  openWithModel: () => void;
+  /** Why "another AI service" cannot start now (a create is in flight: it would race the picker request); null when it can. */
+  startingReason: string | null;
+};
 type ShellValue = {
   section: Section;
   customizeTab: CustomizeTab;
@@ -59,11 +67,14 @@ export function useNewTaskAction(action: NewTask | null) {
   const reason = action ? action.reason : null;
   const open = useRef(action?.open);
   open.current = action?.open;
+  const startingReason = action ? action.startingReason : null;
+  const openWithModel = useRef(action?.openWithModel);
+  openWithModel.current = action?.openWithModel;
   useEffect(() => {
-    setNewTask(action ? { reason, open: () => open.current?.() } : null);
+    setNewTask(action ? { reason, startingReason, open: () => open.current?.(), openWithModel: () => openWithModel.current?.() } : null);
     return () => setNewTask(null);
     // The stable wrapper above always calls the latest `open`.
-  }, [action === null, reason, setNewTask]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [action === null, reason, startingReason, setNewTask]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 /** Ref for a screen's h1: focuses it on mount when the screen was opened by an in-page button. */
@@ -174,10 +185,23 @@ function Rail() {
   );
 }
 
+/** The offline notice under the header (v6 `banner warn`). The live region is always mounted, so the change is announced. */
+function OfflineBanner() {
+  const { t } = useTranslation();
+  const online = useOnline();
+  return (
+    <div aria-live="polite" data-offline-banner={online ? undefined : ""}
+      className={online ? undefined : "flex shrink-0 items-center gap-2.5 border-b border-line bg-warn/[.12] px-4 py-2 text-[13px] text-warn"}>
+      {!online && <><Icon name="wifioff" size={16} /><span className="min-w-0 [overflow-wrap:anywhere]">{t("offline.banner")}</span></>}
+    </div>
+  );
+}
+
 function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
   const { t } = useTranslation();
   const { show } = useSection();
   const { openPalette } = usePalette();
+  const online = useOnline();
   return (
     <header className="col-span-2 row-start-1 flex min-w-0 items-center gap-1.5 border-b border-line px-3">
       {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
@@ -195,6 +219,11 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
         {t("header.search")}
         <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] leading-[1.3]">{isApple() ? "⌘K" : "Ctrl K"}</kbd>
       </button>
+      {!online && (
+        <span data-offline-chip className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-bad/[.14] px-[9px] py-0.5 text-xs font-semibold leading-normal text-bad">
+          <Icon name="wifioff" size={13} />{t("offline.chip")}
+        </span>
+      )}
     </header>
   );
 }
@@ -247,7 +276,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="grid h-screen min-h-[640px] min-w-[960px] grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <Header slot={setHeaderSlot} />
       <Rail />
-      <main className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{children}</main>
+      <main className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col"><OfflineBanner />{children}</main>
     </div>
     <Palette />
     </PaletteProvider>

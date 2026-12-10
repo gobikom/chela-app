@@ -402,7 +402,13 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   // Home is always reachable: it says itself why Send cannot run (offline, two tasks open, busy), in words.
   const [homeFocus, setHomeFocus] = useState(0);
   const openNewTask = () => { show("home"); setHomeFocus((n) => n + 1); };
-  useNewTaskAction({ reason: null, open: openNewTask });
+  // An error card's "Start a new task with another AI service": Home, with the model picker opened once.
+  const [homeModelOpen, setHomeModelOpen] = useState(false);
+  const openNewTaskWithModel = () => { show("home"); setHomeModelOpen(true); };
+  // A request nobody consumed (Home went away) must not open the picker the next time Home shows.
+  useEffect(() => { if (!homeOn) setHomeModelOpen(false); }, [homeOn]);
+  useNewTaskAction({ reason: null, open: openNewTask, openWithModel: openNewTaskWithModel,
+    startingReason: busy || homeSending ? t("tabs.reason.busy") : null });
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   function sendHome() {
@@ -594,7 +600,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
-          onSend={sendHome} focusKey={section === "home" ? homeFocus : 0} />
+          onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}
+          modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
       <Welcome folderStart={welcomeStart} />

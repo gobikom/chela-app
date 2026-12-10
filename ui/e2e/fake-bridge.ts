@@ -7,6 +7,7 @@ const fixtures = resolve(import.meta.dirname, "../../contract/fixtures");
 const json = (file: string) => JSON.parse(readFileSync(resolve(fixtures, file), "utf8")) as Record<string, unknown>;
 
 export const TASK = "0000000000000001";
+export const TASK2 = "0000000000000002";
 export const TOKEN = "e2e";
 export const MANAGED_ROUTE = `/?tasks=1#t=${TOKEN}`;
 export const REPLY = "I made a short plan for your folder.";
@@ -23,6 +24,9 @@ export type FakeBridge = {
   push: (frame: object) => void;
   /** Commands the UI sent on `/manage`, parsed. */
   managed: Record<string, unknown>[];
+  /** While true, a `create` is not answered (the create stays in flight) until `release()`. */
+  hold: boolean;
+  release: () => void;
 };
 type Options = {
   /** Desktop first launch: the snapshot carries `preferences.first_run: true` and the launch task is already open. */
@@ -49,7 +53,8 @@ const CATALOG = [
  */
 export async function installFakeBridge(page: Page, { firstRun = false, savedPreferences = false, catalog = false, models }: Options = {}): Promise<FakeBridge> {
   const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
-  const bridge: FakeBridge = { sent: [], push: () => {}, managed: [] };
+  const bridge: FakeBridge = { sent: [], push: () => {}, managed: [], hold: false, release: () => {} };
+  const created: string[] = [];
   const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(JSON.stringify(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
@@ -61,10 +66,24 @@ export async function installFakeBridge(page: Page, { firstRun = false, savedPre
         ws.send(JSON.stringify({ ...base, preferences: preferences(false) }));
       }
       if (command.type === "create" && command.request) {
-        ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
-        ws.send(JSON.stringify({ ...base, tasks: [{ task: TASK, request: command.request, phase: "ready" }] }));
+        // The first create makes TASK; a later one makes TASK2 next to it (a distinct id: the deck keys tasks by it).
+        const second = created.length > 0;
+        created.push(command.request);
+        const answer = () => {
+          ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
+          ws.send(JSON.stringify({ ...base, tasks: second
+            ? [{ task: TASK, request: created[0], phase: "ready" }, { task: TASK2, request: command.request, phase: "ready" }]
+            : [{ task: TASK, request: command.request, phase: "ready" }] }));
+        };
+        if (bridge.hold) bridge.release = () => { bridge.hold = false; answer(); };
+        else answer();
       }
     });
+  });
+  await page.routeWebSocket(new RegExp(`/task/${TASK2}/ws$`), (ws) => {
+    ws.send(JSON.stringify(taskInfo));
+    ws.send(JSON.stringify(changedFiles));
+    ws.onMessage(() => {});
   });
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
     bridge.push = (frame) => ws.send(JSON.stringify(frame));

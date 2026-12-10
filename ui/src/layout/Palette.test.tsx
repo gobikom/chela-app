@@ -11,7 +11,7 @@ const openNew = vi.fn();
 
 function Registry({ tasks = ["Task 1 · Downloads", "Task 2 · Shop"], reason = null }: { tasks?: string[]; reason?: string | null }) {
   usePaletteTasks(tasks.map((title, index) => ({ id: `t${index}`, title, state: index === 0 ? "Working" : "Done", select: () => select(index) })));
-  useNewTaskAction({ reason, open: openNew });
+  useNewTaskAction({ reason, open: openNew, openWithModel: openNew, startingReason: null });
   return null;
 }
 const shell = (children = <Registry />) => render(<AppShell><TaskView>{children}<button type="button">task button</button></TaskView></AppShell>);

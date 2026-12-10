@@ -1,0 +1,310 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../i18n";
+import en from "../i18n/en.json";
+import th from "../i18n/th.json";
+import { App } from "../App";
+import { ManagedApp } from "../ManagedApp";
+import { TURN_FAILURE_REASONS, type TurnFailureReason } from "../protocol";
+import { FixtureSocket } from "../test/fixture-socket";
+import { ErrorCard } from "./ErrorCard";
+
+const first = "0000000000000001";
+const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
+const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
+const GROK = { id: "grok-sub/grok-4.7", provider: "grok" };
+const DEEP = { id: "deepseek-v4", provider: "deepseek" };
+const choice = { models: [CLAUDE, GPT, GROK], default_model: CLAUDE.id, sandbox_choice: true, recent_folders: ["~/shop"] };
+const info = (provider: string, model = GPT.id) => ({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", model, provider });
+
+function managed(extra: object = choice) {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [{ task: first, request: null, phase: "ready" }], ...extra }));
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => task.onopen?.());
+  return { management, task };
+}
+const fail = (task: FixtureSocket, reason: string) => act(() => {
+  for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason }, { type: "turn_ended", stop_reason: "error" }]) task.frame(frame);
+});
+const card = (reason: string) => screen.getByRole("region", { name: i18n.t(`err.${reason}.title`) });
+
+beforeEach(async () => { await i18n.changeLanguage("en"); });
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe.each(["en", "th"])("one card per reason (%s)", (lang) => {
+  it.each(TURN_FAILURE_REASONS)("%s: What happened / Why / How to fix, from fixed keys only", async (reason) => {
+    await i18n.changeLanguage(lang);
+    const { task } = managed();
+    act(() => task.frame(info("grok", GROK.id)));
+    fail(task, reason);
+    const c = within(card(reason));
+    for (const label of ["err.what", "err.why", "err.fix"]) expect(c.getByText(i18n.t(label))).toBeInTheDocument();
+    expect(c.getByText(i18n.t(`err.${reason}.why`))).toBeInTheDocument();
+    // The old one-line failure copy is gone from the page body (it stays in the polite announcement only).
+    // The polite announcement is the card's own title, so it can never say more than the card.
+    expect([...document.querySelectorAll('[aria-live="polite"]')].map((e) => e.textContent)).toContain(i18n.t(`err.${reason}.title`));
+    expect(Object.keys(en).filter((k) => k.startsWith("chat.failed"))).toEqual([]);
+  });
+});
+
+describe("honest copy", () => {
+  const dict = { en, th } as const;
+  const keys = Object.keys(en).filter((k) => k.startsWith("err.") || k.startsWith("offline."));
+  it.each(["en", "th"] as const)("(%s) promises no reset time, in-app sign-in, key setup, settings, logs, auto-retry or kept conversation", (lang) => {
+    const all = keys.map((k) => (dict[lang] as Record<string, string>)[k]).join("\n");
+    // EN words and the Thai words that would claim the same things.
+    const forbidden = lang === "en"
+      ? [/\bat \d/i, /after \d/i, /carr(y|ies) over/i, /reconnect on its own/i, /try again on its own/i, /automatic/i, /Sign in again\b(?!\s+in Terminal|\s+with)/, /log file/i, /\bView log/i, /open System Settings/i, /Verified|Connected|Signed out/]
+      : [/โดยอัตโนมัติ/, /ต่อเนื่องเหมือนเดิม/, /ล็อก/, /เชื่อมต่อใหม่เอง/, /ลองใหม่เอง/];
+    for (const pattern of forbidden) expect(all, String(pattern)).not.toMatch(pattern);
+  });
+  it("has the same keys and {{holes}} in EN and TH", () => {
+    for (const k of keys) {
+      expect((th as Record<string, string>)[k], k).toBeTruthy();
+      expect(((th as Record<string, string>)[k]!.match(/{{\w+}}/g) ?? []).sort(), k).toEqual((en[k as keyof typeof en].match(/{{\w+}}/g) ?? []).sort());
+    }
+  });
+});
+
+describe("sign_in_required", () => {
+  it.each([["chatgpt", "chela login codex"], ["grok", "chela login grok"]])("%s: the command to copy, with what it prints", async (provider, command) => {
+    const { task } = managed();
+    act(() => task.frame(info(provider)));
+    fail(task, "sign_in_required");
+    const c = within(card("sign_in_required"));
+    expect(c.getByText(command)).toBeVisible();
+    expect(c.getByText(en["err.login_note"])).toBeVisible();
+    expect(c.getByText(en["err.sign_in_required.fix_command"])).toBeVisible();
+    // There is no in-app sign-in and no pretend control.
+    expect(c.queryByRole("button", { name: /sign in|log in|connect/i })).toBeNull();
+  });
+  it("Copy writes exactly the command (and says so)", async () => {
+    const u = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+    const { task } = managed();
+    act(() => task.frame(info("chatgpt")));
+    fail(task, "sign_in_required");
+    await u.click(within(card("sign_in_required")).getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("chela login codex");
+    expect(await within(card("sign_in_required")).findAllByText("Copied")).not.toHaveLength(0);
+  });
+  it("Claude Code: sign in with the app, no command", () => {
+    const { task } = managed();
+    act(() => task.frame(info("claude_code", CLAUDE.id)));
+    fail(task, "sign_in_required");
+    const c = within(card("sign_in_required"));
+    expect(c.getByText(en["err.sign_in_required.fix_app"])).toBeVisible();
+    expect(c.queryByRole("button", { name: "Copy" })).toBeNull();
+    expect(c.queryByText(/chela login/)).toBeNull();
+  });
+  it("an API-key service: keys are set up in chela itself, outside the app (no key form, no link)", () => {
+    const { task } = managed({ ...choice, models: [CLAUDE, DEEP] });
+    act(() => task.frame(info("deepseek", DEEP.id)));
+    fail(task, "sign_in_required");
+    const c = within(card("sign_in_required"));
+    expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
+    // A key changed outside the app is only read at start; a token works too.
+    expect(en["err.sign_in_required.fix_key"]).toMatch(/key or token.*quit and reopen chela app/);
+    expect(th["err.sign_in_required.fix_key"]).toMatch(/โทเค็น.*ออกจาก chela app แล้วเปิดใหม่/);
+    expect(c.queryByRole("textbox")).toBeNull();
+    expect(c.queryByRole("link")).toBeNull();
+    expect(c.getByText(/DeepSeek/)).toBeVisible();
+  });
+  it("an unknown service reads \"the AI service\", never \"Other service\"", () => {
+    const { task } = managed();
+    act(() => task.frame(info("other", "x/unlisted")));
+    fail(task, "sign_in_required");
+    expect(within(card("sign_in_required")).getByText("chela couldn't send your message to the AI service.")).toBeVisible();
+  });
+});
+
+describe("the new-task action", () => {
+  it.each(["sign_in_required", "usage_limit", "model_unavailable"] as TurnFailureReason[])("%s: goes to Home with the model picker open, and sends nothing", async (reason) => {
+    const { task, management } = managed();
+    act(() => task.frame(info("chatgpt")));
+    fail(task, reason);
+    const sentBefore = [management.sent.length, task.sent.length];
+    await userEvent.setup().click(within(card(reason)).getByRole("button", { name: "Start a new task with another AI service" }));
+    expect(screen.getByRole("heading", { level: 1, name: en["home.title"] })).toBeVisible();
+    const dialog = screen.getByRole("dialog", { name: en["model.for_new"] });
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(3);
+    expect([management.sent.length, task.sent.length]).toEqual(sentBefore);
+  });
+  it("focus lands in the picker, on the selected model (not in Home's message box)", async () => {
+    const { task } = managed();
+    act(() => task.frame(info("chatgpt")));
+    fail(task, "usage_limit");
+    await userEvent.setup().click(within(card("usage_limit")).getByRole("button", { name: en["err.new_task"] }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(within(screen.getByRole("dialog")).getByRole("radio", { checked: true })).toHaveFocus();
+  });
+  it("while a create is in flight the action is aria-disabled with a reason, then works once it settles (no lost picker request)", async () => {
+    const { task, management } = managed();
+    act(() => task.frame(info("chatgpt")));
+    const u = userEvent.setup();
+    // Home starts a second task; its create is accepted but the new task has not appeared yet.
+    await u.click(document.querySelector<HTMLElement>('[data-task-action="new"]')!);
+    await u.type(screen.getByRole("textbox", { name: en["chat.input_label"] }), "Tidy this{Enter}");
+    const create = JSON.parse(management.sent.find((l) => l.includes('"create"'))!) as { request: string };
+    act(() => management.frame({ type: "result", operation: "create", id: create.request, disposition: "accepted" }));
+    await u.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    fail(task, "usage_limit");
+    const action = within(card("usage_limit")).getByRole("button", { name: en["err.new_task"] });
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(en["tabs.reason.busy"]);
+    await u.click(action);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The create settles: the new task appears (the deck shows it); the action works again on Task 1.
+    act(() => management.frame({ type: "snapshot", tasks: [{ task: first, request: null, phase: "ready" }, { task: "0000000000000002", request: create.request, phase: "ready" }], ...choice }));
+    await u.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    const again = within(card("usage_limit")).getByRole("button", { name: en["err.new_task"] });
+    expect(again).not.toHaveAttribute("aria-disabled");
+  });
+  describe("the action waits for any command, with one true reason (create, close, preferences save)", () => {
+    const second = "0000000000000002";
+    const prefs = { preferences: { language: null, sandbox: null, model: null, model_reset: false, first_run: false } };
+    function two() {
+      const sockets = new Map<string, FixtureSocket>();
+      const open = (url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; };
+      render(<ManagedApp token="fixture" open={open} />);
+      const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+      const tasks = [{ task: first, request: null, phase: "ready" }, { task: second, request: "001122aabbccddee", phase: "ready" }];
+      act(() => management.frame({ type: "snapshot", tasks, ...choice, ...prefs }));
+      const t1 = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+      act(() => t1.onopen?.()); act(() => sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!.onopen?.());
+      act(() => t1.frame(info("chatgpt")));
+      fail(t1, "usage_limit");
+      return { management, tasks };
+    }
+    const action = () => within(card("usage_limit")).getByRole("button", { name: en["err.new_task"] });
+
+    it("closing a task: disabled with the neutral reason; enabled when the close settles", async () => {
+      const { management, tasks } = two();
+      const u = userEvent.setup();
+      expect(action()).not.toHaveAttribute("aria-disabled");
+      await u.click(screen.getByRole("tab", { name: /^Task 2/ }));
+      await u.click(screen.getByRole("button", { name: "Close Task 2" }));
+      await u.click(screen.getByRole("tab", { name: /^Task 1/ }));
+      expect(action()).toHaveAttribute("aria-disabled", "true");
+      expect(action()).toHaveAccessibleDescription(en["tabs.reason.busy"]);
+      await u.click(action());
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const close = JSON.parse(management.sent.find((l) => l.includes('"close"'))!) as { request: string };
+      act(() => management.frame({ type: "result", operation: "close", id: close.request, disposition: "accepted" }));
+      act(() => management.frame({ type: "snapshot", tasks: [tasks[0]], ...choice }));
+      expect(action()).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("saving a preference: disabled with the same reason; enabled when the save settles", async () => {
+      const { management, tasks } = two();
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: en["rail.settings"] }));
+      await u.selectOptions(screen.getByRole("combobox", { name: "Model for new tasks" }), GPT.id);
+      const save = JSON.parse(management.sent.filter((l) => l.includes('"preferences"')).at(-1)!) as { request: string };
+      await u.click(screen.getByRole("button", { name: /chela, Tasks/ }));
+      expect(action()).toHaveAttribute("aria-disabled", "true");
+      expect(action()).toHaveAccessibleDescription(en["tabs.reason.busy"]);
+      act(() => management.frame({ type: "result", operation: "preferences", id: save.request, disposition: "accepted" }));
+      act(() => management.frame({ type: "snapshot", tasks, ...choice, ...prefs }));
+      expect(action()).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("the reason is fixed EN and TH text (rule #21)", () => {
+      expect(en["tabs.reason.busy"]).toBeTruthy();
+      expect(th["tabs.reason.busy"]).toBeTruthy();
+    });
+  });
+  it("the picker opens once: leaving Home and coming back does not reopen it", async () => {
+    const { task } = managed();
+    act(() => task.frame(info("chatgpt")));
+    fail(task, "usage_limit");
+    const u = userEvent.setup();
+    await u.click(within(card("usage_limit")).getByRole("button", { name: en["err.new_task"] }));
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await u.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    await u.click(document.querySelector<HTMLElement>('[data-task-action="new"]')!);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("commands_blocked and unknown offer none; no Try again button replays anything", () => {
+    const { task } = managed();
+    for (const reason of ["commands_blocked", "unknown"]) {
+      fail(task, reason);
+      expect(within(card(reason)).queryByRole("button")).toBeNull();
+    }
+  });
+  it("with one model to choose from: no action, and the card says where other services are set up", () => {
+    const { task } = managed({ ...choice, models: [GPT], default_model: GPT.id });
+    act(() => task.frame(info("chatgpt")));
+    fail(task, "usage_limit");
+    const c = within(card("usage_limit"));
+    expect(c.queryByRole("button", { name: en["err.new_task"] })).toBeNull();
+    expect(c.getByText(en["err.more_services"])).toBeVisible();
+  });
+  it("two models from ONE service: no action (a new task could not use another service), no generic switch hint, the honest note", () => {
+    const { task } = managed({ ...choice, models: [GPT, { id: "chatgpt-codex/gpt-6.3", provider: "chatgpt" }], default_model: GPT.id });
+    act(() => task.frame(info("chatgpt")));
+    for (const reason of ["usage_limit", "model_unavailable"] as const) {
+      fail(task, reason);
+      const c = within(card(reason));
+      expect(c.queryByRole("button", { name: en["err.new_task"] })).toBeNull();
+      expect(c.getByText(en["err.more_services"])).toBeVisible();
+      expect(c.getByText(en[reason === "usage_limit" ? "err.usage_limit.fix_wait" : "err.model_unavailable.fix_none"])).toBeVisible();
+      expect(card(reason).textContent).not.toMatch(/start a new task/i);
+    }
+  });
+  it("a catalog with a different service from the failed one still offers the action", () => {
+    const { task } = managed({ ...choice, models: [GPT, GROK], default_model: GPT.id });
+    act(() => task.frame(info("chatgpt")));
+    fail(task, "usage_limit");
+    expect(within(card("usage_limit")).getByRole("button", { name: en["err.new_task"] })).toBeVisible();
+  });
+  it.each([["other"], [null]])("sign-in with an unknown service (%s): neutral words, no API-key claim", (provider) => {
+    const { task } = managed();
+    if (provider !== null) act(() => task.frame(info(provider, "x/unlisted")));
+    fail(task, "sign_in_required");
+    const c = within(card("sign_in_required"));
+    expect(c.getByText(en["err.sign_in_required.fix_unknown"])).toBeVisible();
+    expect(card("sign_in_required").textContent).not.toMatch(/API key|chela login|outside this app/i);
+  });
+  it("the single-task page has no Home: no action", () => {
+    const sockets: FixtureSocket[] = [];
+    render(<App token="tok" open={() => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; }} />);
+    act(() => sockets[0]!.onopen?.());
+    act(() => { for (const f of [{ type: "turn_started" }, { type: "turn_failed", reason: "usage_limit" }, { type: "turn_ended", stop_reason: "error" }]) sockets[0]!.frame(f); });
+    expect(within(card("usage_limit")).queryByRole("button", { name: en["err.new_task"] })).toBeNull();
+  });
+  it("the single-task page's unknown failure never mentions closing a task or starting a new one", () => {
+    const sockets: FixtureSocket[] = [];
+    render(<App token="tok" open={() => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; }} />);
+    act(() => sockets[0]!.onopen?.());
+    act(() => { for (const f of [{ type: "turn_started" }, { type: "turn_failed", reason: "unknown" }, { type: "turn_ended", stop_reason: "error" }]) sockets[0]!.frame(f); });
+    const c = within(card("unknown"));
+    expect(c.getByText(en["err.unknown.fix_single"])).toBeVisible();
+    expect(card("unknown").textContent).not.toMatch(/close this task|new one|new task/i);
+  });
+});
+
+describe("rule #21", () => {
+  it("text riding on the frame, or an unknown reason, never reaches the page", () => {
+    const { task } = managed();
+    act(() => task.frame(info("chatgpt")));
+    act(() => {
+      for (const f of [{ type: "turn_started" },
+        { type: "turn_failed", reason: "future_reason", message: "401 SYNTHETIC_TOKEN /Users/someone", detail: "https://example.invalid" },
+        { type: "turn_ended", stop_reason: "error" }]) task.frame(f);
+    });
+    expect(card("unknown")).toBeVisible();
+    for (const marker of ["SYNTHETIC_TOKEN", "/Users/someone", "example.invalid", "future_reason"]) expect(document.body.textContent).not.toContain(marker);
+  });
+  it("ErrorCard takes only the closed reason and a provider: nothing else can reach its text", () => {
+    render(<ErrorCard reason="unknown" provider={null} canSwitch={false} />);
+    expect(screen.getByRole("region", { name: en["err.unknown.title"] })).toBeVisible();
+  });
+});
