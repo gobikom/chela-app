@@ -182,7 +182,16 @@ pub(crate) fn prepare(
     // A relative program path (`--chela ./chela`) means the bridge's own working directory,
     // not the work folder chela is started in.
     let base = std::env::current_dir()?;
-    let executable = &program_path(executable, &base);
+    let path_var = std::env::var_os("PATH");
+    let Some(resolved) = program_path(executable, &base, path_var.as_deref()) else {
+        return Err(error(&format!(
+            "cannot start chela {}: {}",
+            executable.display(),
+            io::ErrorKind::NotFound
+        ))
+        .into());
+    };
+    let executable = &resolved;
     #[cfg(unix)]
     let pinned = folder.dir().zip(folder.id());
     #[cfg(not(unix))]
@@ -206,21 +215,60 @@ pub(crate) fn prepare(
     Ok((pending.owner, handshake))
 }
 
-/// `executable` as given when it is absolute or a bare name (looked up in `PATH`); a relative
-/// path with a directory part, resolved against `base` (the bridge's working directory), so
-/// starting chela in the work folder does not change which program runs.
-fn program_path(executable: &Path, base: &Path) -> PathBuf {
-    if executable.is_absolute() || executable.components().count() <= 1 {
-        executable.to_owned()
-    } else {
-        base.join(executable)
+/// The program to execute, decided in the bridge (the parent), never by the child's `execvp`:
+/// the child has already entered the work folder (`pre_exec` runs before `execvp`), so a `PATH`
+/// lookup there would find a program planted in the workspace through a relative or empty
+/// `PATH` entry (#196).
+///
+/// - absolute: as given;
+/// - a relative path with a directory part (`./chela`, `bin/chela`): against `base`, the
+///   bridge's working directory;
+/// - a bare name (unix): searched in `path_var` like `execvp` would from the bridge's working
+///   directory: relative entries against `base`, an empty entry meaning `base`; the first
+///   executable file, canonicalized. `None` when nothing matches (the caller's fixed
+///   "cannot start chela" error).
+///
+/// Windows keeps the existing behaviour (a bare name is left to the OS lookup).
+fn program_path(
+    executable: &Path,
+    base: &Path,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if executable.is_absolute() {
+        return Some(executable.to_owned());
+    }
+    if executable.components().count() > 1 {
+        return Some(base.join(executable));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path_var = path_var?;
+        std::env::split_paths(path_var).find_map(|entry| {
+            let dir = if entry.as_os_str().is_empty() {
+                base.to_owned()
+            } else {
+                base.join(entry) // an absolute entry replaces `base`
+            };
+            let candidate = dir.join(executable);
+            let meta = std::fs::metadata(&candidate).ok()?;
+            (meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .then(|| std::fs::canonicalize(&candidate).ok())
+                .flatten()
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path_var;
+        Some(executable.to_owned())
     }
 }
 
 /// The spawn's step in the child, before chela is executed: enter the held, verified directory
 /// (`fchdir`, never its path) and, belt and braces, require that `.` has the pinned identity.
-/// Async-signal-safe: `fchdir(2)` and `stat(2)` only, no allocation; `dir` is a raw fd captured
-/// by value (the `Command` keeps the owning handle alive until the spawn). Any failure fails the
+/// Async-signal-safe: `fchdir(2)` and `stat(2)` only, no allocation. The `pre_exec` closure
+/// owns the handle (an `Arc<OwnedFd>` moved into it, so it stays open until the spawn) and
+/// passes only its raw fd number here. Any failure fails the
 /// spawn with `ESTALE`, which [`handoff`] reports as [`crate::folder::FOLDER_CHANGED`]; chela
 /// never runs (#196). The handle is close-on-exec, so chela does not inherit it.
 #[cfg(unix)]
@@ -560,26 +608,126 @@ mod tests {
     }
 
     /// A relative program path means the bridge's working directory, not the work folder
-    /// chela is started in; absolute paths and bare names (a `PATH` lookup) stay as given.
+    /// chela is started in; absolute paths stay as given.
     #[test]
     fn a_relative_chela_path_resolves_against_the_bridges_working_directory() {
         let base = Path::new("/bridge/cwd");
+        for (given, expected) in [
+            ("./chela", "/bridge/cwd/./chela"),
+            ("bin/chela", "/bridge/cwd/bin/chela"),
+            ("../x/chela", "/bridge/cwd/../x/chela"),
+            ("/opt/chela", "/opt/chela"),
+        ] {
+            assert_eq!(
+                program_path(Path::new(given), base, None).as_deref(),
+                Some(Path::new(expected)),
+                "{given}"
+            );
+        }
+    }
+
+    /// A bare name is looked up in `PATH` by the bridge, like `execvp` from the bridge's
+    /// working directory: `.`, empty and relative entries mean the bridge's directory, never
+    /// the work folder; the first executable file wins, canonicalized; none is `None`.
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_chela_name_is_looked_up_in_path_by_the_bridge() {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = |dir: &Path| {
+            let file = dir.join("chela");
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::canonicalize(file).unwrap()
+        };
+        let base = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let in_bin = exe(bin.path());
+        let name = Path::new("chela");
+        let path = |entries: &[&str]| std::env::join_paths(entries).unwrap();
+        let bin_str = bin.path().to_str().unwrap();
+        // Not in the bridge's directory: `.` and empty entries are skipped over to `bin`.
+        for entries in [vec![".", bin_str], vec!["", bin_str], vec!["sub", bin_str]] {
+            assert_eq!(
+                program_path(name, base.path(), Some(&path(&entries))),
+                Some(in_bin.clone()),
+                "{entries:?}"
+            );
+        }
+        // Nothing anywhere: `None`.
         assert_eq!(
-            program_path(Path::new("./chela"), base),
-            Path::new("/bridge/cwd/./chela")
+            program_path(name, base.path(), Some(&path(&[".", ""]))),
+            None
         );
+        assert_eq!(program_path(name, base.path(), None), None);
+        // A non-executable file is not a match.
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::write(plain.path().join("chela"), "x").unwrap();
+        let plain_str = plain.path().to_str().unwrap();
         assert_eq!(
-            program_path(Path::new("bin/chela"), base),
-            Path::new("/bridge/cwd/bin/chela")
+            program_path(name, base.path(), Some(&path(&[plain_str, bin_str]))),
+            Some(in_bin.clone())
         );
+        // In the bridge's directory: `.` (and empty) find it there, as on main.
+        let in_base = exe(base.path());
+        for entries in [vec![".", bin_str], vec!["", bin_str]] {
+            assert_eq!(
+                program_path(name, base.path(), Some(&path(&entries))),
+                Some(in_base.clone()),
+                "{entries:?}"
+            );
+        }
+    }
+
+    /// End to end (#196): a `chela` planted in the work folder never runs, even with `.` and
+    /// an empty entry first in `PATH`; the bridge resolves the bare name first, from its own
+    /// directory, and the spawn executes that absolute path.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chela_planted_in_the_work_folder_never_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let write = |file: PathBuf, body: &str| {
+            std::fs::write(&file, body).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        write(work.path().join("chela"), "#!/bin/sh\ntouch planted-ran\n");
+        write(bin.path().join("chela"), "#!/bin/sh\ntouch legit-ran\n");
+        let path = std::env::join_paths([".", "", bin.path().to_str().unwrap()]).unwrap();
+        let resolved = program_path(Path::new("chela"), base.path(), Some(&path)).unwrap();
         assert_eq!(
-            program_path(Path::new("../x/chela"), base),
-            Path::new("/bridge/cwd/../x/chela")
+            resolved,
+            std::fs::canonicalize(bin.path().join("chela")).unwrap()
         );
-        assert_eq!(program_path(Path::new("chela"), base), Path::new("chela"));
-        assert_eq!(
-            program_path(Path::new("/opt/chela"), base),
-            Path::new("/opt/chela")
+        let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
+        let (owner, _handshake) =
+            prepare(&resolved, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        assert!(
+            work.path().join("legit-ran").exists(),
+            "the resolved chela ran"
+        );
+        assert!(
+            !work.path().join("planted-ran").exists(),
+            "the planted one never runs"
+        );
+    }
+
+    /// A bare name that `PATH` does not resolve fails `prepare` with the fixed
+    /// "cannot start chela" prefix before anything is spawned.
+    #[cfg(unix)]
+    #[test]
+    fn an_unresolvable_bare_chela_name_cannot_start() {
+        let work = tempfile::tempdir().unwrap();
+        let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
+        let name = Path::new("chela-sec196-no-such-program");
+        let error = prepare(name, &folder, "m", None, Duration::from_secs(1))
+            .err()
+            .expect("refused");
+        assert!(
+            error.to_string().starts_with("cannot start chela "),
+            "{error}"
         );
     }
 
