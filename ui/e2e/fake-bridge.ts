@@ -31,6 +31,8 @@ type Options = {
   savedPreferences?: boolean;
   /** The model catalog lists subscription services (Claude Code, ChatGPT, Grok) and API-key ones (Anthropic, OpenAI). */
   catalog?: boolean;
+  /** An explicit model catalog for the snapshot (the first one is the default); wins over `catalog`. */
+  models?: { id: string; provider: string }[];
 };
 const CATALOG = [
   { id: "agent/claude-sonnet-5", provider: "claude_code" },
@@ -45,8 +47,8 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { firstRun = false, savedPreferences = false, catalog = false }: Options = {}): Promise<FakeBridge> {
-  const base = catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
+export async function installFakeBridge(page: Page, { firstRun = false, savedPreferences = false, catalog = false, models }: Options = {}): Promise<FakeBridge> {
+  const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = { sent: [], push: () => {}, managed: [] };
   const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {

@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -21,7 +21,6 @@ const first = "0000000000000001";
 const initial = { task: first, request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
-const GROK = { id: "grok-sub/grok-4.7", provider: "grok" };
 const choice = { models: [CLAUDE, GPT], default_model: CLAUDE.id, sandbox_choice: true, recent_folders: ["~/shop"] };
 
 function managed() {
@@ -57,150 +56,10 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("opens from the rail with aria-current, keeps the task view mounted, and has one h1 then three h2", async () => {
-  const { task } = await openScreen();
-  expect(rail("Settings")).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getAllByRole("heading").map((h) => [h.tagName, h.textContent])).toEqual([
-    ["H1", "Settings"], ["H2", "This task"], ["H2", "Model for new tasks"], ["H2", "Services"],
-  ]);
-  expect(document.getElementById("composer-input")).not.toBeVisible();
-  expect(task(first)).toBeDefined();
-  await user().click(screen.getByRole("tab", { name: /^Task 1/ }));
-  expect(document.getElementById("composer-input")).toBeVisible();
-});
-
-it("This task: nothing before task_info, then the label without its route prefix with the full id in title", async () => {
-  const { task } = await openScreen(choice, null);
-  expect(screen.queryByText("This task")).toBeNull();
-  act(() => task(first).frame(info()));
-  const line = screen.getAllByText("gpt-6.2 · ChatGPT")[0]!;
-  expect(line).toHaveAttribute("title", GPT.id);
-  expect(screen.getByText("Set when this task started.")).toHaveClass("text-muted");
-});
-
-it("This task shows only the service when the model is unknown", async () => {
-  await openScreen(choice, info({ model: null }));
-  const card = screen.getByText("Set when this task started.").parentElement!;
-  expect(card).toHaveTextContent(/^ChatGPTSet when this task started\.$/);
-});
-
-it("Model for new tasks: radio group, default preselected with a badge, choosing sets the choice", async () => {
-  const { u } = await openScreen();
-  const group = screen.getByRole("radiogroup", { name: "Model for new tasks" });
-  const radios = within(group).getAllByRole("radio");
-  expect(radios).toHaveLength(2);
-  expect(within(group).getByRole("radio", { name: "claude-sonnet-5 · Claude (Claude Code) Default" })).toBeChecked();
-  await u.click(within(group).getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
-  expect(within(group).getByRole("radio", { name: "gpt-6.2 · ChatGPT" })).toBeChecked();
-  expect(screen.getByText("Applies to new tasks. Open tasks keep their model.")).toHaveClass("text-muted");
-});
-
-it("one model: the single-model line and no radios; a legacy bridge (no models) hides the section", async () => {
-  await openScreen({ models: [CLAUDE], default_model: CLAUDE.id });
-  expect(screen.getByText("Only one model is set up.")).toBeVisible();
-  expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.getByText("Claude (Claude Code)", { selector: "p" })).toBeVisible();
-});
-
-it("a legacy managed bridge without models hides the new-task section and lists the task's service", async () => {
-  await openScreen({});
-  expect(screen.queryByText("Model for new tasks")).toBeNull();
-  expect(screen.getByText("ChatGPT", { selector: "p.font-semibold" })).toBeVisible();
-});
-
-it("Services: one row per distinct provider in catalog order, with static sign-in help and a Copy button", async () => {
-  const { u } = await openScreen({ ...choice, models: [CLAUDE, GPT, GROK, { id: "chatgpt-codex/gpt-6.3", provider: "chatgpt" }] });
-  const rows = screen.getAllByRole("listitem");
-  expect(rows.map((r) => within(r).getByText(/^(Claude|ChatGPT|Grok)/, { selector: "p.font-semibold" }).textContent)).toEqual(["Claude (Claude Code)", "ChatGPT", "Grok"]);
-  expect(rows[0]).toHaveTextContent("Sign in with the Claude Code app on this computer.");
-  expect(within(rows[1]!).getByText("chela login codex")).toBeVisible();
-  expect(rows[1]).toHaveTextContent("Already signed in to the Codex app? chela uses that sign-in too.");
-  expect(within(rows[2]!).getByText("chela login grok")).toBeVisible();
-  expect(screen.getByText("chela app can't check sign-in or usage yet.")).toHaveClass("text-muted");
-
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  await u.click(within(rows[1]!).getByRole("button", { name: "Copy" }));
-  expect(writeText).toHaveBeenCalledWith("chela login codex");
-  expect(within(rows[1]!).getByRole("button", { name: "Copied" })).toBeVisible();
-  expect(within(rows[1]!).getByText("Copied", { selector: "span.sr-only" })).toHaveAttribute("aria-live", "polite");
-});
-
-it("API-key services say the key is set up outside chela app", async () => {
-  await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }, { id: "glm-5.2", provider: "zai" }], default_model: "deepseek-v4" });
-  expect(screen.getAllByText("Uses an API key that is set up outside chela app.")).toHaveLength(2);
-  // No login command to copy; the only Copy buttons are the API-key address rows (F10).
-  expect(screen.queryByText(/chela login/)).toBeNull();
-  expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(2);
-});
-
-it("renders none of the mockup controls chela cannot back", async () => {
-  await openScreen();
-  const body = screen.getByRole("tabpanel")?.textContent ?? "";
-  expect(body).toContain("See which AI model your tasks use");
-  for (const text of ["Connect", "Sign out", "used this week", "% used", "Spending cap", "switch to", "API key:", "Fallback"]) {
-    expect(body, text).not.toContain(text);
-  }
-  expect(screen.getByRole("tabpanel")?.querySelectorAll('input:not([type="radio"]), textarea, select')).toHaveLength(0);
-  expect(screen.queryByRole("switch")).toBeNull();
-  expect(screen.queryByRole("combobox")).toBeNull();
-});
-
-it.each([
-  ["sign_in_required", "This task: sign-in needed"],
-  ["usage_limit", "This task: usage limit reached"],
-  ["model_unavailable", "This task: model not available"],
-])("marks the task's provider row after %s and clears on the next turn", async (reason, text) => {
-  const { task } = await openScreen();
-  expect(screen.queryByText(/^This task: /)).toBeNull();
-  act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason }); });
-  const status = screen.getByText(text);
-  expect(status).toHaveClass("text-warn");
-  const row = status.closest("li")!;
-  expect(row).toHaveTextContent("ChatGPT");
-  expect(screen.getAllByRole("listitem").filter((r) => r.textContent?.includes("This task:"))).toHaveLength(1);
-  act(() => { task(first).frame({ type: "turn_ended", stop_reason: "error" }); task(first).frame({ type: "turn_started" }); });
-  expect(screen.queryByText(text)).toBeNull();
-});
-
 it("does not mark a row for commands_blocked or unknown", async () => {
   const { task } = await openScreen();
   act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason: "unknown" }); });
-  expect(screen.queryByText(/^This task: /)).toBeNull();
-});
-
-it("the failed-turn button opens AI services; the choice-mode hint replaces the restart hint", async () => {
-  const m = managed();
-  render(<ManagedApp token="fixture" open={m.open} />);
-  act(() => m.management().frame(snapshot(choice)));
-  act(() => m.task(first).onopen?.());
-  act(() => m.task(first).frame(info()));
-  act(() => { m.task(first).frame({ type: "turn_started" }); m.task(first).frame({ type: "turn_failed", reason: "model_unavailable" }); m.task(first).frame({ type: "turn_ended", stop_reason: "error" }); });
-  expect(screen.getByText("Start a new task with another model, then send your message there.")).toBeVisible();
-  expect(screen.queryByText(/Restart chela/)).toBeNull();
-  await user().click(screen.getByRole("button", { name: "Open AI services" }));
-  expect(rail("Settings")).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByText("This task: model not available")).toBeVisible();
-});
-
-it("the single-task page shows the task and its service, no model radios, and the Thai screen", async () => {
-  const sockets: FixtureSocket[] = [];
-  const open = () => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; };
-  render(<App token="tok" open={open} />);
-  act(() => sockets[0]!.onopen?.());
-  act(() => sockets[0]!.frame(info({ model: "chatgpt-codex/gpt-6.2-sol" })));
-  await user().click(rail("Settings"));
-  expect(screen.getByText("gpt-6.2-sol · ChatGPT")).toBeVisible();
-  expect(screen.queryByText("Model for new tasks")).toBeNull();
-  expect(screen.getByText("chela login codex")).toBeVisible();
-  await act(() => i18n.changeLanguage("th"));
-  expect(screen.getByRole("heading", { level: 1, name: "ตั้งค่า" })).toBeVisible();
-  expect(screen.getByRole("tab", { name: "บริการ AI" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getAllByText(/^เปิดแอป Terminal แล้วพิมพ์คำสั่งด้านล่าง/)[0]!).toBeVisible();
-  expect(screen.getByText("chela app ยังตรวจสถานะการลงชื่อเข้าใช้หรือโควตาไม่ได้")).toBeVisible();
-  expect(screen.getByRole("button", { name: "คัดลอก" })).toBeVisible();
+  expect(screen.queryByText("The AI service didn't work on the last task")).toBeNull();
 });
 
 it("hints for a failed turn on the single-task page keep the CLI wording and still offer the button", async () => {
@@ -229,47 +88,16 @@ it("renders no This task card when the model is null and the service is unknown"
   expect(screen.queryByText("Other service")).toBeNull();
 });
 
-it("CLI route: API-key services still link to the README section (F10)", async () => {
+it("single-task page: the API-key note makes no promise and offers no link or address, and the task's DeepSeek row is pay-per-use", async () => {
   const sockets: FixtureSocket[] = [];
   const open = () => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; };
   render(<App token="tok" open={open} />);
   act(() => sockets[0]!.onopen?.());
   act(() => sockets[0]!.frame(info({ model: "deepseek-v4", provider: "deepseek" })));
   await user().click(rail("Settings"));
-  const link = screen.getByRole("link", { name: "How to set up an API key" });
-  expect(link).toHaveAttribute("href", "https://github.com/gobikom/chela-app#ai-models");
-  expect(link).toHaveAttribute("rel", "noopener noreferrer");
-  expect(screen.queryByText("How to set up a key is documented at this address:")).toBeNull();
-});
-
-it("service avatars are distinct, short and aria-hidden", async () => {
-  await openScreen({ ...choice, models: [CLAUDE, GPT, GROK] });
-  const avatars = screen.getAllByRole("listitem").map((r) => r.querySelector("span[aria-hidden]")!);
-  expect(avatars.map((a) => a.textContent)).toEqual(["Cl", "G", "X"]);
-  avatars.forEach((a) => expect(a).toHaveAttribute("aria-hidden", "true"));
-});
-
-it("a rejected clipboard write says so politely, selects the command, and Copied still times out", async () => {
-  const { u } = await openScreen({ ...choice, models: [GPT], default_model: GPT.id });
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  try {
-    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const copy = screen.getByRole("button", { name: "Copy" });
-    await u.click(copy);
-    const live = screen.getByText("Couldn't copy. Select the command and copy it yourself.");
-    expect(live).toHaveAttribute("aria-live", "polite");
-    await u.click(copy);
-    expect(screen.queryByText(/Couldn't copy/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Copied" })).toBeVisible();
-    await u.click(screen.getByRole("button", { name: "Copied" }));
-    act(() => { vi.advanceTimersByTime(1500); });
-    expect(screen.getByRole("button", { name: "Copied" })).toBeVisible(); // timer restarted by the second click
-    act(() => { vi.advanceTimersByTime(600); });
-    expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
-  } finally {
-    vi.useRealTimers();
-  }
+  expect(groupRows("Pay-per-use API keys").map(rowName)).toEqual(["Anthropic API", "OpenAI API", "DeepSeek"]);
+  expect(screen.getByText("API keys are set up in chela itself, outside this app.")).toBeVisible();
+  expect(screen.queryByRole("link")).toBeNull();
 });
 
 it("the Thai copy-failure text exists", () => {
@@ -293,13 +121,258 @@ it("the rail keeps focus on its own button", async () => {
   expect(rail("Settings")).toHaveFocus();
 });
 
-it("managed route: no external link (the desktop denies new windows); a copy row with the address instead (F10)", async () => {
-  await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }], default_model: "deepseek-v4" });
-  expect(screen.queryByRole("link", { name: "How to set up an API key" })).toBeNull();
-  expect(document.querySelector('a[target="_blank"]')).toBeNull();
-  expect(screen.getByText("How to set up a key is documented at this address:")).toBeVisible();
-  expect(screen.getByText("https://github.com/gobikom/chela-app#ai-models")).toBeVisible();
-  expect(screen.getByRole("button", { name: "Copy" })).toBeVisible();
+const groupRows = (name: string) => within(screen.getByRole("heading", { level: 2, name }).parentElement!).getAllByRole("listitem");
+const rowName = (row: HTMLElement) => row.querySelector("span.font-semibold")!.textContent;
+const chipOf = (row: HTMLElement) => row.querySelector("span.rounded-full")!;
+
+it("opens from the rail: one h1, the tabs, then the three v6 groups as h2", async () => {
+  const { task } = await openScreen();
+  expect(rail("Settings")).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getAllByRole("heading").map((h) => [h.tagName, h.textContent])).toEqual([
+    ["H1", "Settings"], ["H2", "Your AI accounts"], ["H2", "Pay-per-use API keys"], ["H2", "Defaults"],
+  ]);
+  expect(document.getElementById("composer-input")).not.toBeVisible();
+  expect(task(first)).toBeDefined();
+  await user().click(screen.getByRole("tab", { name: /^Task 1/ }));
+  expect(document.getElementById("composer-input")).toBeVisible();
+});
+
+it("Your AI accounts: Claude, ChatGPT, Grok in that order, each with a mark, a subtitle and exactly one chip", async () => {
+  await openScreen();
+  const rows = groupRows("Your AI accounts");
+  expect(rows.map(rowName)).toEqual(["Claude (Claude Code)", "ChatGPT", "Grok"]);
+  expect(rows[0]).toHaveTextContent("Your Claude plan, through Claude Code");
+  expect(rows[1]).toHaveTextContent("Your ChatGPT plan");
+  expect(rows[2]).toHaveTextContent("Your Grok subscription");
+  expect(rows.map((r) => chipOf(r).textContent)).toEqual(["–Set up in Claude Code", "–Set up in Terminal", "–Set up in Terminal"]);
+  for (const row of rows) {
+    expect(row.querySelectorAll("span.rounded-full")).toHaveLength(1);
+    expect(row.querySelector("span[aria-hidden]")).toHaveAttribute("aria-hidden", "true");
+  }
+  expect(rows.map((r) => r.querySelector("span[aria-hidden]")!.textContent)).toEqual(["C", "G", "X"]);
+});
+
+it("ChatGPT and Grok show the real device-code steps and one copyable command each; Claude has no command", async () => {
+  const { u } = await openScreen();
+  const [claude, chatgpt, grok] = groupRows("Your AI accounts");
+  const steps = "Open Terminal and run the command below. It shows a link and a code: open the link in your browser, enter the code, and Terminal finishes the sign-in.";
+  expect(within(chatgpt!).getByText(steps)).toBeVisible();
+  expect(within(grok!).getByText(steps)).toBeVisible();
+  expect(within(chatgpt!).getByText("chela login codex")).toBeVisible();
+  expect(within(grok!).getByText("chela login grok")).toBeVisible();
+  expect(chatgpt).toHaveTextContent("Already signed in to the Codex app? chela uses that sign-in too.");
+  expect(claude).toHaveTextContent("Sign in with the Claude Code app on this computer.");
+  expect(within(claude!).queryByRole("button")).toBeNull();
+  // Neither CLI opens a browser: no step may say so.
+  expect(screen.getByRole("tabpanel").textContent).not.toMatch(/browser that opens|opens? (a|your) browser for you|Open sign-in page/i);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  await u.click(within(grok!).getByRole("button", { name: "Copy" }));
+  expect(writeText).toHaveBeenCalledWith("chela login grok");
+  expect(within(grok!).getByRole("button", { name: "Copied" })).toBeVisible();
+});
+
+it("Pay-per-use API keys: Anthropic and OpenAI rows, one outside-chela chip each, no key field, one shared note", async () => {
+  await openScreen();
+  const rows = groupRows("Pay-per-use API keys");
+  expect(rows.map(rowName)).toEqual(["Anthropic API", "OpenAI API"]);
+  expect(rows.map((r) => chipOf(r).textContent)).toEqual(["–Set up outside chela app", "–Set up outside chela app"]);
+  expect(screen.getByText("API keys are set up in chela itself, outside this app.")).toBeVisible();
+  const panel = screen.getByRole("tabpanel");
+  expect(panel.querySelectorAll('input, textarea, button[aria-pressed]')).toHaveLength(0);
+  // The intro stays honest about what the app cannot check.
+  expect(screen.getByText(/chela app can't check sign-in or usage yet\./)).toHaveClass("text-muted");
+});
+
+it("classifies by how a service bills: DeepSeek is pay-per-use; OpenCode, Z.ai and unknown go to a neutral Other services group", async () => {
+  await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }, { id: "glm-5.2", provider: "zai" }, { id: "opencode/deepseek-v4.1-flash", provider: "opencode" }], default_model: "deepseek-v4" });
+  expect(groupRows("Pay-per-use API keys").map(rowName)).toEqual(["Anthropic API", "OpenAI API", "DeepSeek"]);
+  expect(groupRows("Other services").map(rowName)).toEqual(["Z.ai (GLM)", "OpenCode"]);
+  for (const row of [...groupRows("Pay-per-use API keys"), ...groupRows("Other services")]) {
+    expect(row.querySelectorAll("span.rounded-full"), rowName(row)!).toHaveLength(1);
+    expect(chipOf(row).textContent).toBe("–Set up outside chela app");
+  }
+  // The neutral group makes no billing claim: no "pay per use" in its rows.
+  for (const row of groupRows("Other services")) expect(row.textContent).not.toMatch(/pay|per use|subscription|free/i);
+  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Your AI accounts", "Pay-per-use API keys", "Other services", "Defaults"]);
+});
+
+it("no Other services group when every offered service is a known one", async () => {
+  await openScreen();
+  expect(screen.queryByRole("heading", { name: "Other services" })).toBeNull();
+});
+
+it("rule 21: free text that arrives with a failed turn is never rendered, and no row shows a raw key or placeholder", async () => {
+  const { task } = await openScreen();
+  act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason: "usage_limit", message: "SECRET-RAW-CHELA-TEXT", detail: "SECRET-RAW-CHELA-TEXT" }); });
+  expect(screen.getByText("The AI service didn't work on the last task")).toBeVisible();
+  expect(document.body.textContent).not.toContain("SECRET-RAW-CHELA-TEXT");
+  // Row names and chips come only from fixed keys: every visible row text is a known catalog string.
+  for (const row of screen.getAllByRole("listitem")) expect(row.textContent).not.toMatch(/\{\{|ai\.[a-z_.]+/);
+});
+
+it("honesty: no Verified, Connected, Test, Add or Remove key, Sign out, usage, fallback, Full access", async () => {
+  await openScreen();
+  const body = screen.getByRole("tabpanel").textContent ?? "";
+  for (const text of ["Verified", "Connected", "Signed out", "Sign out", "Test", "Add key", "Remove key", "Checking", "used this week", "% used", "Spending cap", "Fallback", "isn't available", "Full access", "Keychain"]) {
+    expect(body, text).not.toContain(text);
+  }
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByRole("button", { name: /test|add|remove|sign/i })).toBeNull();
+  // Exactly one select: Model for new tasks.
+  expect(screen.getAllByRole("combobox")).toHaveLength(1);
+});
+
+it("Defaults: Model for new tasks is a labelled select with the default marked and the full id in title; choosing sets the choice", async () => {
+  const { u } = await openScreen();
+  const select = screen.getByRole("combobox", { name: "Model for new tasks" });
+  expect(select).toHaveAccessibleDescription("Applies to new tasks. Open tasks keep their model.");
+  const options = within(select).getAllByRole("option");
+  expect(options.map((o) => o.textContent)).toEqual(["claude-sonnet-5 · Claude (Claude Code) (default)", "gpt-6.2 · ChatGPT"]);
+  expect(options[1]).toHaveAttribute("title", GPT.id);
+  expect(select).toHaveValue(CLAUDE.id);
+  await u.selectOptions(select, GPT.id);
+  expect(select).toHaveValue(GPT.id);
+});
+
+it("Defaults: one model shows it as text with the single-model line and no select; a legacy bridge hides Defaults", async () => {
+  await openScreen({ models: [CLAUDE], default_model: CLAUDE.id });
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.getByText("Only one model is set up.")).toBeVisible();
+  expect(screen.getByText("claude-sonnet-5 · Claude (Claude Code) (default)")).toBeVisible();
+  cleanup();
+  await openScreen({});
+  expect(screen.queryByText("Defaults")).toBeNull();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(groupRows("Your AI accounts")).toHaveLength(3);
+});
+
+it.each([
+  ["sign_in_required"], ["usage_limit"], ["model_unavailable"],
+])("after %s the visible task's own service row shows ONE chip, \"The AI service didn't work on the last task\", and it clears on the next turn", async (reason) => {
+  const { task } = await openScreen();
+  const rows = () => groupRows("Your AI accounts");
+  expect(screen.queryByText("The AI service didn't work on the last task")).toBeNull();
+  act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason }); });
+  const chip = screen.getByText("The AI service didn't work on the last task");
+  expect(chip.closest("li")).toBe(rows()[1]); // ChatGPT: the task's provider
+  expect(chip).toHaveClass("text-warn");
+  expect(screen.getAllByText("The AI service didn't work on the last task")).toHaveLength(1);
+  expect(rows()[1]!.querySelectorAll("span.rounded-full")).toHaveLength(1);
+  expect(rows()[1]).not.toHaveTextContent("Set up in Terminal");
+  expect(rows()[2]).toHaveTextContent("Set up in Terminal");
+  act(() => { task(first).frame({ type: "turn_ended", stop_reason: "error" }); task(first).frame({ type: "turn_started" }); });
+  expect(screen.queryByText("The AI service didn't work on the last task")).toBeNull();
+  expect(rows()[1]).toHaveTextContent("Set up in Terminal");
+});
+
+it("a failure for an API-key service marks its row in the API-key group", async () => {
+  const { task } = await openScreen({ ...choice, models: [{ id: "deepseek-v4", provider: "deepseek" }], default_model: "deepseek-v4" }, info({ model: "deepseek-v4", provider: "deepseek" }));
+  act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason: "usage_limit" }); });
+  expect(screen.getByText("The AI service didn't work on the last task").closest("li")).toBe(groupRows("Pay-per-use API keys")[2]);
+});
+
+it("the failed-turn button opens AI services; the choice-mode hint replaces the restart hint", async () => {
+  const m = managed();
+  render(<ManagedApp token="fixture" open={m.open} />);
+  act(() => m.management().frame(snapshot(choice)));
+  act(() => m.task(first).onopen?.());
+  act(() => m.task(first).frame(info()));
+  act(() => { m.task(first).frame({ type: "turn_started" }); m.task(first).frame({ type: "turn_failed", reason: "model_unavailable" }); m.task(first).frame({ type: "turn_ended", stop_reason: "error" }); });
+  expect(screen.getByText("Start a new task with another model, then send your message there.")).toBeVisible();
+  expect(screen.queryByText(/Restart chela/)).toBeNull();
+  await user().click(screen.getByRole("button", { name: "Open AI services" }));
+  expect(rail("Settings")).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("The AI service didn't work on the last task")).toBeVisible();
+});
+
+it("the single-task page lists the same rows, no Defaults, no link, and the Thai screen", async () => {
+  const sockets: FixtureSocket[] = [];
+  const open = () => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; };
+  render(<App token="tok" open={open} />);
+  act(() => sockets[0]!.onopen?.());
+  act(() => sockets[0]!.frame(info({ model: "chatgpt-codex/gpt-6.2-sol" })));
+  await user().click(rail("Settings"));
+  expect(groupRows("Your AI accounts")).toHaveLength(3);
+  expect(screen.queryByText("Defaults")).toBeNull();
+  expect(screen.queryByRole("link")).toBeNull();
   await act(() => i18n.changeLanguage("th"));
-  expect(screen.getByText("ดูวิธีตั้งค่าคีย์ API ได้ที่ลิงก์นี้:")).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "ตั้งค่า" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 2, name: "บัญชี AI ของคุณ" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 2, name: "คีย์ API แบบจ่ายตามการใช้งาน" })).toBeVisible();
+  expect(screen.getAllByText("ตั้งค่าใน Terminal")).toHaveLength(2);
+  expect(screen.getByText("ตั้งค่าใน Claude Code")).toBeVisible();
+  expect(screen.getAllByText("ตั้งค่านอกแอป chela")).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: "คัดลอก" })).toHaveLength(2);
+});
+
+it("Thai: the failure chip, the model select and the steps text render", async () => {
+  const { task } = await openScreen();
+  await act(() => i18n.changeLanguage("th"));
+  act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason: "sign_in_required" }); });
+  expect(screen.getByText("บริการ AI ใช้ไม่ได้ในงานล่าสุด")).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "โมเดลสำหรับงานใหม่" })).toBeVisible();
+  expect(screen.getAllByText(/ระบบจะแสดงลิงก์และรหัส/)).toHaveLength(2);
+});
+
+it("every new ai.* key has EN and TH text, and the steps say the CLI shows a link and a code", () => {
+  for (const key of ["ai.group.accounts", "ai.group.keys", "ai.group.defaults", "ai.chip.terminal", "ai.chip.claude_code", "ai.chip.outside", "ai.chip.failed", "ai.option_default", "ai.signin.device_steps", "ai.group.other", "ai.keys.note"]) {
+    expect(i18n.getResource("en", "translation", key), key).toBeTruthy();
+    expect(i18n.getResource("th", "translation", key), key).toBeTruthy();
+  }
+  expect(i18n.getResource("en", "translation", "ai.signin.device_steps")).toMatch(/shows a link and a code/);
+});
+
+it("a rejected clipboard write says so politely, selects the command, and Copied still times out", async () => {
+  const { u } = await openScreen();
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const copy = within(groupRows("Your AI accounts")[1]!).getByRole("button", { name: "Copy" });
+    await u.click(copy);
+    const live = screen.getByText("Couldn't copy. Select the command and copy it yourself.");
+    expect(live).toHaveAttribute("aria-live", "polite");
+    await u.click(copy);
+    expect(screen.queryByText(/Couldn't copy/)).toBeNull();
+    expect(within(groupRows("Your AI accounts")[1]!).getByRole("button", { name: "Copied" })).toBeVisible();
+    act(() => { vi.advanceTimersByTime(2100); });
+    expect(within(groupRows("Your AI accounts")[1]!).getByRole("button", { name: "Copy" })).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("the API-key note says only that keys are set up in chela itself: no link, no address, no copy row, EN and TH, on the managed route", async () => {
+  await openScreen();
+  expect(screen.getByText("API keys are set up in chela itself, outside this app.")).toBeVisible();
+  expect(screen.queryByRole("link")).toBeNull();
+  expect(document.querySelector('a[target="_blank"]')).toBeNull();
+  expect(screen.queryByText(/github\.com/)).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Copy" })).toHaveLength(2); // the two sign-in commands only
+  await act(() => i18n.changeLanguage("th"));
+  expect(screen.getByText("คีย์ API ตั้งค่าใน chela เอง ไม่ได้ตั้งค่าในแอปนี้")).toBeVisible();
+});
+
+it("an unknown provider from the bridge becomes a row in Other services with the neutral chip", async () => {
+  await openScreen({ ...choice, models: [CLAUDE, { id: "mystery/model-1", provider: "mystery" }], default_model: CLAUDE.id });
+  const rows = groupRows("Other services");
+  expect(rows.map(rowName)).toEqual(["Other service"]);
+  expect(chipOf(rows[0]!).textContent).toBe("–Set up outside chela app");
+  expect(rows[0]).toHaveTextContent("Another service");
+});
+
+it("a hostile model id on task_info (bidi override) is dropped by the protocol: nothing from it is rendered", async () => {
+  await openScreen(choice, info({ model: "evil\u202Emodel" }));
+  expect(document.body.textContent).not.toMatch(/evil|\u202E/);
+  expect(groupRows("Your AI accounts")).toHaveLength(3);
+});
+
+it("unique code ids across every copy row (aria-describedby targets)", async () => {
+  await openScreen();
+  const ids = [...document.querySelectorAll("code[id]")].map((el) => el.id);
+  expect(ids).toHaveLength(2);
+  expect(new Set(ids).size).toBe(2);
 });
