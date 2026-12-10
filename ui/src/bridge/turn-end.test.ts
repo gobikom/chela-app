@@ -120,6 +120,19 @@ describe("one turn-end path", () => {
       expect(pending()).toEqual([]);
     });
 
+    it("drops a card the bridge cancelled for a repeated id (#251), and its later frames do not crash", () => {
+      ask("a");
+      ask("b");
+      useStore.getState().apply({ type: "approval_auto_denied", id: "a", code: "duplicate_approval" });
+      expect(pending()).toEqual(["b"]);
+      // The denials' acks and the refused reply arrive afterwards: nothing changes.
+      resolve("a");
+      useStore.getState().apply({ type: "approval_auto_denied", id: "a", code: "duplicate_approval" });
+      useStore.getState().apply({ type: "error", code: "duplicate_approval" });
+      expect(pending()).toEqual(["b"]);
+      expect(useStore.getState().error).toBe("duplicate_approval");
+    });
+
     it("is ignored when no turn is running", () => {
       useStore.getState().apply({ type: "turn_ended", stop_reason: "done" });
       const before = useStore.getState();

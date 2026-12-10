@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -111,6 +111,15 @@ describe("protocol mirror", () => {
     expect(literal.length).toBeGreaterThan(5);
     for (const code of literal) expect(ERROR_CODES, code).toContain(code);
     for (const code of BRIDGE_ERROR_CODES) expect(sources, code).toContain(`"${code}"`);
+  });
+
+  it("lists every approval_auto_denied code the bridge sends (bridge/src/session.rs), duplicate_approval included (#251)", () => {
+    const session = readFileSync(resolve(process.cwd(), "../bridge/src/session.rs"), "utf8");
+    const sent = [...session.matchAll(/auto_deny\(\s*\w+,\s*\w+,\s*"([a-z_]+)"/g)].map((m) => m[1]!);
+    expect(sent.length).toBeGreaterThan(1);
+    for (const code of sent) expect(APPROVAL_AUTO_DENY_CODES, code).toContain(code);
+    for (const code of APPROVAL_AUTO_DENY_CODES) expect(session, code).toContain(`"${code}"`);
+    expect(session).toMatch(/pub const DUPLICATE_APPROVAL: &str = "duplicate_approval";/);
   });
 
   it("keeps only a known error code: an older bridge's raw chela code reads as unknown (#200)", () => {

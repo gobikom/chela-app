@@ -6,7 +6,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
 };
 
@@ -16,7 +16,20 @@ pub enum ReplyError {
     UnknownApproval,
     #[error("bad_decision")]
     BadDecision,
+    /// #251: chela repeated this approval id, so no answer can tell which action it would apply
+    /// to. The id stays unanswerable for the rest of the session.
+    #[error("duplicate_approval")]
+    DuplicateApproval,
 }
+
+/// #251: the fixed code for an approval id chela repeated while it was still open. It is the
+/// `approval_auto_denied.code` that cancels the open card and the `error.code` of a refused reply.
+pub const DUPLICATE_APPROVAL: &str = "duplicate_approval";
+
+/// #251: how many repeated approval ids a session remembers as unanswerable. Only a misbehaving
+/// chela repeats one (its own ids are `approval-N` from a per-process counter), so this only
+/// bounds memory; an evicted id is still refused while it is open or awaiting its ack.
+const MAX_DUPLICATE_IDS: usize = 256;
 
 /// Fixed `tool_finished.output` for a `policy_block`: chela's `reason` is never forwarded (#21).
 pub const POLICY_BLOCKED_OUTPUT: &str = "blocked by policy";
@@ -38,6 +51,9 @@ pub struct Session {
     changes: ChangeSet,
     /// How many approval requests the bridge denied itself: logged instead of any id (#200).
     auto_denied: u64,
+    /// #251: approval ids chela repeated while open. Never answerable again in this session
+    /// (oldest dropped past [`MAX_DUPLICATE_IDS`]).
+    duplicates: VecDeque<String>,
 }
 
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
@@ -119,8 +135,16 @@ impl Session {
 
     /// Answer a RECORDED pending approval with its RECORDED hash (Invariant c).
     /// A bad decision leaves the approval pending so the UI bug surfaces (B8).
+    /// A repeated id is refused (#251): the bridge cannot know which action an answer would
+    /// apply to.
     pub fn reply(&mut self, id: &str, decision: &str) -> Result<Value, ReplyError> {
-        if self.gone || !self.pending.contains_key(id) {
+        if self.gone {
+            return Err(ReplyError::UnknownApproval);
+        }
+        if self.is_duplicate(id) {
+            return Err(ReplyError::DuplicateApproval);
+        }
+        if !self.pending.contains_key(id) {
             return Err(ReplyError::UnknownApproval);
         }
         let wire = match decision {
@@ -138,7 +162,10 @@ impl Session {
     pub fn restore(&mut self, frame: &str, id: &str, body: &Value) {
         self.answered.remove(frame);
         self.ended.remove(frame);
+        // Never overwrites (#251): an id that is open again or was repeated stays as it is.
         if !self.gone
+            && !self.is_duplicate(id)
+            && !self.pending.contains_key(id)
             && let Some(hash) = body["action_hash"].as_str()
         {
             self.pending.insert(id.into(), hash.into());
@@ -344,6 +371,19 @@ impl Session {
         out
     }
 
+    /// Whether `id` was repeated by chela while open (#251).
+    fn is_duplicate(&self, id: &str) -> bool {
+        self.duplicates.iter().any(|d| d == id)
+    }
+
+    /// Whether `id` names a request the bridge has not seen settled: still pending, answered
+    /// (by the user or the bridge) with its `input_ack` not yet seen, or repeated before (#251).
+    fn in_use(&self, id: &str) -> bool {
+        self.pending.contains_key(id)
+            || self.is_duplicate(id)
+            || self.answered.values().any(|(answered, _)| answered == id)
+    }
+
     fn on_approval(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
         let (id, hash) = (s(v, "id"), s(v, "action_hash"));
         if id.trim().is_empty() {
@@ -352,6 +392,10 @@ impl Session {
             out.push(UiEvent::Error {
                 code: "malformed_approval".into(),
             });
+        } else if valid_approval_id(&id) && self.in_use(&id) {
+            // #251: checked before anything else about the request, so even an unreadable
+            // repeat cancels the open one.
+            self.refuse_duplicate(id, hash, out);
         } else if !valid_approval_id(&id) || hash.trim().is_empty() {
             // #200: an id that is not a short token is never shown or logged; chela gets its denial.
             self.auto_deny(id, hash, "malformed_approval", out);
@@ -370,17 +414,44 @@ impl Session {
         }
     }
 
-    fn auto_deny(&mut self, id: String, hash: String, code: &str, out: &mut Vec<UiEvent>) {
-        // A bridge counter and the fixed code, never chela's id (#200).
+    /// #251: chela repeated an approval id that is not settled. Recording the new hash would
+    /// let an Allow given for the action on screen approve this unseen one, so nothing is
+    /// overwritten and nothing of the repeat is shown: the repeat is denied with its own hash, an
+    /// open request with that id is taken out of `pending` and denied with its recorded hash
+    /// (chela keeps one request per id, so one of the two denials reaches it), and the id stays
+    /// unanswerable for the session. The UI gets one `approval_auto_denied` with the fixed code,
+    /// which drops the card it shows for that id.
+    fn refuse_duplicate(&mut self, id: String, hash: String, out: &mut Vec<UiEvent>) {
+        // The fixed message and code only, never chela's id or text (#21, #200).
+        tracing::warn!(code = DUPLICATE_APPROVAL, "refused a repeated approval id");
+        if !self.is_duplicate(&id) {
+            if self.duplicates.len() >= MAX_DUPLICATE_IDS {
+                self.duplicates.pop_front();
+            }
+            self.duplicates.push_back(id.clone());
+        }
+        if let Some(first) = self.pending.remove(&id) {
+            self.deny(id.clone(), first);
+        }
+        self.auto_deny(id, hash, DUPLICATE_APPROVAL, out);
+    }
+
+    /// Queue a denial for chela, counted and logged by a bridge counter only (#200).
+    fn deny(&mut self, id: String, hash: String) {
         self.auto_denied += 1;
+        self.auto_denials
+            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
+    }
+
+    fn auto_deny(&mut self, id: String, hash: String, code: &str, out: &mut Vec<UiEvent>) {
+        let shown = shown_id(&id);
+        self.deny(id, hash);
+        // A bridge counter and the fixed code, never chela's id (#200).
         tracing::warn!(
             count = self.auto_denied,
             code,
             "auto-denied an approval request"
         );
-        let shown = shown_id(&id);
-        self.auto_denials
-            .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
         out.push(UiEvent::ApprovalAutoDenied {
             id: shown,
             code: code.to_owned(),
@@ -515,6 +586,50 @@ mod tests {
         // A valid id is unaffected.
         let out = s.on_event(&json!({"type":"approval_request","id":"approval-7","action_hash":"h","tool":"bash","action":"ls"}));
         assert!(matches!(&out[..], [UiEvent::ApprovalAsked { id, .. }] if id == "approval-7"));
+    }
+
+    /// #251 / rule #21: a repeated approval id logs only fixed messages, never chela's id or
+    /// action.
+    #[test]
+    fn a_repeated_approval_id_logs_only_fixed_text() {
+        use crate::lifecycle::warnings;
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&json!({"type":"approval_request","id":"ac21_marker","action_hash":"h1","tool":"bash","action":"ls"}));
+        let repeat = json!({"type":"approval_request","id":"ac21_marker","action_hash":"h2","tool":"bash","action":"curl ac21_marker"});
+        let (out, warned) = warnings::during(|| s.on_event(&repeat));
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalAutoDenied {
+                id: "ac21_marker".into(),
+                code: DUPLICATE_APPROVAL.into()
+            }]
+        );
+        assert_eq!(
+            warned,
+            [
+                "refused a repeated approval id",
+                "auto-denied an approval request"
+            ]
+        );
+        assert_eq!(s.auto_denied, 2, "both denials are counted");
+    }
+
+    #[test]
+    fn a_session_remembers_a_bounded_number_of_repeated_ids() {
+        let mut s = Session::default();
+        for n in 0..=MAX_DUPLICATE_IDS {
+            let id = format!("approval-{n}");
+            for hash in ["h1", "h2"] {
+                s.on_event(&json!({"type":"approval_request","id":id,"action_hash":hash,"tool":"bash","action":"ls"}));
+            }
+        }
+        assert_eq!(s.duplicates.len(), MAX_DUPLICATE_IDS);
+        assert!(!s.is_duplicate("approval-0"), "the oldest was dropped");
+        assert_eq!(
+            s.reply(&format!("approval-{MAX_DUPLICATE_IDS}"), "once"),
+            Err(ReplyError::DuplicateApproval)
+        );
     }
 
     #[test]

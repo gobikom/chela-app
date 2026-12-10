@@ -137,7 +137,9 @@ pub enum UiEvent {
         error: Option<String>,
     },
     /// The bridge denied an approval itself; `code` is stable (`no_readable_action`,
-    /// `malformed_approval`) so the UI can map it to text.
+    /// `malformed_approval`, `duplicate_approval`) so the UI can map it to text.
+    /// `duplicate_approval` (#251): chela repeated an open id, so the card for `id` is
+    /// cancelled for safety and any later reply to it gets `error` `duplicate_approval`.
     ApprovalAutoDenied {
         id: String,
         code: String,

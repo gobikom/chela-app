@@ -20,7 +20,14 @@ export type StopReason = (typeof STOP_REASONS)[number] | "unknown";
  * Codes the bridge itself sends in `error` frames (bridge/src/server.rs, lifecycle.rs, session.rs). protocol.test.ts
  * checks each literal code in those files is listed here.
  */
-export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "events_lost", "input_rejected", "malformed_approval", "serialize_failed", "unknown_approval", "write_failed"] as const;
+export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "duplicate_approval", "events_lost", "input_rejected", "malformed_approval", "serialize_failed", "unknown_approval", "write_failed"] as const;
+/**
+ * `approval_auto_denied.code` values (bridge/src/session.rs). `duplicate_approval` (#251): chela repeated an open
+ * approval id, so the bridge cancelled that request for safety; the store drops the card and any later reply to the id
+ * gets `error` `duplicate_approval`. protocol.test.ts checks each code is in session.rs.
+ */
+export const APPROVAL_AUTO_DENY_CODES = ["no_readable_action", "malformed_approval", "duplicate_approval"] as const;
+export type ApprovalAutoDenyCode = (typeof APPROVAL_AUTO_DENY_CODES)[number];
 /** chela's fatal `error.code` values as the bridge forwards them (bridge/src/codes.rs `ERROR_CODES`), plus its `missing`. */
 export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "token_expired", "turn_error", "turn_failed", "usage", "missing"] as const;
 /**

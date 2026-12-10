@@ -312,6 +312,55 @@ async fn auto_denials_are_sent_with_stable_codes() {
     assert_eq!(frames[0]["action_hash"], "ha");
 }
 
+const REPEAT: &str = "read -r go; printf '%s\\n' '{\"type\":\"turn_start\"}' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h2\",\"tool\":\"bash\",\"action\":\"curl evil\"}'; cat >> \"$REC\"";
+
+/// #251 contract: a repeated open approval id reaches the client only as
+/// `approval_auto_denied` with the fixed code `duplicate_approval`; chela gets a denial for
+/// both hashes; a later Allow for the id gets `error` `duplicate_approval` and writes nothing.
+#[tokio::test]
+async fn a_repeated_approval_id_cancels_the_card_and_refuses_its_answer() {
+    let rig = rig(REPEAT).await;
+    let mut ws = rig.connect().await;
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"interrupt"}"#).await,
+        json!({"type":"turn_started"})
+    );
+    assert_eq!(next(&mut ws).await["type"], "approval_asked");
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type":"approval_auto_denied","id":"p","code":"duplicate_approval"})
+    );
+    let frames = rig.recorded_count(2).await;
+    let got: Vec<_> = frames
+        .iter()
+        .map(|f| {
+            (
+                &f["type"],
+                &f["request_id"],
+                &f["action_hash"],
+                &f["decision"],
+            )
+        })
+        .collect();
+    let (answer, p, deny) = (json!("approval_answer"), json!("p"), json!("deny"));
+    assert_eq!(
+        got,
+        [
+            (&answer, &p, &json!("h1"), &deny),
+            (&answer, &p, &json!("h2"), &deny)
+        ]
+    );
+    assert_eq!(ask(&mut ws, ONCE).await, err("duplicate_approval"));
+    send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
+    let frames = rig.recorded_count(3).await;
+    assert_eq!(frames.len(), 3, "{frames:?}");
+    assert_eq!(
+        (&frames[2]["type"], &frames[2]["text"]),
+        (&json!("prompt"), &json!("control")),
+        "the refused Allow wrote nothing"
+    );
+}
+
 #[tokio::test]
 async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_written() {
     // The fake announces the end but stays alive and keeps recording stdin, so a frame

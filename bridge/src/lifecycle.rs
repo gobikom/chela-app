@@ -495,8 +495,9 @@ async fn drive(
                         }
                     }
                 }
-                // One incoming approval can produce one automatic denial. Its UI
-                // disposition follows a successful submission to the pipe.
+                // One incoming approval produces at most one UI notice, sent after its
+                // first denial reaches the pipe. A repeated id (#251) queues two denials:
+                // the repeat's and the open request's it cancels.
                 let mut denial_notice = None;
                 for ui in session.on_event(&event) {
                     if matches!(ui, UiEvent::ApprovalAutoDenied { .. }) {
@@ -551,6 +552,7 @@ async fn drive(
                             let code = match e {
                                 ReplyError::UnknownApproval => "unknown_approval",
                                 ReplyError::BadDecision => "bad_decision",
+                                ReplyError::DuplicateApproval => "duplicate_approval",
                             };
                             fail(code);
                             Ok(())
