@@ -223,21 +223,25 @@ fn parse_version(out: &str) -> Option<&str> {
     (!version.is_empty() && !version.contains(char::is_whitespace)).then_some(version)
 }
 
-/// Runs `<path> --version` with no environment, no input and stderr discarded, bounded by
-/// `wait`. Only this process's own child is ever killed. `None`: it could not run, failed, or
-/// took too long.
+/// Runs `<path> --version` with no environment, no input and stderr discarded. The whole check,
+/// the exit and the read of its output alike, is bounded by `wait`: stdout is read on its own
+/// thread, so a child that leaves a background process holding the pipe open cannot hang the
+/// caller. On Unix the child leads its own process group, and on timeout that group (only
+/// processes this check started) is killed. `None`: it could not run, failed, or took too long.
 fn version_output(path: &Path, wait: Duration) -> Option<String> {
+    let mut command = Command::new(path);
+    command
+        .arg("--version")
+        .env_clear()
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut tries = 0;
     let mut child = loop {
-        let spawned = Command::new(path)
-            .arg("--version")
-            .env_clear()
-            .current_dir(std::env::temp_dir())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        match spawned {
+        match command.spawn() {
             Ok(child) => break child,
             // ETXTBSY: the file is still open for writing somewhere (an update in progress).
             Err(e) if e.raw_os_error() == Some(26) && cfg!(unix) && tries < 5 => {
@@ -248,26 +252,70 @@ fn version_output(path: &Path, wait: Duration) -> Option<String> {
         }
     };
     let deadline = Instant::now() + wait;
-    let success = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(stdout) = child.stdout.take() {
+        // Ends when the pipe closes or after `VERSION_BYTES`; never waited on past the deadline.
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let read = stdout.take(VERSION_BYTES).read_to_end(&mut out);
+            let _ = tx.send(read.ok().map(|_| out));
+        });
+    } else {
+        drop(tx);
+    }
+    let mut exited: Option<bool> = None;
+    let mut output: Option<Option<Vec<u8>>> = None;
+    loop {
+        if exited.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => exited = Some(status.success()),
+                Ok(None) => {}
+                Err(_) => break,
             }
         }
-    };
-    let mut out = Vec::new();
-    child
-        .stdout
-        .take()?
-        .take(VERSION_BYTES)
-        .read_to_end(&mut out)
-        .ok()?;
-    success.then(|| String::from_utf8(out).ok()).flatten()
+        if output.is_none() {
+            match rx.try_recv() {
+                Ok(read) => output = Some(read),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => output = Some(None),
+            }
+        }
+        if let (Some(success), Some(read)) = (exited, &output) {
+            let out = read.clone()?;
+            return success.then(|| String::from_utf8(out).ok()).flatten();
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Timed out (or could not be observed). The group still exists here: either the child is not
+    // reaped yet, or a member still holds the pipe; so its id cannot have been reused.
+    kill_group(&child);
+    let _ = child.kill();
+    if exited.is_none() {
+        let _ = child.wait();
+    }
+    None
 }
+
+/// SIGKILL to the process group the child leads (`process_group(0)`): the child and anything it
+/// left running. Never a pattern; only the group this check created.
+#[cfg(unix)]
+fn kill_group(child: &std::process::Child) {
+    let Ok(pgid) = libc::pid_t::try_from(child.id()) else {
+        return;
+    };
+    if pgid > 1 {
+        // SAFETY: plain syscall with a negative pid naming our own child's process group.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_child: &std::process::Child) {}
 
 fn runnable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
@@ -571,6 +619,12 @@ fn write_config(dir: &Path, settings: &Settings) -> Result<(), &'static str> {
     })
 }
 
+/// A failed save (refused, timed out, panicked) returns the gate from `Saving` to where it was,
+/// so the form can try again; a success leaves it to the caller's next state.
+fn settle(gate: &Gate, prev: Prev, written: Result<(), &'static str>) -> Result<(), &'static str> {
+    written.inspect_err(|_| gate.set(prev.mode()))
+}
+
 /// Checks and writes `config.json`. `starting`: the launch had stopped on its settings, so the
 /// app starts now. `reopen`: chela had already failed this run, so the person reopens the app.
 #[tauri::command]
@@ -597,10 +651,7 @@ pub(crate) async fn setup_save(
     .await
     .unwrap_or(Err("save_failed"));
     let gate = handle.state::<Gate>();
-    if let Err(key) = written {
-        gate.set(prev.mode());
-        return Err(key);
-    }
+    settle(&gate, prev, written)?;
     match prev {
         Prev::Needed(_) => {
             gate.set(Mode::Idle);

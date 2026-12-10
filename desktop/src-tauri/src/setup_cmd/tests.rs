@@ -538,3 +538,105 @@ fn the_acl_reaches_setup_commands_only_from_the_setup_window() {
         );
     }
 }
+
+/// `kill(pid, 0)` still succeeds for a zombie that no reaper has collected yet (a container whose
+/// PID 1 does not reap); a zombie counts as gone.
+#[cfg(unix)]
+fn gone(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return true;
+    }
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit_once(')')
+                .map(|(_, rest)| rest.trim_start().starts_with('Z'))
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let pidfile = d.join("bg.pid");
+    // Exits at once, but a background process it started keeps the stdout pipe open.
+    let held = script(
+        d,
+        "held",
+        &format!(
+            "(while :; do :; done) &\necho $! > '{}'\necho 'chela 1.49.4'",
+            pidfile.display()
+        ),
+    );
+    let wait = Duration::from_millis(500);
+    let started = Instant::now();
+    assert_eq!(check_chela(&held, wait), ChelaStatus::NotRunnable);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the read is bounded"
+    );
+    let pid: libc::pid_t = fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let killed = (0..300).any(|_| {
+        let done = gone(pid);
+        if !done {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done
+    });
+    assert!(killed, "the background process was killed with the group");
+
+    // The same chela through a save: refused within the bound, and the form is free again.
+    let gate = Gate::default();
+    gate.set(Mode::Needed(Need::Missing));
+    let prev = gate.begin_save().unwrap();
+    assert_eq!(gate.begin_save(), Err("busy"));
+    let work = d.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let ctx = Context {
+        home: None,
+        saved: None,
+        wait,
+    };
+    let started = Instant::now();
+    let written = build(req(&held, &work, MODELS[0]), &ctx).map(drop);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(written, Err("chela_not_runnable"));
+    assert_eq!(settle(&gate, prev, written), Err("chela_not_runnable"));
+    assert_eq!(
+        gate.begin_save(),
+        Ok(Prev::Needed(Need::Missing)),
+        "not busy"
+    );
+    // A failure from the worker itself (e.g. a panic) releases it the same way.
+    let prev = Prev::Needed(Need::Missing);
+    assert_eq!(settle(&gate, prev, Err("save_failed")), Err("save_failed"));
+    assert!(gate.form_open());
+    assert_eq!(gate.begin_save(), Ok(prev));
+    // Success is left to the caller.
+    assert_eq!(settle(&gate, prev, Ok(())), Ok(()));
+    assert_eq!(gate.begin_save(), Err("busy"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_version_output_is_cut_not_waited_on() {
+    let dir = tempfile::tempdir().unwrap();
+    // Prints the version, then floods stdout until killed or the pipe closes.
+    let flood = script(
+        dir.path(),
+        "flood",
+        "echo 'chela 1.49.4'; while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done",
+    );
+    let started = Instant::now();
+    let status = check_chela(&flood, Duration::from_millis(500));
+    assert!(started.elapsed() < Duration::from_secs(3));
+    // It never exits successfully on its own (SIGPIPE or killed), so it is not accepted.
+    assert_eq!(status, ChelaStatus::NotRunnable);
+}
