@@ -506,7 +506,7 @@ mod tests {
             "1-allowed",
             "2-invisible",
             "3-spaces",
-            "4-leading-mark",
+            "4-mark-policy",
             "5-lookalike",
             "6-nfc",
         ] {

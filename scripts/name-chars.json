@@ -7,7 +7,10 @@
     "which must use these ranges, not runtime \\p{...} properties (they follow the engine's Unicode version).",
     "drawable: general category L, M, N, P or S (U+0020 is allowed separately). A part holding a code point",
     "outside drawable (other than U+0020) or inside invisible is unshown.",
-    "marks: general category M; a part whose first code point is in marks is unshown.",
+    "marks: general category M. A part is unshown if its first code point is a mark, a mark follows U+0020,",
+    "or more than 4 marks follow one another (mark policy).",
+    "overlay_marks: canonical combining class 1 (Overlay, UnicodeData.txt field 3); any of them makes a part",
+    "unshown (mark policy: they draw strokes such as / through the previous character).",
     "invisible: Default_Ignorable_Code_Point, variation selectors and blank glyphs (U+2800 U+3164 U+115F U+1160",
     "U+FFA0 U+180E U+2062-2064 U+16FE4 U+1D159).",
     "Ranges are inclusive [start, end] pairs, sorted and disjoint."
@@ -1038,6 +1041,19 @@
     ["U+1E8D0", "U+1E8D6"],
     ["U+1E944", "U+1E94A"],
     ["U+E0100", "U+E01EF"]
+  ],
+  "overlay_marks": [
+    ["U+0334", "U+0338"],
+    ["U+1CD4", "U+1CD4"],
+    ["U+1CE2", "U+1CE8"],
+    ["U+20D2", "U+20D3"],
+    ["U+20D8", "U+20DA"],
+    ["U+20E5", "U+20E6"],
+    ["U+20EA", "U+20EB"],
+    ["U+10A39", "U+10A39"],
+    ["U+16AF0", "U+16AF4"],
+    ["U+1BC9E", "U+1BC9E"],
+    ["U+1D167", "U+1D169"]
   ],
   "invisible": [
     ["U+00AD", "U+00AD"],

@@ -10,7 +10,9 @@
 //! 2. a character is Default_Ignorable, a variation selector, or a blank glyph;
 //! 3. it starts or ends with a space, is only spaces, or holds two spaces in a row (HTML
 //!    collapses them);
-//! 4. its first character is a combining mark (category M);
+//! 4. mark policy: its first character is a combining mark (category M), a mark follows U+0020,
+//!    more than [`MAX_MARKS`] marks follow one another, or it holds an Overlay mark (canonical
+//!    combining class 1, e.g. U+0337 or U+20EB, which draw a stroke through the character before);
 //! 5. it holds a slash or backslash look-alike (UTS #39 confusables, scripts/name-lookalikes.json):
 //!    a symbol whose skeleton contains `/` or `\` anywhere; or a look-alike letter (`ノ`, `丿`,
 //!    ...) unless it has a neighbour and every neighbour is a non-mark character in the letter's
@@ -34,12 +36,35 @@ pub fn unsafe_part(part: &str) -> bool {
         || part.starts_with(' ')
         || part.ends_with(' ')
         || part.contains("  ")
-        || part.chars().next().is_some_and(mark)
+        || mark_policy(part)
         || part
             .chars()
             .any(|c| !drawable(c) || LOOKALIKE_SYMBOLS.contains(&c))
         || slash_letter(part)
         || !unicode_normalization::is_nfc(part)
+}
+
+/// Most combining marks allowed on one base character; a longer run overflows its row.
+pub const MAX_MARKS: usize = 4;
+
+/// Rule 4, the mark policy: a leading mark, a mark right after U+0020, a run of more than
+/// [`MAX_MARKS`] marks, or any Overlay mark (`src ̷main.rs` would read as `src/main.rs`).
+fn mark_policy(part: &str) -> bool {
+    let mut run = 0;
+    let mut previous = None;
+    for c in part.chars() {
+        if mark(c) {
+            run += 1;
+            if previous.is_none_or(|p| p == ' ') || run > MAX_MARKS || in_ranges(&OVERLAY_MARKS, c)
+            {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+        previous = Some(c);
+    }
+    false
 }
 
 /// The home set of a look-alike letter (scripts/name-home-scripts.json): a neighbour must be in
@@ -1143,6 +1168,22 @@ const MARKS: [u32; 620] = [
     0xE0100, 0xE01EF,
 ];
 
+/// Canonical combining class 1 (name-chars.json `overlay_marks`): sorted, disjoint inclusive ranges as start, end pairs.
+#[rustfmt::skip]
+const OVERLAY_MARKS: [u32; 22] = [
+    0x0334, 0x0338,
+    0x1CD4, 0x1CD4,
+    0x1CE2, 0x1CE8,
+    0x20D2, 0x20D3,
+    0x20D8, 0x20DA,
+    0x20E5, 0x20E6,
+    0x20EA, 0x20EB,
+    0x10A39, 0x10A39,
+    0x16AF0, 0x16AF4,
+    0x1BC9E, 0x1BC9E,
+    0x1D167, 0x1D169,
+];
+
 /// Default_Ignorable, variation selectors, blank glyphs (name-chars.json `invisible`): sorted, disjoint inclusive ranges as start, end pairs.
 #[rustfmt::skip]
 const INVISIBLE: [u32; 40] = [
@@ -1216,10 +1257,12 @@ const COPTIC_HOME: [u32; 8] = [
 /// Slash and backslash look-alikes that are not letters: always unshown; sorted
 /// (scripts/name-lookalikes.json `symbols`).
 #[rustfmt::skip]
-const LOOKALIKE_SYMBOLS: [char; 65] = [
+const LOOKALIKE_SYMBOLS: [char; 71] = [
+    '\u{00A2}',
     '\u{00BC}',
     '\u{00BD}',
     '\u{00BE}',
+    '\u{0337}',
     '\u{0338}',
     '\u{0609}',
     '\u{060A}',
@@ -1230,6 +1273,7 @@ const LOOKALIKE_SYMBOLS: [char; 65] = [
     '\u{2041}',
     '\u{2044}',
     '\u{2052}',
+    '\u{20A5}',
     '\u{20E5}',
     '\u{2100}',
     '\u{2101}',
@@ -1248,8 +1292,10 @@ const LOOKALIKE_SYMBOLS: [char; 65] = [
     '\u{215D}',
     '\u{215E}',
     '\u{215F}',
+    '\u{2205}',
     '\u{2215}',
     '\u{2216}',
+    '\u{2300}',
     '\u{244A}',
     '\u{2571}',
     '\u{2572}',
@@ -1279,6 +1325,7 @@ const LOOKALIKE_SYMBOLS: [char; 65] = [
     '\u{FF05}',
     '\u{FF0F}',
     '\u{FF3C}',
+    '\u{FFE0}',
     '\u{1D20F}',
     '\u{1D23A}',
     '\u{1D23B}',
@@ -1307,6 +1354,7 @@ mod tests {
             &DRAWABLE[..],
             &MARKS[..],
             &INVISIBLE[..],
+            &OVERLAY_MARKS[..],
             &CJK_HOME[..],
             &COPTIC_HOME[..],
         ] {
@@ -1379,6 +1427,16 @@ mod tests {
             !LOOKALIKE_SYMBOLS.contains(&'%'),
             "ASCII sources are left out"
         );
+        // One more hop: non-letters whose skeleton holds an extra (U+0337 -> U+0338) are refused;
+        // letters with a stroke (ø Ø ł Ł) are listed in hopLettersNotAdded and stay drawable.
+        for symbol in ['\u{0337}', '¢', '￠', '∅', '⌀', '₥'] {
+            assert!(LOOKALIKE_SYMBOLS.contains(&symbol), "{symbol}");
+        }
+        let skipped = json["hopLettersNotAdded"].as_array().unwrap();
+        for letter in ['ø', 'Ø', 'ł', 'Ł'] {
+            assert!(!LOOKALIKE_SYMBOLS.contains(&letter), "{letter}");
+            assert!(skipped.iter().any(|v| char_of(v) == letter), "{letter}");
+        }
         for letter in ['\u{30CE}', '\u{FF89}', '\u{4E3F}', '\u{4E36}', '\u{3033}'] {
             assert!(
                 letters.contains(&(letter, Home::Cjk)),
@@ -1409,6 +1467,34 @@ mod tests {
         assert_eq!(json_ranges(&json["drawable"]), DRAWABLE);
         assert_eq!(json_ranges(&json["marks"]), MARKS);
         assert_eq!(json_ranges(&json["invisible"]), INVISIBLE);
+        assert_eq!(json_ranges(&json["overlay_marks"]), OVERLAY_MARKS);
+        for c in [
+            '\u{0334}',
+            '\u{0337}',
+            '\u{0338}',
+            '\u{20D2}',
+            '\u{20D3}',
+            '\u{20D8}',
+            '\u{20DA}',
+            '\u{20E5}',
+            '\u{20E6}',
+            '\u{20EA}',
+            '\u{20EB}',
+            '\u{1CD4}',
+            '\u{1CE2}',
+            '\u{1CE8}',
+            '\u{10A39}',
+            '\u{16AF0}',
+            '\u{16AF4}',
+            '\u{1BC9E}',
+            '\u{1D167}',
+            '\u{1D169}',
+        ] {
+            assert!(in_ranges(&OVERLAY_MARKS, c), "U+{:04X}", c as u32);
+        }
+        for c in ['\u{0301}', '\u{0323}', '\u{0E34}', '\u{0E48}'] {
+            assert!(!in_ranges(&OVERLAY_MARKS, c), "U+{:04X}", c as u32);
+        }
         for c in [
             '\u{034F}',
             '\u{FE0E}',
