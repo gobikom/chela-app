@@ -24,7 +24,7 @@ export type ManagedTask = {
 /** Why the bridge refused a command before submitting it. Closed set (bridge/src/manager.rs). */
 export const REJECTED_REASONS = [
   "invalid", "busy", "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable",
-  "folder_busy", "sandbox_unavailable", "confirm_required", "model_not_offered",
+  "folder_busy", "folder_shared", "sandbox_unavailable", "confirm_required", "model_not_offered",
 ] as const;
 export type RejectedReason = (typeof REJECTED_REASONS)[number];
 /** A model a new task may choose; `provider` is `other` for a service this UI does not know. */

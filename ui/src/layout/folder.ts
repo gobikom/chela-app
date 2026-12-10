@@ -26,6 +26,7 @@ const FOLDER_ERROR: Record<FolderOutcome, string> = {
   folder_not_allowed: "folder.error.not_allowed",
   folder_unavailable: "folder.error.unavailable",
   folder_busy: "folder.error.busy",
+  folder_shared: "folder.error.shared",
 };
 
 /** The i18n key of an error for a finished create, or null when it went through (or is not an error). */

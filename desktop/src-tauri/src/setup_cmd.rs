@@ -66,6 +66,9 @@ pub(crate) enum Failure {
     CannotStart,
     /// The bridge refused the configured work folder (`folder::LAUNCH_FOLDER_REFUSED`).
     Folder,
+    /// Another account could change the configured work folder or a folder above it
+    /// (`folder::LAUNCH_FOLDER_SHARED`, #196).
+    FolderShared,
     /// chela refused its sandbox setting (`wire::SANDBOX_REFUSED`): an older chela. Choosing an
     /// updated chela in the settings fixes it.
     Sandbox,
@@ -353,22 +356,49 @@ pub(crate) fn failure_for(why: &str) -> Failure {
         "chela_version" => Failure::Version,
         "chela_cannot_start" => Failure::CannotStart,
         "folder_refused" => Failure::Folder,
+        "folder_shared" => Failure::FolderShared,
         "sandbox_refused" => Failure::Sandbox,
         "approval_refused" => Failure::Approval,
         _ => Failure::Other,
     }
 }
 
-/// A launch `prepare` error the form can fix: only the bridge's fixed folder refusal.
+/// A launch `prepare` error the form can fix: only the bridge's fixed folder refusals.
 pub(crate) fn refused_launch(msg: &str) -> Option<Failure> {
-    (msg == folder::LAUNCH_FOLDER_REFUSED).then_some(Failure::Folder)
+    if msg == folder::LAUNCH_FOLDER_REFUSED {
+        Some(Failure::Folder)
+    } else if msg == folder::LAUNCH_FOLDER_SHARED {
+        Some(Failure::FolderShared)
+    } else {
+        None
+    }
 }
 
 /// The folder policy setup applies before it saves: the bridge's own [`folder::permit`] for the
-/// launch's default preset. A remembered Safety can only loosen it (read-only skips the check;
-/// the other presets apply the same one), so a folder setup accepts is never refused at launch.
+/// launch's default preset. A remembered Safety can only loosen the location part (read-only
+/// skips it; the other presets apply the same one) and never the ownership part, so a folder
+/// setup accepts is never refused at launch. The form itself uses [`folder_error`] (tests).
+#[cfg(test)]
 pub(crate) fn permitted(canonical: &Path) -> bool {
-    folder::permit(canonical, wire::DEFAULT_SANDBOX).is_ok()
+    folder_error(canonical, false).is_none()
+}
+
+/// The form's error for the canonical work folder, or `None`. `create`: the folder does not
+/// exist yet (the suggested one), so the ownership rule applies to the folder that will hold it.
+fn folder_error(canonical: &Path, create: bool) -> Option<&'static str> {
+    if folder::policy(canonical, wire::DEFAULT_SANDBOX).is_err() {
+        return Some("folder_not_project");
+    }
+    let owner = if create {
+        canonical.parent()
+    } else {
+        Some(canonical)
+    };
+    match owner.map(folder::exclusive) {
+        Some(Ok(())) => None,
+        Some(Err(folder::FolderError::Shared)) => Some("folder_shared"),
+        _ => Some("folder_invalid"),
+    }
 }
 
 /// The launch stopped on a settings problem the form can fix (main thread).
@@ -932,9 +962,9 @@ fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
     } else {
         working_directory.canonicalize().ok()
     };
-    match canonical {
-        Some(canonical) if permitted(&canonical) => {}
-        Some(_) => return Err("folder_not_project"),
+    match canonical.map(|c| folder_error(&c, create)) {
+        Some(None) => {}
+        Some(Some(error)) => return Err(error),
         None => return Err("folder_invalid"),
     }
     match check_chela(&executable, ctx.wait) {
@@ -944,8 +974,15 @@ fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
         ChelaStatus::NotRunnable | ChelaStatus::NotFound => return Err("chela_not_runnable"),
     }
     if create {
-        // Not recursive: only the one suggested folder inside the existing home folder.
-        fs::create_dir(&working_directory).map_err(|_| "folder_invalid")?;
+        // Not recursive: only the one suggested folder inside the existing home folder. Closed
+        // to group and other writes whatever the umask, so the launch's ownership rule accepts
+        // it (#196).
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o755);
+        builder
+            .create(&working_directory)
+            .map_err(|_| "folder_invalid")?;
     }
     let settings = Settings {
         executable,

@@ -64,7 +64,9 @@ pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBu
     let dir = tempfile::tempdir().unwrap();
     let rec = dir.path().join("stdin.rec");
     let child = fake_chela(dir.path(), &rec, body);
-    let wire = wire::start_with(&child, std::path::Path::new("/tmp"), "m1", write_timeout)
+    // chela runs in the rig's own temp dir (`wire::start` refuses a shared folder such as
+    // `/tmp` itself, #196); the task's folder and changed-files root stay the fixed `/tmp`.
+    let wire = wire::start_with(&child, dir.path(), "m1", write_timeout)
         .await
         .unwrap();
     let info = lifecycle::TaskInfo {

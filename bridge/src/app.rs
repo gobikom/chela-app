@@ -521,38 +521,61 @@ pub fn prepare(config: Config) -> Result<(Startup, Pending)> {
     Ok((startup, pending))
 }
 
+/// The launch folder (`config.cwd`) as `(cwd, display, root)`, under the same policy as a
+/// chosen one. Unix: chela gets the canonical folder, and one that cannot be canonicalized (so
+/// cannot be checked) is refused before anything is spawned (#196).
+#[cfg(unix)]
+fn launch_folder(
+    config: &Config,
+    sandbox: Option<wire::SandboxPreset>,
+) -> Result<(PathBuf, String, Option<PathBuf>)> {
+    use crate::folder;
+    let canonical = folder::check_launch(&config.cwd, sandbox).map_err(crate::error)?;
+    let display = folder::display_for(&canonical);
+    Ok((canonical.clone(), display, Some(canonical)))
+}
+
+/// Windows keeps the existing behaviour: the launch folder's argv stays exactly as configured
+/// and is canonicalized for display only; one that cannot be canonicalized is left to chela,
+/// which then fails to start there.
+#[cfg(not(unix))]
+fn launch_folder(
+    config: &Config,
+    sandbox: Option<wire::SandboxPreset>,
+) -> Result<(PathBuf, String, Option<PathBuf>)> {
+    let canonical = std::fs::canonicalize(&config.cwd).ok();
+    if let Some(canonical) = &canonical
+        && crate::folder::permit(canonical, sandbox).is_err()
+    {
+        return Err(crate::error(crate::folder::LAUNCH_FOLDER_REFUSED).into());
+    }
+    let display = crate::folder::display_for(&config.cwd);
+    Ok((config.cwd.clone(), display, canonical))
+}
+
 fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, PendingDriver)> {
     let sandbox = start.sandbox.or(wire::DEFAULT_SANDBOX);
-    // The launch folder keeps its argv exactly as configured; it is canonicalized for display only.
+    // On unix chela gets the canonical folder (`--cwd` and its working directory), never a
+    // spelling that goes through a symlink another account could retarget (#196).
     // `root`: the canonical folder, kept as text so changed files show relative to it (item 5).
     let (cwd, folder, root) = match &start.folder {
         Some(folder) => (
-            folder.path(),
+            folder.path().to_owned(),
             folder.display().to_owned(),
             Some(folder.path().to_owned()),
         ),
-        None => {
-            // The launch folder obeys the same policy as a chosen one. A folder that cannot be
-            // canonicalized is left to chela, which then fails to start there.
-            let canonical = std::fs::canonicalize(&config.cwd).ok();
-            if let Some(canonical) = &canonical
-                && crate::folder::permit(canonical, sandbox).is_err()
-            {
-                return Err(crate::error(crate::folder::LAUNCH_FOLDER_REFUSED).into());
-            }
-            (
-                config.cwd.as_path(),
-                crate::folder::display_for(&config.cwd),
-                canonical,
-            )
-        }
+        None => launch_folder(config, sandbox)?,
     };
+    // The folder was checked earlier (a chosen one on the blocking pool, maybe seconds ago):
+    // right before the spawn it is pinned (still exactly that path, still the user's alone, and
+    // its identity recorded), and the spawn runs chela only in that very directory (#196).
+    let cwd = crate::folder::pin(&cwd).map_err(|_| crate::error(crate::folder::FOLDER_CHANGED))?;
     let model = start
         .model
         .as_ref()
         .map_or(config.model.as_str(), crate::models::ModelId::as_str);
     let (owner, handshake) =
-        wire::prepare(&config.chela, cwd, model, sandbox, wire::WRITE_TIMEOUT)?;
+        wire::prepare(&config.chela, &cwd, model, sandbox, wire::WRITE_TIMEOUT)?;
     let attempt = Arc::new(());
     let pending = PendingDriver {
         attempt: attempt.clone(),
