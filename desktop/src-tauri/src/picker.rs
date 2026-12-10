@@ -6,8 +6,9 @@
 //! the same thing again itself (`authorize`), so a mistake in either layer alone does not widen
 //! it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use url::Url;
@@ -18,6 +19,10 @@ const CHAT: &str = "chat";
 pub const FAILED: &str = "picker_failed";
 /// Set while a picker is open: a second call returns `None` instead of stacking dialogs.
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// When the last picker closed: a new one opens only after `COOLDOWN`, so a page cannot pop the
+/// system dialog back up in a loop (a call inside the window returns `None`, like a cancel).
+static LAST_CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
+const COOLDOWN: Duration = Duration::from_millis(750);
 /// The bridge port the capability was added for, once per process (`None`: adding it failed).
 static GRANTED: OnceLock<Option<u16>> = OnceLock::new();
 
@@ -33,8 +38,16 @@ impl OpenGuard {
 
 impl Drop for OpenGuard {
     fn drop(&mut self) {
+        if let Ok(mut last) = LAST_CLOSED.lock() {
+            *last = Some(Instant::now());
+        }
         OPEN.store(false, Ordering::Release);
     }
+}
+
+/// True while the previous picker closed less than `COOLDOWN` ago.
+fn cooling(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|closed| now.saturating_duration_since(closed) < COOLDOWN)
 }
 
 /// The runtime capability for the chat window, as JSON for `add_capability`. `port` is the
@@ -106,9 +119,9 @@ fn absolute_utf8(path: tauri_plugin_dialog::FilePath) -> Option<String> {
 }
 
 /// Opens the system folder dialog parented to the chat window. `Ok(Some(path))`: an absolute
-/// path. `Ok(None)`: cancelled, or another picker is already open. `Err(FAILED)`: refused or the
-/// picker failed; logged with fixed text only, so the page can tell the person instead of
-/// looking like a cancel.
+/// path. `Ok(None)`: cancelled, another picker is already open, or the last one closed under
+/// `COOLDOWN` ago. `Err(FAILED)`: refused or the picker failed; logged with fixed text only, so
+/// the page can tell the person instead of looking like a cancel.
 #[tauri::command]
 pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'static str> {
     let url = window.url().ok();
@@ -119,6 +132,10 @@ pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'stat
     ) {
         crate::stop_log::warning(format!("chela-app: folder picker refused ({why:?})\n"));
         return Err(FAILED);
+    }
+    let last = LAST_CLOSED.lock().ok().and_then(|last| *last);
+    if cooling(last, Instant::now()) {
+        return Ok(None);
     }
     let Some(guard) = OpenGuard::take() else {
         return Ok(None);
@@ -235,6 +252,20 @@ mod tests {
         assert!(OpenGuard::take().is_none());
         drop(first);
         assert!(OpenGuard::take().is_some());
+    }
+
+    #[test]
+    fn a_new_picker_waits_for_the_cooldown_after_the_last_one_closed() {
+        let now = Instant::now();
+        assert!(!cooling(None, now));
+        assert!(cooling(Some(now), now));
+        assert!(cooling(
+            Some(now),
+            now + COOLDOWN - Duration::from_millis(1)
+        ));
+        assert!(!cooling(Some(now), now + COOLDOWN));
+        // A clock that seems to go backwards still counts as cooling, never as a panic.
+        assert!(cooling(Some(now + Duration::from_secs(1)), now));
     }
 
     #[test]

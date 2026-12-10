@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { hasNativePicker, pickFolder } from "../bridge/desktop";
-import type { Outcome } from "../bridge/manager-client";
 import { spoofable } from "../bridge/management";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
 import { ServiceRow, serviceProviders } from "./AiServices";
-import { createErrorKey, tabStops } from "./NewTaskDialog";
+import { tabStops } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
@@ -17,102 +16,66 @@ const NOTE = "mt-2 text-sm text-muted";
 
 /** Starting a task from the Welcome's folder picker: the same create the New task dialog sends. */
 export type FolderStart = {
-  /** A new task may be started now (connected, room for another task). */
+  /** A new task may be started (connected, room for another task). */
   available: boolean;
-  /** Another command is waiting (create, close or a preferences save). */
-  busy: boolean;
-  /** A create is waiting for the bridge's answer. */
-  inFlight: boolean;
-  /** The last create's outcome; read once `inFlight` drops after a start. */
-  outcome: Outcome | null;
-  /** Sends the create; false when it could not be sent at all. */
-  start: (folder: string) => boolean;
+  /** Sends the create with the folder and this Safety level; false when it could not be sent at all. */
+  start: (folder: string, sandbox: SafetyChoice | undefined) => boolean;
 };
 
 /**
  * First-run Welcome (desktop managed mode only): AI service, work folder, Safety. It reuses the controls that
  * already work and promises nothing new: no sign-in buttons. On the desktop app (native picker present) step 2
- * offers "Choose a folder…", which starts a new task in the picked folder exactly like the New task dialog
- * (the bridge validates it and records it in the recent folders) and then shows that task. Get started and
- * Skip each send the preferences once (which creates `preferences.json`, so it does not show again) and close it
- * for this session, even if the save fails. Rendered inside the visible task's owner, so the folder is the
- * visible task's.
+ * offers "Choose a folder…", which only records the picked folder. Get started then starts a new task there with
+ * the step-3 Safety choice, through the same create as the New task dialog (the bridge validates the folder and
+ * records it in the recent folders). Skip and Esc start nothing. Get started and Skip each send the preferences
+ * once (which creates `preferences.json`, so it does not show again) and close it for this session, even if the
+ * save fails. Rendered inside the visible task's owner, so the folder shown by default is the visible task's.
  */
 export function Welcome({ folderStart }: { folderStart?: FolderStart }) {
   const preferences = usePreferences();
   return preferences?.firstRun ? <Overlay folderStart={folderStart} /> : null;
 }
 
-/** Step 2's "Choose a folder…": native picker, then a create; fixed-text errors only (rule #21). */
-function ChooseFolder({ folderStart, onStarted }: { folderStart: FolderStart; onStarted: () => void }) {
+/** Step 2's "Choose a folder…": the native picker; the result is only recorded. Fixed-text errors only (rule #21). */
+function ChooseFolder({ chosen, onPicked }: { chosen: boolean; onPicked: (folder: string) => void }) {
   const { t } = useTranslation();
   const id = useId();
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [started, setStarted] = useState(false);
-  const submitted = useRef(false);
   const alive = useRef(true);
-  const wrap = useRef<HTMLDivElement>(null);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  const { inFlight, outcome } = folderStart;
-  // The bridge's answer to the create sent from here.
-  useEffect(() => {
-    if (inFlight || !submitted.current) return;
-    submitted.current = false;
-    const key = createErrorKey(outcome);
-    if (key === null) {
-      setStarted(true);
-      onStarted();
-    } else {
-      setError(key);
-      wrap.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-    }
-  }, [inFlight, outcome, onStarted]);
 
   async function choose() {
     setError(null);
-    setStarted(false);
     setPicking(true);
     const picked = await pickFolder();
     if (!alive.current) return;
     setPicking(false);
-    if (picked.kind === "cancelled") return;
-    if (picked.kind === "failed") {
-      setError("welcome.picker_failed");
-      return;
-    }
-    submitted.current = true;
-    if (!folderStart.start(picked.path)) {
-      submitted.current = false;
-      setError("tabs.manager.not_sent");
-    }
+    if (picked.kind === "failed") setError("welcome.picker_failed");
+    else if (picked.kind === "picked") onPicked(picked.path);
   }
 
   const errorId = `${id}-error`;
-  const show = folderStart.available || picking || submitted.current;
   return (
     <>
-      {show && (
-        <div ref={wrap} className="mt-3">
-          <p id={`${id}-hint`} className="text-sm text-muted">{t("welcome.choose_hint")}</p>
-          <Button
-            variant="ghost"
-            className="mt-2"
-            data-welcome-choose
-            aria-describedby={error ? `${id}-hint ${errorId}` : `${id}-hint`}
-            disabled={picking || folderStart.busy}
-            onClick={() => void choose()}
-          >
-            {t("newtask.choose")}
-          </Button>
-        </div>
-      )}
+      <div className="mt-3">
+        <p id={`${id}-hint`} className="text-sm text-muted">{t("welcome.choose_hint")}</p>
+        <Button
+          variant="ghost"
+          className="mt-2"
+          aria-describedby={error ? `${id}-hint ${errorId}` : `${id}-hint`}
+          disabled={picking}
+          onClick={() => void choose()}
+        >
+          {t("newtask.choose")}
+        </Button>
+      </div>
       {error && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(error)}</p>}
       {/* Always mounted, so the confirmation is announced. */}
-      <p role="status" className={started ? NOTE : "sr-only"}>{started ? t("welcome.folder_started") : ""}</p>
+      <p role="status" className={chosen ? NOTE : "sr-only"}>{chosen ? t("welcome.folder_chosen") : ""}</p>
     </>
   );
 }
@@ -128,6 +91,10 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const [step, setStep] = useState<Step>(1);
+  // The folder picked in step 2: a task starts there only with Get started (after the Safety choice in step 3).
+  const [chosen, setChosen] = useState<string | null>(null);
+  const chosenRef = useRef(chosen);
+  chosenRef.current = chosen;
   // What the person picked in step 3. Radio clicks there are held back and sent once, with Get started.
   const picked = useRef<SafetyChoice | undefined>(undefined);
   // The session preset before the first pick, so Skip and Esc can put it back ("save nothing new").
@@ -152,21 +119,20 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
 
   // Focus goes to the step's heading on open and on every step change.
   useEffect(() => { heading.current?.focus(); }, [step]);
-  // After a start from step 2 the picker button may go away (no room for a third task): keep focus in the dialog.
-  const focusHeading = useCallback(() => {
-    const active = document.activeElement;
-    if (!active || active === document.body || !panel.current?.contains(active)) heading.current?.focus();
-  }, []);
   const canPick = hasNativePicker();
 
   const finish = useCallback((withSafety: boolean) => {
     if (!preferences) return;
     const sandbox = withSafety ? picked.current : undefined;
+    // Get started with a picked folder: start the task there with the step-3 choice (else this session's level).
+    // Sent before the preferences save, which waits for it (one command at a time). Skip starts nothing.
+    const folder = chosenRef.current;
+    if (withSafety && folder !== null && folderStart?.available) folderStart.start(folder, sandbox);
     // Skip keeps the session in step with what is saved: undo a step-3 pick.
     if (!withSafety && picked.current !== undefined) setPreset(before.current);
     preferences.change(sandbox === undefined ? {} : { sandbox });
     preferences.markSeen();
-  }, [preferences, setPreset]);
+  }, [preferences, setPreset, folderStart]);
   const skip = () => finish(false);
   const skipRef = useRef(skip);
   skipRef.current = skip;
@@ -208,7 +174,8 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   }), [preferences]);
 
   const providers = serviceProviders(choice.models, info);
-  const folder = info === null || spoofable(info.folder) ? null : info.folder;
+  const launchFolder = info === null || spoofable(info.folder) ? null : info.folder;
+  const folder = chosen ?? launchFolder;
   const titles = { 1: "welcome.ai_title", 2: "welcome.folder_title", 3: "welcome.safety_title" } as const;
   const labelId = `${id}-label`;
   const stepId = `${id}-step`;
@@ -246,7 +213,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
               </p>
             )}
             <p className={NOTE}>{t("welcome.folder_sub")}</p>
-            {canPick && folderStart && <ChooseFolder folderStart={folderStart} onStarted={focusHeading} />}
+            {canPick && folderStart?.available && <ChooseFolder chosen={chosen !== null} onPicked={setChosen} />}
           </>
         )}
         {step === 3 && (

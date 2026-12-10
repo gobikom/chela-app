@@ -13,7 +13,7 @@ import { TabLabel, dotClass } from "./AttentionChip";
 import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
-import { useSafetyChoice, useSafetyMode } from "./safety";
+import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
@@ -261,17 +261,17 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
     }));
   }, [tasks, startupFailures, pendingClose, acceptedCloses]);
 
-  // Sends a create with the folder plus this session's Safety and model, exactly like the New task dialog.
-  function startIn(folder: string): boolean {
+  // Sends a create with the folder plus this session's Safety (or the given one) and model, as the New task dialog does.
+  function startIn(folder: string, sandbox?: SafetyChoice): boolean {
     const sent = create({
       folder,
-      ...(safetyMode === "choose" && { sandbox: preset }),
+      ...(safetyMode === "choose" && { sandbox: sandbox ?? preset }),
       ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
     }) !== false;
     if (sent) createSent.current = true;
     return sent;
   }
-  // A task the Welcome's folder picker started is shown once it appears, so the Welcome's folder line follows it.
+  // The task the Welcome starts (Get started with a picked folder) is shown once it appears.
   const follow = useRef<TaskId[] | null>(null);
   useEffect(() => {
     const known = follow.current;
@@ -286,12 +286,9 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   }, [tasks, inFlight, outcome]);
   const welcomeStart = {
     available: connected && tasks.length < 2,
-    busy,
-    inFlight,
-    outcome,
-    start: (folder: string) => {
+    start: (folder: string, sandbox: SafetyChoice | undefined) => {
       follow.current = tasks.map((task) => task.task);
-      const sent = startIn(folder);
+      const sent = startIn(folder, sandbox);
       if (!sent) follow.current = null;
       return sent;
     },
@@ -433,7 +430,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           recent={recentFolders}
           inFlight={inFlight}
           outcome={outcome}
-          start={startIn}
+          start={(folder) => startIn(folder)}
           openSettings={() => { setDialog(false); show("settings", { focusHeading: true }); }}
           openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
           close={(accepted) => {

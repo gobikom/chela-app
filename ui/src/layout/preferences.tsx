@@ -20,7 +20,7 @@ type Api = {
   notSavedModel: boolean;
   /** The saved model is no longer offered and the person has not picked one since. */
   modelGone: boolean;
-  /** This is the first launch (no preferences file yet, or there was none when the Welcome opened) and the Welcome overlay has not been dismissed in this session. */
+  /** This is the first launch (no preferences file yet) and the Welcome overlay has not been dismissed in this session. */
   firstRun: boolean;
   /** Close the Welcome overlay for the rest of this session (also after a failed save: it shows again next launch). */
   markSeen: () => void;
@@ -65,10 +65,6 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const [modelPicked, setModelPicked] = useState(false);
   const [seen, setSeen] = useState(false);
   const markSeen = useCallback(() => setSeen(true), []);
-  // Once shown, the Welcome stays until it is dismissed: a task started from its folder picker writes the
-  // recents, which ends the host's first run, but must not close the Welcome halfway through.
-  const [welcomed, setWelcomed] = useState(false);
-  if (preferences?.firstRun === true && !welcomed) setWelcomed(true);
 
   // Fill in from the snapshot, but only when what the host holds changed, and never over a control the person changed.
   const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${mode}` : null;
@@ -158,8 +154,8 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     notSavedSettings: failed.includes("language") || failed.includes("sandbox"),
     notSavedModel: failed.includes("model"),
     modelGone: preferences?.modelReset === true && !modelPicked,
-    firstRun: hasPreferences && (preferences?.firstRun === true || welcomed) && !seen,
+    firstRun: preferences?.firstRun === true && !seen,
     markSeen,
-  }), [hasPreferences, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, welcomed]);
+  }), [hasPreferences, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

@@ -196,11 +196,11 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
       await check();
     });
-    it("first-run Welcome step 2 with the native picker: button, failure, then a started task", async () => {
+    it("first-run Welcome step 2 with the native picker: button, failure, then a chosen folder", async () => {
       const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
       let pick: () => Promise<unknown> = () => Promise.reject(new Error("denied"));
       stubIpc(() => pick());
-      const { management, task } = managed({ ...choice, preferences });
+      const { task } = managed({ ...choice, preferences });
       act(() => task(first).frame(info));
       const u = userEvent.setup();
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
@@ -211,10 +211,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await check();
       pick = () => Promise.resolve("/Users/a/shop2");
       await u.click(choose);
-      const sent = JSON.parse(management().sent.at(-1)!) as Record<string, string>;
-      act(() => management().frame({ type: "result", operation: "create", id: sent.request, disposition: "accepted" }));
-      act(() => management().frame({ type: "snapshot", tasks: [initial, { ...other, request: sent.request }], ...choice, preferences }));
-      screen.getByText(i18n.t("welcome.folder_started"));
+      screen.getByText(i18n.t("welcome.folder_chosen"));
       await check();
     });
     it("New task dialog with the native picker, after a failed pick", async () => {
