@@ -99,6 +99,23 @@ const NO_FILE: &str = "no settings: create config.json in the app config directo
 const NO_DIR: &str = "the app config directory could not be resolved; set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 /// Fixed text when the desktop UI bundle is unusable: no configured value or path is formatted.
 const NO_UI: &str = "the desktop app needs the built UI: reinstall the app, or set CHELA_APP_UI_DIR to the absolute path of ui/dist (a folder containing a readable index.html), then reopen the app";
+/// Installed-build forms of `NO_FILE`, `NO_DIR` and `NO_UI`: an installed build ignores the
+/// variables (#229), so its text does not suggest them.
+const NO_FILE_INSTALLED: &str =
+    "no settings: create config.json in the app config directory (see the README)";
+const NO_DIR_INSTALLED: &str = "the app config directory could not be resolved";
+const NO_UI_INSTALLED: &str =
+    "the desktop app needs the built UI: reinstall the app, then reopen it";
+/// The settings-source variables (#229). A bundled build ignores all of them. The
+/// `CHELA_APP_SMOKE_*` test hooks are compiled into debug builds only.
+const OVERRIDES: [&str; 4] = [
+    "CHELA_APP_CHELA",
+    "CHELA_APP_CWD",
+    "CHELA_APP_MODEL",
+    "CHELA_APP_UI_DIR",
+];
+/// The one fixed log line when a bundled build ignores overrides; only variable names follow it.
+const IGNORED: &str = "chela-app: this installed build ignores environment overrides (it reads only config.json and its bundled UI):";
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
@@ -116,17 +133,58 @@ const CHAT_THEME: Option<tauri::Theme> = Some(tauri::Theme::Dark);
 
 /// One complete source per launch: the three core environment values, else `config.json`.
 /// The list is `config.json`'s extra `models` (always empty from the environment).
+/// A bundled build (#229) reads only `config.json` and its bundled UI; see `bundled_build`.
 pub fn launch_config(handle: &AppHandle) -> Result<(Config, Vec<String>), String> {
+    let bundled = bundled_build();
+    let get = settings_env(bundled, |k| std::env::var_os(k), stop_log::warning);
     launch_config_from(
-        |k| std::env::var_os(k),
+        get,
         || handle.path().app_config_dir().map_err(|_| ()),
         || bundled_ui_dir(handle),
     )
+    .map_err(|e| for_build(e, bundled))
+}
+
+/// Compile time, not a runtime flag (#229): `true` when the `tauri` crate was built with its
+/// `custom-protocol` feature, which the Tauri CLI enables for `tauri build` (the `.app`/`.dmg`)
+/// and not for `tauri dev` or a plain `cargo build`/`cargo run`/`cargo test` (dev and smoke).
+const fn bundled_build() -> bool {
+    !tauri::is_dev()
+}
+
+/// The environment lookup a launch uses. A dev build gets `get` unchanged. A bundled build gets
+/// nothing for every key, and `warn` receives one fixed line naming (never valuing) each
+/// settings variable that was set, even to an empty value.
+fn settings_env(
+    bundled: bool,
+    get: impl Fn(&str) -> Option<OsString>,
+    warn: impl FnOnce(String),
+) -> impl Fn(&str) -> Option<OsString> {
+    if bundled {
+        let set: Vec<&str> = OVERRIDES.into_iter().filter(|k| get(k).is_some()).collect();
+        if !set.is_empty() {
+            warn(format!("{IGNORED} {}\n", set.join(" ")));
+        }
+    }
+    move |k: &str| if bundled { None } else { get(k) }
+}
+
+/// A bundled build's launch errors do not suggest the variables it ignores.
+fn for_build(msg: String, bundled: bool) -> String {
+    if !bundled {
+        return msg;
+    }
+    match msg.as_str() {
+        NO_FILE => NO_FILE_INSTALLED.into(),
+        NO_DIR => NO_DIR_INSTALLED.into(),
+        NO_UI => NO_UI_INSTALLED.into(),
+        _ => msg,
+    }
 }
 
 /// `config_dir` is only called when no core variable is set. `bundled_ui` is only called when
 /// `CHELA_APP_UI_DIR` is unset or empty: the variable always wins. Nothing here writes or creates
-/// files.
+/// files. `get` is `settings_env`'s lookup, so in a bundled build no variable is ever seen.
 fn launch_config_from(
     get: impl Fn(&str) -> Option<OsString>,
     config_dir: impl FnOnce() -> Result<PathBuf, ()>,
@@ -166,12 +224,12 @@ fn launch_config_from(
     Ok((config, settings.models))
 }
 
-/// The built UI shipped inside the running macOS app bundle (`Contents/Resources/ui`), used only
-/// when `CHELA_APP_UI_DIR` is unset. `None` outside a bundled (CLI-built, `custom-protocol`) macOS
-/// build, so `cargo run`/`cargo test` behave exactly as before. The result still goes through
+/// The built UI shipped inside the running macOS app bundle (`Contents/Resources/ui`), the only
+/// UI a bundled build uses (#229: it ignores `CHELA_APP_UI_DIR`). `None` outside a bundled
+/// (CLI-built, `custom-protocol`) macOS build, so `cargo run`/`cargo test` behave exactly as before. The result still goes through
 /// `check_ui`; any failure there is the fixed `NO_UI` text.
 fn bundled_ui_dir(handle: &AppHandle) -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") || tauri::is_dev() {
+    if !cfg!(target_os = "macos") || !bundled_build() {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
@@ -288,7 +346,7 @@ fn start_bridge(handle: AppHandle) {
     };
     // Before `prepare`: an unusable UI bundle must not create a child, port or token.
     if let Err(msg) = check_ui(cfg.ui_dir.as_deref()) {
-        return show_error(&handle, &msg);
+        return show_error(&handle, &for_build(msg, bundled_build()));
     }
     let pending = match life(&handle).prepare(|| {
         let rt = tauri::async_runtime::handle();
@@ -1854,6 +1912,141 @@ mod tests {
         let (cfg, _) = launch_config_from(env(&full()), || Err(()), no_bundle).unwrap();
         assert_eq!(cfg.ui_dir, None);
         assert_eq!(check_ui(cfg.ui_dir.as_deref()), Err(NO_UI.to_string()));
+    }
+
+    type Launch = Result<(Config, Vec<String>), String>;
+
+    /// `launch_config` with the lookup, config dir and bundle injected: the launch result (after
+    /// `for_build`) and every warning line, for a bundled (`true`) or dev (`false`) build.
+    fn launch_as(
+        bundled: bool,
+        pairs: &[(&str, &str)],
+        dir: Option<&Path>,
+        bundle: Option<&str>,
+    ) -> (Launch, Vec<String>) {
+        let warned = std::cell::RefCell::new(Vec::new());
+        let get = settings_env(bundled, env(pairs), |l| warned.borrow_mut().push(l));
+        let d = dir.map(Path::to_path_buf);
+        let got = launch_config_from(get, move || d.ok_or(()), || bundle.map(PathBuf::from))
+            .map_err(|e| for_build(e, bundled));
+        (got, warned.into_inner())
+    }
+
+    /// Every settings variable set to a sentinel value (the core three plus the UI folder).
+    fn all_overrides() -> Vec<(&'static str, &'static str)> {
+        OVERRIDES.iter().map(|k| (*k, SENTINEL)).collect()
+    }
+
+    #[test]
+    fn plain_cargo_builds_are_dev_builds_that_keep_the_overrides() {
+        // `cargo test`/`cargo run` and the smoke build never enable `tauri/custom-protocol`.
+        assert_eq!(bundled_build(), !tauri::is_dev());
+        #[cfg(dev)]
+        assert!(!bundled_build());
+        // `cargo test --features tauri/custom-protocol` checks the other side of the gate.
+        #[cfg(not(dev))]
+        assert!(bundled_build());
+    }
+
+    #[test]
+    fn a_dev_build_keeps_every_override_and_logs_nothing() {
+        let (dir, s) = fixture();
+        write(dir.path(), &json(&s));
+        let mut pairs = full();
+        pairs.push(("CHELA_APP_UI_DIR", "/ui"));
+        let (got, warned) = launch_as(false, &pairs, Some(dir.path()), Some("/bundle/ui"));
+        let (cfg, models) = got.unwrap();
+        assert_eq!(
+            (cfg.chela, cfg.cwd, cfg.model.as_str(), cfg.ui_dir),
+            ("c".into(), "/w".into(), "m", Some(PathBuf::from("/ui")))
+        );
+        assert!(models.is_empty());
+        assert!(warned.is_empty());
+        // A partial set is still the setup error, and the dev texts still name the variables.
+        let (got, _) = launch_as(false, &full()[..1], Some(dir.path()), None);
+        assert_eq!(got.err().as_deref(), Some(PARTIAL));
+        let (got, _) = launch_as(false, &[], None, None);
+        assert_eq!(got.err().as_deref(), Some(NO_DIR));
+        assert_eq!(for_build(NO_UI.into(), false), NO_UI);
+    }
+
+    #[test]
+    fn a_bundled_build_reads_only_the_file_and_the_bundled_ui_with_both_sources_present() {
+        let (dir, s) = fixture();
+        write(dir.path(), &json(&s));
+        let (got, warned) = launch_as(true, &all_overrides(), Some(dir.path()), Some("/bundle/ui"));
+        let (cfg, _) = got.unwrap();
+        assert_eq!(
+            (cfg.chela, cfg.cwd, cfg.model.as_str(), cfg.ui_dir),
+            (
+                s.executable.clone(),
+                s.working_directory.clone(),
+                "m1",
+                Some(PathBuf::from("/bundle/ui"))
+            )
+        );
+        // One fixed line: the names of what was set, never a value.
+        assert_eq!(
+            warned,
+            [format!(
+                "{IGNORED} CHELA_APP_CHELA CHELA_APP_CWD CHELA_APP_MODEL CHELA_APP_UI_DIR\n"
+            )]
+        );
+        assert!(!warned[0].contains(SENTINEL));
+        // A partial or empty set is not an error either: it is ignored the same way.
+        for pairs in [
+            vec![("CHELA_APP_CWD", SENTINEL)],
+            vec![("CHELA_APP_CHELA", ""), ("CHELA_APP_UI_DIR", "")],
+        ] {
+            let (got, warned) = launch_as(true, &pairs, Some(dir.path()), Some("/bundle/ui"));
+            let (cfg, _) = got.expect("file source");
+            assert_eq!(cfg.model, "m1");
+            assert_eq!(cfg.ui_dir, Some(PathBuf::from("/bundle/ui")));
+            let names: Vec<&str> = pairs.iter().map(|(k, _)| *k).collect();
+            assert_eq!(warned, [format!("{IGNORED} {}\n", names.join(" "))]);
+        }
+        // Nothing set: nothing logged.
+        let (got, warned) = launch_as(true, &[], Some(dir.path()), Some("/bundle/ui"));
+        assert!(got.is_ok() && warned.is_empty());
+    }
+
+    #[test]
+    fn a_bundled_build_never_launches_from_the_environment_alone() {
+        // Full overrides, no config.json, no bundled UI: the file errors, never an env launch.
+        let (dir, _) = fixture();
+        let (got, warned) = launch_as(true, &all_overrides(), Some(dir.path()), None);
+        assert_eq!(got.err().as_deref(), Some(NO_FILE_INSTALLED));
+        assert_eq!(warned.len(), 1);
+        let (got, _) = launch_as(true, &all_overrides(), None, None);
+        assert_eq!(got.err().as_deref(), Some(NO_DIR_INSTALLED));
+        // CHELA_APP_UI_DIR cannot stand in for a missing bundle.
+        let (dir, s) = fixture();
+        write(dir.path(), &json(&s));
+        let (got, _) = launch_as(true, &all_overrides(), Some(dir.path()), None);
+        let (cfg, _) = got.unwrap();
+        assert_eq!(cfg.ui_dir, None);
+        let ui = check_ui(cfg.ui_dir.as_deref()).map_err(|e| for_build(e, true));
+        assert_eq!(ui, Err(NO_UI_INSTALLED.to_string()));
+    }
+
+    #[test]
+    fn installed_texts_do_not_suggest_the_ignored_variables() {
+        for (dev, installed) in [
+            (NO_FILE, NO_FILE_INSTALLED),
+            (NO_DIR, NO_DIR_INSTALLED),
+            (NO_UI, NO_UI_INSTALLED),
+        ] {
+            assert_eq!(for_build(dev.into(), true), installed);
+            assert!(!installed.contains("CHELA_APP"), "{installed}");
+        }
+        // The smoke matches these prefixes; other errors pass through unchanged.
+        assert!(NO_FILE_INSTALLED.starts_with("no settings: create config.json"));
+        assert!(NO_UI_INSTALLED.contains("needs the built UI"));
+        assert_eq!(
+            for_build("config.json is too large".into(), true),
+            "config.json is too large"
+        );
+        assert!(!IGNORED.contains('\n') && !IGNORED.contains("{"));
     }
 
     /// A fake `<name>/Contents/{MacOS/chela-app, Resources/ui/index.html}` under a temp dir.
