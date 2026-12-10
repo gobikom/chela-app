@@ -16,6 +16,7 @@ import { approvalWaiting } from "../bridge/attention";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
 import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
+import { NotSentCard } from "../layout/NotSent";
 import { useModelChoice } from "../layout/model-choice";
 import type { Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
@@ -74,28 +75,18 @@ const UserMessage = () => <Bubble who="chat.you" />;
 const AssistantMessage = () => <Bubble who="chat.chela" />;
 
 /** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
-function DraftKeeper({ keep, later }: { keep: { current: ((text: string, onlyIf?: string) => void) | null }; later: { current: string | null } }) {
+function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
   const aui = useAui();
   useEffect(() => {
-    // `onlyIf`: clear/replace only while the composer still holds exactly that text (a late receipt must not eat new typing).
-    keep.current = (text, onlyIf) => {
-      if (onlyIf !== undefined && aui.composer().getState().text !== onlyIf) return;
-      aui.composer().setText(text);
-    };
-    // A restore asked for while the composer was not mounted yet lands as soon as it is.
-    if (later.current !== null) {
-      const text = later.current;
-      later.current = null;
-      aui.composer().setText(text);
-    }
+    keep.current = (text) => aui.composer().setText(text);
     return () => {
       keep.current = null;
     };
-  }, [aui, keep, later]);
+  }, [aui, keep]);
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptLost = false, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptFailed = false, boxEmpty = true, onPutFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
@@ -106,7 +97,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   /** The message Home started this task with: sent once when the connection opens, or put back as a draft. */
   firstPrompt?: string | null;
   /** The task cannot take it (it failed to start): show it back in this box with a notice. */
-  firstPromptLost?: boolean;
+  /** The bridge definitely did not take the message: the task's view shows it in a "Message not sent" card. */
+  firstPromptFailed?: boolean;
+  onFirstPromptFailed?: () => void;
+  /** The box "Put in message box" fills is Home's (a failed task cannot take messages): empty, and the action. */
+  boxEmpty?: boolean;
+  onPutFirstPrompt?: () => void;
   /** The socket took the message (it is not yet receipted). */
   firstPromptSent?: boolean;
   /** The store id of the user message this prompt became, so its receipt is read by id, never by text. */
@@ -124,8 +120,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
   const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
 
-  const restoreLater = useRef<string | null>(null);
-  const restoreDraft = useRef<((text: string, onlyIf?: string) => void) | null>(null);
+  const restoreDraft = useRef<((text: string) => void) | null>(null);
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: running,
@@ -150,63 +145,39 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   });
 
   // The first prompt of a task started from Home goes out once, as soon as the connection is open. The deck keeps its
-  // own copy until the bridge receipts it (`managed_prompt_queued`, shown as promptStatus "queued", or the turn
-  // starting). If it cannot be sent, or the task gives up before the receipt, it comes back as the draft.
+  // own copy, silently, until the bridge receipts it (`managed_prompt_queued` with the exact prompt id). Only a definite
+  // failure (the socket was lost before the write; the task failed, is closing or is gone) shows it, as a notice card.
+  // Nothing here ever writes into a composer, and nothing is resent.
   const firstHandled = useRef(false);
-  const [notSent, setNotSent] = useState(false);
   useEffect(() => {
     if (firstPrompt === null) return;
-    if (firstPromptSent) {
-      // Already handed to the socket (this panel may have remounted): never send twice.
+    if (firstPromptSent) { firstHandled.current = true; return; }
+    if (firstHandled.current || firstPromptFailed) return;
+    if (stopped !== null || connection === "terminal" || connection === "failed") {
       firstHandled.current = true;
-      if (firstPromptLost) {
-        // The task gave up before the receipt and Home has a newer draft: the copy comes back here.
-        owner.getState().fail("send_failed");
-        setTimeout(() => restoreDraft.current?.(firstPrompt), 0);
-        setNotSent(true);
-        onFirstPromptDone?.("queued");
-      }
+      onFirstPromptFailed?.();
       return;
     }
-    if (firstHandled.current) return;
-    const lost = firstPromptLost || stopped !== null || connection === "terminal" || connection === "failed";
-    if (!lost && !(interactive && connection === "open")) return;
+    if (!(interactive && connection === "open")) return;
     firstHandled.current = true;
-    const sent = lost ? false : client.sendPrompt ? client.sendPrompt(firstPrompt) : client.send({ type: "prompt", text: firstPrompt });
-    if (sent !== true) {
-      owner.getState().fail(sent === "too_long" ? "prompt_too_long" : "send_failed");
-      setTimeout(() => restoreDraft.current?.(firstPrompt), 0);
-      setNotSent(true);
-      onFirstPromptDone?.("queued");
-    } else if (client.sendPrompt) {
-      onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
-    } else {
+    const sent = client.sendPrompt ? client.sendPrompt(firstPrompt) : client.send({ type: "prompt", text: firstPrompt });
+    if (sent !== true) onFirstPromptFailed?.();
+    else if (client.sendPrompt) onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
+    else {
       owner.getState().addUser(firstPrompt);
       onFirstPromptDone?.("queued");
     }
-  }, [firstPrompt, firstPromptSent, firstPromptLost, interactive, connection, stopped, client, owner, onFirstPromptSent, onFirstPromptDone]);
-  // The receipt is the bridge's `managed_prompt_queued` carrying the exact prompt id this client sent; the client turns it
-  // into the message's promptStatus, and the message is found by its store id (never by text). No receipt in time
-  // ("unknown") puts the copy in this composer with the notice; a late matching receipt still takes both away.
+  }, [firstPrompt, firstPromptSent, firstPromptFailed, interactive, connection, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
+  // The receipt is the exact-id `managed_prompt_queued`: the client marks that prompt's message "queued" (even after its
+  // own timeout), and the message is found by its store id, never by text. A late receipt clears the copy and any card.
+  // "unknown" (no receipt yet) shows nothing and only stops the copy from blocking Send.
   const status = firstPrompt === null || !firstPromptSent || firstPromptMessage === null ? null
     : messages.find((m) => m.id === firstPromptMessage)?.promptStatus ?? null;
-  const gaveBack = useRef(false);
   useEffect(() => {
-    if (firstPrompt === null || firstPromptLost) return;
-    if (status === "unknown" && !gaveBack.current) {
-      gaveBack.current = true;
-      setTimeout(() => { if (restoreDraft.current) restoreDraft.current(firstPrompt); else restoreLater.current = firstPrompt; }, 0);
-      setNotSent(true);
-      onFirstPromptDone?.("unknown");
-    } else if (status === "queued") {
-      if (gaveBack.current) {
-        gaveBack.current = false;
-        restoreDraft.current?.("", firstPrompt);
-        setNotSent(false);
-      }
-      onFirstPromptDone?.("queued");
-    }
-  }, [status, firstPrompt, firstPromptLost, onFirstPromptDone]);
+    if (firstPrompt === null) return;
+    if (status === "queued") onFirstPromptDone?.("queued");
+    else if (status === "unknown") onFirstPromptDone?.("unknown");
+  }, [status, firstPrompt, onFirstPromptDone]);
 
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
@@ -240,7 +211,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <DraftKeeper keep={restoreDraft} later={restoreLater} />
+      <DraftKeeper keep={restoreDraft} />
       <ThreadPrimitive.Root className="flex h-full flex-col">
         <ThreadPrimitive.Viewport
           ref={conversation}
@@ -266,7 +237,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             {t("status.approval_pending")}
           </p>
         )}
-        {notSent && <p role="alert" data-not-sent className="px-4 pb-1 text-sm text-warn">{t("home.not_sent")}</p>}
+        {firstPrompt !== null && firstPromptFailed && (
+          <NotSentCard id={`${composerId}-notsent`} text={firstPrompt} boxEmpty={boxEmpty} onPut={() => onPutFirstPrompt?.()} />
+        )}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>

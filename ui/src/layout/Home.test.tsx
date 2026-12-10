@@ -176,7 +176,7 @@ it("an unconfirmed create says so and keeps the draft", async () => {
   expect(message()).toHaveValue("Tidy");
 });
 
-it("if the first prompt cannot be sent, the draft lands in the new task's composer with the send error", async () => {
+it("if the first prompt cannot be written, the task shows a read-only Message not sent card and its composer is untouched", async () => {
   const { management, task } = managed({}, [initial]);
   const u = user();
   await startFromHome(u, { screen, within }, "~/shop", "Tidy this folder");
@@ -189,8 +189,10 @@ it("if the first prompt cannot be sent, the draft lands in the new task's compos
   act(() => socket.onopen?.());
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
   const box = document.getElementById(`composer-${second}`) as HTMLTextAreaElement;
-  expect(box).toHaveValue("Tidy this folder");
-  expect(screen.getByText(en["error.send_failed"])).toBeVisible();
+  expect(box).toHaveValue("");
+  const card = document.querySelector("[data-not-sent]")!;
+  expect(card).toHaveTextContent(en["notsent.title"]);
+  expect(card.querySelector("[data-held-text]")).toHaveTextContent("Tidy this folder");
 });
 
 it("the folder popover: recents, Escape returns focus to the chip, an outside press closes it", async () => {

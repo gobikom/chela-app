@@ -306,6 +306,11 @@
   "model.fixed": "A task keeps its model. Start a new task to use another one.",
   "model.chip_label": "Model",
   "home.reason.pending": "Your last message is still being handed to its task.",
-  "home.not_sent": "Your message wasn't sent. It's back in the message box.",
-  "home.not_started": "The task didn't start. Your message is still here."
+  "home.not_started": "The task didn't start. Your message is still here.",
+  "notsent.title": "Message not sent",
+  "notsent.body": "This task couldn't take your message. Here it is, unchanged.",
+  "notsent.copy": "Copy",
+  "notsent.copied": "Copied",
+  "notsent.put": "Put in message box",
+  "notsent.put_reason": "Clear the message box first"
 }
