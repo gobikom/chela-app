@@ -91,6 +91,58 @@ describe("opening and closing", () => {
   });
 });
 
+describe("shortcut guards", () => {
+  it("opens on a Thai layout, where Ctrl+K reports key 'า' but the physical key is KeyK", async () => {
+    shell();
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "า", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true })); });
+    expect(dialog()).not.toBeNull();
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "า", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true })); });
+    expect(dialog()).toBeNull();
+  });
+
+  it("ignores other modified K chords and plain K", async () => {
+    shell();
+    const user = userEvent.setup();
+    await user.keyboard("k{Control>}{Shift>}k{/Shift}{/Control}{Alt>}{Control>}k{/Control}{/Alt}");
+    expect(dialog()).toBeNull();
+  });
+
+  it("does not open on top of another modal dialog, and does once it is gone", async () => {
+    function Modal({ on }: { on: boolean }) {
+      return on ? <div role="dialog" aria-modal="true" aria-label="Other"><button type="button">inside</button></div> : null;
+    }
+    const view = render(<AppShell><Modal on /></AppShell>);
+    const user = userEvent.setup();
+    screen.getByRole("button", { name: "inside" }).focus();
+    await user.keyboard("{Control>}k{/Control}");
+    expect(dialog()).toBeNull();
+    expect(screen.getByRole("button", { name: "inside" })).toHaveFocus();
+    view.rerender(<AppShell><Modal on={false} /></AppShell>);
+    await user.keyboard("{Control>}k{/Control}");
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("does not open over an open popover that marks itself", async () => {
+    render(<AppShell><div data-popover-open><button type="button">chip</button></div></AppShell>);
+    await userEvent.setup().keyboard("{Control>}k{/Control}");
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe("modal background", () => {
+  it("makes everything outside the palette inert while open, and restores it on close", async () => {
+    shell();
+    const user = userEvent.setup();
+    const app = screen.getByRole("main").closest("body > div")!;
+    await user.click(searchButton());
+    expect(app).toHaveAttribute("inert");
+    expect(dialog()!.closest("[inert]")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(app).not.toHaveAttribute("inert");
+    expect(document.querySelectorAll("[inert]")).toHaveLength(0);
+  });
+});
+
 describe("combobox + listbox pattern", () => {
   it("wires combobox, listbox, options and aria-activedescendant", async () => {
     shell();

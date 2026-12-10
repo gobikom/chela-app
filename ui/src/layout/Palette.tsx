@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Icon, type IconName } from "../ui/icons";
@@ -37,16 +37,25 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
   const closePalette = useCallback(() => setOpen(false), []);
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      // `code` too: on a Thai (or other non-Latin) layout Ctrl+K reports a different `key` ("า"), the physical key is the same.
+      if (event.key.toLowerCase() !== "k" && event.code !== "KeyK") return;
+      if (open) { event.preventDefault(); setOpen(false); return; }
+      // Never on top of another modal or popover (New task, Welcome, a chip's popover): that one owns the keyboard.
+      if (otherModalOpen()) return;
       event.preventDefault();
-      if (open) setOpen(false);
-      else openPalette();
+      openPalette();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [open, openPalette]);
   const value = useMemo(() => ({ open, openPalette, closePalette, tasks, setTasks, opener }), [open, openPalette, closePalette, tasks]);
   return <PaletteContext.Provider value={value}>{children}</PaletteContext.Provider>;
+}
+
+/** A modal dialog (or a popover that holds focus) is open and is not the palette itself. */
+function otherModalOpen(): boolean {
+  return document.querySelector('[aria-modal="true"]:not([data-palette]), dialog[open], [data-popover-open]') !== null;
 }
 
 /** Registers the open tasks with the palette (and clears them on unmount). `select` may change every render. */
@@ -129,6 +138,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const uid = useId();
   const listId = `${uid}-list`;
   const optionId = (n: number) => `${uid}-opt-${n}`;
@@ -177,6 +187,20 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const active = Math.min(index, Math.max(0, shown.length - 1));
   const labels = { tasks: t("palette.tasks"), goto: t("palette.goto"), actions: t("palette.actions") } as const;
 
+  // aria-modal is not honoured everywhere: make the rest of the app inert (no focus, no clicks, hidden from assistive tech) and undo it on close.
+  // Layout effect: the cleanup must run before focus is handed back to the opener.
+  useLayoutEffect(() => {
+    const marked: Element[] = [];
+    for (let node: Element | null = root.current; node && node !== document.body; node = node.parentElement) {
+      for (const sibling of Array.from(node.parentElement?.children ?? [])) {
+        if (sibling !== node && !sibling.hasAttribute("inert")) {
+          sibling.setAttribute("inert", "");
+          marked.push(sibling);
+        }
+      }
+    }
+    return () => marked.forEach((el) => el.removeAttribute("inert"));
+  }, []);
   useEffect(() => { input.current?.focus(); }, []);
   // Keep the active option in view while arrowing.
   useEffect(() => {
@@ -225,16 +249,16 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
     else groups.push({ group: item.group, first: n, items: [item] });
   });
   return (
-    <>
+    <div ref={root}>
       <div data-palette-scrim aria-hidden="true" onMouseDown={() => finish(false)} className="fixed inset-0 z-[74] bg-black/45" />
-      <div role="dialog" aria-modal="true" aria-label={t("palette.label")} onKeyDown={onKeyDown}
+      <div role="dialog" aria-modal="true" data-palette aria-label={t("palette.label")} onKeyDown={onKeyDown}
         className="fixed start-1/2 top-16 z-[75] flex max-h-[calc(100vh-110px)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-line2 bg-raised shadow-[0_30px_80px_rgba(0,0,0,.65)]">
         <label htmlFor={`${uid}-q`} className="sr-only">{t("palette.placeholder")}</label>
         <input ref={input} id={`${uid}-q`} type="text" role="combobox" aria-expanded={shown.length > 0} aria-controls={shown.length > 0 ? listId : undefined} aria-autocomplete="list"
           aria-haspopup="listbox" aria-activedescendant={shown.length > 0 ? optionId(active) : undefined} autoComplete="off" spellCheck={false}
           placeholder={t("palette.placeholder")} value={query}
           onChange={(event) => { setQuery(event.target.value); setIndex(0); }}
-          className="w-full border-0 border-b border-line bg-transparent px-4 py-3.5 text-[15px] text-fg outline-none placeholder:text-muted focus-visible:outline-none focus-visible:[box-shadow:inset_0_-2px_0_hsl(var(--accent))]" />
+          className="w-full border-0 border-b border-line bg-transparent px-4 py-3.5 text-[15px] text-fg outline-none placeholder:text-muted focus-visible:outline-none focus-visible:[box-shadow:inset_0_-2px_0_hsl(var(--accent))] forced-colors:focus-visible:outline forced-colors:focus-visible:outline-2 forced-colors:focus-visible:-outline-offset-2 forced-colors:focus-visible:outline-[Highlight]" />
         {shown.length > 0 && <div id={listId} role="listbox" aria-label={t("palette.label")} className="min-h-0 overflow-auto p-1.5">
           {groups.map((g) => (
             <div key={g.group} role="group" aria-labelledby={`${uid}-h-${g.group}`}>
@@ -248,7 +272,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
                     onMouseDown={(event) => event.preventDefault()}
                     onMouseMove={() => { if (n !== active) setIndex(n); }}
                     onClick={() => run(item)}
-                    className={`flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-start ${on ? "bg-accent/[.12] outline outline-1 -outline-offset-1 outline-accent/40" : "hover:bg-ctl"} ${item.reason ? "text-muted" : "text-fg"}`}>
+                    className={`relative flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-start ${on ? "bg-accent/[.12] outline outline-1 -outline-offset-1 outline-accent/40 before:absolute before:inset-y-1.5 before:start-0 before:w-[3px] before:rounded-full before:bg-accent before:content-[''] forced-colors:outline-2 forced-colors:outline-[Highlight]" : "hover:bg-ctl"} ${item.reason ? "text-muted" : "text-fg"}`}>
                     <span className="text-muted"><GlyphIcon name={item.icon} /></span>
                     <span className="flex min-w-0 grow flex-col leading-[1.35]">
                       <span lang={item.lang} className={`truncate ${on ? "font-semibold" : ""}`}>{item.label}</span>
@@ -269,7 +293,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
         {/* Result count for screen readers: a live region that is always mounted, so a change is announced. */}
         <p role="status" className="sr-only">{query ? t("palette.count", { count: shown.length }) : ""}</p>
       </div>
-    </>
+    </div>
   );
 }
 

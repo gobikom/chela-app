@@ -277,17 +277,56 @@ test("command palette: opens by shortcut and by Search, arrows + Enter run, Esc 
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused();
     await expect(page.getByRole("tab", { name: "Safety" })).toHaveAttribute("aria-selected", "true");
   }
-  // Thai: switch with the palette itself.
+  // The list scrolls inside the palette at the minimum window, and the page itself never moves.
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.keyboard.press("Control+k");
+  const list = page.getByRole("listbox");
+  const fits = await list.evaluate((el) => ({ scrolls: el.scrollHeight > el.clientHeight, overflowY: getComputedStyle(el).overflowY }));
+  expect(fits).toEqual({ scrolls: true, overflowY: "auto" });
+  await page.keyboard.press("ArrowUp"); // wraps to the last option
+  const last = page.getByRole("option").last();
+  await expect(last).toHaveAttribute("aria-selected", "true");
+  const [lb, ob] = await Promise.all([list.boundingBox(), last.boundingBox()]);
+  expect(ob!.y + ob!.height).toBeLessThanOrEqual(lb!.y + lb!.height + 1);
+  expect(ob!.y).toBeGreaterThanOrEqual(lb!.y - 1);
+  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(0);
+  await page.keyboard.press("Escape");
+  // Thai: switch with the palette itself, then axe (contrast included) at both sizes.
   await page.keyboard.press("Control+k");
   await page.keyboard.type("thai");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { level: 1, name: "ตั้งค่า" })).toBeVisible();
-  await page.keyboard.press("Control+k");
-  await expect(page.getByRole("dialog", { name: "ค้นหาคำสั่ง" })).toBeVisible();
-  await expectAxeClean(page, "palette Thai empty");
-  await page.keyboard.type("ความ");
-  await expectAxeClean(page, "palette Thai query");
+  for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) {
+    await page.setViewportSize(size);
+    await page.keyboard.press("Control+k");
+    await expect(page.getByRole("dialog", { name: "ค้นหาคำสั่ง" })).toBeVisible();
+    await expectAxeClean(page, `palette Thai empty ${size.width}`);
+    await page.keyboard.type("ความ");
+    await expectAxeClean(page, `palette Thai query ${size.width}`);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "ค้นหาคำสั่ง" })).toBeHidden();
+  }
+});
+
+test("command palette: the Thai key layout, inert background, forced-colors focus", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  // Thai layout: Ctrl+K arrives as key "า" with code KeyK.
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "า", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true })));
+  const dialog = page.getByRole("dialog", { name: "Command palette" });
+  await expect(dialog).toBeVisible();
+  // Everything outside it is inert while it is open.
+  expect(await page.getByRole("main").evaluate((el) => !!el.closest("[inert]"))).toBe(true);
   await page.keyboard.press("Escape");
+  expect(await page.getByRole("main").evaluate((el) => !!el.closest("[inert]"))).toBe(false);
+  // Forced colors: the input and the active row keep a real outline.
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.keyboard.press("Control+k");
+  const input = page.getByRole("combobox");
+  expect(await input.evaluate((el) => parseFloat(getComputedStyle(el).outlineWidth))).toBeGreaterThanOrEqual(2);
+  const active = page.getByRole("option", { selected: true });
+  expect(await active.evaluate((el) => parseFloat(getComputedStyle(el).outlineWidth))).toBeGreaterThanOrEqual(1);
 });
 
 test.describe("reduced motion", () => {
