@@ -39,7 +39,26 @@ const VARIATION_SELECTORS = [
   [0xfe00, 0xfe0f],
   [0xe0100, 0xe01ef],
 ];
-const BLANK = [0x2800, 0x3164, 0x115f, 0x1160, 0xffa0, 0x180e, 0x2062, 0x2063, 0x2064, 0x16fe4, 0x1d159];
+// Also U+FFFC OBJECT REPLACEMENT CHARACTER, which WebKit (FontCascade::treatAsZeroWidthSpaceInComplexScript)
+// and Blink (Character::TreatAsZeroWidthSpaceInComplexScript) draw with zero width (R5-M1), and
+// U+303F IDEOGRAPHIC HALF FILL SPACE as a precaution.
+const BLANK = [
+  0x2800, 0x3164, 0x115f, 0x1160, 0xffa0, 0x180e, 0x2062, 0x2063, 0x2064, 0x16fe4, 0x1d159, 0xfffc, 0x303f,
+];
+// Every other code point those two engine functions treat as zero-width: C0, C1, U+00AD,
+// U+200B-200F, U+202A-202E, U+2060-2064, U+FEFF, U+FFF9-FFFB. The table step asserts each one is
+// either outside drawable or inside invisible, so none can become a shown name.
+const ENGINE_ZERO_WIDTH = [
+  [0x0000, 0x001f],
+  [0x007f, 0x009f],
+  [0x00ad, 0x00ad],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2064],
+  [0xfeff, 0xfeff],
+  [0xfff9, 0xfffb],
+  [0xfffc, 0xfffc],
+];
 // Not in confusables.txt as `/` or `\` but drawn as a slash through the previous character, plus
 // the look-alikes the bridge refused before rule v2.
 const EXTRA = [0x0338, 0x20e5, 0x2215, 0x2044, 0xff0f, 0x29f8];
@@ -191,6 +210,14 @@ if (mode === "lookalikes") {
   const invisible = ranges(
     (c) => ignorable.has(c) || VARIATION_SELECTORS.some(([a, b]) => c >= a && c <= b) || BLANK.includes(c),
   );
+  const inList = (list, c) => list.some(([a, b]) => c >= a && c <= b);
+  for (const [a, b] of ENGINE_ZERO_WIDTH) {
+    for (let c = a; c <= b; c++) {
+      if (inList(drawable, c) && !inList(invisible, c)) {
+        throw new Error(`engine zero-width U+${hex(c)} would be drawable`);
+      }
+    }
+  }
   const pairs = (list) => list.map(([a, b]) => [`U+${hex(a)}`, `U+${hex(b)}`]);
   const charsJson = {
     _comment: [
@@ -206,7 +233,8 @@ if (mode === "lookalikes") {
       "overlay_marks: canonical combining class 1 (Overlay, UnicodeData.txt field 3); any of them makes a part",
       "unshown (mark policy: they draw strokes such as / through the previous character).",
       "invisible: Default_Ignorable_Code_Point, variation selectors and blank glyphs (U+2800 U+3164 U+115F U+1160",
-      "U+FFA0 U+180E U+2062-2064 U+16FE4 U+1D159).",
+      "U+FFA0 U+180E U+2062-2064 U+16FE4 U+1D159 U+303F, and U+FFFC, which WebKit and Blink draw with zero width).",
+      "The generator asserts every engine zero-width code point is outside drawable or inside invisible.",
       "Ranges are inclusive [start, end] pairs, sorted and disjoint.",
     ],
     unicode: PIN,

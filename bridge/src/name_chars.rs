@@ -7,7 +7,8 @@
 //! 1. a character is outside general category L/M/N/P/S and is not U+0020, judged on the code
 //!    points assigned in Unicode 15.1 (so the bridge is never more permissive than an older
 //!    browser engine);
-//! 2. a character is Default_Ignorable, a variation selector, or a blank glyph;
+//! 2. a character is Default_Ignorable, a variation selector, or a blank glyph (including
+//!    U+FFFC, which WebKit and Blink draw with zero width);
 //! 3. it starts or ends with a space, is only spaces, or holds two spaces in a row (HTML
 //!    collapses them);
 //! 4. mark policy: its first character is a combining mark (category M), a mark follows U+0020,
@@ -1186,7 +1187,7 @@ const OVERLAY_MARKS: [u32; 22] = [
 
 /// Default_Ignorable, variation selectors, blank glyphs (name-chars.json `invisible`): sorted, disjoint inclusive ranges as start, end pairs.
 #[rustfmt::skip]
-const INVISIBLE: [u32; 40] = [
+const INVISIBLE: [u32; 44] = [
     0x00AD, 0x00AD,
     0x034F, 0x034F,
     0x061C, 0x061C,
@@ -1197,11 +1198,13 @@ const INVISIBLE: [u32; 40] = [
     0x202A, 0x202E,
     0x2060, 0x206F,
     0x2800, 0x2800,
+    0x303F, 0x303F,
     0x3164, 0x3164,
     0xFE00, 0xFE0F,
     0xFEFF, 0xFEFF,
     0xFFA0, 0xFFA0,
     0xFFF0, 0xFFF8,
+    0xFFFC, 0xFFFC,
     0x16FE4, 0x16FE4,
     0x1BCA0, 0x1BCA3,
     0x1D159, 0x1D159,
@@ -1468,6 +1471,18 @@ mod tests {
         assert_eq!(json_ranges(&json["marks"]), MARKS);
         assert_eq!(json_ranges(&json["invisible"]), INVISIBLE);
         assert_eq!(json_ranges(&json["overlay_marks"]), OVERLAY_MARKS);
+        // The WebKit/Blink zero-width code points never draw (R5-M1).
+        for c in (0..=0x1F)
+            .chain(0x7F..=0x9F)
+            .chain([0xAD, 0xFEFF, 0xFFFC])
+            .chain(0x200B..=0x200F)
+            .chain(0x202A..=0x202E)
+            .chain(0x2060..=0x2064)
+            .chain(0xFFF9..=0xFFFB)
+            .filter_map(char::from_u32)
+        {
+            assert!(!drawable(c), "U+{:04X}", c as u32);
+        }
         for c in [
             '\u{0334}',
             '\u{0337}',
@@ -1510,6 +1525,8 @@ mod tests {
             '\u{2064}',
             '\u{16FE4}',
             '\u{1D159}',
+            '\u{FFFC}',
+            '\u{303F}',
         ] {
             assert!(in_ranges(&INVISIBLE, c), "U+{:04X}", c as u32);
         }
