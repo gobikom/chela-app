@@ -36,9 +36,6 @@ pub const MAX_CALL_ID: usize = 256;
 /// chela-kernel `conversation.rs`: `mcp__chela__report_phase`). Only an allowlisted name behind
 /// it is read-only; every other `mcp__*` tool is not.
 const CHELA_MCP_PREFIX: &str = "mcp__chela__";
-/// Characters that look like `/` but are not separators: a name holding one could pass for a
-/// different path on screen.
-const SLASH_LOOKALIKES: [char; 4] = ['\u{2215}', '\u{2044}', '\u{FF0F}', '\u{29F8}'];
 
 /// chela's file tools that name the one file they change (chela-tools `is_write_tool`).
 pub const WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
@@ -136,11 +133,18 @@ pub fn classify(root: Option<&Path>, input: &str) -> Classified {
     if raw.is_empty() || raw.len() > MAX_INPUT_PATH {
         return Classified::Unshown;
     }
+    // Windows (rule v2 item 7): a `:` anywhere but a leading `C:\` drive is an alternate data
+    // stream (`a.txt:s`) or a drive-relative path (`a:b`). Checked on the raw text, before
+    // `Path` reads `a:` as a drive prefix and the name comes out Outside instead.
+    if cfg!(windows) && stream_colon(&raw) {
+        return Classified::Unshown;
+    }
     let path = Path::new(raw.as_ref());
     if path.components().any(|c| c == Component::ParentDir) {
         return Classified::Unshown; // text alone cannot tell where `..` leads past a symlink
     }
-    let base = root.unwrap_or(Path::new("/"));
+    let plain = root.map(strip_verbatim);
+    let base = plain.as_deref().unwrap_or(Path::new("/"));
     let joined = if path.is_absolute() {
         if root.is_none() {
             return Classified::Outside;
@@ -161,13 +165,120 @@ pub fn classify(root: Option<&Path>, input: &str) -> Classified {
         return Classified::Unshown; // the work folder itself is not a file
     }
     let shown = parts.join("/");
-    if crate::folder::spoofable(&shown)
-        || shown.contains(SLASH_LOOKALIKES)
-        || shown.chars().count() > MAX_SHOWN_CHARS
-    {
+    if unsafe_name(&parts) || shown.chars().count() > MAX_SHOWN_CHARS {
         return Classified::Unshown;
     }
     Classified::Shown(shown)
+}
+
+/// Whether a name cannot be drawn so that it reads as exactly itself: any part fails the shared
+/// name rule ([`crate::name_chars::unsafe_part`], #247), or on Windows is a Win32 alias.
+fn unsafe_name<S: AsRef<str>>(parts: &[S]) -> bool {
+    parts
+        .iter()
+        .map(AsRef::as_ref)
+        .any(|part| crate::name_chars::unsafe_part(part) || (cfg!(windows) && win32_alias(part)))
+}
+
+/// Rule v2 item 7: a `:` in the raw path text other than the drive of a rooted `C:\` or `C:/`
+/// path. Text only, so it is tested on every platform; applied on Windows only.
+fn stream_colon(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let rest = if drive { &raw[3..] } else { raw };
+    rest.contains(':')
+}
+
+/// Devices Win32 opens whatever the folder, with or without an extension, in any case.
+const WIN32_DEVICES: [&str; 32] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "CONIN$",
+    "CONOUT$",
+    "COM0",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{B9}",
+    "COM\u{B2}",
+    "COM\u{B3}",
+    "LPT0",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{B9}",
+    "LPT\u{B2}",
+    "LPT\u{B3}",
+];
+
+/// Rule v2 item 8: a part Win32 reads as another name. A trailing `.` or space is dropped
+/// (`a.txt.` is `a.txt`); a reserved device name (`CON`, `nul.txt`, `Com1.log`) opens the device;
+/// `~` and a digit may be an 8.3 short-name alias of another file (`PROGRA~1`). Text only, so it
+/// is tested on every platform; applied on Windows only.
+fn win32_alias(part: &str) -> bool {
+    let base = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    part.ends_with('.')
+        || part.ends_with(' ')
+        || WIN32_DEVICES
+            .iter()
+            .any(|device| device.eq_ignore_ascii_case(base))
+        || part
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0] == b'~' && pair[1].is_ascii_digit())
+}
+
+/// The work folder without a Windows verbatim prefix: `\\?\C:\work` reads as `C:\work`, and
+/// `\\?\UNC\srv\share` as `\\srv\share` (#211). The folder check's canonical root is verbatim on
+/// Windows, but chela names files in the plain form, and a verbatim base only works by an
+/// undocumented quirk of `PathBuf::push`. A root with a part ending in `.` or a space keeps its
+/// verbatim form (rule v2 item 9): Win32 would trim it once the prefix is gone and name another
+/// folder. Any other root (every macOS and Linux root starts with `/`) is returned unchanged.
+/// Text only, so it is tested on every platform.
+fn strip_verbatim(root: &Path) -> Cow<'_, Path> {
+    let Some(text) = root.to_str() else {
+        return Cow::Borrowed(root);
+    };
+    match verbatim_plain(text) {
+        Some(plain) => Cow::Owned(PathBuf::from(plain)),
+        None => Cow::Borrowed(root),
+    }
+}
+
+/// The plain form of a verbatim disk (`\\?\C:\...`) or UNC (`\\?\UNC\...`) path; `None` for any
+/// other text, including other verbatim forms (`\\?\Volume{...}`), which are kept as they are.
+fn verbatim_plain(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(r"\\?\")?;
+    if rest
+        .split('\\')
+        .any(|part| part.ends_with('.') || part.ends_with(' '))
+    {
+        return None;
+    }
+    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        return (!unc.is_empty()).then(|| format!(r"\\{unc}"));
+    }
+    let bytes = rest.as_bytes();
+    let disk = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let rooted = bytes.get(2) == Some(&b'\\');
+    (disk && rooted).then(|| rest.to_owned())
 }
 
 /// Lexical normalization: drops `.` components. `..` never reaches here ([`classify`] refuses
@@ -340,7 +451,7 @@ mod tests {
             ("/../../..", Classified::Unshown),
             ("a/../../../../x", Classified::Unshown),
             ("/work/a/..", Classified::Unshown),
-            ("a..b/c..", shown("a..b/c..")),
+            ("a..b/..c", shown("a..b/..c")),
             ("/WORK/a.txt", Classified::Outside),
             ("a\u{202e}txt.exe", Classified::Unshown),
             ("a\u{200b}.txt", Classified::Unshown),
@@ -362,6 +473,199 @@ mod tests {
         for (path, want) in cases {
             assert_eq!(at_root(path), want, "{path:?}");
         }
+    }
+
+    /// #247: the shared case table (testdata/name-cases.json), which the UI's `unsafeName()`
+    /// test reads too. At least one case per rule v2 item 1-6, plus ordinary names.
+    #[test]
+    fn shared_name_cases() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            shown: bool,
+            rule: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            cases: Vec<Case>,
+        }
+        let Cases { cases } =
+            serde_json::from_str(include_str!("../../testdata/name-cases.json")).unwrap();
+        let mut rules = std::collections::BTreeSet::new();
+        for case in &cases {
+            let want = if case.shown {
+                shown(&case.name)
+            } else {
+                Classified::Unshown
+            };
+            assert_eq!(at_root(&case.name), want, "{} {:?}", case.rule, case.name);
+            rules.insert(case.rule.as_str());
+        }
+        for rule in [
+            "ok",
+            "1-allowed",
+            "2-invisible",
+            "3-spaces",
+            "4-mark-policy",
+            "5-lookalike",
+            "6-nfc",
+        ] {
+            assert!(rules.contains(rule), "no case for {rule}");
+        }
+    }
+
+    /// #211: the verbatim strip is text only, so it runs on every platform.
+    #[test]
+    fn verbatim_prefix_is_stripped_from_the_root_only() {
+        for (root, want) in [
+            (r"\\?\C:\work", Some(r"C:\work")),
+            (r"\\?\c:\", Some(r"c:\")),
+            (r"\\?\D:\a b\ไฟล์", Some(r"D:\a b\ไฟล์")),
+            // Rule v2 item 9: Win32 would trim a trailing dot or space once the prefix is gone.
+            (r"\\?\C:\work.", None),
+            (r"\\?\C:\work \a", None),
+            (r"\\?\C:\a.\b", None),
+            (r"\\?\UNC\srv\share.\w", None),
+            (r"\\?\UNC\srv\share\work", Some(r"\\srv\share\work")),
+            (r"\\?\UNC\", None),
+            (r"\\?\C:", None),
+            (r"\\?\C:work", None),
+            (r"\\?\Volume{1234}\work", None),
+            // Other verbatim forms are left unchanged: GLOBALROOT and a lowercase `unc`.
+            (r"\\?\GLOBALROOT\Device\HarddiskVolume1\work", None),
+            (r"\\?\unc\srv\share\work", None),
+            (r"\\?\", None),
+            (r"C:\work", None),
+            (r"\\srv\share", None),
+            (r"\\.\C:\work", None),
+            ("/work", None),
+            ("/Users/me/\\\\?\\C:\\x", None),
+        ] {
+            assert_eq!(verbatim_plain(root).as_deref(), want, "{root:?}");
+            let path = Path::new(root);
+            let stripped = strip_verbatim(path);
+            assert_eq!(stripped.as_ref(), want.map_or(path, Path::new), "{root:?}");
+        }
+    }
+
+    /// Rule v2 item 7, text only: every `:` but the drive of a rooted path.
+    #[test]
+    fn stream_colon_table() {
+        for (raw, want) in [
+            ("a.txt", false),
+            (r"C:\work\a.txt", false),
+            ("C:/work/a.txt", false),
+            ("z:/a", false),
+            ("a.txt:stream", true),
+            ("a:b", true),
+            ("C:foo", true),
+            (r"dir\a.txt:s:$DATA", true),
+            (r"C:\work\a.txt:s", true),
+            (r"\\?\C:\work\a", true),
+            ("C:", true),
+            ("1:/a", true),
+            ("", false),
+        ] {
+            assert_eq!(stream_colon(raw), want, "{raw:?}");
+        }
+    }
+
+    /// Rule v2 item 8, text only: names Win32 reads as another file or a device.
+    #[test]
+    fn win32_alias_table() {
+        for (part, want) in [
+            ("a.txt", false),
+            ("console.txt", false),
+            ("COM10", false),
+            ("LPT", false),
+            ("nul-file", false),
+            ("my~file", false),
+            ("a~b1", false),
+            ("a.txt.", true),
+            ("a.", true),
+            ("...", true),
+            ("a.txt ", true),
+            ("CON", true),
+            ("con", true),
+            ("Nul.txt", true),
+            ("aux.tar.gz", true),
+            ("PRN", true),
+            ("COM1", true),
+            ("com9.log", true),
+            ("COM0", true),
+            ("LPT1", true),
+            ("lpt9.txt", true),
+            ("COM\u{B9}", true),
+            ("CONIN$", true),
+            ("conout$.x", true),
+            ("NUL .txt", true),
+            ("PROGRA~1", true),
+            ("REPORT~12.DOC", true),
+            ("a~0.txt", true),
+        ] {
+            assert_eq!(win32_alias(part), want, "{part:?}");
+        }
+    }
+
+    /// #211: a canonical Windows root is verbatim. Every input from the issue, against both the
+    /// verbatim root and the plain one: none may read as a wrong Shown.
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_root_table() {
+        let cases: Vec<(&str, Classified)> = vec![
+            (r"../x", Classified::Unshown),
+            (r"a/../../x", Classified::Unshown),
+            (r"..\x", Classified::Unshown),
+            (r"\Users\x", Classified::Outside),
+            (r"/Users/x", Classified::Outside),
+            // Item 7: a `:` other than a rooted drive is unshown, before `a:` reads as a drive.
+            (r"C:foo", Classified::Unshown),
+            (r"a:b", Classified::Unshown),
+            (r"a.txt:stream", Classified::Unshown),
+            (r"dir\a.txt:stream:$DATA", Classified::Unshown),
+            (r"\\?\C:\work\a", Classified::Unshown),
+            (r"C:/work/a", shown("a")),
+            (r"C:\work\a", shown("a")),
+            (r"C:\work-other\a", Classified::Outside),
+            (r"D:\work\a", Classified::Outside),
+            (r"C:\work", Classified::Unshown),
+            (r"\\srv\share\x", Classified::Outside),
+            (r"\\?\UNC\srv\share\x", Classified::Outside),
+            // Item 8: Win32 aliases.
+            (r"a.txt.", Classified::Unshown),
+            (r"dir.\a.txt", Classified::Unshown),
+            (r"CON", Classified::Unshown),
+            (r"sub\nul.txt", Classified::Unshown),
+            (r"Com1.log", Classified::Unshown),
+            (r"PROGRA~1\a.txt", Classified::Unshown),
+            // Mixed separators.
+            (r"sub/dir\file.txt", shown("sub/dir/file.txt")),
+            (r"C:\work/sub\a.txt", shown("sub/a.txt")),
+            (r".\sub\\a.txt", shown("sub/a.txt")),
+            (r"a.txt", shown("a.txt")),
+        ];
+        for root in [r"\\?\C:\work", r"C:\work"] {
+            for (path, want) in &cases {
+                assert_eq!(
+                    classify(Some(Path::new(root)), &input(path)),
+                    *want,
+                    "{root:?} {path:?}"
+                );
+            }
+        }
+        // A verbatim UNC root reads as its plain `\\srv\share` form.
+        let unc = Some(Path::new(r"\\?\UNC\srv\share\work"));
+        assert_eq!(classify(unc, &input(r"\\srv\share\work\a")), shown("a"));
+        assert_eq!(classify(unc, &input("a")), shown("a"));
+        assert_eq!(classify(unc, &input(r"\\srv\other\a")), Classified::Outside);
+        assert_eq!(classify(unc, &input("../a")), Classified::Unshown);
+        // Item 9: a root whose part ends in a dot stays verbatim, and still classifies.
+        let dotted = Some(Path::new(r"\\?\C:\work."));
+        assert_eq!(classify(dotted, &input("a.txt")), shown("a.txt"));
+        assert_eq!(
+            classify(dotted, &input(r"C:\work\a.txt")),
+            Classified::Outside
+        );
     }
 
     #[test]
@@ -395,7 +699,13 @@ mod tests {
 
     #[test]
     fn without_a_root_absolute_is_outside_and_relative_is_kept() {
-        assert_eq!(classify(None, &input("/work/a.txt")), Classified::Outside);
+        // Windows reads `/work/a.txt` as drive-relative, not absolute: use a drive there.
+        let absolute = if cfg!(windows) {
+            r"C:\work\a.txt"
+        } else {
+            "/work/a.txt"
+        };
+        assert_eq!(classify(None, &input(absolute)), Classified::Outside);
         assert_eq!(classify(None, &input("a/./b.txt")), shown("a/b.txt"));
         assert_eq!(classify(None, &input("../a.txt")), Classified::Unshown);
     }

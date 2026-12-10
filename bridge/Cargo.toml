@@ -20,6 +20,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+unicode-normalization = { version = "0.1.26", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
