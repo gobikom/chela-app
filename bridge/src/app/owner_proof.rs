@@ -343,11 +343,10 @@ async fn driver_cleanup(mode: &str, expected: ChildStopCause, reason: crate::pro
         .unwrap();
     let running = startup.activate(ready).unwrap();
     let mut stopped = running.driver.0.as_ref().unwrap().stopped.subscribe();
-    let reported = tokio::time::timeout(FIXTURE_LIMIT, stopped.wait_for(Option::is_some))
+    let reported = *tokio::time::timeout(FIXTURE_LIMIT, stopped.wait_for(Option::is_some))
         .await
         .expect("driver publishes a stopped reason")
-        .unwrap()
-        .clone();
+        .unwrap();
     // The requested stop after the exit deadline is logged; the state holds the fixed reason.
     assert_eq!(reported, Some(reason));
     assert!(matches!(
