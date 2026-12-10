@@ -3,13 +3,12 @@ import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import type { Provider, TurnFailureReason } from "../protocol";
 import { CopyCommand } from "../ui/CopyCommand";
+import { LOGIN_COMMAND } from "./login-command";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { usePreferences } from "./preferences";
 import { CARD } from "./screen";
 
 
-/** Terminal commands that sign in. Constants, never translated and never text from chela. */
-const LOGIN_COMMAND: Partial<Record<Provider, string>> = { chatgpt: "chela login codex", grok: "chela login grok" };
 /** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
 const STEPS: Partial<Record<Provider, string>> = { chatgpt: "ai.signin.device_steps", grok: "ai.signin.device_steps" };
 const SIGNIN_NOTE: Partial<Record<Provider, string>> = { claude_code: "ai.signin.claude_code" };

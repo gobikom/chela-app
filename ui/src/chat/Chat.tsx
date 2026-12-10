@@ -9,7 +9,7 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
@@ -18,9 +18,12 @@ import { useSection } from "../layout/AppShell";
 import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
 import { useModelChoice } from "../layout/model-choice";
+import { useOnline } from "../layout/online";
 import type { Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
+import { TipButton } from "../ui/Tooltip";
+import { ErrorCard } from "./ErrorCard";
 import { Thinking } from "./Thinking";
 
 const convert = (m: Message): ThreadMessageLike => ({
@@ -33,13 +36,17 @@ const convert = (m: Message): ThreadMessageLike => ({
 const textOf = (message: AppendMessage) =>
   message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 
-function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
+function Bubble({ who, taskScoped }: { who: "chat.you" | "chat.chela"; taskScoped: boolean }) {
   const { t } = useTranslation();
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
-  const { show } = useSection();
-  const { canChoose } = useModelChoice();
+  const { newTask } = useSection();
+  const { canChoose, models } = useModelChoice();
+  const provider = useOwner((o) => o.taskInfo?.provider ?? null);
+  // A new task helps only if the catalog offers a service other than this task's (an unknown one: more than one service).
+  const known = provider !== null && provider !== "other";
+  const otherService = known ? models.some((m) => m.provider !== provider) : new Set(models.map((m) => m.provider)).size > 1;
   const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
   const user = who === "chat.you";
   return (
@@ -54,25 +61,14 @@ function Bubble({ who }: { who: "chat.you" | "chat.chela" }) {
         <MessagePrimitive.Parts />
       </div>
       {failure ? (
-        <>
-          <p className="text-xs text-warn">{t(`chat.failed.${failure}`)}</p>
-          <p className="text-xs text-muted">
-            {t(canChoose && (failure === "model_unavailable" || failure === "usage_limit")
-              ? `chat.failed_hint_choice.${failure}` : `chat.failed_hint.${failure}`)}
-          </p>
-          {(failure === "model_unavailable" || failure === "sign_in_required" || failure === "usage_limit") && (
-            <Button variant="ghost" className="mt-1 px-3 py-1 text-xs" onClick={() => show("ai_services", { focusHeading: true })}>
-              {t("chat.open_ai_services")}
-            </Button>
-          )}
-        </>
+        <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
+          onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {promptStatus && <p role="status" className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}
     </MessagePrimitive.Root>
   );
 }
-const UserMessage = () => <Bubble who="chat.you" />;
-const AssistantMessage = () => <Bubble who="chat.chela" />;
+
 
 /** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
 function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
@@ -123,21 +119,35 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
   const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
 
+  const components = useMemo(() => ({
+    UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} />,
+    AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} />,
+  }), [taskScoped]);
   const restoreDraft = useRef<((text: string) => void) | null>(null);
+  // The browser says there is no network: Send is refused (with its reason) and Enter keeps the draft. Stop still works.
+  const online = useOnline();
+  const onlineNow = useRef(online);
+  onlineNow.current = online;
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: running,
     isDisabled: stopped !== null || connection !== "open",
     convertMessage: convert,
     onNew: async (message) => {
-      const text = textOf(message).trim();
+      const raw = textOf(message);
+      const text = raw.trim();
       if (!text) return;
+      if (!onlineNow.current) {
+        // assistant-ui clears the composer even when onNew rejects, so put the draft back.
+        setTimeout(() => restoreDraft.current?.(raw), 0);
+        throw new Error("offline");
+      }
       const sent = client.sendPrompt ? client.sendPrompt(text) : client.send({ type: "prompt", text });
       if (sent !== true) {
         const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
         owner.getState().fail(reason);
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
-        setTimeout(() => restoreDraft.current?.(text), 0);
+        setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error(reason);
       }
       if (!client.sendPrompt) owner.getState().addUser(text);
@@ -161,7 +171,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       onFirstPromptFailed?.();
       return;
     }
-    if (!(interactive && connection === "open")) return;
+    // Offline it waits (nothing is sent, nothing is lost) and goes out when the network is back.
+    if (!(interactive && connection === "open" && online)) return;
     firstHandled.current = true;
     const sent = client.sendPrompt ? client.sendPrompt(firstPrompt) : client.send({ type: "prompt", text: firstPrompt });
     if (sent !== true) onFirstPromptFailed?.();
@@ -170,7 +181,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       owner.getState().addUser(firstPrompt);
       onFirstPromptDone?.("queued");
     }
-  }, [firstPrompt, firstPromptSent, firstPromptFailed, interactive, connection, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
+  }, [firstPrompt, firstPromptSent, firstPromptFailed, interactive, connection, online, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
   // The receipt is the exact-id `managed_prompt_queued`: the client marks that prompt's message "queued" (even after its
   // own timeout), and the message is found by its store id, never by text. A late receipt clears the copy and any card.
   // No receipt yet ("unknown") shows nothing.
@@ -186,7 +197,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const [announce, setAnnounce] = useState("");
   useEffect(() => {
     setAnnounce(lastEnd === null ? "" : lastEnd === "failed" && failure
-      ? t(`chat.failed.${failure}`)
+      ? t(`err.${failure}.title`) // the card's own title: the announcement cannot say more than the card
       : t(lastEnd === "clean" ? "chat.reply_done" : "chat.reply_interrupted"));
   }, [lastEnd, failure, t]);
 
@@ -230,7 +241,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
               <p className="mt-2 text-sm text-muted">{t("chat.empty")}</p>
             </div>
           </ThreadPrimitive.Empty>
-          <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+          <ThreadPrimitive.Messages components={components} />
           {silent && <Thinking since={turnStartedAt} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
@@ -279,6 +290,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                   </Button>
                 </ComposerPrimitive.Cancel>
               </ThreadPrimitive.If>
+            ) : !online ? (
+              <TipButton reason={t("offline.send_reason")} side="above-end"
+                className="inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-full bg-accent p-0 text-accent-fg opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                <span className="sr-only">{t("chat.send")}</span>
+                <SendGlyph />
+              </TipButton>
             ) : (
               <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
                 <Button shape="round">

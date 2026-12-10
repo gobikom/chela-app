@@ -3,7 +3,7 @@
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
@@ -415,8 +415,43 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       for (const frame of [{ type: "turn_started" }, { type: "text", text: "Hello" }, { type: "turn_failed", reason }, { type: "turn_ended", stop_reason: "error" }]) {
         act(() => task(first).frame(frame));
       }
-      screen.getAllByText(i18n.t(`chat.failed.${reason}`));
+      screen.getAllByText(i18n.t(`err.${reason}.title`));
       await check();
+    });
+    it.each([["chatgpt", GPT.id], ["claude_code", CLAUDE.id], ["deepseek", "deepseek-v4"]])("sign-in error card for %s (command, app or key wording)", async (provider, model) => {
+      const { task } = managed();
+      act(() => task(first).frame({ ...info, provider, model }));
+      for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason: "sign_in_required" }, { type: "turn_ended", stop_reason: "error" }]) {
+        act(() => task(first).frame(frame));
+      }
+      screen.getByRole("region", { name: i18n.t("err.sign_in_required.title") });
+      await check();
+    });
+    it("error card action: Home with the model picker open", async () => {
+      const { task } = managed();
+      act(() => task(first).frame(info));
+      for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason: "usage_limit" }, { type: "turn_ended", stop_reason: "error" }]) {
+        act(() => task(first).frame(frame));
+      }
+      await press(i18n.t("err.new_task"));
+      screen.getByRole("dialog");
+      await check();
+    });
+    it("offline: banner, header chip and a refused Send (task and Home)", async () => {
+      const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+      try {
+        const { task } = managed();
+        act(() => task(first).frame(info));
+        act(() => { window.dispatchEvent(new Event("offline")); });
+        expect(document.querySelector("[data-offline-banner]")).not.toBeNull();
+        expect(screen.getByRole("button", { name: i18n.t("chat.send") })).toHaveAttribute("aria-disabled", "true");
+        await check();
+        await userEvent.setup().click(plusButton());
+        expect(document.querySelector('[data-task-action="send"]')).toHaveAttribute("aria-disabled", "true");
+        await check();
+      } finally {
+        online.mockRestore();
+      }
     });
     it("Thinking", async () => {
       const { task } = managed();

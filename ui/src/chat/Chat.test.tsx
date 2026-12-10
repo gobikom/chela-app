@@ -521,17 +521,18 @@ describe("Chat", () => {
   describe("failed turns (#184)", () => {
     const live = () => document.querySelector('[aria-live="polite"]');
     const log = () => within(screen.getByRole("log"));
+    // The announcement is the card's title (`err.<reason>.title`); the visible card is built from `err.*` (EN, TH).
     const copy = {
-      model_unavailable: ["This AI model isn't available on your account.", "Restart chela with a different model, then send your message again.",
-        "บัญชีของคุณใช้โมเดล AI นี้ไม่ได้", "เปิด chela ใหม่โดยเลือกโมเดลอื่น แล้วส่งข้อความอีกครั้ง"],
-      sign_in_required: ["You need to sign in again.", "Sign in to your AI account, then send your message again.",
-        "ต้องเข้าสู่ระบบอีกครั้ง", "เข้าสู่ระบบบัญชี AI ของคุณ แล้วส่งข้อความอีกครั้ง"],
-      usage_limit: ["You've reached your plan's usage limit for now.", "Wait a while and try again, or restart chela with a different model.",
-        "ใช้งานครบโควตาของแพ็กเกจแล้วในตอนนี้", "รอสักพักแล้วลองใหม่ หรือเปิด chela ใหม่โดยเลือกโมเดลอื่น"],
-      commands_blocked: ["chela can't run commands on this computer, so it stopped this reply.", "You can still ask questions, get code explained, or have chela read files in your project folder.",
-        "chela รันคำสั่งบนเครื่องนี้ไม่ได้ จึงหยุดคำตอบนี้", "คุณยังถามคำถาม ให้อธิบายโค้ด หรือให้ chela อ่านไฟล์ในโฟลเดอร์โปรเจกต์ได้"],
-      unknown: ["Something went wrong, so chela stopped this reply.", "Try sending your message again. If it keeps happening, restart chela.",
-        "เกิดข้อผิดพลาด chela จึงหยุดคำตอบนี้", "ลองส่งข้อความอีกครั้ง ถ้ายังเกิดซ้ำ ให้เปิด chela ใหม่"],
+      model_unavailable: ["This AI model isn't available on your account.", "This AI model isn't available", "A task keeps its model, so this task can't switch to another one.",
+        "บัญชีของคุณใช้โมเดล AI นี้ไม่ได้", "ใช้โมเดล AI นี้ไม่ได้", "แต่ละงานใช้โมเดลเดิมตลอด งานนี้จึงเปลี่ยนไปใช้โมเดลอื่นไม่ได้"],
+      sign_in_required: ["You need to sign in again.", "You need to sign in again", "Sign in to this AI service again, then send your message again.",
+        "ต้องเข้าสู่ระบบอีกครั้ง", "ต้องเข้าสู่ระบบอีกครั้ง", "เข้าสู่ระบบบริการ AI นี้อีกครั้ง แล้วส่งข้อความอีกครั้ง"],
+      usage_limit: ["You've reached your plan's usage limit for now.", "You've reached your usage limit", "Send your message again later.",
+        "ใช้งานครบโควตาของแพ็กเกจแล้วในตอนนี้", "ใช้งานครบโควตาแล้ว", "ส่งข้อความอีกครั้งภายหลัง"],
+      commands_blocked: ["chela can't run commands on this computer, so it stopped this reply.", "chela can't run commands here", "You can still ask questions, get code explained, or have chela read files in your project folder.",
+        "chela รันคำสั่งบนเครื่องนี้ไม่ได้ จึงหยุดคำตอบนี้", "งานนี้รันคำสั่งไม่ได้", "คุณยังถามคำถาม ให้อธิบายโค้ด หรือให้ chela อ่านไฟล์ในโฟลเดอร์โปรเจกต์ได้"],
+      unknown: ["Something went wrong, so chela stopped this reply.", "Something went wrong", "Send your message again. If it keeps happening, close this task and start a new one.",
+        "เกิดข้อผิดพลาด chela จึงหยุดคำตอบนี้", "เกิดข้อผิดพลาดบางอย่าง", "ส่งข้อความอีกครั้ง ถ้ายังเกิดซ้ำ ให้ปิดงานนี้แล้วเริ่มงานใหม่"],
     } as const;
     const reasons = Object.keys(copy) as (keyof typeof copy)[];
     const failTurn = (receive: (frame: object) => void, frame: object) => {
@@ -543,11 +544,14 @@ describe("Chat", () => {
     it.each(reasons)("EN %s: fixed message + hint, announced, never interrupted wording, no Activity", (reason) => {
       const { managed, receive } = managedChat();
       failTurn(receive, { type: "turn_failed", reason });
-      const [message, hint] = copy[reason];
-      expect(log().getByText(message)).toBeInTheDocument();
-      expect(log().getByText(hint)).toBeInTheDocument();
+      const [, title, fix] = copy[reason];
+      const card = within(log().getByRole("region", { name: title }));
+      expect(card.getByText("What happened")).toBeInTheDocument();
+      expect(card.getByText("Why")).toBeInTheDocument();
+      expect(card.getByText("How to fix")).toBeInTheDocument();
+      expect(card.getByText(fix)).toBeInTheDocument();
       expect(log().queryByText(/No reply|Reply may be incomplete/)).toBeNull();
-      expect(live()).toHaveTextContent(message);
+      expect(live()).toHaveTextContent(title);
       expect(live()).not.toHaveTextContent("Reply interrupted.");
       expect(useStore.getState().activity).toEqual([]);
       expect(screen.getByText(/Connected/)).toBeInTheDocument();
@@ -558,10 +562,11 @@ describe("Chat", () => {
       await i18n.changeLanguage("th");
       const { managed, receive } = managedChat();
       failTurn(receive, { type: "turn_failed", reason });
-      const [, , message, hint] = copy[reason];
-      expect(log().getByText(message)).toBeInTheDocument();
-      expect(log().getByText(hint)).toBeInTheDocument();
-      expect(live()).toHaveTextContent(message);
+      const [, , , , title, fix] = copy[reason];
+      const card = within(log().getByRole("region", { name: title }));
+      expect(card.getByText("เกิดอะไรขึ้น")).toBeInTheDocument();
+      expect(card.getByText(fix)).toBeInTheDocument();
+      expect(live()).toHaveTextContent(title);
       managed.close();
     });
 
@@ -573,7 +578,7 @@ describe("Chat", () => {
         message: "codex returned 401 SYNTHETIC_TOKEN /Users/someone",
         detail: "https://example.invalid",
       });
-      expect(log().getByText(copy.unknown[0])).toBeInTheDocument();
+      expect(log().getByRole("region", { name: copy.unknown[1] })).toBeInTheDocument();
       for (const marker of ["SYNTHETIC_TOKEN", "/Users/someone", "example.invalid", "401"]) {
         expect(document.body.textContent).not.toContain(marker);
       }

@@ -27,7 +27,9 @@ export function Popover({ anchor, label, onClose, width = 340, children }: {
   anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; children: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
+  // Invisible until placed, but never `visibility: hidden`: the panel's first focus runs before the placement renders,
+  // and a browser refuses to focus an element that is not rendered visible.
+  const [style, setStyle] = useState<CSSProperties>({ opacity: 0 });
   const close = useRef(onClose);
   close.current = onClose;
   useLayoutEffect(() => {

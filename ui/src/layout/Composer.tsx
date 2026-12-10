@@ -50,14 +50,20 @@ type Props = {
   busy: boolean;
   /** Raised each time the person opens Home (rail, "+", palette): the message box takes focus. 0 = never asked. */
   focusKey?: number;
+  /** Open the model picker once (see ModelChip); `onModelOpened` clears the request. */
+  modelOpen?: boolean;
+  onModelOpened?: () => void;
 };
 
 /** Home's composer (v6 `05-home`): the message box, then folder + Safety, Skills, the model picker and Send. */
-export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0 }: Props) {
+export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0, modelOpen = false, onModelOpened }: Props) {
   const { t } = useTranslation();
   const field = useRef<HTMLTextAreaElement>(null);
+  const picking = useRef(modelOpen);
+  picking.current = modelOpen;
   useEffect(() => {
-    if (focusKey > 0) field.current?.focus();
+    // A pending "open the model picker" request owns focus (the chip, or the picker); the message box must not take it.
+    if (focusKey > 0 && !picking.current) field.current?.focus();
   }, [focusKey]);
   // Grow with the text up to six lines, then scroll inside the box (the page never grows past the window).
   useEffect(() => {
@@ -83,7 +89,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={busy} describedBy={folderErrorId} />
           <SkillsChip />
-          <ModelChip disabled={busy} />
+          <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />
         </div>
         <TipButton type="submit" reason={reason} side="below-end" data-task-action="send"
           className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-accent p-0 text-accent-fg hover:opacity-90 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"

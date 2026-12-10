@@ -8,6 +8,7 @@ import { unsafeName } from "./drawable";
 import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
+import { useOnline } from "./online";
 
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
 export const SUGGESTIONS = [
@@ -51,6 +52,9 @@ export type HomeProps = {
   onSend: () => void;
   /** Raised each time the person opens Home: the message box takes focus (0: it is only the empty state). */
   focusKey: number;
+  /** Open the model picker once (an error card sent the person here); `onModelOpened` clears the request. */
+  modelOpen?: boolean;
+  onModelOpened?: () => void;
 };
 
 /**
@@ -58,14 +62,16 @@ export type HomeProps = {
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent }: HomeProps) {
+export function Home({ openTasks, onOpenTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened }: HomeProps) {
   const { t } = useTranslation();
+  const online = useOnline();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
   const { models } = useModelChoice();
   const noService = connected && models.length === 0;
   // Priority: what the person cannot fix here first, then what they can.
-  const reason = !connected ? t("tabs.reason.offline")
+  const reason = !online ? t("offline.send_reason")
+    : !connected ? t("tabs.reason.offline")
     : full ? t("tabs.reason.limit")
       : busy ? t("tabs.reason.busy")
         : sending ? t("home.reason.pending")
@@ -99,7 +105,7 @@ export function Home({ openTasks, onOpenTask, draft, onDraft, folder, recent, on
           </div>
         )}
         <HomeComposer value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
-          onFolder={onFolder} busy={sending || busy} focusKey={focusKey}
+          onFolder={onFolder} busy={sending || busy} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
           folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined} />
         {/* Always mounted so a refusal or the wait is announced. */}
         <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : holding ? "text-sm text-muted" : "sr-only"}>

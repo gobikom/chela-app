@@ -16,6 +16,8 @@ const PATHS = {
   translate: "M4 5h9 M8.5 3v2 M6 5c0 4 3 7 6 8 M11 5c0 4-3 7-6 8 M13 21l4-9 4 9 M14.5 18h5",
   edit: "M4 20h4L19 9l-4-4L4 16z M13 7l4 4",
   key: "M15 7a4 4 0 1 1-3.9 5H3v3h3v3h3v-3h2.1A4 4 0 0 1 15 7z",
+  alert: "M12 3l10 18H2z M12 10v5 M12 18h.01",
+  wifioff: "M3 3l18 18 M8.5 16.5a5 5 0 0 1 7 0 M5 13a10 10 0 0 1 5-2.7 M19 13a10 10 0 0 0-2.2-1.6 M2 9a15 15 0 0 1 4.2-2.6 M22 9a15 15 0 0 0-10-4 M12 20h.01",
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
@@ -167,4 +167,40 @@ it("closes the popover when a create starts, so it cannot be edited while one is
   await act(async () => { (screen.getByRole("button", { name: "Send" }).closest("form") as HTMLFormElement).requestSubmit(); });
   expect(management.sent.some((line) => line.includes('"create"'))).toBe(true);
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("an open-the-picker request is kept while the chip is busy (focus on the chip), and opens once it is free", async () => {
+  const { ModelCatalogProvider, ModelChoiceProvider } = await import("./model-choice");
+  const { ModelChip } = await import("./ModelChip");
+  const opened = vi.fn();
+  const tree = (disabled: boolean) => (
+    <ModelCatalogProvider models={[CLAUDE, GPT] as never} defaultModel={CLAUDE.id}>
+      <ModelChoiceProvider><ModelChip disabled={disabled} openRequest onOpened={opened} /></ModelChoiceProvider>
+    </ModelCatalogProvider>
+  );
+  const view = render(tree(true));
+  expect(opened).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(chip()).toHaveFocus();
+  view.rerender(tree(false));
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(opened).toHaveBeenCalledTimes(1);
+});
+
+it("Home busy with a picker request: focus goes to the model chip, not the read-only message box", async () => {
+  const { ModelCatalogProvider, ModelChoiceProvider } = await import("./model-choice");
+  const { HomeComposer } = await import("./Composer");
+  const { AppShell } = await import("./AppShell");
+  render(
+    <AppShell>
+      <ModelCatalogProvider models={[CLAUDE, GPT] as never} defaultModel={CLAUDE.id}>
+        <ModelChoiceProvider>
+          <HomeComposer value="" onChange={() => {}} onSend={() => {}} reason={null} folder="~/shop" recent={["~/shop"]}
+            onFolder={() => {}} busy focusKey={1} modelOpen onModelOpened={() => {}} />
+        </ModelChoiceProvider>
+      </ModelCatalogProvider>
+    </AppShell>,
+  );
+  expect(chip()).toHaveFocus();
+  expect(message()).not.toHaveFocus();
 });
