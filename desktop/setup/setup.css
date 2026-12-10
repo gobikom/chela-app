@@ -81,3 +81,16 @@ select.field { appearance: none; background-image: linear-gradient(45deg, transp
 .sub:empty { display: none }
 .stack { display: flex; flex-direction: column; gap: 16px }
 .block { display: flex; flex-direction: column; gap: 8px }
+/* Numbered steps inside the content column: the number is part of each row, not a marker
+   hanging outside it. `role="list"` keeps the list for VoiceOver with list-style removed. */
+.steps { list-style: none; margin: 0; padding: 0; counter-reset: step; display: flex; flex-direction: column; gap: 14px }
+.steps > li { counter-increment: step; display: grid; grid-template-columns: 1.4em minmax(0, 1fr); gap: 8px; align-items: start }
+.steps > li::before { content: counter(step) "."; font-weight: 650; color: var(--text2) }
+.step { display: flex; flex-direction: column; gap: 8px; min-width: 0 }
+/* The sign-in options: one bulleted row each, a fixed label, then its command or advice. */
+.options { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px }
+.options > li { display: flex; flex-direction: column; gap: 6px; padding-left: 14px; position: relative; min-width: 0 }
+.options > li::before { content: ""; position: absolute; left: 2px; top: .6em; width: 5px; height: 5px; border-radius: 50%; background: var(--muted) }
+/* The heading takes focus when the view changes (for screen readers); it is not a control, so
+   no focus ring, the same in every view. */
+#title:focus, #title:focus-visible { outline: none }

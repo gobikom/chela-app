@@ -132,6 +132,15 @@ pub fn error_code(raw: Option<&str>) -> &'static str {
     fixed(ERROR_CODES, raw)
 }
 
+/// The fixed `error.code`s that mean chela could not sign in to its AI service. A startup that
+/// ends on one keeps it as its cause even when the probe write failed, the error came first or
+/// stdout closed (the desktop shows a sign-in page for it).
+pub fn sign_in_cause(code: &str) -> Option<&'static str> {
+    ["provider_auth", "token_expired"]
+        .into_iter()
+        .find(|known| *known == code)
+}
+
 /// The fixed form of a chela `input_ack.reason`.
 pub fn ack_reason(raw: Option<&str>) -> &'static str {
     fixed(ACK_REASONS, raw)
@@ -195,5 +204,25 @@ mod tests {
         let code = error_code(Some(&raw));
         assert_eq!(code, "usage");
         assert_ne!(code.as_ptr(), raw.as_ptr());
+    }
+
+    #[test]
+    fn only_the_fixed_sign_in_codes_are_sign_in_causes() {
+        assert_eq!(sign_in_cause("provider_auth"), Some("provider_auth"));
+        assert_eq!(sign_in_cause("token_expired"), Some("token_expired"));
+        for other in [
+            "provider_init",
+            "usage",
+            "other",
+            "missing",
+            "provider_auth_x",
+            "",
+        ] {
+            assert_eq!(sign_in_cause(other), None, "{other}");
+        }
+        // Each is one of chela's own error codes, so `error_code` keeps it.
+        for code in ["provider_auth", "token_expired"] {
+            assert_eq!(error_code(Some(code)), code);
+        }
     }
 }

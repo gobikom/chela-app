@@ -87,13 +87,24 @@ fn readiness_failures_become_fixed_keys() {
         Failure::CannotStart
     );
     assert_eq!(failure_for("chela ended before readiness"), Failure::Other);
-    // #200's fixed tails (a cause code, a JSON error class) keep the generic failure.
-    for other in [
+    // chela could not sign in: the fixed cause codes only, ended or failed at startup.
+    for sign_in in [
         "chela ended before readiness: provider_auth",
+        "chela ended before readiness: token_expired",
+        "chela startup failed: provider_auth",
+        "chela startup failed: token_expired",
+    ] {
+        assert_eq!(failure_for(sign_in), Failure::SignIn, "{sign_in}");
+    }
+    // #200's other fixed tails (a cause code, a JSON error class) keep the generic failure.
+    for other in [
+        "chela ended before readiness: provider_init",
+        "chela ended before readiness: provider_auth_x",
+        "chela ended before readiness: provider_auth; chela may still be running",
         "chela ended before readiness: no cause reported",
         "invalid chela startup JSON: syntax",
         "readiness probe rejected: queue_full",
-        "chela startup failed: provider_auth",
+        "chela startup failed: usage",
         "chela stdin, stdout or stderr is not piped",
     ] {
         assert_eq!(failure_for(other), Failure::Other, "{other}");
@@ -132,9 +143,12 @@ fn fixed_sandbox_and_approval_refusals_keep_their_own_failure() {
     // Settings can fix a sandbox refusal (choose an updated chela), not an approval refusal.
     assert!(Failure::Sandbox.settings_can_fix());
     assert!(!Failure::Approval.settings_can_fix());
+    // A sign-in failure keeps Check settings: its last option is the API key or another model.
+    assert!(Failure::SignIn.settings_can_fix());
     for (failure, key) in [
         (Failure::Sandbox, "sandbox"),
         (Failure::Approval, "approval"),
+        (Failure::SignIn, "sign_in"),
     ] {
         let s = status_from(
             Mode::Failed(failure, failure.settings_can_fix()),
@@ -1335,4 +1349,110 @@ fn a_notice_from_before_an_accepted_save_is_dropped_on_delivery() {
         Err("folder_home")
     );
     assert!(gate.deliver("failed:settings_missing", early).is_some());
+}
+
+/// codex #255 round 4: commands only for a chela configured by an absolute path, always that
+/// path single-quoted (never a PATH lookup); a bare name or a relative path gets none.
+#[cfg(unix)]
+#[test]
+fn login_commands_only_for_an_absolute_configured_chela() {
+    let dir = tempfile::tempdir().unwrap();
+    let ours = good_chela(dir.path());
+    assert_eq!(
+        login_command(&ours, "codex"),
+        Some(format!("'{}' login codex", ours.display()))
+    );
+    assert_eq!(
+        login_command(Path::new("/usr/local/bin/chela"), "grok").as_deref(),
+        Some("'/usr/local/bin/chela' login grok")
+    );
+    assert_eq!(
+        login_command(Path::new("/Applications/My Tools/chela"), "codex").as_deref(),
+        Some("'/Applications/My Tools/chela' login codex")
+    );
+    assert_eq!(
+        login_command(Path::new("/opt/it's/chela"), "codex").as_deref(),
+        Some("'/opt/it'\\''s/chela' login codex")
+    );
+    for relative in ["chela", "bin/chela", "./chela", "../x/chela", ""] {
+        assert_eq!(
+            login_command(Path::new(relative), "codex"),
+            None,
+            "{relative}"
+        );
+        assert_eq!(
+            sign_in_help(Path::new(relative)),
+            SignInHelp::default(),
+            "{relative}"
+        );
+    }
+    assert_eq!(shell_quote("/a/$(x)/chela"), "'/a/$(x)/chela'");
+}
+
+/// codex #255 round 4: the options never depend on a guessed service. ChatGPT's command is
+/// always offered for an absolute chela; Grok's only when its `--version` passes the gate,
+/// else the row says the app could not confirm it.
+#[cfg(unix)]
+#[test]
+fn sign_in_options_follow_only_the_path_and_the_grok_gate() {
+    let old_dir = tempfile::tempdir().unwrap();
+    let old = good_chela(old_dir.path()); // 1.49.4
+    let new_dir = tempfile::tempdir().unwrap();
+    let new = script(new_dir.path(), "chela", "echo 'chela 1.54.0+be86f77'");
+    let edge_dir = tempfile::tempdir().unwrap();
+    let edge = script(edge_dir.path(), "chela", "echo 'chela 1.51.0'");
+    let bad_dir = tempfile::tempdir().unwrap();
+    let unreadable = script(bad_dir.path(), "chela", "echo 'not a version'");
+    let missing = old_dir.path().join("no-such-chela");
+    for confirmed in [&new, &edge] {
+        assert_eq!(
+            sign_in_help(confirmed),
+            SignInHelp {
+                codex_command: Some(format!("'{}' login codex", confirmed.display())),
+                grok_command: Some(format!("'{}' login grok", confirmed.display())),
+                grok_unconfirmed: false,
+            }
+        );
+    }
+    for unconfirmed in [&old, &unreadable, &missing] {
+        assert_eq!(
+            sign_in_help(unconfirmed),
+            SignInHelp {
+                codex_command: Some(format!("'{}' login codex", unconfirmed.display())),
+                grok_command: None,
+                grok_unconfirmed: true,
+            },
+            "{}",
+            unconfirmed.display()
+        );
+    }
+}
+
+/// The options reach the page only with their own failure, and a new problem clears them.
+#[test]
+fn sign_in_options_are_part_of_the_failed_status_only() {
+    let gate = Gate::default();
+    let help = SignInHelp {
+        codex_command: Some("'/c/chela' login codex".into()),
+        grok_command: None,
+        grok_unconfirmed: true,
+    };
+    gate.open_with(Mode::Failed(Failure::SignIn, true), Some(help));
+    let json = serde_json::to_value(status_at(&gate.snapshot(), None, None, None)).unwrap();
+    assert_eq!(json["failure"], "sign_in");
+    assert_eq!(json["editable"], true);
+    assert_eq!(
+        json["sign_in"],
+        serde_json::json!({
+            "codex_command": "'/c/chela' login codex",
+            "grok_command": null,
+            "grok_unconfirmed": true
+        })
+    );
+    gate.open(Mode::Failed(Failure::NotReady, true));
+    let json = serde_json::to_value(status_at(&gate.snapshot(), None, None, None)).unwrap();
+    assert!(json["sign_in"].is_null());
+    gate.open_with(Mode::Needed(Need::Missing), Some(SignInHelp::default()));
+    let json = serde_json::to_value(status_at(&gate.snapshot(), None, None, None)).unwrap();
+    assert!(json["sign_in"].is_null());
 }

@@ -98,6 +98,51 @@
             <svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2z M12 10v5 M12 18h.01" /></svg>
             <p id="failed-text"></p>
           </div>
+          <!-- A sign-in failure's options: fixed text and the app's commands only (rule #21). The
+               app does not know which AI service failed, so each option has a fixed label. -->
+          <div id="signin" class="stack" hidden>
+            <ol class="steps" role="list">
+              <li>
+                <div class="step">
+                  <p id="signin-pick"></p>
+                  <p class="muted sm" id="signin-device"></p>
+                  <ul class="options" role="list">
+                    <li id="signin-opt-codex">
+                      <p class="strong" id="signin-label-codex"></p>
+                      <div class="group" id="signin-card-codex">
+                        <div class="row">
+                          <code class="mono path grow" id="signin-cmd-codex"></code>
+                          <button type="button" class="btn" id="signin-copy-codex" aria-describedby="signin-label-codex signin-cmd-codex"></button>
+                        </div>
+                      </div>
+                    </li>
+                    <li id="signin-opt-grok">
+                      <p class="strong" id="signin-label-grok"></p>
+                      <div class="group" id="signin-card-grok">
+                        <div class="row">
+                          <code class="mono path grow" id="signin-cmd-grok"></code>
+                          <button type="button" class="btn" id="signin-copy-grok" aria-describedby="signin-label-grok signin-cmd-grok"></button>
+                        </div>
+                      </div>
+                      <p id="signin-grok-unconfirmed"></p>
+                    </li>
+                    <li id="signin-opt-nopath">
+                      <p class="strong" id="signin-label-nopath"></p>
+                      <p id="signin-nopath"></p>
+                    </li>
+                    <li id="signin-opt-key">
+                      <p class="strong" id="signin-label-key"></p>
+                      <p id="signin-key"></p>
+                    </li>
+                  </ul>
+                </div>
+              </li>
+              <li>
+                <div class="step"><p id="signin-reopen"></p></div>
+              </li>
+            </ol>
+            <p class="vmsg" id="signin-copy-msg" aria-live="polite"></p>
+          </div>
           <button type="button" class="btnp btnl wide" id="failed-change"></button>
           <p class="muted center" id="failed-reopen"></p>
         </section>

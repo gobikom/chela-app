@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LOGIN_COMMAND } from "./layout/login-command";
 
 declare global {
   interface Window {
@@ -39,6 +40,8 @@ type Status = {
   suggested_folder: string | null;
   suggested_folder_exists: boolean;
   folder_confined: boolean;
+  /** A sign-in failure's options (setup_cmd `SignInHelp`). */
+  sign_in?: unknown;
 };
 
 const setupStatus = (over: Partial<Status> = {}): Status => ({
@@ -697,6 +700,193 @@ describe("setup page: chela did not start", () => {
       expect(text("failed-text")).toMatch(re);
       expect(visible("failed-change")).toBe(false);
     }
+  });
+});
+
+describe("setup page: chela could not sign in", () => {
+  const CHELA = "'/Users/u/.local/bin/chela'";
+  const options = (over: Record<string, unknown> = {}) => ({
+    codex_command: `${CHELA} login codex`,
+    grok_command: `${CHELA} login grok`,
+    grok_unconfirmed: false,
+    ...over,
+  });
+  const signInFailure = (sign_in: unknown = options(), editable = true) => ({
+    ...setupStatus({ mode: "failed", need: null, failure: "sign_in", editable }),
+    sign_in,
+  });
+  const setClipboard = (writeText: (text: string) => Promise<void>) =>
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(writeText) }, configurable: true });
+  afterEach(() => {
+    delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+  });
+  const steps = () => Array.from(byId("signin").querySelectorAll("ol.steps > li"));
+  const shownOptions = () =>
+    Array.from(byId("signin").querySelectorAll<HTMLElement>("ul.options > li")).filter((li) => !li.hidden).map((li) => li.id);
+  /** Every service name the page shows must sit behind a fixed "If you use …" label. */
+  const expectNoServiceClaimed = () => {
+    for (const id of ["title", "failed-text", "signin-pick", "signin-device", "signin-reopen"]) {
+      expect(text(id), id).not.toMatch(/ChatGPT|Grok|Claude|OpenAI|Anthropic/);
+    }
+  };
+
+  it("one generic page: two numbered steps, an option per sign-in, the app's commands, Check settings", async () => {
+    mount(signInFailure(), { setup_save: () => "reopen" });
+    deliver("failed:sign_in_required");
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(text("title")).toBe("Sign in to your AI service");
+    expect(text("failed-text")).toBe("chela couldn’t sign in to your AI service, so it didn’t start.");
+    expect(byId("signin").querySelectorAll("ol.steps")).toHaveLength(1);
+    expect(steps()).toHaveLength(2);
+    expect(steps()[0]?.contains(byId("signin-opt-codex"))).toBe(true);
+    expect(text("signin-pick")).toBe("Sign in again with the option for the AI service you use:");
+    expect(text("signin-device")).toBe(
+      "Run the command in Terminal. It shows a link and a code: open the link in your browser and enter the code.",
+    );
+    expect(shownOptions()).toEqual(["signin-opt-codex", "signin-opt-grok", "signin-opt-key"]);
+    expect(text("signin-label-codex")).toBe("If you use ChatGPT:");
+    expect(text("signin-cmd-codex")).toBe(`${CHELA} login codex`);
+    expect(text("signin-label-grok")).toBe("If you use Grok:");
+    expect(text("signin-cmd-grok")).toBe(`${CHELA} login grok`);
+    expect(visible("signin-grok-unconfirmed")).toBe(false);
+    expect(text("signin-label-key")).toBe("If you use an API key or another service:");
+    expect(text("signin-key")).toBe("Check the key set up for chela, or check the settings to choose another model.");
+    expect(text("signin-copy-codex")).toBe("Copy");
+    expect(byId("signin-copy-codex").getAttribute("aria-describedby")).toBe("signin-label-codex signin-cmd-codex");
+    expect(steps()[1]?.textContent?.trim()).toBe("When you’ve signed in, close this window and open chela-app again.");
+    expect(visible("failed-change")).toBe(true);
+    expect(text("failed-change")).toBe("Check settings");
+    expectNoServiceClaimed();
+    // Rule #21: chela's cause codes never reach the page.
+    expectNoRaw();
+    for (const raw of ["provider_auth", "token_expired"]) expect(document.documentElement.outerHTML).not.toContain(raw);
+    await click("lang");
+    expect(text("title")).toBe("เข้าสู่ระบบบริการ AI");
+    expect(text("failed-text")).toBe("chela เข้าสู่ระบบบริการ AI ของคุณไม่ได้ จึงเริ่มทำงานไม่ได้");
+    expect(text("signin-pick")).toBe("เข้าสู่ระบบอีกครั้งตามบริการ AI ที่คุณใช้:");
+    expect(text("signin-device")).toBe("พิมพ์คำสั่งในแอป Terminal ระบบจะแสดงลิงก์และรหัส ให้เปิดลิงก์ในเบราว์เซอร์แล้วกรอกรหัส");
+    expect(text("signin-label-codex")).toBe("ถ้าใช้ ChatGPT:");
+    expect(text("signin-label-grok")).toBe("ถ้าใช้ Grok:");
+    expect(text("signin-label-key")).toBe("ถ้าใช้คีย์ API หรือบริการอื่น:");
+    expect(text("signin-key")).toBe("ตรวจคีย์ที่ตั้งไว้ให้ chela หรือตรวจการตั้งค่าเพื่อเลือกโมเดลอื่น");
+    expect(text("signin-cmd-codex")).toBe(`${CHELA} login codex`);
+    expect(text("signin-copy-grok")).toBe("คัดลอก");
+    expect(text("signin-reopen")).toBe("เมื่อเข้าสู่ระบบเสร็จแล้ว ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง");
+    expect(text("failed-change")).toBe("ตรวจการตั้งค่า");
+    expectNoServiceClaimed();
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
+  });
+
+  it("Grok's command only when the app confirmed it; else the row says so, never that it can't", async () => {
+    mount(signInFailure(options({ grok_command: null, grok_unconfirmed: true })));
+    await flush();
+    expect(visible("signin-opt-grok")).toBe(true);
+    expect(visible("signin-card-grok")).toBe(false);
+    expect(text("signin-cmd-grok")).toBe("");
+    expect(text("signin-grok-unconfirmed")).toBe(
+      "chela-app couldn’t confirm that this version of chela supports signing in to Grok. Update chela, then sign in.",
+    );
+    expect(text("signin")).not.toMatch(/can’t sign in|cannot sign in/);
+    expect(visible("signin-card-codex")).toBe(true);
+    await click("lang");
+    expect(text("signin-grok-unconfirmed")).toBe(
+      "chela-app ยืนยันไม่ได้ว่า chela รุ่นนี้รองรับการเข้าสู่ระบบ Grok กรุณาอัปเดต chela แล้วเข้าสู่ระบบ",
+    );
+  });
+
+  it("no command without an absolute chela path: the settings instead", async () => {
+    for (const sign_in of [options({ codex_command: null, grok_command: null }), {}, null, "x", 7]) {
+      mount(signInFailure(sign_in));
+      await flush();
+      const what = JSON.stringify(sign_in);
+      expect(shownOptions(), what).toEqual(["signin-opt-nopath", "signin-opt-key"]);
+      expect(visible("signin-device"), what).toBe(false);
+      expect(text("signin-cmd-codex") + text("signin-cmd-grok"), what).toBe("");
+      expect(document.body.textContent, what).not.toContain("login codex");
+      expect(text("signin-label-nopath")).toBe("If you use ChatGPT or Grok:");
+      expect(text("signin-nopath")).toBe(
+        "chela-app can show the sign-in command only when chela is set by its full path. Check the settings to choose chela, then sign in.",
+      );
+      expect(visible("failed-change"), what).toBe(true);
+    }
+    await click("lang");
+    expect(text("signin-nopath")).toMatch(/^chela-app แสดงคำสั่งเข้าสู่ระบบได้เฉพาะเมื่อตั้ง chela ด้วยที่อยู่เต็ม/);
+  });
+
+  it("an odd command is not shown", async () => {
+    for (const odd of ["", "x\nrm -rf /", "x".repeat(5000)]) {
+      mount(signInFailure(options({ codex_command: odd })));
+      await flush();
+      expect(shownOptions(), JSON.stringify(odd)).toEqual(["signin-opt-nopath", "signin-opt-key"]);
+    }
+    mount(signInFailure(options({ grok_command: "y\u0007" })));
+    await flush();
+    expect(visible("signin-card-grok")).toBe(false);
+    expect(visible("signin-card-codex")).toBe(true);
+  });
+
+  it("announces the sign-in failure with its own heading", async () => {
+    mount(setupStatus({ mode: "starting", need: null }));
+    await flush();
+    handlers.setup_status = () => signInFailure();
+    await window.chelaSetupRefresh?.();
+    await flush();
+    expect(text("announce")).toBe("Sign in to your AI service: chela couldn’t sign in to your AI service, so it didn’t start.");
+    expect(document.activeElement?.id).toBe("title");
+  });
+
+  it("copies each command exactly as shown, and selects it when the clipboard refuses", async () => {
+    setClipboard(() => Promise.resolve());
+    mount(signInFailure());
+    await flush();
+    await click("signin-copy-grok");
+    expect((navigator.clipboard.writeText as ReturnType<typeof vi.fn>).mock.calls).toEqual([[`${CHELA} login grok`]]);
+    expect(text("signin-copy-grok")).toBe("Copied");
+    expect(text("signin-copy-codex")).toBe("Copy");
+    expect(text("signin-copy-msg")).toBe("Copied");
+    setClipboard(() => Promise.reject(new Error("denied")));
+    await click("signin-copy-codex");
+    expect(text("signin-copy-codex")).toBe("Copy");
+    expect(text("signin-copy-msg")).toBe("Couldn’t copy. Select the command and copy it yourself.");
+    expect(window.getSelection()?.toString()).toBe(`${CHELA} login codex`);
+  });
+
+  it("a code-only sign-in error has the same heading and one plain line", async () => {
+    mount(setupStatus({ mode: "starting", need: null }));
+    await flush();
+    deliver("failed:sign_in_required+stop_unconfirmed");
+    await flush();
+    expect(visible("view-error")).toBe(true);
+    expect(text("title")).toBe("Sign in to your AI service");
+    expect(text("subtitle")).toBe("");
+    expect(text("error-text")).toBe(
+      "chela couldn’t sign in to your AI service, so it didn’t start. Sign in again or check its API key, then open chela-app again.",
+    );
+    expect(visible("stop-note")).toBe(true);
+    await click("lang");
+    expect(text("error-text")).toMatch(/^chela เข้าสู่ระบบบริการ AI ของคุณไม่ได้/);
+  });
+
+  it("other failures keep their page: no sign-in options", async () => {
+    mount({ ...setupStatus({ mode: "failed", need: null, failure: "other", editable: true }), sign_in: options() });
+    deliver("failed:chela_ended");
+    await flush();
+    expect(text("title")).toBe("chela didn’t start");
+    expect(visible("signin")).toBe(false);
+    expect(visible("failed-change")).toBe(true);
+  });
+
+  it("the app's command targets are the chat UI's (setup_cmd::sign_in_help vs LOGIN_COMMAND)", () => {
+    const rust = read("desktop/src-tauri/src/setup_cmd.rs");
+    expect(rust).toContain('login_command(chela, "codex")');
+    expect(rust).toContain('login_command(chela, "grok")');
+    expect(LOGIN_COMMAND).toEqual({ chatgpt: "chela login codex", grok: "chela login grok" });
+  });
+
+  it("the heading takes focus without a ring, the same in every view", () => {
+    expect(css).toMatch(/#title:focus, #title:focus-visible \{ outline: none \}/);
   });
 });
 
