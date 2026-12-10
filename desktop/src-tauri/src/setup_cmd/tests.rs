@@ -1099,7 +1099,9 @@ fn the_version_goes_up_on_every_setup_state_change() {
     );
     up("save refused (form back)", &gate);
     // A save accepted: the start drops the old code.
-    let v = gate.deliver("failed:settings_missing");
+    let v = gate
+        .deliver("failed:settings_missing", gate.stamp())
+        .unwrap();
     assert_eq!(v, gate.snapshot().version);
     up("code delivered", &gate);
     let (_, _, session) = gate.begin_save().unwrap();
@@ -1114,7 +1116,8 @@ fn the_version_goes_up_on_every_setup_state_change() {
     // The launch failed, its code arrived, a recovery save.
     gate.open(Mode::Failed(Failure::NotReady, true));
     up("launch failed", &gate);
-    gate.deliver("failed:readiness_timeout+stop_unconfirmed");
+    gate.deliver("failed:readiness_timeout+stop_unconfirmed", gate.stamp())
+        .unwrap();
     up("failure code delivered", &gate);
     let (_, _, session) = gate.begin_save().unwrap();
     up("recovery save begun", &gate);
@@ -1136,7 +1139,8 @@ fn the_version_goes_up_on_every_setup_state_change() {
         "a stale finish changes nothing"
     );
     assert_eq!(gate.snapshot().version, last.get());
-    gate.deliver("failed:readiness_timeout+stop_unconfirmed");
+    gate.deliver("failed:readiness_timeout+stop_unconfirmed", gate.stamp())
+        .unwrap();
     up("a late code (same text) is still a new delivery", &gate);
 
     // Every status carries the version, session and code it was read from.
@@ -1173,4 +1177,65 @@ fn save_replies_carry_the_state_they_left() {
     })
     .unwrap();
     assert!(outside["status"].is_null());
+}
+
+/// A notice stamped before an accepted save (delayed, or retried) is dropped when it is
+/// delivered: no code, no new version. A retry carries the same stamp and is dropped too; a
+/// notice that happened after the save is delivered.
+#[test]
+fn a_notice_from_before_an_accepted_save_is_dropped_on_delivery() {
+    for accepted in [Mode::Idle, Mode::Saved(Failure::NotReady)] {
+        let gate = Gate::default();
+        gate.open(match accepted {
+            Mode::Idle => Mode::Needed(Need::Missing),
+            _ => Mode::Failed(Failure::NotReady, true),
+        });
+        // The launch error happens (stamped now), its delivery is delayed.
+        let early = gate.stamp();
+        let (_, _, session) = gate.begin_save().unwrap();
+        assert!(gate.finish(session, accepted));
+        let before = gate.snapshot();
+        assert_eq!(
+            gate.deliver("failed:settings_missing", early),
+            None,
+            "{accepted:?}"
+        );
+        assert_eq!(gate.snapshot(), before, "state unchanged ({accepted:?})");
+        // The retry re-sends the same stamp: dropped again.
+        assert_eq!(gate.deliver("failed:settings_missing", early), None);
+        assert_eq!(gate.snapshot(), before);
+        // A notice that happened after the save is delivered with a new version.
+        let late = gate.stamp();
+        let v = gate.deliver("failed:readiness_timeout", late).unwrap();
+        assert!(v > before.version);
+        assert_eq!(
+            gate.snapshot().code.as_deref(),
+            Some("failed:readiness_timeout")
+        );
+    }
+    // A warning that chela may still be running survives the save (it is about a process).
+    let gate = Gate::default();
+    gate.open(Mode::Failed(Failure::NotReady, true));
+    let during_stop = gate.stamp();
+    let (_, _, session) = gate.begin_save().unwrap();
+    assert!(gate.finish(session, Mode::Saved(Failure::NotReady)));
+    assert!(
+        gate.deliver("failed:readiness_timeout+stop_unconfirmed", during_stop)
+            .is_some()
+    );
+    assert_eq!(gate.snapshot().mode, Mode::Saved(Failure::NotReady));
+    // Without a save in between, a delayed notice is still delivered (a missing config: the
+    // code comes before or after the form opens).
+    let gate = Gate::default();
+    let early = gate.stamp();
+    gate.open(Mode::Needed(Need::Missing));
+    assert!(gate.deliver("failed:settings_missing", early).is_some());
+    // A refused save is not an accepted one.
+    let early = gate.stamp();
+    let (prev, _, session) = gate.begin_save().unwrap();
+    assert_eq!(
+        settle(&gate, session, prev, Err("folder_home")),
+        Err("folder_home")
+    );
+    assert!(gate.deliver("failed:settings_missing", early).is_some());
 }

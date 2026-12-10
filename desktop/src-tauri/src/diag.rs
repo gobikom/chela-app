@@ -128,6 +128,8 @@ pub struct NoticeEntry {
     /// The fixed reason code for the setup page (`run::reason_code` of the raw reason, before
     /// any teardown warning was added to `text`).
     pub reason: &'static str,
+    /// When it happened (`setup_cmd::stamp`): every attempt, retries included, sends this.
+    pub stamp: crate::setup_cmd::Stamp,
     pub outcome: Option<Teardown>,
 }
 
@@ -140,7 +142,13 @@ pub struct Notice {
 }
 
 impl Notice {
-    pub fn set(&mut self, text: String, reason: &'static str, outcome: Option<Teardown>) {
+    pub fn set(
+        &mut self,
+        text: String,
+        reason: &'static str,
+        stamp: crate::setup_cmd::Stamp,
+        outcome: Option<Teardown>,
+    ) {
         if !self
             .pending
             .as_ref()
@@ -149,6 +157,7 @@ impl Notice {
             self.pending = Some(Arc::new(NoticeEntry {
                 text,
                 reason,
+                stamp,
                 outcome,
             }));
             self.retried = false;
@@ -209,6 +218,7 @@ impl Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::setup_cmd::Stamp;
 
     #[test]
     fn scrub_removes_addresses_and_token_runs() {
@@ -232,7 +242,12 @@ mod tests {
     #[test]
     fn failed_submission_retains_notice_and_owner_until_ready_retry() {
         let mut n = Notice::default();
-        n.set("boom".into(), "app_failed", Some(Teardown::TimedOut));
+        n.set(
+            "boom".into(),
+            "app_failed",
+            Stamp::default(),
+            Some(Teardown::TimedOut),
+        );
         assert!(n.begin().is_none());
         n.page_ready();
         let attempt = n.begin().unwrap();
@@ -244,6 +259,8 @@ mod tests {
         assert!(!n.reserve_retry(&attempt));
         let retry = n.begin().unwrap();
         assert!(Arc::ptr_eq(&attempt, &retry));
+        // A retry re-sends the same entry: the same stamp, never a new one.
+        assert_eq!(retry.stamp, attempt.stamp);
         assert!(matches!(retry.outcome, Some(Teardown::TimedOut)));
         assert_eq!(n.finish(&retry, true), (true, false));
         assert!(!n.pending());
@@ -255,14 +272,19 @@ mod tests {
         let mut n = Notice::default();
         n.page_ready();
         assert!(n.begin().is_none());
-        n.set("same".into(), "app_failed", None);
+        n.set("same".into(), "app_failed", Stamp::default(), None);
         let old = n.begin().unwrap();
-        n.set("same".into(), "app_failed", Some(Teardown::TimedOut));
+        n.set(
+            "same".into(),
+            "app_failed",
+            Stamp::default(),
+            Some(Teardown::TimedOut),
+        );
         assert!(n.begin().is_none());
         assert_eq!(n.finish(&old, true), (false, true));
         let new = n.begin().unwrap();
         assert!(!Arc::ptr_eq(&old, &new));
-        n.set("unrelated".into(), "app_failed", None);
+        n.set("unrelated".into(), "app_failed", Stamp::default(), None);
         assert_eq!(new.text, "same");
         assert!(matches!(new.outcome, Some(Teardown::TimedOut)));
         assert_eq!(n.finish(&new, true), (true, false));

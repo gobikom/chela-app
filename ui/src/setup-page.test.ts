@@ -990,4 +990,3 @@ describe("setup page: one ordering, the backend version", () => {
     expect(visible("view-setup")).toBe(true);
   });
 });
-

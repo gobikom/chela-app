@@ -155,6 +155,20 @@ struct State {
     /// The last fixed code delivered to the page (`failed:<reason>[+stop_unconfirmed]`), until
     /// a saved start replaces the launch it described.
     code: Option<String>,
+    /// The version at the last accepted save. A notice stamped before it describes a launch or
+    /// settings the save replaced: it is dropped, never delivered ([`Gate::deliver`]).
+    cleared: u64,
+}
+
+/// The suffix of a code whose chela may still be running (`run::page_code`).
+pub(crate) const STOP_UNCONFIRMED: &str = "+stop_unconfirmed";
+
+/// When a launch notice happened: the setup version and session at that moment. A delayed or
+/// retried delivery carries this stamp, never a new one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    version: u64,
+    session: u64,
 }
 
 impl State {
@@ -183,6 +197,7 @@ impl Default for Gate {
             session: 0,
             version: 0,
             code: None,
+            cleared: 0,
         }))
     }
 }
@@ -225,12 +240,27 @@ impl Gate {
         state.version
     }
 
-    /// The fixed code just delivered to the page; its version.
-    fn deliver(&self, code: &str) -> u64 {
+    /// The stamp of an event happening now.
+    fn stamp(&self) -> Stamp {
+        let state = self.lock();
+        Stamp {
+            version: state.version,
+            session: state.session,
+        }
+    }
+
+    /// The fixed code of a notice stamped `stamp`, delivered now: recorded with a new version,
+    /// or `None` (nothing changes, no version) when a save accepted after the stamp superseded it.
+    /// A notice that chela may still be running is never superseded by a save: it is about a
+    /// process, not the settings.
+    fn deliver(&self, code: &str, stamp: Stamp) -> Option<u64> {
         let mut state = self.lock();
+        if stamp.version < state.cleared && !code.ends_with(STOP_UNCONFIRMED) {
+            return None;
+        }
         state.code = Some(code.to_owned());
         state.touch();
-        state.version
+        Some(state.version)
     }
 
     /// Ends a save begun in `session`: sets `mode` only if no newer session opened since (a
@@ -245,6 +275,10 @@ impl Gate {
                 state.code = None;
             }
             state.touch();
+            // An accepted save (a start, or saved for a reopen): older notices are superseded.
+            if matches!(mode, Mode::Idle | Mode::Saved(_)) {
+                state.cleared = state.version;
+            }
         }
         current
     }
@@ -357,10 +391,16 @@ pub(crate) fn failed_with(handle: &AppHandle, failure: Failure, editable: bool) 
     refresh(handle, version);
 }
 
-/// The fixed code `run` delivers to the page now: recorded (so a status read returns it) and
-/// versioned like every other change. The version goes to the page with the code.
-pub(crate) fn delivered(handle: &AppHandle, code: &str) -> u64 {
-    handle.state::<Gate>().deliver(code)
+/// Stamps a launch notice when it happens (`run::publish_notice`'s callers).
+pub(crate) fn stamp(handle: &AppHandle) -> Stamp {
+    handle.state::<Gate>().stamp()
+}
+
+/// The fixed code of a notice stamped `stamp` that `run` delivers now: recorded (so a status
+/// read returns it) and versioned like every other change, the version going to the page with
+/// the code. `None`: a later accepted save superseded it; it is not delivered.
+pub(crate) fn delivered(handle: &AppHandle, code: &str, stamp: Stamp) -> Option<u64> {
+    handle.state::<Gate>().deliver(code, stamp)
 }
 
 /// Asks a loaded page to read the status again. A page that is not loaded yet reads it on load.

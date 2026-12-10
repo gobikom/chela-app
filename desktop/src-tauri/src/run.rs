@@ -923,6 +923,8 @@ fn fail_after_stop(
     why: &str,
     chat: Option<&WebviewWindow>,
 ) {
+    // The notice is stamped when the failure happens, not after the stop wait below.
+    let stamp = setup_cmd::stamp(handle);
     let bridge = handle.state::<Bridge>();
     let mut started = Instant::now();
     if chat.is_some() && smoke_failed_reveal() {
@@ -934,7 +936,7 @@ fn fail_after_stop(
     if let Some(chat) = chat {
         destroy_before_notice(chat);
     }
-    publish_notice(handle, why, reason_code(why), end);
+    publish_notice(handle, why, reason_code(why), stamp, end);
 }
 
 fn failure_text(end: Option<&Teardown>, why: &str) -> String {
@@ -1407,10 +1409,11 @@ pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
         let text = diag::scrub(raw);
         // Classified before scrubbing: the code comes from the fixed text as written.
         let reason = reason_code(raw);
+        let stamp = setup_cmd::stamp(&handle);
         post_held("CHELA_APP_SMOKE_HOLD_SETUP_ERROR", move || {
             let target = handle.clone();
             if handle
-                .run_on_main_thread(move || publish_notice(&target, &text, reason, None))
+                .run_on_main_thread(move || publish_notice(&target, &text, reason, stamp, None))
                 .is_err()
             {
                 stop_log::warning(
@@ -1420,11 +1423,24 @@ pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
         });
         return;
     }
-    publish_notice(handle, raw, reason_code(raw), None);
+    publish_notice(
+        handle,
+        raw,
+        reason_code(raw),
+        setup_cmd::stamp(handle),
+        None,
+    );
 }
 
 /// `reason`: the fixed code of `raw` ([`reason_code`]), the only thing the page gets.
-fn publish_notice(handle: &AppHandle, raw: &str, reason: &'static str, end: Option<Teardown>) {
+/// `stamp`: when it happened ([`setup_cmd::stamp`]); a save accepted since then drops it.
+fn publish_notice(
+    handle: &AppHandle,
+    raw: &str,
+    reason: &'static str,
+    stamp: setup_cmd::Stamp,
+    end: Option<Teardown>,
+) {
     let msg = failure_text(end.as_ref(), raw);
     let diagnostic = format!("chela-app: {msg}\n");
     if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SYNC_SETUP_ERROR").is_some() {
@@ -1434,7 +1450,7 @@ fn publish_notice(handle: &AppHandle, raw: &str, reason: &'static str, end: Opti
     }
     let setup = handle.state::<Setup>();
     let mut notice = setup.notice();
-    notice.set(msg, reason, end);
+    notice.set(msg, reason, stamp, end);
     #[cfg(all(target_os = "linux", debug_assertions))]
     if smoke_failed_reveal() && notice.pending() {
         smoke_status("failed reveal Setup pending");
@@ -1455,7 +1471,12 @@ fn submit_notice(handle: &AppHandle, setup: &Setup) {
         let attempt = setup.notice().begin();
         let Some(attempt) = attempt else { return };
         smoke_notice_status("setup submission attempted");
-        let result = deliver(handle, attempt.reason, attempt.outcome.as_ref());
+        let result = deliver(
+            handle,
+            attempt.reason,
+            attempt.stamp,
+            attempt.outcome.as_ref(),
+        );
         let mut notice = setup.notice();
         let (cleared, replaced) = notice.finish(&attempt, result.is_ok());
         let retry = result == Err(RETRYABLE_SETUP) && notice.reserve_retry(&attempt);
@@ -1555,7 +1576,7 @@ fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
 /// the page. The page shows fixed EN/TH text per code.
 fn page_code(reason: &str, outcome: Option<&Teardown>) -> String {
     let stop = match outcome {
-        Some(Teardown::TimedOut | Teardown::Unconfirmed(_)) => "+stop_unconfirmed",
+        Some(Teardown::TimedOut | Teardown::Unconfirmed(_)) => setup_cmd::STOP_UNCONFIRMED,
         _ => "",
     };
     format!("failed:{reason}{stop}")
@@ -1657,9 +1678,12 @@ else if(document.body){{document.body.textContent={code_json};f=document.body.te
     )
 }
 
+/// `Ok` also when the notice is dropped: a save accepted after its `stamp` superseded it (it is
+/// consumed, not retried, and the page and the setup state do not change).
 fn deliver(
     handle: &AppHandle,
     reason: &'static str,
+    stamp: setup_cmd::Stamp,
     outcome: Option<&Teardown>,
 ) -> Result<(), &'static str> {
     let target =
@@ -1680,7 +1704,12 @@ fn deliver(
         }
     }
     let code = page_code(reason, outcome);
-    let version = setup_cmd::delivered(handle, &code);
+    let Some(version) = setup_cmd::delivered(handle, &code, stamp) else {
+        stop_log::warning(
+            "chela-app: a launch notice from before the saved settings was dropped\n".into(),
+        );
+        return Ok(());
+    };
     let text = serde_json::to_string(&code)
         .map_err(|_| "could not encode the error for the setup page")?;
     let smoke =
