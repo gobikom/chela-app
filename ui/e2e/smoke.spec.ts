@@ -683,7 +683,7 @@ for (const lang of ["en", "th"] as const) {
     await expect(page.getByText("14 files changed in this task")).toBeVisible();
     const folder = `/home/${"folder-".repeat(34)}`;
     bridge.push({ type: "task_info", folder, sandbox: "workspace-write", model: null, provider: "chatgpt", skills: null, connectors: null });
-    bridge.push({ type: "changed_files", files: [`${"very-long-file-name-".repeat(14)}.md`, `deep/${"d".repeat(200)}/x.md`, "a  b", "a b", "   ", "a\u034Fb", "a\uFE0Eb"], more: 0, outside: 0, unshown: 0, unlisted: false });
+    bridge.push({ type: "changed_files", files: [`${"very-long-file-name-".repeat(14)}.md`, `deep/${"d".repeat(200)}/x.md`, "a b"], more: 0, outside: 0, unshown: 4, unlisted: false });
     if (lang === "th") await useThai(page);
     await page.locator('[data-rail="changes"]').click();
     const list = page.getByRole("region", { name: lang === "en" ? "Changed files by task" : "ไฟล์ที่เปลี่ยนแยกตามงาน" });
@@ -696,13 +696,10 @@ for (const lang of ["en", "th"] as const) {
       expect(await page.getByRole("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
       await expectAxeClean(page, `long folder ${view} ${lang}`);
     }
-    // A single inner space is kept; double-space, all-space and invisible-character names are not drawn (counted as unshown).
+    // A single inner space is kept as sent; the 4 names the bridge refused are only counted.
     await page.getByRole("button", { name: lang === "en" ? "Files" : "ไฟล์", exact: true }).click();
     const texts = await list.locator("li bdi").allTextContents();
-    expect(texts).not.toContain("a  b");
     expect(texts).toContain("a b");
-    expect(texts).not.toContain("␣␣␣");
-    expect(texts.some((t) => /[\u034F\uFE0E]/.test(t))).toBe(false);
     await expect(list.getByText(lang === "en" ? "4 file names can't be shown safely" : "มีชื่อไฟล์ 4 รายการที่แสดงอย่างปลอดภัยไม่ได้")).toBeVisible();
     // Tab order: filter, then the scrollable list (its own stop, so the keyboard can scroll it), then the first group's disabled Undo.
     await page.getByRole("combobox", { name: lang === "en" ? "Task" : "งาน" }).focus();

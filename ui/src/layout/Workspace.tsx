@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
-import { listable } from "./changes-data";
 
 /**
  * Whether Changed files and the Changes screen list file paths. Off: only counts and fixed lines reach the DOM.
@@ -18,7 +17,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   const changes = useOwner((s) => s.changes);
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
   const total = (changes?.files.length ?? 0) + (changes?.more ?? 0);
-  const { files, hidden } = changes ? listable(changes) : { files: [], hidden: 0 };
+  const files = changes?.files ?? [];
   // "Hasn't changed any files" is said only when nothing at all is known to have changed or may have.
   const nothing = total === 0 && !changes?.outside && !changes?.unshown && !changes?.unlisted;
   return (
@@ -44,7 +43,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
               {showPaths && changes.more > 0 && <p>{t("workspace.changes.more", { count: changes.more })}</p>}
               {changes.unlisted && <p>{t("workspace.changes.unlisted")}</p>}
               {changes.outside > 0 && <p>{t("workspace.changes.outside", { count: changes.outside })}</p>}
-              {changes.unshown + (showPaths ? hidden : 0) > 0 && <p>{t("workspace.changes.unshown", { count: changes.unshown + (showPaths ? hidden : 0) })}</p>}
+              {changes.unshown > 0 && <p>{t("workspace.changes.unshown", { count: changes.unshown })}</p>}
             </div>
           )}
         </>

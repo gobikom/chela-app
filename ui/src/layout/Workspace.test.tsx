@@ -146,11 +146,11 @@ it("lists paths by default now that SHOW_PATHS is on (v6 plan Q2 = A)", () => {
   expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual([PATH]);
 });
 
-it("never draws a name that could spoof another path, and counts it as unshown", () => {
-  const { container } = render(<Workspace />, { wrapper });
-  frame({ files: ["ok.txt", "bad\u202Egpj.exe", "x\u0007y"], unshown: 1 });
-  expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual(["ok.txt"]);
-  expect(container.textContent).not.toContain("gpj");
+it("draws exactly the names the bridge sends and says how many it refused (it re-judges none)", () => {
+  render(<Workspace />, { wrapper });
+  // The bridge is the only judge of a name (bridge/src/changes.rs classify); a name it sent is drawn as text, left to right.
+  frame({ files: ["ok.txt", "a b", "file\\ノート.txt", "ก๊อป-🎉.md"], unshown: 3 });
+  expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual(["ok.txt", "a b", "file\\ノート.txt", "ก๊อป-🎉.md"]);
   expect(changes().getByText("3 file names can't be shown safely")).toBeInTheDocument();
 });
 
@@ -231,26 +231,4 @@ it("a long name wraps inside the pane and carries its full text in a title", () 
   const item = changes().getByRole("listitem");
   expect(item).toHaveAttribute("title", long);
   expect(item.className).toContain("overflow-wrap:anywhere");
-});
-
-it("keeps single inner spaces; double-space, edge-space, all-space and invisible-character names are counted as unshown, not drawn", () => {
-  render(<Workspace />, { wrapper });
-  frame({ files: ["a  b", "a b", "   ", " x", "y ", "a\u034Fb", "a\uFE0Eb", "a\u200Bb", "a\u2060b"] });
-  expect(changes().getAllByRole("listitem").map((li) => li.textContent)).toEqual(["a b"]);
-  expect(changes().getAllByRole("listitem")[0]!.className).toContain("whitespace-pre-wrap");
-  expect(changes().getByText("8 file names can't be shown safely")).toBeInTheDocument();
-});
-
-it("task pane: line/paragraph separators, no-break and ideographic spaces, private use are unshown; Thai and emoji names show", () => {
-  render(<Workspace />, { wrapper });
-  frame({ files: ["a\u2028b", "a\u2029b", "a\u00A0b", "a\u3000b", "a\uE000b", "ก๊อป-🎉.md"] });
-  expect(changes().getAllByRole("listitem").map((li) => li.textContent)).toEqual(["ก๊อป-🎉.md"]);
-  expect(changes().getByText("5 file names can't be shown safely")).toBeInTheDocument();
-});
-
-it("task pane: blank-drawing letters and symbols (braille blank, Hangul fillers, U+180E, U+2062-2064) are unshown", () => {
-  render(<Workspace />, { wrapper });
-  frame({ files: ["a\u2800b", "a\u3164b", "a\u115Fb", "a\u1160b", "a\uFFA0b", "a\u180Eb", "a\u2062b", "a\u2063b", "a\u2064b", "ok.md"] });
-  expect(changes().getAllByRole("listitem").map((li) => li.textContent)).toEqual(["ok.md"]);
-  expect(changes().getByText("9 file names can't be shown safely")).toBeInTheDocument();
 });

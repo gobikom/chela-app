@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
 import { useHeadingFocus, useSection } from "./AppShell";
-import { byFolder, groupTotal, listable, splitPath, totalOf, type ChangesGroup } from "./changes-data";
+import { byFolder, groupTotal, splitPath, totalOf, type ChangesGroup } from "./changes-data";
 import { StatusIcon, useStateLabel, useTabTitle } from "./TaskStatus";
 import { SHOW_PATHS } from "./Workspace";
 
@@ -24,7 +24,7 @@ function UndoAll() {
 
 /**
  * A path as text, left to right inside any language (a Thai sentence must not reorder it). `white-space: pre` keeps
- * single inner spaces (names with edge, only or doubled spaces never get here: see `unsafeName`); the full text is in
+ * single inner spaces (the bridge never sends a name with edge, only or doubled spaces); the full text is in
  * the title, and the bdi itself truncates inside its column (its box is clipped, so it never overlaps its neighbours).
  */
 function Path({ text, className = "" }: { text: string; className?: string }) {
@@ -32,12 +32,12 @@ function Path({ text, className = "" }: { text: string; className?: string }) {
 }
 
 /** The lines for what a list cannot show: more / unlisted / outside / unshown, or Read only. Fixed keys only. */
-function FixedLines({ group, showPaths, hidden }: { group: ChangesGroup; showPaths: boolean; hidden: number }) {
+function FixedLines({ group, showPaths }: { group: ChangesGroup; showPaths: boolean }) {
   const { t } = useTranslation();
   const { changes } = group;
   if (group.readOnly) return <p className="px-2.5 text-sm text-muted">{t("workspace.changes.read_only")}</p>;
   if (!changes) return null;
-  const unshown = changes.unshown + hidden;
+  const unshown = changes.unshown;
   const nothing = groupTotal(changes) === 0 && !changes.outside && !unshown && !changes.unlisted;
   return (
     <div className="space-y-1 px-2.5 text-sm text-muted">
@@ -88,7 +88,7 @@ function Group({ group, view, showPaths }: { group: ChangesGroup; view: View; sh
   const stateLabel = useStateLabel();
   const headingId = useId();
   const total = groupTotal(group.changes);
-  const { files, hidden } = group.changes ? listable(group.changes) : { files: [], hidden: 0 };
+  const files = group.changes?.files ?? [];
   return (
     <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-1.5 pb-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2.5 px-2.5 pb-1.5 pt-3.5">
@@ -106,7 +106,7 @@ function Group({ group, view, showPaths }: { group: ChangesGroup; view: View; sh
           ? <ul role="list" aria-labelledby={headingId}>{files.map((file) => <FileRow key={file} path={file} />)}</ul>
           : <FolderCards files={files} labelledBy={headingId} />
       )}
-      <FixedLines group={group} showPaths={showPaths} hidden={showPaths ? hidden : 0} />
+      <FixedLines group={group} showPaths={showPaths} />
     </section>
   );
 }

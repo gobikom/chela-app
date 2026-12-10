@@ -130,13 +130,6 @@ it("fixed lines: unlisted, outside, unshown, and 'nothing yet' only when nothing
   expect(screen.getByRole("heading", { level: 2, name: /^Task 3,/ })).toBeVisible();
 });
 
-it("a name that could spoof another path is never drawn and is counted as unshown", async () => {
-  await open([g("a", 1, { changes: { files: ["ok.txt", "bad‮gpj.exe"], unshown: 1 } })]);
-  expect(screen.getByText("ok.txt")).toBeInTheDocument();
-  expect(screen.getByRole("main")).not.toHaveTextContent("gpj");
-  expect(screen.getByText("2 file names can't be shown safely")).toBeInTheDocument();
-});
-
 it("Undo all is disabled but focusable, with its reason described; Preview says it needs a chela update", async () => {
   const { user } = await open(TWO);
   const undo = screen.getAllByRole("button", { name: "Undo all from this task" });
@@ -237,23 +230,19 @@ it("arrow keys, Home and End move between Files and Folders and switch the view"
   expect(screen.getByRole("button", { name: "Files" })).toHaveAttribute("aria-pressed", "true");
 });
 
-it("single inner spaces are kept; double, edge-space and all-space names are counted as unshown, never drawn", async () => {
-  await open([g("a", 1, { changes: { files: ["a  b", "a b", "   ", " lead", "trail ", "d /x", "\u3000", "c d"] } })]);
-  const names = screen.getAllByRole("listitem").map((li) => li.querySelector("bdi")!);
-  expect(names.map((n) => n.textContent)).toEqual(["a b", "c d"]);
-  for (const n of names) expect(n.className).toContain("whitespace-pre");
-  expect(screen.getByText("6 file names can't be shown safely")).toBeInTheDocument();
-  expect(screen.getByRole("main")).not.toHaveTextContent("␣");
+it("follows the bridge's verdict on `file\\ノート.txt`: the bridge's own platform decides, the UI never splits or re-judges it", async () => {
+  // Unix bridge: one name with a backslash next to a look-alike letter, so it sends no name and counts it (unshown 1).
+  // Windows bridge: a backslash separates, so it sends `file/ノート.txt`. The UI draws the first frame's empty list and the second's name as given.
+  await open([g("a", 1, { changes: { files: [], unshown: 1 } }), g("b", 2, { changes: { files: ["file/ノート.txt"] } })]);
+  expect(screen.getByText("1 file name can't be shown safely")).toBeInTheDocument();
+  expect(screen.getAllByRole("listitem").map((li) => li.querySelector("bdi")!.textContent)).toEqual(["ノート.txt"]);
+  expect(screen.getByRole("main")).not.toHaveTextContent("file\\");
 });
 
-it.each([["U+034F", "a\u034Fb.txt"], ["U+FE0E", "a\uFE0Eb.txt"], ["U+200B", "a\u200Bb.txt"], ["U+2060", "a\u2060b.txt"], ["U+E0100", "a\u{E0100}b.txt"],
-  ["U+2028", "a\u2028b.txt"], ["U+2029", "a\u2029b.txt"], ["U+00A0", "a\u00A0b.txt"], ["U+3000", "a\u3000b.txt"], ["U+E000 (private use)", "a\uE000b.txt"], ["a tab", "a\tb.txt"],
-  ["U+2800 (braille blank)", "a\u2800b.txt"], ["U+3164 (Hangul filler)", "a\u3164b.txt"], ["U+115F", "a\u115Fb.txt"], ["U+1160", "a\u1160b.txt"],
-  ["U+FFA0", "a\uFFA0b.txt"], ["U+180E", "a\u180Eb.txt"], ["U+2062", "a\u2062b.txt"], ["U+2063", "a\u2063b.txt"], ["U+2064", "a\u2064b.txt"]])("a name with %s is never drawn and is counted as unshown", async (_n, name) => {
-  await open([g("a", 1, { changes: { files: ["ab.txt", name] } })]);
-  expect(screen.getAllByRole("listitem")).toHaveLength(1);
-  expect(screen.getByText("ab.txt")).toBeInTheDocument();
-  expect(screen.getByText("1 file name can't be shown safely")).toBeInTheDocument();
+it("draws every name the bridge sends, even one that would not pass a UI rule (the bridge is the only judge)", async () => {
+  await open([g("a", 1, { changes: { files: ["a b", "x:y"] } })]);
+  expect(screen.getAllByRole("listitem").map((li) => li.querySelector("bdi")!.textContent)).toEqual(["a b", "x:y"]);
+  expect(screen.queryByText(/can't be shown safely/)).toBeNull();
 });
 
 it("Thai names with tone marks and emoji names still show", async () => {
