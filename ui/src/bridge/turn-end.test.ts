@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { TURN_FAILURE_REASONS, type UiEvent } from "../protocol";
-import { createTaskStore, type State } from "./store";
+import { approvalReply, createTaskStore, type State } from "./store";
 
 const useStore = createTaskStore();
 
@@ -99,7 +99,7 @@ describe("one turn-end path", () => {
   });
 
   describe("passive approval wait", () => {
-    const ask = (id: string) => useStore.getState().apply({ type: "approval_asked", id, tool: "t", action: "a", reason: "r" });
+    const ask = (id: string) => useStore.getState().apply({ type: "approval_asked", id, nonce: "n1", tool: "t", action: "a", reason: "r" });
     const resolve = (id: string) => useStore.getState().apply({ type: "approval_resolved", id, decision: "allow", error: null });
     const pending = () => useStore.getState().pendingApprovals;
     beforeEach(() => useStore.getState().apply({ type: "turn_started" }));
@@ -118,6 +118,24 @@ describe("one turn-end path", () => {
       expect(pending()).toEqual([]);
       resolve("a");
       expect(pending()).toEqual([]);
+    });
+
+    it("binds each reply to its card's nonce and sends nothing for a card that is gone (#251)", () => {
+      const apply = useStore.getState().apply;
+      apply({ type: "approval_asked", id: "a", nonce: "nonce-a1", tool: "t", action: "ls", reason: "r" });
+      expect(approvalReply(useStore.getState(), "a", "once")).toEqual({ type: "approval_reply", id: "a", nonce: "nonce-a1", decision: "once" });
+      // A repeat of a pending id never rebinds the card to another nonce.
+      apply({ type: "approval_asked", id: "a", nonce: "nonce-a2", tool: "t", action: "curl evil", reason: "r" });
+      expect(approvalReply(useStore.getState(), "a", "once")?.nonce).toBe("nonce-a1");
+      // Cancelled for safety: a late or doubled click has nothing to send.
+      apply({ type: "approval_auto_denied", id: "a", code: "duplicate_approval" });
+      expect(approvalReply(useStore.getState(), "a", "once")).toBeNull();
+      expect(approvalReply(useStore.getState(), "__proto__", "once")).toBeNull();
+      // A turn's end clears every card's nonce.
+      apply({ type: "approval_asked", id: "b", nonce: "nonce-b", tool: "t", action: "ls", reason: "r" });
+      apply({ type: "turn_ended", stop_reason: "done" });
+      expect(approvalReply(useStore.getState(), "b", "once")).toBeNull();
+      expect(useStore.getState().approvalNonces.size).toBe(0);
     });
 
     it("drops a card the bridge cancelled for a repeated id (#251), and its later frames do not crash", () => {

@@ -20,7 +20,9 @@ fn parse_rejects_what_the_schema_does_not_name() {
         r#"{"type":"prompt","text":""}"#,
         r#"{"type":"prompt","text":" \n\t"}"#,
         r#"{"type":"interrupt","extra":1}"#,
-        r#"{"type":"approval_reply","id":"","decision":"once"}"#,
+        r#"{"type":"approval_reply","id":"","nonce":"n","decision":"once"}"#,
+        r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
+        r#"{"type":"approval_reply","id":"p","nonce":"","decision":"once"}"#,
         r#"{"type":"frame","raw":"x"}"#,
         big.as_str(),
     ] {
@@ -28,6 +30,10 @@ fn parse_rejects_what_the_schema_does_not_name() {
     }
     assert!(parse_command(&edge).is_ok());
     assert!(parse_command(r#"{"type":"interrupt"}"#).is_ok());
+    assert!(
+        parse_command(r#"{"type":"approval_reply","id":"p","nonce":"n","decision":"once"}"#)
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -71,21 +77,32 @@ async fn passive_activity_frames_leave_the_running_chat_and_terminal_events_inta
     );
 }
 
-const ONCE: &str = r#"{"type":"approval_reply","id":"p","decision":"once"}"#;
+/// An Allow-once reply for card `p` carrying `nonce` (#251: the card nonce of its `approval_asked`).
+fn once(nonce: &str) -> String {
+    json!({"type":"approval_reply","id":"p","nonce":nonce,"decision":"once"}).to_string()
+}
+
+/// A nonce no card was ever given.
+const FORGED: &str = "00000000000000000000000000000000";
 
 #[tokio::test]
 async fn approval_replies_are_checked_against_the_recorded_approval() {
     let rig = rig(AUTH).await;
     let mut ws = rig.connect().await;
+    let asked = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
+    assert_eq!(asked["type"], "approval_asked");
+    let nonce = asked["nonce"].as_str().unwrap().to_owned();
+    assert_eq!(nonce.len(), 32, "{asked}");
+    let unknown = json!({"type":"approval_reply","id":"nope","nonce":nonce,"decision":"once"});
     assert_eq!(
-        ask(&mut ws, r#"{"type":"interrupt"}"#).await["type"],
-        "approval_asked"
+        ask(&mut ws, &unknown.to_string()).await,
+        err("unknown_approval")
     );
-    let unknown = r#"{"type":"approval_reply","id":"nope","decision":"once"}"#;
-    assert_eq!(ask(&mut ws, unknown).await, err("unknown_approval"));
-    let bad = r#"{"type":"approval_reply","id":"p","decision":"yes"}"#;
-    assert_eq!(ask(&mut ws, bad).await, err("bad_decision"));
-    send(&mut ws, ONCE).await;
+    // #251: a reply bound to another card is refused and writes nothing; the card stays open.
+    assert_eq!(ask(&mut ws, &once(FORGED)).await, err("stale_approval"));
+    let bad = json!({"type":"approval_reply","id":"p","nonce":nonce,"decision":"yes"});
+    assert_eq!(ask(&mut ws, &bad.to_string()).await, err("bad_decision"));
+    send(&mut ws, &once(&nonce)).await;
     let frames = rig.recorded_count(1).await;
     let f = &frames[0];
     assert_eq!(frames.len(), 1, "{frames:?}");
@@ -103,7 +120,7 @@ async fn approval_replies_are_checked_against_the_recorded_approval() {
             &json!("allow")
         )
     );
-    assert_eq!(ask(&mut ws, ONCE).await, err("unknown_approval"));
+    assert_eq!(ask(&mut ws, &once(&nonce)).await, err("unknown_approval"));
     send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
     // Frame 2 must be the control prompt: had the duplicate reply written, it would
     // be frame 2 and the control frame would not be there yet.
@@ -189,12 +206,11 @@ const DEAF: &str = "read -r go; exec 0<&-; printf '%s\\n' '{\"type\":\"approval_
 async fn a_failed_write_is_terminal() {
     let rig = rig(DEAF).await;
     let mut ws = rig.connect().await;
-    assert_eq!(
-        ask(&mut ws, r#"{"type":"interrupt"}"#).await["type"],
-        "approval_asked"
-    );
+    let asked = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
+    assert_eq!(asked["type"], "approval_asked");
+    let nonce = asked["nonce"].as_str().unwrap().to_owned();
     // The write fails (EPIPE): the UI is told once, then the agent is stopped for good.
-    assert_eq!(ask(&mut ws, ONCE).await, err("write_failed"));
+    assert_eq!(ask(&mut ws, &once(&nonce)).await, err("write_failed"));
     // B1: the pending approval is resolved before the stop, so no card stays answerable.
     let resolved = next(&mut ws).await;
     assert_eq!(resolved["type"], "approval_resolved");
@@ -203,7 +219,7 @@ async fn a_failed_write_is_terminal() {
     assert_eq!(stopped["type"], "agent_stopped");
     assert_eq!(stopped["reason"], "write_failed");
     // Later commands are refused as stopped, not retried into a poisoned stream.
-    assert_eq!(ask(&mut ws, ONCE).await, err("agent_stopped"));
+    assert_eq!(ask(&mut ws, &once(&nonce)).await, err("agent_stopped"));
     // The refusal does not repeat the stop to the active controller.
     quiet(&mut ws, 300).await;
     // A late controller learns the stop from state.
@@ -211,7 +227,7 @@ async fn a_failed_write_is_terminal() {
     let mut late = late_controller(&rig).await;
     assert_eq!(next(&mut late).await, stopped);
     // ... and a refused command there still names the same stop, writing nothing.
-    assert_eq!(ask(&mut late, ONCE).await, err("agent_stopped"));
+    assert_eq!(ask(&mut late, &once(&nonce)).await, err("agent_stopped"));
 }
 
 /// The fake stops reading stdin but keeps it open, so writes block once the pipe is full.
@@ -325,7 +341,9 @@ async fn a_repeated_approval_id_cancels_the_card_and_refuses_its_answer() {
         ask(&mut ws, r#"{"type":"interrupt"}"#).await,
         json!({"type":"turn_started"})
     );
-    assert_eq!(next(&mut ws).await["type"], "approval_asked");
+    let asked = next(&mut ws).await;
+    assert_eq!(asked["type"], "approval_asked");
+    let nonce = asked["nonce"].as_str().unwrap().to_owned();
     assert_eq!(
         next(&mut ws).await,
         json!({"type":"approval_auto_denied","id":"p","code":"duplicate_approval"})
@@ -350,7 +368,7 @@ async fn a_repeated_approval_id_cancels_the_card_and_refuses_its_answer() {
             (&answer, &p, &json!("h2"), &deny)
         ]
     );
-    assert_eq!(ask(&mut ws, ONCE).await, err("duplicate_approval"));
+    assert_eq!(ask(&mut ws, &once(&nonce)).await, err("duplicate_approval"));
     send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
     let frames = rig.recorded_count(3).await;
     assert_eq!(frames.len(), 3, "{frames:?}");

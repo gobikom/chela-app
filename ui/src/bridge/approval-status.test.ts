@@ -25,7 +25,7 @@ class FakeSocket {
 
 const status = (waiting: boolean) => ({ data: JSON.stringify({ type: "approval_status", waiting }) });
 const frame = (event: object) => ({ data: JSON.stringify(event) });
-const asked = { type: "approval_asked", id: "a", tool: "t", action: "x", reason: "r" };
+const asked = { type: "approval_asked", id: "a", nonce: "n1", tool: "t", action: "x", reason: "r" };
 
 beforeEach(() => {
   vi.stubGlobal("WebSocket", FakeSocket);

@@ -537,14 +537,14 @@ async fn drive(
                 let sent = match command {
                     UiCommand::Prompt { text } => input.send_claimed(claim, "prompt", None, json!({"text": text})).await,
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
-                    UiCommand::ApprovalReply { id, decision } => match session.reply(&id, &decision) {
+                    UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
                         Ok(body) => {
                             let frame = format!("bridge-answer-{n}");
                             session.correlate(&frame, &id, &decision);
                             let sent = input.send_claimed(claim, "approval_answer", Some(&frame), body.clone()).await;
                             if sent.is_err() {
                                 // chela is still waiting on this approval: keep it answerable.
-                                session.restore(&frame, &id, &body);
+                                session.restore(&frame, &id, &nonce, &body);
                             }
                             sent
                         }
@@ -553,6 +553,7 @@ async fn drive(
                                 ReplyError::UnknownApproval => "unknown_approval",
                                 ReplyError::BadDecision => "bad_decision",
                                 ReplyError::DuplicateApproval => "duplicate_approval",
+                                ReplyError::StaleApproval => "stale_approval",
                             };
                             fail(code);
                             Ok(())

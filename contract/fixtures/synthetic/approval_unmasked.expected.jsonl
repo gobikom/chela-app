@@ -1,1 +1,1 @@
-{"type":"approval_asked","id":"a2","tool":"bash","action":"ls","reason":"list files"}
+{"type":"approval_asked","id":"a2","nonce":"<card-nonce>","tool":"bash","action":"ls","reason":"list files"}

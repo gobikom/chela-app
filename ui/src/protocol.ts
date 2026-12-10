@@ -2,7 +2,8 @@
 // protocol.test.ts fails when a variant name, field name or field type here and in the Rust file drift apart.
 export type UiCommand =
   | { type: "prompt"; text: string }
-  | { type: "approval_reply"; id: string; decision: string }
+  /** `nonce`: the card nonce of the `approval_asked` this answers (#251); any other is refused with `stale_approval`. */
+  | { type: "approval_reply"; id: string; nonce: string; decision: string }
   | { type: "interrupt" };
 
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable"] as const;
@@ -20,13 +21,15 @@ export type StopReason = (typeof STOP_REASONS)[number] | "unknown";
  * Codes the bridge itself sends in `error` frames (bridge/src/server.rs, lifecycle.rs, session.rs). protocol.test.ts
  * checks each literal code in those files is listed here.
  */
-export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "duplicate_approval", "events_lost", "input_rejected", "malformed_approval", "serialize_failed", "unknown_approval", "write_failed"] as const;
+export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "duplicate_approval", "events_lost", "input_rejected", "malformed_approval", "serialize_failed", "stale_approval", "unknown_approval", "write_failed"] as const;
 /**
- * `approval_auto_denied.code` values (bridge/src/session.rs). `duplicate_approval` (#251): chela repeated an open
- * approval id, so the bridge cancelled that request for safety; the store drops the card and any later reply to the id
- * gets `error` `duplicate_approval`. protocol.test.ts checks each code is in session.rs.
+ * `approval_auto_denied.code` values (bridge/src/session.rs). #251: `duplicate_approval`: chela used an approval id
+ * again in this session (every id is burned for the session), so the bridge cancelled that request for safety; the
+ * store drops the card and any later reply to the id gets `error` `duplicate_approval`. `approval_limit`: the session
+ * has seen too many approval ids and denies every new one (fail closed). `approval_unavailable`: no card nonce could
+ * be made, so nothing was shown. protocol.test.ts checks these against session.rs both ways.
  */
-export const APPROVAL_AUTO_DENY_CODES = ["no_readable_action", "malformed_approval", "duplicate_approval"] as const;
+export const APPROVAL_AUTO_DENY_CODES = ["no_readable_action", "malformed_approval", "duplicate_approval", "approval_limit", "approval_unavailable"] as const;
 export type ApprovalAutoDenyCode = (typeof APPROVAL_AUTO_DENY_CODES)[number];
 /** chela's fatal `error.code` values as the bridge forwards them (bridge/src/codes.rs `ERROR_CODES`), plus its `missing`. */
 export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "token_expired", "turn_error", "turn_failed", "usage", "missing"] as const;
@@ -64,7 +67,8 @@ export type UiEvent =
   | { type: "thinking"; text: string }
   | { type: "tool_started"; id: string; name: string }
   | { type: "tool_finished"; id: string; ok: boolean; output: string }
-  | { type: "approval_asked"; id: string; tool: string; action: string; reason: string }
+  /** `nonce`: the bridge's unguessable card nonce (#251), echoed in `approval_reply`. */
+  | { type: "approval_asked"; id: string; nonce: string; tool: string; action: string; reason: string }
   | { type: "approval_resolved"; id: string; decision: string; error: string | null }
   | { type: "approval_auto_denied"; id: string; code: string }
   | { type: "turn_ended"; stop_reason: string }
@@ -112,7 +116,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string" },
   tool_finished: { id: "string", ok: "boolean", output: "string" },
-  approval_asked: { id: "string", tool: "string", action: "string", reason: "string" },
+  approval_asked: { id: "string", nonce: "string", tool: "string", action: "string", reason: "string" },
   approval_resolved: { id: "string", decision: "string", error: "string|null" },
   approval_auto_denied: { id: "string", code: "string" },
   turn_ended: { stop_reason: "string" },
