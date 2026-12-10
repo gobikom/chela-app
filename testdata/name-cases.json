@@ -59,6 +59,7 @@
     {"name": "a\uFFFCb.txt", "shown": false, "rule": "2-invisible", "note": "object replacement character U+FFFC (zero width in WebKit and Blink)"},
     {"name": "repo\uFFFCrt.txt", "shown": false, "rule": "2-invisible", "note": "U+FFFC inside a word reads as report.txt"},
     {"name": "a\uFFFC\u0301b", "shown": false, "rule": "2-invisible", "note": "U+FFFC carrying a mark"},
+    {"name": "x\u0323\u0323\u0323\uFFFC\u0323\u0323.txt", "shown": false, "rule": "2-invisible", "note": "U+FFFC splitting a 5-mark run 3+2 (codex round 5)"},
     {"name": "a\u303Fb", "shown": false, "rule": "2-invisible", "note": "ideographic half fill space U+303F"},
     {"name": " a.txt", "shown": false, "rule": "3-spaces", "note": "leading space"},
     {"name": "a.txt ", "shown": false, "rule": "3-spaces", "note": "trailing space"},

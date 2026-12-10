@@ -45,7 +45,10 @@ pub fn unsafe_part(part: &str) -> bool {
         || !unicode_normalization::is_nfc(part)
 }
 
-/// Most combining marks allowed on one base character; a longer run overflows its row.
+/// Most combining marks allowed on one base character; a longer run overflows its row. The cap
+/// counts consecutive mark code points of the name as given, which rule 6 requires to be NFC:
+/// a precomposed letter counts as a base, not as its decomposed marks, so `á` + 4 x U+0301
+/// passes (the UI counts the same way).
 pub const MAX_MARKS: usize = 4;
 
 /// Rule 4, the mark policy: a leading mark, a mark right after U+0020, a run of more than
