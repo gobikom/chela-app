@@ -61,7 +61,7 @@ it("fills language, Safety and model from the first snapshot", async () => {
   await tab("ความปลอดภัย");
   expect(screen.getByRole("radio", { name: /อ่านอย่างเดียว/ })).toBeChecked();
   await tab("บริการ AI");
-  expect(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" })).toBeChecked();
+  expect(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ })).toHaveValue(GPT.id);
 });
 
 it("does not override a control the user changed; later snapshots still fill the untouched ones", async () => {
@@ -91,10 +91,10 @@ it("sends the default model as null and a language change as its code", async ()
   await go("Settings");
   await tab("AI services");
   const u = userEvent.setup();
-  await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  await u.selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   expect(saves(management).at(-1)).toMatchObject({ model: GPT.id, language: null, sandbox: null });
   answer(management, "accepted");
-  await u.click(screen.getByRole("radio", { name: "claude-sonnet-5 · Claude (Claude Code) Default" }));
+  await u.selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), CLAUDE.id);
   expect(saves(management).at(-1)).toMatchObject({ model: null });
 });
 
@@ -159,7 +159,7 @@ it("shows not_saved in AI services when the model was the change", async () => {
   const { management } = setup();
   await go("Settings");
   await tab("AI services");
-  await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   answer(management, "denied");
   expect(screen.getByText(en["settings.not_saved"])).toBeInTheDocument();
   await tab("Safety");
@@ -176,7 +176,7 @@ it("shows the model-gone note until the user picks a model, and Home's model pic
   await go("Settings");
   await tab("AI services");
   expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
-  await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   expect(screen.queryByText(en["ai.saved_model_gone"])).toBeNull();
 });
 
@@ -184,10 +184,10 @@ it("keeps a model the user picked when a later snapshot says otherwise", async (
   const { snapshot } = setup();
   await go("Settings");
   await tab("AI services");
-  await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   snapshot({ language: null, sandbox: null, model: null, model_reset: false });
   await act(async () => {});
-  expect(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" })).toBeChecked();
+  expect(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ })).toHaveValue(GPT.id);
 });
 
 it("holds a save behind a create in flight and sends exactly one after it ends", async () => {
@@ -212,7 +212,7 @@ it("does not send a model the catalog dropped with a later language save", async
   const u = userEvent.setup();
   await go("Settings");
   await tab("AI services");
-  await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
+  await u.selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   answer(management, "accepted");
   act(() => management.frame({
     type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,

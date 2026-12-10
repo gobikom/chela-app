@@ -42,7 +42,7 @@ it("Customize: one h1, three page tabs, Skills first, the old content in each ta
 it("Settings: AI services, Safety, Language & display, About, each reachable and nothing invented", async () => {
   const user = await open("Settings");
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["AI services", "Safety", "Language & display", "About"]);
-  expect(screen.getByRole("tabpanel", { name: "AI services" })).toHaveTextContent("See which AI model your tasks use and how to sign in.");
+  expect(screen.getByRole("tabpanel", { name: "AI services" })).toHaveTextContent("Set up one or more services, then choose a model when you start a task.");
   await user.click(screen.getByRole("tab", { name: "Safety" }));
   expect(screen.getByRole("tabpanel", { name: "Safety" })).toHaveTextContent(/Safety levels can't be chosen on this computer yet\./);
   await user.click(screen.getByRole("tab", { name: "Language & display" }));

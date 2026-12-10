@@ -196,8 +196,27 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       act(() => task(first).frame(info));
       await rail("ai_services");
       const ids = [...document.querySelectorAll("code[id]")].map((el) => el.id);
+      // Two device-code commands (ChatGPT, Grok): unique ids for aria-describedby.
       expect(ids).toHaveLength(2);
       expect(new Set(ids).size).toBe(2);
+      await check();
+    });
+    it("AI services v6 rows: every state of the one chip (setup, Didn't work), the model select and a long service name", async () => {
+      const long = { id: "deepseek-v4", provider: "deepseek" };
+      const { task } = managed({ ...choice, models: [...choice.models, long] });
+      act(() => task(first).frame(info));
+      await rail("ai_services");
+      await check();
+      act(() => { task(first).frame({ type: "turn_started" }); task(first).frame({ type: "turn_failed", reason: "usage_limit" }); });
+      screen.getByText(i18n.t("ai.chip.failed"));
+      screen.getByRole("combobox", { name: i18n.t("ai.new_tasks") });
+      await check();
+    });
+    it("AI services v6 rows on the single-task page", async () => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      await rail("ai_services");
+      screen.getByText(i18n.t("ai.keys.note"));
       await check();
     });
     it.each(["skills", "instructions", "connectors"])("%s screen with counts", async (key) => {

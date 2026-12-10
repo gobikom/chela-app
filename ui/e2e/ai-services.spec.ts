@@ -1,0 +1,202 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
+
+const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
+const MODELS = [
+  { id: "agent/claude-sonnet-5", provider: "claude_code" },
+  { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" },
+  { id: "grok-sub/grok-4.7", provider: "grok" },
+  // A long unbroken id (the bridge allows no whitespace in ids) must stay inside its row, never widen the page.
+  { id: "opencode/a-very-long-model-name-from-a-service.with_dots-and-more-and-more-and-more-and-more", provider: "deepseek" },
+  { id: "glm-5.2", provider: "zai" },
+];
+
+async function expectAxeClean(page: Page, step: string) {
+  const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
+  expect(violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`), `axe at: ${step}`).toEqual([]);
+}
+
+async function noHorizontalScroll(page: Page, step: string) {
+  const main = await page.getByRole("main").evaluate((el) => el.scrollWidth - el.clientWidth);
+  const page_ = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  // The page column itself (it is the scroller) must not overflow sideways either.
+  const column = await page.getByRole("tabpanel").evaluate((el) => {
+    const scroller = el.closest(".overflow-auto") as HTMLElement | null;
+    return scroller ? scroller.scrollWidth - scroller.clientWidth : 0;
+  });
+  expect(Math.max(main, page_, column), `horizontal scroll at: ${step}`).toBeLessThanOrEqual(0);
+}
+
+/** WCAG 1.4.11: the border of every bare control (select, Copy) against the surface behind it is at least 3:1. */
+async function expectControlBorderContrast(page: Page, step: string) {
+  const rows = await page.getByRole("tabpanel").evaluate((panel) => {
+    const lum = (rgb: number[]) => {
+      const [r, g, b] = rgb.map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const parse = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+    const surface = (el: Element): number[] => {
+      for (let node: Element | null = el.parentElement; node; node = node.parentElement) {
+        const c = parse(getComputedStyle(node).backgroundColor);
+        if (c.length === 3 || (c.length === 4 && c[3]! > 0.99)) return c.slice(0, 3);
+      }
+      return [12, 12, 12];
+    };
+    return [...panel.querySelectorAll("select, button")].map((el) => {
+      const style = getComputedStyle(el);
+      const border = parse(style.borderTopColor);
+      const back = surface(el);
+      const a = border.length === 4 ? border[3]! : 1;
+      const mixed = border.slice(0, 3).map((v, i) => v * a + back[i]! * (1 - a));
+      const [hi, lo] = [lum(mixed), lum(back)].sort((x, y) => y - x);
+      return { name: (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).trim().slice(0, 30), width: style.borderTopWidth, ratio: (hi! + 0.05) / (lo! + 0.05) };
+    });
+  });
+  expect(rows.length, `controls found at: ${step}`).toBeGreaterThan(1);
+  for (const row of rows) {
+    expect(parseFloat(row.width), `${row.name} has a border at: ${step}`).toBeGreaterThan(0);
+    expect(row.ratio, `${row.name} border contrast at: ${step}`).toBeGreaterThanOrEqual(3);
+  }
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+    test(`Settings › AI services v6 rows (${lang} ${width}x${height}): axe, no sideways scroll, 3:1 control borders, one chip per row`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await installFakeBridge(page, { models: MODELS });
+      await page.goto(MANAGED_ROUTE);
+      if (lang === "th") {
+        await page.locator('[data-rail="settings"]').click();
+        await page.getByRole("tab", { name: "Language & display" }).click();
+        await page.getByText("ไทย", { exact: true }).click();
+        await expect(page.locator("html")).toHaveAttribute("lang", "th");
+        await page.getByRole("tab", { name: "บริการ AI" }).click();
+      } else {
+        await page.locator('[data-rail="settings"]').click();
+        await expect(page.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
+      }
+      const t = lang === "en"
+        ? { accounts: "Your AI accounts", keys: "Pay-per-use API keys", model: "Model for new tasks", terminal: "Set up in Terminal" }
+        : { accounts: "บัญชี AI ของคุณ", keys: "คีย์ API แบบจ่ายตามการใช้งาน", model: "โมเดลสำหรับงานใหม่", terminal: "ตั้งค่าใน Terminal" };
+      await expect(page.getByRole("heading", { level: 2, name: t.accounts })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 2, name: t.keys })).toBeVisible();
+      await expect(page.getByRole("combobox", { name: t.model })).toBeVisible();
+      await expect(page.getByText(t.terminal)).toHaveCount(2);
+      await expect(page.getByRole("tabpanel").locator("li")).toHaveCount(7);
+      for (const row of await page.getByRole("tabpanel").locator("li").all()) await expect(row.locator("span.rounded-full")).toHaveCount(1);
+      // Honest: none of the claims the app cannot check.
+      const text = (await page.getByRole("tabpanel").textContent()) ?? "";
+      expect(text).not.toMatch(/Verified|Connected|Test connection|Sign out|ตรวจสอบแล้ว|เชื่อมต่อแล้ว/);
+      await expectAxeClean(page, `ai services ${lang} ${width}x${height}`);
+      await noHorizontalScroll(page, `ai services ${lang} ${width}x${height}`);
+      await expectControlBorderContrast(page, `ai services ${lang} ${width}x${height}`);
+      await page.screenshot({ path: `e2e/out/ai-services-${lang}-${width}.png` });
+    });
+  }
+}
+
+test("model select by real keyboard: Tab onto it, type-ahead picks a model, the choice is what a new task gets, and the focus ring and chevron reach 3:1", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await installFakeBridge(page, { models: MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-rail="settings"]').click();
+  const select = page.getByRole("combobox", { name: "Model for new tasks" });
+  // Reach it by Tab from the Copy button before it (a real keyboard path), not by focus().
+  await page.getByRole("button", { name: "Copy" }).last().focus();
+  await page.keyboard.press("Tab");
+  await expect(select).toBeFocused();
+  await expect(select).toHaveValue(MODELS[0]!.id);
+  await page.keyboard.type("gpt");
+  await expect(select).toHaveValue(MODELS[1]!.id);
+  // The choice is the one a new task gets (the fixture bridge offers no saved preferences).
+  await page.locator('[data-task-action="new"]').click();
+  await expect(page.getByRole("button", { name: /gpt-6\.2/ })).toBeVisible();
+  await page.locator('[data-rail="settings"]').click();
+  await page.getByRole("combobox", { name: "Model for new tasks" }).focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(select).toBeFocused();
+  // Selected-state marker contrast (WCAG 1.4.11): focus ring, chevron and border against the surface behind the select.
+  const ratios = await select.evaluate((el) => {
+    const lum = (rgb: number[]) => {
+      const [r, g, b] = rgb.map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
+    const style = getComputedStyle(el);
+    const fill = rgb(style.backgroundColor);
+    const card = rgb(getComputedStyle(el.closest("div.divide-y, div.rounded-2xl") ?? document.body).backgroundColor);
+    const ratio = (a: number[], b: number[]) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi! + 0.05) / (lo! + 0.05); };
+    // The chevron colour is `muted` (#a8a8a1), taken from the stylesheet token.
+    const muted = rgb(`rgb(${getComputedStyle(document.documentElement).getPropertyValue("--muted")})`);
+    const mutedHsl = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim();
+    const probe = document.createElement("span");
+    probe.style.color = `hsl(${mutedHsl})`;
+    document.body.append(probe);
+    const chevron = rgb(getComputedStyle(probe).color);
+    probe.remove();
+    void muted;
+    return {
+      outlineStyle: style.outlineStyle,
+      outlineWidth: parseFloat(style.outlineWidth),
+      ring: ratio(rgb(style.outlineColor), card),
+      border: ratio(rgb(style.borderTopColor), card),
+      chevron: ratio(chevron, fill),
+      text: ratio(rgb(style.color), fill),
+    };
+  });
+  expect(ratios.outlineStyle).not.toBe("none");
+  expect(ratios.outlineWidth).toBeGreaterThanOrEqual(2);
+  expect(ratios.ring, "focus ring").toBeGreaterThanOrEqual(3);
+  expect(ratios.border, "select border").toBeGreaterThanOrEqual(3);
+  expect(ratios.chevron, "chevron").toBeGreaterThanOrEqual(3);
+  expect(ratios.text, "value text").toBeGreaterThanOrEqual(4.5);
+});
+
+test("rule 21: free text from chela on a failed turn never reaches the AI services page", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const bridge = await installFakeBridge(page, { models: MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-task-action="new"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeFocused();
+  await page.keyboard.type("Plan my folder");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  await expect(page.getByText(REPLY)).toBeVisible(); // the fake's own turn is over before a failure is pushed
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "turn_failed", reason: "usage_limit", message: "RAW-CHELA-SECRET", detail: "RAW-CHELA-SECRET" });
+  bridge.push({ type: "turn_ended", stop_reason: "error" });
+  await page.locator('[data-rail="settings"]').click();
+  await expect(page.getByText("The AI service didn't work on the last task")).toHaveCount(1);
+  expect(await page.locator("body").textContent()).not.toContain("RAW-CHELA-SECRET");
+});
+
+test("Copy works from the keyboard and the failed-turn chip appears on the task's own service row", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const bridge = await installFakeBridge(page, { models: MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-task-action="new"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeFocused();
+  await page.keyboard.type("Plan my folder");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  await expect(page.getByText(REPLY)).toBeVisible(); // the fake's own turn is over before a failure is pushed
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "turn_failed", reason: "sign_in_required" });
+  bridge.push({ type: "turn_ended", stop_reason: "error" });
+  await page.locator('[data-rail="settings"]').click();
+  const chip = page.getByText("The AI service didn't work on the last task");
+  await expect(chip).toHaveCount(1);
+  await expect(page.getByRole("listitem").filter({ has: chip })).toContainText("ChatGPT");
+  await expectAxeClean(page, "failed chip");
+  const copy = page.getByRole("button", { name: "Copy" }).first();
+  await copy.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("chela login codex");
+});
