@@ -345,13 +345,26 @@ pub struct DirId {
     pub ino: u64,
 }
 
-/// A checked canonical work folder and, on unix, the identity it had when it was checked. Only
-/// [`pin`] makes one, so chela can only be spawned in a pinned folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A checked canonical work folder and, on unix, the directory itself: held open (the verified
+/// `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` handle) with the identity it had when it was checked.
+/// Only [`pin`] makes one, so chela can only be spawned in a pinned folder; the spawn enters the
+/// held directory (`fchdir`), never the path again. The handle closes when the last clone drops
+/// and at chela's `exec` (close-on-exec), so chela never inherits it.
+#[derive(Clone, Debug)]
 pub struct Pinned {
     path: PathBuf,
     id: Option<DirId>,
+    #[cfg(unix)]
+    dir: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
 }
+
+impl PartialEq for Pinned {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.id == other.id
+    }
+}
+
+impl Eq for Pinned {}
 
 impl Pinned {
     pub fn path(&self) -> &Path {
@@ -362,14 +375,34 @@ impl Pinned {
     pub fn id(&self) -> Option<DirId> {
         self.id
     }
+
+    /// The same pin with an identity no directory has (tests of the spawn's identity check).
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_other_identity(mut self) -> Self {
+        self.id = self.id.map(|id| DirId {
+            dev: id.dev,
+            ino: id.ino.wrapping_add(1 << 40),
+        });
+        self
+    }
+
+    /// The held, verified directory handle (unix; `None` elsewhere).
+    #[cfg(unix)]
+    pub(crate) fn dir(&self) -> Option<std::sync::Arc<std::os::fd::OwnedFd>> {
+        self.dir.clone()
+    }
 }
 
 /// Right before chela is spawned in the validated canonical `folder`: opens it (refusing a
 /// symlink as its last component), records the opened directory's identity, and requires that
 /// the opened directory's own path is still exactly `folder` and that it still passes
-/// [`exclusive`]. The spawn then enters `folder` and refuses to run chela unless `.` has that
-/// identity (`wire::prepare`), so chela starts in the very directory that was checked, on every
-/// kind of volume. `Err`: the caller refuses with [`FOLDER_CHANGED`]. Blocking.
+/// [`exclusive`]. The handle stays open in the [`Pinned`]: the spawn enters that very directory
+/// with `fchdir` and still refuses to run chela unless `.` has the recorded identity
+/// (`wire::prepare`), so chela starts in the checked directory (verified by device and inode)
+/// on every kind of volume. `Err`: the caller refuses with [`FOLDER_CHANGED`]. Blocking.
+///
+/// The ownership walk ([`exclusive`]) stays path-based on purpose: it is defence in depth for
+/// what chela itself later resolves by name, not part of the pin.
 ///
 /// Windows keeps the existing behaviour: no identity, no check.
 pub fn pin(folder: &Path) -> Result<Pinned, FolderError> {
@@ -392,6 +425,8 @@ pub fn pin(folder: &Path) -> Result<Pinned, FolderError> {
                 dev: meta.dev(),
                 ino: meta.ino(),
             }),
+            // std opens with O_CLOEXEC on unix.
+            dir: Some(std::sync::Arc::new(std::os::fd::OwnedFd::from(dir))),
         })
     }
     #[cfg(not(unix))]

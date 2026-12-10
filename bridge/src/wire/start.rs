@@ -4,7 +4,7 @@ use crate::{
     child_owner::{Owner, Policy},
     child_process::{self, Handoff},
     codes, error,
-    folder::{DirId, Pinned},
+    folder::Pinned,
     lifecycle,
 };
 use semver::{Version, VersionReq};
@@ -183,10 +183,14 @@ pub(crate) fn prepare(
     // not the work folder chela is started in.
     let base = std::env::current_dir()?;
     let executable = &program_path(executable, &base);
+    #[cfg(unix)]
+    let pinned = folder.dir().zip(folder.id());
+    #[cfg(not(unix))]
+    let pinned = None;
     let cmd = chela_command(
         executable,
         folder.path(),
-        folder.id(),
+        pinned,
         model,
         sandbox,
         APPROVAL_CHANNEL,
@@ -213,17 +217,17 @@ fn program_path(executable: &Path, base: &Path) -> PathBuf {
     }
 }
 
-/// The spawn's step in the child, before chela is executed: enter `dir` and require that `.`
-/// is the pinned directory. Async-signal-safe (`chdir(2)` and `stat(2)` on a path built before
-/// the fork, no allocation). Any failure fails the spawn with `ESTALE`, which [`handoff`]
-/// reports as [`crate::folder::FOLDER_CHANGED`]; chela never runs (#196). Doing the `chdir`
-/// here, not through `Command::current_dir`, keeps a vanished folder from reading as a missing
-/// chela program.
+/// The spawn's step in the child, before chela is executed: enter the held, verified directory
+/// (`fchdir`, never its path) and, belt and braces, require that `.` has the pinned identity.
+/// Async-signal-safe: `fchdir(2)` and `stat(2)` only, no allocation; `dir` is a raw fd captured
+/// by value (the `Command` keeps the owning handle alive until the spawn). Any failure fails the
+/// spawn with `ESTALE`, which [`handoff`] reports as [`crate::folder::FOLDER_CHANGED`]; chela
+/// never runs (#196). The handle is close-on-exec, so chela does not inherit it.
 #[cfg(unix)]
-fn enter_pinned(dir: &std::ffi::CStr, id: DirId) -> io::Result<()> {
+fn enter_pinned(dir: std::os::fd::RawFd, id: crate::folder::DirId) -> io::Result<()> {
     let changed = || Err(io::Error::from_raw_os_error(libc::ESTALE));
-    // SAFETY: a NUL-terminated path that lives as long as the closure.
-    if unsafe { libc::chdir(dir.as_ptr()) } != 0 {
+    // SAFETY: `dir` is an open directory fd owned by the `Command`'s closure.
+    if unsafe { libc::fchdir(dir) } != 0 {
         return changed();
     }
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -234,12 +238,18 @@ fn enter_pinned(dir: &std::ffi::CStr, id: DirId) -> io::Result<()> {
     // SAFETY: `stat` returned 0, so it filled `st`.
     let st = unsafe { st.assume_init() };
     #[allow(clippy::unnecessary_cast)] // `st_dev`/`st_ino` widths differ between OSes
-    let here = DirId {
+    let here = crate::folder::DirId {
         dev: st.st_dev as u64,
         ino: st.st_ino as u64,
     };
     if here == id { Ok(()) } else { changed() }
 }
+
+/// The held directory handle and its identity, for the spawn's `pre_exec` (unix).
+#[cfg(unix)]
+type PinnedDir = (std::sync::Arc<std::os::fd::OwnedFd>, crate::folder::DirId);
+#[cfg(not(unix))]
+type PinnedDir = ();
 
 /// Argv order is load-bearing for the test fixtures: the model stays at `$7` and `--cwd DIR`
 /// stays last on every OS, so the optional flags sit between them: `--sandbox P`, then
@@ -253,7 +263,7 @@ fn enter_pinned(dir: &std::ffi::CStr, id: DirId) -> io::Result<()> {
 fn chela_command(
     executable: &Path,
     cwd: &Path,
-    id: Option<DirId>,
+    pinned: Option<PinnedDir>,
     model: &str,
     sandbox: Option<SandboxPreset>,
     approval_channel: bool,
@@ -269,26 +279,25 @@ fn chela_command(
     }
     #[cfg(unix)]
     {
-        use std::os::unix::{ffi::OsStrExt, process::CommandExt};
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
         cmd.arg("--cwd").arg(".");
-        let path = std::ffi::CString::new(cwd.as_os_str().as_bytes()).ok();
-        match (id, path) {
-            (Some(id), Some(path)) => {
-                // SAFETY: `enter_pinned` is async-signal-safe and only reads `path`, built
-                // before the fork.
+        match pinned {
+            Some((dir, id)) => {
+                // SAFETY: `enter_pinned` is async-signal-safe; the closure owns `dir` (an
+                // `Arc`, cloned before the fork) and only reads its raw fd in the child.
                 unsafe {
-                    cmd.pre_exec(move || enter_pinned(&path, id));
+                    cmd.pre_exec(move || enter_pinned(dir.as_raw_fd(), id));
                 }
             }
-            // No identity (unit tests only) or an impossible path with a NUL: plain chdir.
-            _ => {
+            // No pin (unit tests of the argv only): a plain chdir.
+            None => {
                 cmd.current_dir(cwd);
             }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = id;
+        let _ = pinned;
         cmd.arg("--cwd").arg(cwd);
     }
     // stderr is piped and drained, never inherited: chela's own text must not reach the
@@ -604,49 +613,81 @@ pwd -P > ran
         assert_eq!(Path::new(ran.trim()), folder.path());
     }
 
-    /// The spawn's identity check (#196): a folder pinned, then swapped for a symlink to
-    /// another directory before the spawn, makes the start fail with the fixed
-    /// `FOLDER_CHANGED` text, and chela never runs (in either directory).
+    /// The pin holds the checked directory (#196): a folder pinned, then swapped for a symlink
+    /// to another directory (or moved away) before the spawn still starts chela in the checked
+    /// directory itself, never in the symlink's target. The spawn enters the held handle
+    /// (`fchdir`), not the path.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_folder_swapped_between_the_pin_and_the_spawn_never_runs_chela() {
+    async fn a_folder_swapped_between_the_pin_and_the_spawn_starts_chela_in_the_checked_directory()
+    {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let victim = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-chela");
+        std::fs::write(&exe, "#!/bin/sh\npwd -P >> ran\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let work = base.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&work).unwrap();
+        // The test hook: the swap lands after the pin, right before the spawn.
+        std::fs::rename(&work, base.join("moved")).unwrap();
+        std::os::unix::fs::symlink(victim.path(), &work).unwrap();
+        let (owner, _handshake) =
+            prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        assert!(!victim.path().join("ran").exists(), "never in the target");
+        let ran = std::fs::read_to_string(base.join("moved/ran")).unwrap();
+        assert_eq!(ran.trim(), base.join("moved").to_str().unwrap());
+    }
+
+    /// The belt-and-braces identity check after `fchdir`: a directory whose identity is not
+    /// the pinned one fails the start with the fixed `FOLDER_CHANGED` text (not "cannot start
+    /// chela"), and chela never runs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_directory_with_another_identity_never_runs_chela() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        std::fs::write(&exe, "#!/bin/sh\ntouch ran\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&work).unwrap().with_other_identity();
+        let (owner, handshake) = prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        let error = handshake.run().await.err().expect("refused");
+        assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        assert!(!work.join("ran").exists());
+    }
+
+    /// The held directory handle is close-on-exec: chela inherits no directory descriptor
+    /// (only its piped stdin, stdout and stderr).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn chela_does_not_inherit_the_pinned_directory_handle() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        // No glob over /dev/fd: reading that directory would itself open a directory fd.
         std::fs::write(
             &exe,
-            "#!/bin/sh
-touch ran
-",
+            "#!/bin/sh\nn=3\nwhile [ $n -lt 256 ]; do\n  if [ -d /dev/fd/$n ]; then echo $n; fi\n  n=$((n+1))\ndone > dirfds\necho done >> dirfds\n",
         )
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap();
-        // The test hook: the swap lands after the pin, right before the spawn.
-        std::fs::rename(&work, dir.path().join("moved")).unwrap();
-        std::os::unix::fs::symlink(victim.path(), &work).unwrap();
-        let (owner, handshake) = prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
-        let error = handshake.run().await.err().expect("refused");
-        assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
-        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
-        assert!(!victim.path().join("ran").exists());
-        assert!(!dir.path().join("moved/ran").exists());
-        // Gone (moved away, nothing in its place): also the fixed folder text, not a missing
-        // chela program.
-        std::fs::remove_file(&work).unwrap();
-        let (owner, handshake) = prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
-        let error = handshake.run().await.err().expect("refused");
-        assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
-        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
-        // Swapped back: the same pin spawns again.
-        std::fs::rename(dir.path().join("moved"), &work).unwrap();
         let (owner, _handshake) =
             prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
-        assert!(work.join("ran").exists());
+        assert_eq!(
+            std::fs::read_to_string(work.join("dirfds")).unwrap(),
+            "done\n"
+        );
     }
 
     #[test]
