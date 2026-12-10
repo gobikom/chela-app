@@ -1,0 +1,3 @@
+# Local sandbox scratch (tool caches); never committed.
+.sandbox-tmp/
+.sandbox-root/
