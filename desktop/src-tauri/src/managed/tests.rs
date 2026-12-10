@@ -262,7 +262,7 @@ async fn run_next_applies_without_holding_the_session_lock() {
     managed.close_listener();
 }
 
-/// A create naming a folder spawns chela with that canonical folder as its last argument,
+/// A create naming a folder spawns chela in that canonical folder (`--cwd .` last, #196),
 /// and the next snapshot lists it first in `recent_folders`, ahead of the launch folder (AC9, AC11).
 #[tokio::test(flavor = "current_thread")]
 async fn a_create_with_a_folder_spawns_there_and_becomes_the_most_recent() {
@@ -280,7 +280,7 @@ async fn a_create_with_a_folder_spawns_there_and_becomes_the_most_recent() {
         format!(
             r#"#!/bin/sh
 for cwd do :; done
-printf '%s\n' "$cwd" >> '{}'
+printf '%s %s\n' "$cwd" "$(cd "$cwd" && pwd -P)" >> '{}'
 read -r _init && read -r _probe || exit 1
 printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.49.1"}}'
 printf '%s\n' '{{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}}'
@@ -345,7 +345,8 @@ while read -r _; do :; done
     managed.note_accepted(&folder);
     assert!(dispatch.complete(Disposition::Accepted));
     let recorded = fs::read_to_string(&record).unwrap();
-    assert_eq!(recorded.lines().last(), canonical.to_str());
+    let expected = format!(". {}", canonical.display());
+    assert_eq!(recorded.lines().last(), Some(expected.as_str()));
     managed.publish(&life);
     let view = receive(&mut manager, |v| {
         v["type"] == "snapshot" && v["recent_folders"].as_array().is_some_and(|r| r.len() == 2)
