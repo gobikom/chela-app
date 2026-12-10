@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
@@ -9,7 +9,7 @@ import { createTaskStore, type TaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
-import { TaskView, useChangesBadge, useNewTaskAction, useSection } from "./AppShell";
+import { TaskView, useChangesRegistry, useNewTaskAction, useSection } from "./AppShell";
 import { FolderBar } from "./FolderBar";
 import { SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
@@ -224,7 +224,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder) return all;
+      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.data === next.data && now.readOnly === next.readOnly) return all;
       return { ...all, [id]: next };
     });
   }, []);
@@ -232,7 +232,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { headerSlot } = useSection();
-  useChangesBadge(tasks.reduce((sum, task) => sum + (reports[task.task]?.changes ?? 0), 0));
+  // Each open task's changed files, in tab order: the rail badge and the Changes screen read this one registry.
+  useChangesRegistry(useMemo(() => tasks.map((task, index) => {
+    const report = reports[task.task];
+    return { id: task.task, number: index + 1, folder: report?.folder ?? null, state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false };
+  }), [tasks, reports]));
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
   const exitUnconfirmed = current?.phase === "unconfirmed" || current?.phase === "failed_unconfirmed";

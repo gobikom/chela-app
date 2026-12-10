@@ -3,13 +3,18 @@ import { useTranslation } from "react-i18next";
 import { useTaskAttention, type Attention } from "../bridge/attention";
 import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
+import type { ChangedFiles } from "../bridge/store";
 import { basename } from "./folder";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
 export type TabState = "need" | "run" | "done" | "blocked" | "ready" | "starting" | "closing";
 
 /** What each task reports up to the deck and the shell: attention, tab state, changed-file count, folder name. */
-export type TaskReport = { attention: Attention | null; state: TabState; changes: number; folder: string | null };
+export type TaskReport = {
+  attention: Attention | null; state: TabState; changes: number; folder: string | null;
+  /** The task's latest changed-files frame itself (null until it arrives), and whether the task is Read only: Changes draws from these. */
+  data: ChangedFiles | null; readOnly: boolean;
+};
 
 // Glyphs and tints follow v6 `stMeta` / `.tsi`. `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
 const META: Record<TabState, { glyph: string; tint: string }> = {
@@ -48,11 +53,15 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const lastEnd = useOwner((s) => s.lastEnd);
   const stopped = useOwner((s) => s.stopped !== null);
   const folder = useOwner((s) => s.taskInfo?.folder ?? null);
-  const changes = useOwner((s) => (s.changes ? s.changes.files.length + s.changes.more : 0));
+  const data = useOwner((s) => s.changes);
+  const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
+  const changes = data ? data.files.length + data.more : 0;
   return {
     attention,
     state: tabState({ phase, stopped, attention, running, lastEnd }),
     changes,
+    data,
+    readOnly,
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
     folder: folder === null || spoofable(folder) ? null : basename(folder),
   };
@@ -64,8 +73,8 @@ export function TaskReporter({ id, visible, interactive, phase, onReport }: {
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const report = useTaskReport(visible, interactive, phase);
-  const { attention, state, changes, folder } = report;
-  useEffect(() => { onReport(id, { attention, state, changes, folder }); }, [id, attention, state, changes, folder, onReport]);
+  const { attention, state, changes, folder, data, readOnly } = report;
+  useEffect(() => { onReport(id, { attention, state, changes, folder, data, readOnly }); }, [id, attention, state, changes, folder, data, readOnly, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }

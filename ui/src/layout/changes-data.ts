@@ -1,0 +1,147 @@
+import chars from "../../../scripts/name-chars.json";
+import homeScripts from "../../../scripts/name-home-scripts.json";
+import lookalikes from "../../../scripts/name-lookalikes.json";
+import type { ChangedFiles } from "../bridge/store";
+import type { TabState } from "./TaskStatus";
+
+/**
+ * What one open task contributes to Changes: its latest `changed_files` (null until the first frame, and again after a
+ * reconnect, as the store resets it) plus the facts the screen words around it. Registered with the shell by whoever
+ * owns the tasks (the deck, or the single-task page), the same way attention is reported up.
+ */
+export type ChangesGroup = {
+  /** Stable key for the task filter (the task's id; "cli" on the single-task page). */
+  id: string;
+  /** The task's 1-based position, for "Task N". */
+  number: number;
+  /** The work folder's name, or null when unknown or not safe to draw. */
+  folder: string | null;
+  state: TabState;
+  changes: ChangedFiles | null;
+  readOnly: boolean;
+};
+
+/** Files chela's file tools changed in this task, listed or not: what the badge, the headers and the screen all count. */
+export function groupTotal(changes: ChangedFiles | null): number {
+  return changes ? changes.files.length + changes.more : 0;
+}
+
+/** Sum over the open tasks (the rail badge). */
+export function totalOf(groups: readonly ChangesGroup[]): number {
+  return groups.reduce((sum, group) => sum + groupTotal(group.changes), 0);
+}
+
+// Name rule v2 (items 1-6 of the changed-file name rule), applied to every path part. Mirror of bridge/src/changes.rs
+// (PR #252): the two must agree, and both run the shared cases in testdata/name-cases.json.
+//
+// Every character class below is read from the shared JSON range lists (generated from Unicode 15.1.0 by
+// scripts/gen-name-chars.mjs), never from runtime \p{...} properties: those follow the engine's own Unicode version,
+// which would let the UI and the bridge disagree. The only engine call is `normalize("NFC")` (item 6): there is no
+// range list for composition, and the engine's NFC can only differ from 15.1 for characters the lists already refuse.
+type Ranges = readonly (readonly string[])[];
+const cp = (u: string) => Number.parseInt(u.slice(2), 16);
+const table = (ranges: Ranges): number[] => ranges.flatMap(([lo, hi]) => [cp(lo!), cp(hi!)]);
+/** Whether `c` lies in an inclusive, sorted, disjoint [lo, hi] table (flattened), by binary search. */
+function inTable(t: readonly number[], c: number): boolean {
+  let lo = 0;
+  let hi = t.length / 2 - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (c < t[2 * mid]!) hi = mid - 1;
+    else if (c > t[2 * mid + 1]!) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+// 1. Drawable: general category L, M, N, P or S (plus the plain U+0020 space, handled in the part check).
+const DRAWABLE = table(chars.drawable);
+// 2. Invisible: Default_Ignorable, variation selectors and blank glyphs (braille blank, Hangul fillers, ...).
+const INVISIBLE = table(chars.invisible);
+// 4. Marks (general category M): see markPolicyHides; one next to a look-alike letter also vetoes it (item 5).
+const MARKS = table(chars.marks);
+// Overlay marks (canonical combining class 1): they draw a stroke such as "/" through the previous character.
+const OVERLAY = table(chars.overlay_marks);
+// 5. Slash and backslash look-alikes (UTS #39 confusables.txt, plus extras). Symbols always make the part unshown. A
+//    look-alike letter stays shown only if it has at least one neighbour inside the part and EVERY neighbour is not a
+//    mark and lies in the home set's ranges (Script, not Script_Extensions, and a letter; or an in-word Common letter).
+const LOOKALIKE_SYMBOLS = new Set(lookalikes.symbols.map(cp));
+const HOME: Record<string, number[]> = Object.fromEntries(Object.entries(homeScripts.sets).map(([name, set]) => [name, table(set.ranges)]));
+const LOOKALIKE_LETTERS = new Map(lookalikes.letters.map((l) => [cp(l.codePoint), HOME[l.home]!] as const));
+
+function lookalikeHides(chars_: readonly number[]): boolean {
+  return chars_.some((c, i) => {
+    if (LOOKALIKE_SYMBOLS.has(c)) return true;
+    const home = LOOKALIKE_LETTERS.get(c);
+    if (!home) return false;
+    const near = [chars_[i - 1], chars_[i + 1]].filter((n): n is number => n !== undefined);
+    return near.length === 0 || !near.every((n) => !inTable(MARKS, n) && inTable(home, n));
+  });
+}
+
+/** Most combining marks allowed on one base character; a longer run overflows its row (same as the bridge's MAX_MARKS). */
+const MAX_MARKS = 4;
+
+/**
+ * Item 4, the mark policy (same walk as the bridge's `mark_policy`): a leading mark, a mark right after U+0020, a run of
+ * more than MAX_MARKS marks, or any Overlay mark (ccc=1: `src` + U+0337 + `main.rs` would read as `src/main.rs`).
+ */
+function markPolicyHides(points: readonly number[]): boolean {
+  let run = 0;
+  let previous: number | undefined;
+  for (const c of points) {
+    if (inTable(MARKS, c)) {
+      run += 1;
+      if (previous === undefined || previous === 0x20 || run > MAX_MARKS || inTable(OVERLAY, c)) return true;
+    } else {
+      run = 0;
+    }
+    previous = c;
+  }
+  return false;
+}
+
+function unsafePart(part: string): boolean {
+  if (part === "") return false;
+  const points = [...part].map((c) => c.codePointAt(0)!);
+  // 1-2. Every code point is drawable or U+0020, and none is invisible.
+  if (points.some((c) => (c !== 0x20 && !inTable(DRAWABLE, c)) || inTable(INVISIBLE, c))) return true;
+  // 3. Edge spaces, all spaces, or two spaces in a row (HTML collapses them).
+  if (part.startsWith(" ") || part.endsWith(" ") || part.includes("  ")) return true;
+  return markPolicyHides(points) || lookalikeHides(points) || part !== part.normalize("NFC");
+}
+
+/**
+ * Whether a name cannot be drawn so that it reads as exactly itself (rule v2 above, per part between "/"). Spaces
+ * inside a part are fine singly: `white-space: pre` keeps them.
+ */
+export function unsafeName(path: string): boolean {
+  return path === "" || path.split("/").some(unsafePart);
+}
+
+/**
+ * The names that are safe to draw. An unsafe name (see `unsafeName`) is left out here as a second line of defence behind
+ * the bridge, and counted with the ones the bridge already refused.
+ */
+export function listable(changes: ChangedFiles): { files: string[]; hidden: number } {
+  const files = changes.files.filter((file) => !unsafeName(file));
+  return { files, hidden: changes.files.length - files.length };
+}
+
+/** A relative path as text: the folder part ("" at the top of the work folder) and the file name. Never touches a filesystem. */
+export function splitPath(path: string): { dir: string; name: string } {
+  // Only "/" separates: on macOS and Linux a backslash is an ordinary filename character, so it must not split or merge names.
+  const cut = path.lastIndexOf("/");
+  return cut < 0 ? { dir: "", name: path } : { dir: path.slice(0, cut), name: path.slice(cut + 1) };
+}
+
+/** Files grouped by their parent folder text, in the order each folder first appears. */
+export function byFolder(files: readonly string[]): { dir: string; count: number }[] {
+  const order: string[] = [];
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    const { dir } = splitPath(file);
+    if (!counts.has(dir)) order.push(dir);
+    counts.set(dir, (counts.get(dir) ?? 0) + 1);
+  }
+  return order.map((dir) => ({ dir, count: counts.get(dir) ?? 0 }));
+}

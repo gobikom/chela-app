@@ -139,9 +139,23 @@ it("sits above Activity inside the Task details pane", () => {
   expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Changed files", "Activity"]);
 });
 
-it("shows counts and no file paths or more line while SHOW_PATHS is off", () => {
-  expect(SHOW_PATHS).toBe(false);
+it("lists paths by default now that SHOW_PATHS is on (v6 plan Q2 = A)", () => {
+  expect(SHOW_PATHS).toBe(true);
+  render(<Workspace />, { wrapper });
+  frame({ files: [PATH] });
+  expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual([PATH]);
+});
+
+it("never draws a name that could spoof another path, and counts it as unshown", () => {
   const { container } = render(<Workspace />, { wrapper });
+  frame({ files: ["ok.txt", "bad\u202Egpj.exe", "x\u0007y"], unshown: 1 });
+  expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual(["ok.txt"]);
+  expect(container.textContent).not.toContain("gpj");
+  expect(changes().getByText("3 file names can't be shown safely")).toBeInTheDocument();
+});
+
+it("shows counts and no file paths or more line while showPaths is off", () => {
+  const { container } = render(<Workspace showPaths={false} />, { wrapper });
   frame({ files: [PATH, "a.txt"], more: 3 });
   expect(changes().getByRole("status")).toHaveTextContent("5 files changed in this task");
   expect(changes().queryByText(/and 3 more/)).not.toBeInTheDocument();
@@ -162,7 +176,7 @@ it("lists paths as ltr text only when showPaths is on", () => {
 });
 
 it("shows the unlisted, outside and unshown lines only when they apply, in English and Thai", async () => {
-  render(<Workspace />, { wrapper });
+  render(<Workspace showPaths={false} />, { wrapper });
   frame({ files: ["a.txt"] });
   expect(changes().queryByText(/ran commands/)).not.toBeInTheDocument();
   expect(changes().queryByText(/outside the work folder/)).not.toBeInTheDocument();
@@ -208,4 +222,35 @@ it("shows the more line only with paths", () => {
   render(<Workspace showPaths />, { wrapper });
   frame({ files: ["a.txt"], more: 3 });
   expect(changes().getByText("…and 3 more")).toBeInTheDocument();
+});
+
+it("a long name wraps inside the pane and carries its full text in a title", () => {
+  const long = `${"x".repeat(300)}.md`;
+  render(<Workspace />, { wrapper });
+  frame({ files: [long] });
+  const item = changes().getByRole("listitem");
+  expect(item).toHaveAttribute("title", long);
+  expect(item.className).toContain("overflow-wrap:anywhere");
+});
+
+it("keeps single inner spaces; double-space, edge-space, all-space and invisible-character names are counted as unshown, not drawn", () => {
+  render(<Workspace />, { wrapper });
+  frame({ files: ["a  b", "a b", "   ", " x", "y ", "a\u034Fb", "a\uFE0Eb", "a\u200Bb", "a\u2060b"] });
+  expect(changes().getAllByRole("listitem").map((li) => li.textContent)).toEqual(["a b"]);
+  expect(changes().getAllByRole("listitem")[0]!.className).toContain("whitespace-pre-wrap");
+  expect(changes().getByText("8 file names can't be shown safely")).toBeInTheDocument();
+});
+
+it("task pane: line/paragraph separators, no-break and ideographic spaces, private use are unshown; Thai and emoji names show", () => {
+  render(<Workspace />, { wrapper });
+  frame({ files: ["a\u2028b", "a\u2029b", "a\u00A0b", "a\u3000b", "a\uE000b", "ก๊อป-🎉.md"] });
+  expect(changes().getAllByRole("listitem").map((li) => li.textContent)).toEqual(["ก๊อป-🎉.md"]);
+  expect(changes().getByText("5 file names can't be shown safely")).toBeInTheDocument();
+});
+
+it("task pane: blank-drawing letters and symbols (braille blank, Hangul fillers, U+180E, U+2062-2064) are unshown", () => {
+  render(<Workspace />, { wrapper });
+  frame({ files: ["a\u2800b", "a\u3164b", "a\u115Fb", "a\u1160b", "a\uFFA0b", "a\u180Eb", "a\u2062b", "a\u2063b", "a\u2064b", "ok.md"] });
+  expect(changes().getAllByRole("listitem").map((li) => li.textContent)).toEqual(["ok.md"]);
+  expect(changes().getByText("9 file names can't be shown safely")).toBeInTheDocument();
 });

@@ -352,14 +352,15 @@ test.describe("reduced motion", () => {
   });
 });
 
-test("Changed files shows counts only, from a changed_files frame", async ({ page }) => {
+test("Changed files lists names as text (SHOW_PATHS on), from a changed_files frame", async ({ page }) => {
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTaskWithKeyboard(page);
   const section = page.getByRole("region", { name: "Changed files" });
-  // The fixture frame: 2 listed files + 12 more. Paths are never shown (rule #21).
+  // The fixture frame: 2 listed files + 12 more. Names are text in <bdi dir="ltr"> (v6 plan Q2 = A).
   await expect(section.getByText("14 files changed in this task")).toBeVisible();
-  await expect(section).not.toContainText("report.docx");
+  await expect(section.locator('bdi[dir="ltr"]', { hasText: "report.docx" })).toBeVisible();
+  await expect(section.getByText("…and 12 more")).toBeVisible();
   bridge.push({ type: "changed_files", files: ["a.md"], more: 0, outside: 0, unshown: 0, unlisted: false });
   await expect(section.getByText("1 file changed in this task")).toBeVisible();
   await expectAxeClean(page, "changed files");
@@ -564,4 +565,183 @@ for (const lang of ["en", "th"] as const) {
       }
     });
   }
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+    test(`Changes screen: Files, Folders and the task filter are axe-clean; the list scrolls inside its own area (${lang} ${width}x${height})`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const bridge = await installFakeBridge(page);
+      await page.goto(MANAGED_ROUTE);
+      await startTaskWithKeyboard(page);
+      // The fixture frame has arrived: the task socket is open, so a pushed frame is not lost.
+      await expect(page.getByText("14 files changed in this task")).toBeVisible();
+      const files = Array.from({ length: 60 }, (_, i) => `docs/part-${Math.floor(i / 20)}/report-${i}.md`);
+      bridge.push({ type: "changed_files", files, more: 3, outside: 1, unshown: 2, unlisted: true });
+      if (lang === "th") await useThai(page);
+      const step = `changes ${lang} ${width}x${height}`;
+      await page.locator('[data-rail="changes"]').click();
+      await expect(page.getByRole("heading", { level: 1, name: lang === "en" ? "Changes" : "การเปลี่ยนแปลง" })).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: lang === "en" ? "63 files changed" : "63 ไฟล์" })).toBeVisible();
+      await expectAxeClean(page, `${step} files`);
+      await expectLabelInName(page, `${step} files`);
+      await expectNoHorizontalScroll(page, `${step} files`);
+      // The window never scrolls; the list does.
+      const list = page.getByRole("region", { name: lang === "en" ? "Changed files by task" : "ไฟล์ที่เปลี่ยนแยกตามงาน" });
+      const { inner, outer } = await list.evaluate((el) => ({ inner: el.scrollHeight > el.clientHeight, outer: document.documentElement.scrollHeight > window.innerHeight }));
+      expect(inner, "list overflows its own area").toBe(true);
+      expect(outer, "page scrolls").toBe(false);
+      await list.focus();
+      await page.keyboard.press("PageDown");
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      // Folders view, then the filter, by keyboard.
+      await page.getByRole("button", { name: lang === "en" ? "Folders" : "โฟลเดอร์" }).click();
+      await expect(page.getByRole("button", { name: lang === "en" ? "Folders" : "โฟลเดอร์" })).toHaveAttribute("aria-pressed", "true");
+      await expectAxeClean(page, `${step} folders`);
+      await expectNoHorizontalScroll(page, `${step} folders`);
+      const select = page.getByRole("combobox", { name: lang === "en" ? "Task" : "งาน" });
+      await select.focus();
+      await select.selectOption({ index: 1 });
+      await expectAxeClean(page, `${step} filtered`);
+      // The tooltip is drawn over whatever is below its button, and axe cannot judge text under an overlay. So measure it
+      // with only a short left-aligned line below (no rows, no cards): the tooltip itself sits at the right.
+      bridge.push({ type: "changed_files", files: [], more: 5, outside: 0, unshown: 0, unlisted: false });
+      await expect(list.getByText(lang === "en" ? "…and 5 more" : "…และอีก 5 ไฟล์")).toBeVisible();
+      // The disabled Undo keeps its reason on hover (axe clean with the tooltip shown).
+      const undo = page.getByRole("button", { name: lang === "en" ? "Undo all from this task" : "ย้อนกลับทั้งงานนี้" });
+      await undo.hover();
+      await expect(undo.locator("[data-tip]")).toBeVisible();
+      await expectAxeClean(page, `${step} undo tooltip`);
+      await expectLabelInName(page, `${step} undo tooltip`);
+    });
+  }
+}
+
+for (const lang of ["en", "th"] as const) {
+  test(`Changes (${lang} 960x640): long and odd names never scroll the page sideways; the filter border has 3:1; keyboard paths work`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    const bridge = await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    await expect(page.getByText("14 files changed in this task")).toBeVisible();
+    const long = `${"very-long-file-name-".repeat(30)}.md`;
+    bridge.push({ type: "changed_files", files: [long, "a\\b.txt", "a/b.txt", `deep/${"d".repeat(120)}/x.md`], more: 0, outside: 0, unshown: 0, unlisted: false });
+    // Task pane (right of the chat) first: no sideways scroll on the pane or the page.
+    const pane = page.getByRole("complementary", { name: "Task details" });
+    await expect(pane.locator("li", { hasText: "very-long-file-name-" }).first()).toBeVisible();
+    const paneOverflow = await pane.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(paneOverflow, "task pane scrolls sideways").toBeLessThanOrEqual(0);
+    await expectNoHorizontalScroll(page, "task view long name");
+    if (lang === "th") await useThai(page);
+    await page.locator('[data-rail="changes"]').click();
+    await expectNoHorizontalScroll(page, "changes long name");
+    const list = page.getByRole("region", { name: lang === "en" ? "Changed files by task" : "ไฟล์ที่เปลี่ยนแยกตามงาน" });
+    expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth), "list scrolls sideways").toBeLessThanOrEqual(0);
+    // Two distinct names stay distinct: the backslash one is a top-level file, not a / b.txt.
+    await expect(list.getByRole("listitem")).toHaveCount(4);
+    await expect(list.getByRole("listitem").filter({ hasText: "a\\b.txt" })).toContainText(lang === "en" ? "Top of the work folder" : "โฟลเดอร์งานโดยตรง");
+    await expectAxeClean(page, `changes long names ${lang}`);
+    // 1.4.11: the filter's border against its background.
+    const select = page.getByRole("combobox", { name: lang === "en" ? "Task" : "งาน" });
+    expect(await borderContrast(select)).toBeGreaterThanOrEqual(3);
+    // Segmented control by keyboard.
+    const files = page.getByRole("button", { name: lang === "en" ? "Files" : "ไฟล์", exact: true });
+    const folders = page.getByRole("button", { name: lang === "en" ? "Folders" : "โฟลเดอร์", exact: true });
+    await files.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(folders).toBeFocused();
+    await expect(folders).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Home");
+    await expect(files).toHaveAttribute("aria-pressed", "true");
+    await expectNoHorizontalScroll(page, "folders long name");
+    // Filter by keyboard: Tab to it from the view control, ArrowDown picks the task.
+    await select.focus();
+    // English: type-ahead on the focused select reaches "Task 1" with no pointer. Thai: Chromium's type-ahead takes no
+    // synthesized Thai key, so the option is set directly (the select is a native control; its keyboard handling is the browser's).
+    if (lang === "en") await page.keyboard.type("T");
+    else await select.selectOption({ index: 1 });
+    await expect(select).not.toHaveValue("all");
+    // Disabled Undo: reachable by Tab, Enter does nothing, Escape puts its reason away.
+    const undo = page.getByRole("button", { name: lang === "en" ? "Undo all from this task" : "ย้อนกลับทั้งงานนี้" });
+    await undo.focus();
+    await expect(undo).toHaveAttribute("aria-disabled", "true");
+    await expect(undo.locator("[data-tip]")).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(undo).toBeFocused();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(undo.locator("[data-tip]")).toBeHidden();
+  });
+}
+
+for (const lang of ["en", "th"] as const) {
+  test(`Changes (${lang} 960x640): a 240-character folder and a long file name never scroll the list sideways in Files or Folders; filter, then Undo, in tab order`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    const bridge = await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    await expect(page.getByText("14 files changed in this task")).toBeVisible();
+    const folder = `/home/${"folder-".repeat(34)}`;
+    bridge.push({ type: "task_info", folder, sandbox: "workspace-write", model: null, provider: "chatgpt", skills: null, connectors: null });
+    bridge.push({ type: "changed_files", files: [`${"very-long-file-name-".repeat(30)}.md`, `deep/${"d".repeat(200)}/x.md`, "a  b", "a b", "   ", "a\u034Fb", "a\uFE0Eb"], more: 0, outside: 0, unshown: 0, unlisted: false });
+    if (lang === "th") await useThai(page);
+    await page.locator('[data-rail="changes"]').click();
+    const list = page.getByRole("region", { name: lang === "en" ? "Changed files by task" : "ไฟล์ที่เปลี่ยนแยกตามงาน" });
+    // The long folder really reached the header (else this test would prove nothing).
+    await expect(list.getByRole("heading", { level: 2 })).toHaveAttribute("title", /folder-folder-folder/);
+    for (const view of [lang === "en" ? "Files" : "ไฟล์", lang === "en" ? "Folders" : "โฟลเดอร์"]) {
+      await page.getByRole("button", { name: view, exact: true }).click();
+      expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth), `list sideways in ${view}`).toBeLessThanOrEqual(0);
+      await expectNoHorizontalScroll(page, `long folder ${view}`);
+      expect(await page.getByRole("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+      await expectAxeClean(page, `long folder ${view} ${lang}`);
+    }
+    // A single inner space is kept; double-space, all-space and invisible-character names are not drawn (counted as unshown).
+    await page.getByRole("button", { name: lang === "en" ? "Files" : "ไฟล์", exact: true }).click();
+    const texts = await list.locator("li bdi").allTextContents();
+    expect(texts).not.toContain("a  b");
+    expect(texts).toContain("a b");
+    expect(texts).not.toContain("␣␣␣");
+    expect(texts.some((t) => /[\u034F\uFE0E]/.test(t))).toBe(false);
+    await expect(list.getByText(lang === "en" ? "4 file names can't be shown safely" : "มีชื่อไฟล์ 4 รายการที่แสดงอย่างปลอดภัยไม่ได้")).toBeVisible();
+    // Tab order: filter, then the scrollable list (its own stop, so the keyboard can scroll it), then the first group's disabled Undo.
+    await page.getByRole("combobox", { name: lang === "en" ? "Task" : "งาน" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(list).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: lang === "en" ? "Undo all from this task" : "ย้อนกลับทั้งงานนี้" })).toBeFocused();
+  });
+}
+
+for (const lang of ["en", "th"] as const) {
+  test(`Changes (${lang}): the selected Files/Folders segment keeps a marker that is 3:1 against its fill and the track, even when focus has left it`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    if (lang === "th") await useThai(page);
+    await page.locator('[data-rail="changes"]').click();
+    const files = page.getByRole("button", { name: lang === "en" ? "Files" : "ไฟล์", exact: true });
+    const folders = page.getByRole("button", { name: lang === "en" ? "Folders" : "โฟลเดอร์", exact: true });
+    await folders.click();
+    // Focus leaves the control entirely: only the persistent marker is left to show the selection.
+    await page.getByRole("combobox", { name: lang === "en" ? "Task" : "งาน" }).focus();
+    const ratio = (el: HTMLElement) => {
+      // Computed colours may come back as rgb(...) or as color(srgb r g b) with 0-1 channels.
+      const parse = (c: string) => { const n = (c.match(/[\d.]+/g) ?? []).map(Number); return c.startsWith("color(srgb") ? n.slice(0, 3).map((v) => v * 255) : n; };
+      const lum = (c: number[]) => { const f = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c[0]!) + 0.7152 * f(c[1]!) + 0.0722 * f(c[2]!); };
+      const cr = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+      const shadow = getComputedStyle(el).boxShadow;
+      // Tailwind adds two transparent ring shadows first: take the one drawn inset.
+      const marker = parse(/(rgba?\([^)]*\)|color\([^)]*\))[^,]*inset/.exec(shadow)?.[1] ?? "");
+      if (marker.length < 3) throw new Error(`unparsed marker: ${shadow}`);
+      return { shadow, fill: cr(marker, parse(getComputedStyle(el).backgroundColor)), track: cr(marker, parse(getComputedStyle(el.parentElement!).backgroundColor)) };
+    };
+    const on = await folders.evaluate(ratio);
+    expect(on.shadow, "selected segment has an inset marker").toContain("inset");
+    expect(on.fill).toBeGreaterThanOrEqual(3);
+    expect(on.track).toBeGreaterThanOrEqual(3);
+    expect(await files.evaluate((el) => getComputedStyle(el).boxShadow), "unselected has no inset marker").not.toContain("inset");
+    await expectAxeClean(page, `segment marker ${lang}`);
+  });
 }

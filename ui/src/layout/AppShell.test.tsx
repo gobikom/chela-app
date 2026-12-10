@@ -1,8 +1,9 @@
+import { useMemo } from "react";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
-import { AppShell, TaskView, useChangesBadge, useNewTaskAction } from "./AppShell";
+import { AppShell, TaskView, useChangesRegistry, useNewTaskAction } from "./AppShell";
 
 const NAMES = ["New task", "Changes", "Customize", "Settings"];
 const rail = () => within(screen.getByRole("navigation", { name: "App sections" })).getAllByRole("button");
@@ -11,8 +12,12 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
+/** Registers one open task with `count` changed files (nothing listed), as the deck does for each task. */
 function Badge({ count }: { count: number }) {
-  useChangesBadge(count);
+  useChangesRegistry(useMemo(() => [{
+    id: "t", number: 1, folder: "shop", state: "done" as const, readOnly: false,
+    changes: { files: [], more: count, outside: 0, unshown: 0, unlisted: false },
+  }], [count]));
   return null;
 }
 function Action({ reason, open }: { reason: string | null; open: () => void }) {
@@ -252,13 +257,14 @@ it.each(["click", "{Enter}", "{ }"])("opens Settings with %s and the task view r
   expect(draft).toHaveValue("kept");
 });
 
-it("Changes opens its page with the count and an honest coming-soon line", async () => {
+it("Changes opens its page with the count, and Undo is a disabled button with its reason", async () => {
   render(<AppShell><TaskView><p>body</p></TaskView><Badge count={14} /></AppShell>);
   await userEvent.click(screen.getByRole("button", { name: "Changes, 14 files" }));
   expect(screen.getByRole("heading", { level: 1, name: "Changes" })).toBeVisible();
   expect(screen.getByRole("status")).toHaveTextContent("14 files changed in your open tasks.");
-  expect(screen.getByText(/arrives in an app update/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
+  const undo = screen.getByRole("button", { name: "Undo all from this task" });
+  expect(undo).toHaveAttribute("aria-disabled", "true");
+  expect(undo).toHaveAccessibleDescription("Undo needs a chela update");
 });
 
 it("navigates without touching the URL, history or storage", async () => {

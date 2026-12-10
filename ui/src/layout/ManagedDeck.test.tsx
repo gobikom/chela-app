@@ -869,3 +869,63 @@ it("lists the open tasks in the command palette by their tab titles, and selecti
   expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
   await vi.waitFor(() => expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveFocus());
 });
+
+it("registers each open task's changed files once: the rail badge, the Changes screen and the filter agree, and a dropped socket takes that task's share away", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  const b = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
+  act(() => { a.onopen?.(); b.onopen?.(); });
+  const changed = (files: string[], more: number) => ({ type: "changed_files", files, more, outside: 0, unshown: 0, unlisted: false });
+  expect(screen.queryByRole("button", { name: /^Changes, / })).toBeNull();
+  act(() => a.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write" }));
+  act(() => a.frame(changed(["a.txt", "docs/b.txt"], 1)));
+  act(() => b.frame(changed(["c.txt"], 0)));
+  const user = userEvent.setup();
+  expect(screen.getByRole("button", { name: "Changes, 4 files" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Changes, 4 files" }));
+  expect(screen.getByText("4 files changed in your open tasks.")).toBeVisible();
+  expect(screen.getByRole("heading", { level: 2, name: /^Task 1 · shop/ }).parentElement).toHaveTextContent("3 files");
+  expect(screen.getByRole("heading", { level: 2, name: /^Task 2/ }).parentElement).toHaveTextContent("1 file");
+  expect(within(screen.getByRole("combobox", { name: "Task" })).getAllByRole("option")).toHaveLength(3);
+  // A new frame replaces that task's share (it is the latest changed_files, not a running total).
+  act(() => b.frame(changed(["c.txt", "d.txt"], 0)));
+  expect(screen.getByRole("button", { name: "Changes, 5 files" })).toBeInTheDocument();
+  // A dropped socket resets that task's share (store.ts setConnection), the other keeps its own.
+  act(() => b.onclose?.());
+  expect(screen.getByRole("button", { name: "Changes, 3 files" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 2, name: /^Task 2/ }).parentElement).toHaveTextContent("0 files");
+  // Closing a task drops its group and its option.
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(screen.queryByRole("heading", { level: 2, name: /^Task 2/ })).toBeNull();
+  expect(within(screen.getByRole("combobox", { name: "Task" })).getAllByRole("option")).toHaveLength(2);
+});
+
+it("closing a task that has changed files lowers the rail badge by its share", () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial, other] }));
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  const b = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
+  act(() => { a.onopen?.(); b.onopen?.(); });
+  const frame = (files: string[], more: number) => ({ type: "changed_files", files, more, outside: 0, unshown: 0, unlisted: false });
+  act(() => a.frame(frame(["a"], 1)));
+  act(() => b.frame(frame(["b", "c"], 3)));
+  expect(screen.getByRole("button", { name: "Changes, 7 files" })).toBeInTheDocument();
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(screen.getByRole("button", { name: "Changes, 2 files" })).toBeInTheDocument();
+  expect(document.querySelector("[data-badge]")).toHaveAttribute("data-count", "2");
+});

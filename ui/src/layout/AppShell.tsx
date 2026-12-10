@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Changes } from "./Changes";
+import { totalOf, type ChangesGroup } from "./changes-data";
 import { Customize, type CustomizeTab } from "./Customize";
 import { ModelChoiceProvider } from "./model-choice";
 import { Palette, PaletteProvider, isApple, usePalette } from "./Palette";
@@ -38,9 +39,11 @@ type ShellValue = {
   show: (target: Target, options?: ShowOptions) => void;
   /** The header's slot: the deck draws the task tabs there (null until the header mounts, and with no shell). */
   headerSlot: HTMLElement | null;
-  /** Files changed across the open tasks: the rail badge. Set by whoever owns the tasks. */
+  /** Each open task's changed files, registered by whoever owns the tasks; the Changes screen draws them. */
+  changeGroups: readonly ChangesGroup[];
+  setChangeGroups: (groups: readonly ChangesGroup[]) => void;
+  /** Files changed across the open tasks (the sum over `changeGroups`): the rail badge. */
   changesCount: number;
-  setChangesCount: (count: number) => void;
   /** The "New task" action the rail's first slot runs; set by the deck (the single-task page has none). */
   newTask: NewTask | null;
   setNewTask: (action: NewTask | null) => void;
@@ -48,17 +51,20 @@ type ShellValue = {
 const noop = () => {};
 const SectionContext = createContext<ShellValue>({
   section: "tasks", customizeTab: "skills", settingsTab: "ai", setCustomizeTab: noop, setSettingsTab: noop, focusHeading: false,
-  show: noop, headerSlot: null, changesCount: 0, setChangesCount: noop, newTask: null, setNewTask: noop,
+  show: noop, headerSlot: null, changeGroups: [], setChangeGroups: noop, changesCount: 0, newTask: null, setNewTask: noop,
 });
 export const useSection = () => useContext(SectionContext);
 
-/** Reports the open tasks' changed-file count to the rail badge (and clears it on unmount). */
-export function useChangesBadge(count: number) {
-  const { setChangesCount } = useSection();
+/**
+ * Registers the open tasks' changed files with the shell: the rail badge sums them and the Changes screen lists them
+ * (and clears them on unmount). `groups` must be memoised: a new array each render would register again every time.
+ */
+export function useChangesRegistry(groups: readonly ChangesGroup[]) {
+  const { setChangeGroups } = useSection();
   useEffect(() => {
-    setChangesCount(count);
-    return () => setChangesCount(0);
-  }, [count, setChangesCount]);
+    setChangeGroups(groups);
+    return () => setChangeGroups([]);
+  }, [groups, setChangeGroups]);
 }
 
 /** Registers the action behind the rail's "New task" slot while it can run (`available`); null otherwise. */
@@ -252,7 +258,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; customizeTab: CustomizeTab; settingsTab: SettingsTab }>(
     { section: "tasks", focusHeading: false, customizeTab: "skills", settingsTab: "ai" });
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
-  const [changesCount, setChangesCount] = useState(0);
+  const [changeGroups, setChangeGroups] = useState<readonly ChangesGroup[]>([]);
+  const changesCount = useMemo(() => totalOf(changeGroups), [changeGroups]);
   const [newTask, setNewTask] = useState<NewTask | null>(null);
   const show = useCallback((target: Target, options?: ShowOptions) => {
     const goal = SECTION_TARGET[target];
@@ -264,10 +271,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     }));
   }, []);
   const value = useMemo<ShellValue>(() => ({
-    ...shown, show, headerSlot, changesCount, setChangesCount, newTask, setNewTask,
+    ...shown, show, headerSlot, changeGroups, setChangeGroups, changesCount, newTask, setNewTask,
     setCustomizeTab: (customizeTab) => setShown((now) => ({ ...now, customizeTab, focusHeading: false })),
     setSettingsTab: (settingsTab) => setShown((now) => ({ ...now, settingsTab, focusHeading: false })),
-  }), [shown, show, headerSlot, changesCount, newTask]);
+  }), [shown, show, headerSlot, changeGroups, changesCount, newTask]);
   return (
     <SectionContext.Provider value={value}>
     <SafetyProvider>
