@@ -261,6 +261,42 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
     }));
   }, [tasks, startupFailures, pendingClose, acceptedCloses]);
 
+  // Sends a create with the folder plus this session's Safety and model, exactly like the New task dialog.
+  function startIn(folder: string): boolean {
+    const sent = create({
+      folder,
+      ...(safetyMode === "choose" && { sandbox: preset }),
+      ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
+    }) !== false;
+    if (sent) createSent.current = true;
+    return sent;
+  }
+  // A task the Welcome's folder picker started is shown once it appears, so the Welcome's folder line follows it.
+  const follow = useRef<TaskId[] | null>(null);
+  useEffect(() => {
+    const known = follow.current;
+    if (known === null) return;
+    const added = tasks.find((task) => !known.includes(task.task));
+    if (added) {
+      follow.current = null;
+      setRequested(added.task);
+    } else if (!inFlight && outcome !== null && outcome !== "accepted") {
+      follow.current = null;
+    }
+  }, [tasks, inFlight, outcome]);
+  const welcomeStart = {
+    available: connected && tasks.length < 2,
+    busy,
+    inFlight,
+    outcome,
+    start: (folder: string) => {
+      follow.current = tasks.map((task) => task.task);
+      const sent = startIn(folder);
+      if (!sent) follow.current = null;
+      return sent;
+    },
+  };
+
   const unlistedFailures = failedNotices.filter((id) =>
     !tasks.some((task) => task.task === id && startupFailed(task.phase)));
 
@@ -390,22 +426,14 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
       ))}
       </TaskView>
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
-      <Welcome />
+      <Welcome folderStart={welcomeStart} />
       </VisibleTask>
       {dialog && (
         <NewTaskDialog
           recent={recentFolders}
           inFlight={inFlight}
           outcome={outcome}
-          start={(folder) => {
-            const sent = create({
-              folder,
-              ...(safetyMode === "choose" && { sandbox: preset }),
-              ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
-            }) !== false;
-            if (sent) createSent.current = true;
-            return sent;
-          }}
+          start={startIn}
           openSettings={() => { setDialog(false); show("settings", { focusHeading: true }); }}
           openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
           close={(accepted) => {

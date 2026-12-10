@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { hasNativePicker, pickFolder } from "../bridge/desktop";
+import { hasNativePicker, pickFolder, PICKER_FAILED } from "../bridge/desktop";
 import { FOLDER_OUTCOMES, type FolderOutcome, type Outcome } from "../bridge/manager-client";
 import { Button } from "../ui/Button";
 import { modelLabel, useModelChoice } from "./model-choice";
@@ -148,15 +148,18 @@ export function NewTaskDialog({ recent, inFlight, outcome, start, openSettings, 
   }
 
   // The picked path only fills the typed field; the bridge validates it like any typed path.
+  // Cancel changes nothing; a failure says so (fixed text) instead of looking like a cancel.
   async function choose() {
     setPicking(true);
     const picked = await pickFolder();
     if (!alive.current) return;
     setPicking(false);
-    if (picked !== null) {
-      setTyped(picked);
+    if (picked.kind === "picked") {
+      setTyped(picked.path);
       setSelected(TYPED);
       setError(null);
+    } else if (picked.kind === "failed") {
+      setError(PICKER_FAILED);
     }
     field.current?.focus();
   }

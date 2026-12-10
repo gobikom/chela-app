@@ -442,3 +442,40 @@ it("the picker label is translated to Thai", async () => {
   expect(within(dialog).getByRole("button", { name: th["newtask.choose"] })).toBeVisible();
   expect(en["newtask.choose"]).toBe("Choose a folder…");
 });
+
+it("a failed picker shows the fixed error (not a cancel), with no path or system text, and keeps the field", async () => {
+  stubIpc(() => Promise.reject(new Error("Command pick_folder not allowed by ACL /Users/secret")));
+  const { u, dialog } = await openDialog();
+  const field = within(dialog).getByRole("textbox");
+  await u.type(field, "~/x");
+  await u.click(within(dialog).getByRole("button", { name: "Choose a folder…" }));
+  const alert = within(dialog).getByRole("alert");
+  expect(alert).toHaveTextContent(en["newtask.picker_failed"]);
+  expect(alert.textContent).not.toMatch(/ACL|\/Users/);
+  expect(field).toHaveValue("~/x");
+  expect(field).toHaveFocus();
+  expect(field).toHaveAccessibleDescription(en["newtask.picker_failed"]);
+  // Typing again clears it, like any field error.
+  await u.type(field, "y");
+  expect(within(dialog).queryByRole("alert")).toBeNull();
+});
+
+it("a picked folder goes out through the same create as a typed path", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop"));
+  const { u, dialog, management } = await openDialog();
+  await u.click(within(dialog).getByRole("button", { name: "Choose a folder…" }));
+  await u.click(within(dialog).getByRole("button", { name: "Start task" }));
+  const sent = JSON.parse(management().sent[0]!) as Record<string, string>;
+  expect(sent).toMatchObject({ type: "create", folder: "/Users/a/shop" });
+});
+
+it("the picker button is disabled while a pick is open", async () => {
+  let resolve: (value: unknown) => void = () => {};
+  stubIpc(() => new Promise((r) => { resolve = r; }));
+  const { u, dialog } = await openDialog();
+  const choose = within(dialog).getByRole("button", { name: "Choose a folder…" });
+  await u.click(choose);
+  expect(choose).toBeDisabled();
+  await act(async () => { resolve(null); });
+  expect(choose).toBeEnabled();
+});

@@ -11,14 +11,25 @@ export function hasNativePicker(): boolean {
   return internals() !== undefined;
 }
 
-/** Opens the native folder dialog. An absolute path, or null on cancel, refusal or any failure. */
-export async function pickFolder(): Promise<string | null> {
+/**
+ * What the picker did. `picked`: an absolute path (only text; the bridge validates it like a typed one).
+ * `cancelled`: the person closed it, or another picker was already open. `failed`: refused or broken; the
+ * error itself is never shown (rule #21), the UI uses the fixed `newtask.picker_failed` text.
+ */
+export type PickResult = { kind: "picked"; path: string } | { kind: "cancelled" } | { kind: "failed" };
+
+/** Opens the native folder dialog. */
+export async function pickFolder(): Promise<PickResult> {
   const tauri = internals();
-  if (!tauri?.invoke) return null;
+  if (!tauri?.invoke) return { kind: "failed" };
   try {
     const picked = await tauri.invoke("pick_folder");
-    return typeof picked === "string" && picked !== "" ? picked : null;
+    if (picked === null) return { kind: "cancelled" };
+    return typeof picked === "string" && picked !== "" ? { kind: "picked", path: picked } : { kind: "failed" };
   } catch {
-    return null;
+    return { kind: "failed" };
   }
 }
+
+/** The i18n key shown when the picker failed. */
+export const PICKER_FAILED = "newtask.picker_failed";

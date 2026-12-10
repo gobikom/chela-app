@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { hasNativePicker, pickFolder } from "../bridge/desktop";
+import type { Outcome } from "../bridge/manager-client";
 import { spoofable } from "../bridge/management";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
 import { ServiceRow, serviceProviders } from "./AiServices";
-import { tabStops } from "./NewTaskDialog";
+import { createErrorKey, tabStops } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
@@ -13,18 +15,109 @@ import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 type Step = 1 | 2 | 3;
 const NOTE = "mt-2 text-sm text-muted";
 
+/** Starting a task from the Welcome's folder picker: the same create the New task dialog sends. */
+export type FolderStart = {
+  /** A new task may be started now (connected, room for another task). */
+  available: boolean;
+  /** Another command is waiting (create, close or a preferences save). */
+  busy: boolean;
+  /** A create is waiting for the bridge's answer. */
+  inFlight: boolean;
+  /** The last create's outcome; read once `inFlight` drops after a start. */
+  outcome: Outcome | null;
+  /** Sends the create; false when it could not be sent at all. */
+  start: (folder: string) => boolean;
+};
+
 /**
  * First-run Welcome (desktop managed mode only): AI service, work folder, Safety. It reuses the controls that
- * already work and promises nothing new: no sign-in buttons, no folder picker. Get started and Skip each send
- * the preferences once (which creates `preferences.json`, so it does not show again) and close it for this
- * session, even if the save fails. Rendered inside the visible task's owner, so the folder is the launch task's.
+ * already work and promises nothing new: no sign-in buttons. On the desktop app (native picker present) step 2
+ * offers "Choose a folder…", which starts a new task in the picked folder exactly like the New task dialog
+ * (the bridge validates it and records it in the recent folders) and then shows that task. Get started and
+ * Skip each send the preferences once (which creates `preferences.json`, so it does not show again) and close it
+ * for this session, even if the save fails. Rendered inside the visible task's owner, so the folder is the
+ * visible task's.
  */
-export function Welcome() {
+export function Welcome({ folderStart }: { folderStart?: FolderStart }) {
   const preferences = usePreferences();
-  return preferences?.firstRun ? <Overlay /> : null;
+  return preferences?.firstRun ? <Overlay folderStart={folderStart} /> : null;
 }
 
-function Overlay() {
+/** Step 2's "Choose a folder…": native picker, then a create; fixed-text errors only (rule #21). */
+function ChooseFolder({ folderStart, onStarted }: { folderStart: FolderStart; onStarted: () => void }) {
+  const { t } = useTranslation();
+  const id = useId();
+  const [picking, setPicking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [started, setStarted] = useState(false);
+  const submitted = useRef(false);
+  const alive = useRef(true);
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  const { inFlight, outcome } = folderStart;
+  // The bridge's answer to the create sent from here.
+  useEffect(() => {
+    if (inFlight || !submitted.current) return;
+    submitted.current = false;
+    const key = createErrorKey(outcome);
+    if (key === null) {
+      setStarted(true);
+      onStarted();
+    } else {
+      setError(key);
+      wrap.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    }
+  }, [inFlight, outcome, onStarted]);
+
+  async function choose() {
+    setError(null);
+    setStarted(false);
+    setPicking(true);
+    const picked = await pickFolder();
+    if (!alive.current) return;
+    setPicking(false);
+    if (picked.kind === "cancelled") return;
+    if (picked.kind === "failed") {
+      setError("welcome.picker_failed");
+      return;
+    }
+    submitted.current = true;
+    if (!folderStart.start(picked.path)) {
+      submitted.current = false;
+      setError("tabs.manager.not_sent");
+    }
+  }
+
+  const errorId = `${id}-error`;
+  const show = folderStart.available || picking || submitted.current;
+  return (
+    <>
+      {show && (
+        <div ref={wrap} className="mt-3">
+          <p id={`${id}-hint`} className="text-sm text-muted">{t("welcome.choose_hint")}</p>
+          <Button
+            variant="ghost"
+            className="mt-2"
+            data-welcome-choose
+            aria-describedby={error ? `${id}-hint ${errorId}` : `${id}-hint`}
+            disabled={picking || folderStart.busy}
+            onClick={() => void choose()}
+          >
+            {t("newtask.choose")}
+          </Button>
+        </div>
+      )}
+      {error && <p id={errorId} role="alert" className="mt-2 text-sm text-warn">{t(error)}</p>}
+      {/* Always mounted, so the confirmation is announced. */}
+      <p role="status" className={started ? NOTE : "sr-only"}>{started ? t("welcome.folder_started") : ""}</p>
+    </>
+  );
+}
+
+function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   const { t } = useTranslation();
   const preferences = usePreferences();
   const choice = useModelChoice();
@@ -59,6 +152,12 @@ function Overlay() {
 
   // Focus goes to the step's heading on open and on every step change.
   useEffect(() => { heading.current?.focus(); }, [step]);
+  // After a start from step 2 the picker button may go away (no room for a third task): keep focus in the dialog.
+  const focusHeading = useCallback(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || !panel.current?.contains(active)) heading.current?.focus();
+  }, []);
+  const canPick = hasNativePicker();
 
   const finish = useCallback((withSafety: boolean) => {
     if (!preferences) return;
@@ -147,6 +246,7 @@ function Overlay() {
               </p>
             )}
             <p className={NOTE}>{t("welcome.folder_sub")}</p>
+            {canPick && folderStart && <ChooseFolder folderStart={folderStart} onStarted={focusHeading} />}
           </>
         )}
         {step === 3 && (
