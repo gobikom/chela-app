@@ -7,9 +7,9 @@
     "general category L. A path part holding any of them is unshown.",
     "letters: category L sources whose skeleton is exactly U+002F or U+005C. A letter stays shown only if it has",
     "at least one neighbour in the part (the code point right before and right after it) and EVERY neighbour is",
-    "a non-mark character whose Script_Extensions include one of the letter's home scripts. Otherwise unshown.",
+    "not a mark and lies in the ranges of the letter's home set in scripts/name-home-scripts.json. Otherwise unshown.",
     "So ノート.txt, 東丶京.txt and ノノ are shown; srcノmain.rs, srcノаpp.rs (Cyrillic а), srcノ + U+0323 + main.rs,",
-    "srcノａpp.rs (full-width ａ) and srcノノmain.rs are unshown."
+    "srcノａpp.rs (full-width ａ), srcノノmain.rs, ノ·x and 東ノ + U+0323 are unshown."
   ],
   "source": "https://www.unicode.org/Public/security/latest/confusables.txt",
   "version": "UTS #39 confusables.txt 18.0.0 (2026-08-06)",
@@ -92,55 +92,31 @@
   "letters": [
     {
       "codePoint": "U+2CC6",
-      "home": [
-        "Coptic"
-      ]
+      "home": "coptic"
     },
     {
       "codePoint": "U+2CC7",
-      "home": [
-        "Coptic"
-      ]
+      "home": "coptic"
     },
     {
       "codePoint": "U+3033",
-      "home": [
-        "Han",
-        "Hiragana",
-        "Katakana"
-      ]
+      "home": "cjk"
     },
     {
       "codePoint": "U+30CE",
-      "home": [
-        "Han",
-        "Hiragana",
-        "Katakana"
-      ]
+      "home": "cjk"
     },
     {
       "codePoint": "U+4E36",
-      "home": [
-        "Han",
-        "Hiragana",
-        "Katakana"
-      ]
+      "home": "cjk"
     },
     {
       "codePoint": "U+4E3F",
-      "home": [
-        "Han",
-        "Hiragana",
-        "Katakana"
-      ]
+      "home": "cjk"
     },
     {
       "codePoint": "U+FF89",
-      "home": [
-        "Han",
-        "Hiragana",
-        "Katakana"
-      ]
+      "home": "cjk"
     }
   ]
 }

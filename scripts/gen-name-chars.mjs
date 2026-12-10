@@ -1,43 +1,60 @@
-// Generator for the changed-file name rule (#247, rule v2). Two modes:
+// Generator for the changed-file name rule (#247, rule v2). Two modes; run `lookalikes` first.
 //
 //   node scripts/gen-name-chars.mjs lookalikes <confusables.txt>
 //     Rewrites scripts/name-lookalikes.json from UTS #39 confusables.txt:
 //     - `symbols`: every source whose skeleton contains `/` (U+002F) or `\` (U+005C), plus the
 //       fixed extras below; none may be general category L (asserted). Always unshown.
-//     - `letters`: sources of category L whose skeleton is exactly `/` or `\`, each with its home
-//       scripts. Shown only between non-mark neighbours whose Script_Extensions share a home script. Download confusables.txt from
+//     - `letters`: sources of category L whose skeleton is exactly `/` or `\`, each naming its home
+//       set (`cjk` or `coptic`) in scripts/name-home-scripts.json. Shown only when every neighbour is
+//       in that home set (and none is a mark). Download confusables.txt from
 //     https://www.unicode.org/Public/security/latest/confusables.txt into a temp dir outside the
 //     repo; only the derived list is committed.
 //
-//   node scripts/gen-name-chars.mjs table <UnicodeData.txt> <Scripts.txt> <ScriptExtensions.txt>
-//     (all Unicode 15.1.0, https://www.unicode.org/Public/15.1.0/ucd/) prints the generated block
-//     of bridge/src/name_chars.rs (DRAWABLE, MARKS, CJK_SCX, COPTIC_SCX, LOOKALIKE_SYMBOLS,
-//     LOOKALIKE_LETTERS).
+//   node scripts/gen-name-chars.mjs table <UnicodeData.txt> <Scripts.txt>
+//     (both Unicode 15.1.0, https://www.unicode.org/Public/15.1.0/ucd/; the version is checked)
+//     rewrites scripts/name-home-scripts.json and prints the generated block of
+//     bridge/src/name_chars.rs (DRAWABLE, MARKS, CJK_HOME, COPTIC_HOME, LOOKALIKE_SYMBOLS,
+//     LOOKALIKE_LETTERS). CJK_HOME and COPTIC_HOME are read back from the JSON, so the bridge and
+//     the UI use identical ranges; the UI must not use runtime `\p{Script...}` properties, which
+//     follow the engine's own Unicode version.
 //
 // DRAWABLE is general category L/M/N/P/S as assigned in Unicode 15.1, intersected with the running
 // Node's own `\p{...}` regex (the UI's ALLOWED), so the bridge is never more permissive than an
 // older browser engine. MARKS is category M on the same terms (a part may not start with one).
 //
 // The UI mirror of this rule is ui/src/layout/changes-data.ts (PR #245); it reads the same
-// scripts/name-lookalikes.json list and testdata/name-cases.json fixture.
+// scripts/name-lookalikes.json and scripts/name-home-scripts.json, and the
+// testdata/name-cases.json fixture.
 import { readFileSync, writeFileSync } from "node:fs";
 
 const PIN = "15.1.0";
 const LOOKALIKES_JSON = new URL("./name-lookalikes.json", import.meta.url);
+const HOME_JSON = new URL("./name-home-scripts.json", import.meta.url);
 // Not in confusables.txt as `/` or `\` but drawn as a slash through the previous character, plus
 // the look-alikes the bridge refused before rule v2.
 const EXTRA = [0x0338, 0x20e5, 0x2215, 0x2044, 0xff0f, 0x29f8];
 
 const hex = (n) => n.toString(16).toUpperCase().padStart(4, "0");
-const [mode, input, scriptsFile, scxFile] = process.argv.slice(2);
+const [mode, input, scriptsFile] = process.argv.slice(2);
 // ASCII sources are what they look like, so they are never look-alikes: U+0025 `%` (skeleton
 // `°/₀`) would otherwise hide every name holding a percent sign.
 const ASCII_EXCLUDED = "ASCII sources are left out: they draw as themselves (U+0025 % has skeleton °/₀)";
-// Home scripts of a look-alike letter: a neighbour must share one (Script_Extensions).
-const HOMES = [
-  ["Han", "Hiragana", "Katakana"],
-  ["Coptic"],
-];
+// Home sets (Opus L1): a neighbour is home if its Script (not Script_Extensions) is one of these
+// and its general category is L. Category L leaves out the Han-script radicals and numerals
+// (Kangxi radicals, 〇, 〡); Script leaves out Common characters such as the CJK strokes,
+// half-width ﾞﾟ｡､･｢｣ｰ, U+00B7 and the counting rods. The CJK set adds back these in-word Common
+// letters: ー 々 〆 〻 ゝ ゞ ヽ ヾ.
+const HOMES = {
+  cjk: { scripts: ["Han", "Hiragana", "Katakana"], extra: [0x30fc, 0x3005, 0x3006, 0x303b, 0x309d, 0x309e, 0x30fd, 0x30fe] },
+  coptic: { scripts: ["Coptic"], extra: [] },
+};
+// The home set of a look-alike letter, by block.
+const homeOf = (c) =>
+  c >= 0x2c80 && c <= 0x2cff
+    ? "coptic"
+    : (c >= 0x3000 && c <= 0x30ff) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0xff00 && c <= 0xffef)
+      ? "cjk"
+      : null;
 
 if (mode === "lookalikes") {
   const text = readFileSync(input, "utf8");
@@ -61,9 +78,8 @@ if (mode === "lookalikes") {
   const sorted = (set) => [...set].sort((a, b) => a - b);
   const symbols = sorted(new Set([...containing, ...[...exact].filter((c) => !letter(c))]));
   const letters = sorted(new Set([...exact].filter(letter))).map((c) => {
-    const ch = String.fromCodePoint(c);
-    const home = HOMES.find((h) => h.some((script) => new RegExp(`^\\p{Script_Extensions=${script}}$`, "u").test(ch)));
-    if (!home) throw new Error(`no home script for U+${hex(c)}`);
+    const home = homeOf(c);
+    if (!home) throw new Error(`no home set for U+${hex(c)}`);
     return { codePoint: `U+${hex(c)}`, home };
   });
   const json = {
@@ -75,9 +91,9 @@ if (mode === "lookalikes") {
       "general category L. A path part holding any of them is unshown.",
       "letters: category L sources whose skeleton is exactly U+002F or U+005C. A letter stays shown only if it has",
       "at least one neighbour in the part (the code point right before and right after it) and EVERY neighbour is",
-      "a non-mark character whose Script_Extensions include one of the letter's home scripts. Otherwise unshown.",
+      "not a mark and lies in the ranges of the letter's home set in scripts/name-home-scripts.json. Otherwise unshown.",
       "So ノート.txt, 東丶京.txt and ノノ are shown; srcノmain.rs, srcノаpp.rs (Cyrillic а), srcノ + U+0323 + main.rs,",
-      "srcノａpp.rs (full-width ａ) and srcノノmain.rs are unshown.",
+      "srcノａpp.rs (full-width ａ), srcノノmain.rs, ノ·x and 東ノ + U+0323 are unshown.",
     ],
     source: "https://www.unicode.org/Public/security/latest/confusables.txt",
     version: `UTS #39 confusables.txt ${version} (${date})`,
@@ -90,16 +106,11 @@ if (mode === "lookalikes") {
   console.error(`${json.symbols.length} symbols, ${json.letters.length} letters, confusables ${version}`);
 } else if (mode === "table") {
   const text = readFileSync(input, "utf8");
-  // Check every input is Unicode 15.1.0. Scripts.txt and ScriptExtensions.txt name their version
-  // in the first line; UnicodeData.txt has no header, so check it holds the last 15.1 addition
-  // (CJK Extension I) and no 16.0 one (U+1C89).
-  for (const [file, name] of [
-    [scriptsFile, "Scripts"],
-    [scxFile, "ScriptExtensions"],
-  ]) {
-    const head = readFileSync(file, "utf8").split("\n", 1)[0];
-    if (head !== `# ${name}-${PIN}.txt`) throw new Error(`${file}: expected ${name}-${PIN}.txt, found ${head}`);
-  }
+  // Check every input is Unicode 15.1.0. Scripts.txt names its version in the first line;
+  // UnicodeData.txt has no header, so check it holds the last 15.1 addition (CJK Extension I) and
+  // no 16.0 one (U+1C89).
+  const head = readFileSync(scriptsFile, "utf8").split("\n", 1)[0];
+  if (head !== `# Scripts-${PIN}.txt`) throw new Error(`${scriptsFile}: expected Scripts-${PIN}.txt, found ${head}`);
   if (!/^2EBF0;<CJK Ideograph Extension I, First>/m.test(text) || /^1C89;/m.test(text)) {
     throw new Error(`${input}: not UnicodeData.txt ${PIN}`);
   }
@@ -136,23 +147,41 @@ if (mode === "lookalikes") {
     (c) => !isSurrogate(c) && /^[LMNPS]/.test(gc.get(c) ?? "Cn") && ALLOWED.test(String.fromCodePoint(c)),
   );
   const marks = ranges((c) => !isSurrogate(c) && /^M/.test(gc.get(c) ?? "Cn") && MARK.test(String.fromCodePoint(c)));
-  // Script_Extensions: ScriptExtensions.txt where listed (short names), else the Script value.
-  const scx = new Map();
-  const parseRanges = (file, each) => {
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      const m = /^([0-9A-F]+)(?:\.\.([0-9A-F]+))?\s*;\s*([^#]+?)\s*(#|$)/.exec(line);
-      if (!m) continue;
-      const lo = parseInt(m[1], 16);
-      const hi = m[2] ? parseInt(m[2], 16) : lo;
-      for (let c = lo; c <= hi; c++) each(c, m[3]);
-    }
+  const script = new Map();
+  for (const line of readFileSync(scriptsFile, "utf8").split("\n")) {
+    const m = /^([0-9A-F]+)(?:\.\.([0-9A-F]+))?\s*;\s*(\S+)/.exec(line);
+    if (!m) continue;
+    const lo = parseInt(m[1], 16);
+    const hi = m[2] ? parseInt(m[2], 16) : lo;
+    for (let c = lo; c <= hi; c++) script.set(c, m[3]);
+  }
+  const homeRanges = ({ scripts, extra }) =>
+    ranges((c) => extra.includes(c) || (scripts.includes(script.get(c)) && /^L/.test(gc.get(c) ?? "Cn")));
+  const u = (c) => `U+${hex(c)}`;
+  const homeJson = {
+    _comment: [
+      "Home sets for look-alike letters in the changed-file name rule (#247, rule v2, item 5).",
+      "Canonical copy: scripts/name-home-scripts.json in chela-app, generated by scripts/gen-name-chars.mjs from",
+      `Unicode ${PIN} UnicodeData.txt and Scripts.txt. The bridge tables CJK_HOME and COPTIC_HOME are generated from`,
+      "this file. Mirrored byte for byte by the UI rule in ui/src/layout/changes-data.ts (PR #245), which must use",
+      "these ranges, not runtime \\p{Script...} properties (they follow the engine's Unicode version).",
+      "A code point is in a set when its Script (not Script_Extensions) is listed AND its general category is L,",
+      "or it is in extra (in-word Common letters). Ranges are inclusive [start, end] pairs, sorted and disjoint.",
+    ],
+    unicode: PIN,
+    sets: Object.fromEntries(
+      Object.entries(HOMES).map(([key, home]) => [
+        key,
+        { scripts: home.scripts, extra: home.extra.map(u), ranges: homeRanges(home).map(([a, b]) => [u(a), u(b)]) },
+      ]),
+    ),
   };
-  const LONG = { Hani: "Han", Hira: "Hiragana", Kana: "Katakana", Copt: "Coptic" };
-  parseRanges(scriptsFile, (c, script) => scx.set(c, [script]));
-  parseRanges(scxFile, (c, list) => scx.set(c, list.split(/\s+/).map((s) => LONG[s] ?? s)));
-  const hasScript = (names) => (c) => (scx.get(c) ?? []).some((s) => names.includes(s));
-  const cjk = ranges(hasScript(HOMES[0]));
-  const coptic = ranges(hasScript(HOMES[1]));
+  writeFileSync(HOME_JSON, JSON.stringify(homeJson, null, 2).replace(/\[\n\s+("U\+[0-9A-F]+"),\n\s+("U\+[0-9A-F]+")\n\s+\]/g, "[$1, $2]") + "\n");
+  // Read the ranges back from the JSON, so the bridge uses exactly what the UI reads.
+  const homes = JSON.parse(readFileSync(HOME_JSON, "utf8")).sets;
+  const back = (key) => homes[key].ranges.map(([a, b]) => [parseInt(a.slice(2), 16), parseInt(b.slice(2), 16)]);
+  const cjk = back("cjk");
+  const coptic = back("coptic");
   const lookalikes = JSON.parse(readFileSync(LOOKALIKES_JSON, "utf8"));
   const emit = (name, list, what) => {
     console.log(`/// ${what}: sorted, disjoint inclusive ranges as start, end pairs.`);
@@ -162,16 +191,16 @@ if (mode === "lookalikes") {
     console.log("];");
   };
   console.log(`// BEGIN GENERATED by scripts/gen-name-chars.mjs: Unicode ${PIN} UnicodeData.txt (intersected with`);
-  console.log(`// the Node ${process.versions.node} regex, Unicode ${process.versions.unicode}), Scripts.txt and`);
-  console.log(`// ScriptExtensions.txt; look-alikes from`);
+  console.log(`// the Node ${process.versions.node} regex, Unicode ${process.versions.unicode}); home sets from`);
+  console.log(`// scripts/name-home-scripts.json (Scripts.txt ${PIN}); look-alikes from`);
   console.log(`// scripts/name-lookalikes.json (${lookalikes.version}). Do not edit by hand.`);
   emit("DRAWABLE", drawable, "General category L, M, N, P or S");
   console.log();
   emit("MARKS", marks, "General category M");
   console.log();
-  emit("CJK_SCX", cjk, "Script_Extensions include Han, Hiragana or Katakana (Unicode 15.1)");
+  emit("CJK_HOME", cjk, "Home set `cjk` (scripts/name-home-scripts.json)");
   console.log();
-  emit("COPTIC_SCX", coptic, "Script_Extensions include Coptic (Unicode 15.1)");
+  emit("COPTIC_HOME", coptic, "Home set `coptic` (scripts/name-home-scripts.json)");
   console.log();
   console.log("/// Slash and backslash look-alikes that are not letters: always unshown; sorted");
   console.log("/// (scripts/name-lookalikes.json `symbols`).");
@@ -180,19 +209,19 @@ if (mode === "lookalikes") {
   for (const cp of lookalikes.symbols) console.log(`    '\\u{${cp.slice(2)}}',`);
   console.log("];");
   console.log();
-  console.log("/// Look-alike letters and their home scripts (scripts/name-lookalikes.json `letters`).");
+  console.log("/// Look-alike letters and their home sets (scripts/name-lookalikes.json `letters`).");
   console.log("#[rustfmt::skip]");
   console.log(`const LOOKALIKE_LETTERS: [(char, Home); ${lookalikes.letters.length}] = [`);
   for (const { codePoint, home } of lookalikes.letters) {
-    const variant = home.includes("Coptic") ? "Coptic" : "Cjk";
+    const variant = { cjk: "Cjk", coptic: "Coptic" }[home];
     console.log(`    ('\\u{${codePoint.slice(2)}}', Home::${variant}),`);
   }
   console.log("];");
   console.log("// END GENERATED");
-  console.error(`DRAWABLE ${drawable.length} ranges, MARKS ${marks.length} ranges, CJK_SCX ${cjk.length}, COPTIC_SCX ${coptic.length}, LOOKALIKE_SYMBOLS ${lookalikes.symbols.length}, LOOKALIKE_LETTERS ${lookalikes.letters.length}`);
+  console.error(`DRAWABLE ${drawable.length} ranges, MARKS ${marks.length} ranges, CJK_HOME ${cjk.length}, COPTIC_HOME ${coptic.length}, LOOKALIKE_SYMBOLS ${lookalikes.symbols.length}, LOOKALIKE_LETTERS ${lookalikes.letters.length}`);
 } else {
   console.error(
-    "usage: gen-name-chars.mjs lookalikes <confusables.txt> | table <UnicodeData.txt> <Scripts.txt> <ScriptExtensions.txt>",
+    "usage: gen-name-chars.mjs lookalikes <confusables.txt> | table <UnicodeData.txt> <Scripts.txt>",
   );
   process.exit(2);
 }
