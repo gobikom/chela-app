@@ -9,7 +9,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
 
 /** The four screens the rail reaches. `tasks` is the task view itself (no rail slot: the header tabs are its way in). */
-export type Section = "tasks" | "changes" | "customize" | "settings";
+export type Section = "home" | "tasks" | "changes" | "customize" | "settings";
 /** Everything `show` can open: a screen, or one tab of Customize / Settings. */
 export type Target = Section | CustomizeTab | "ai_services" | "safety_settings";
 
@@ -199,6 +199,7 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
 }
 
 const SECTION_TARGET: Record<Target, { section: Section; customize?: CustomizeTab; settings?: SettingsTab }> = {
+  home: { section: "home" },
   tasks: { section: "tasks" },
   changes: { section: "changes" },
   customize: { section: "customize" },

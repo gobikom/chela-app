@@ -8,6 +8,13 @@ const PATHS = {
   plus: "M12 5v14 M5 12h14",
   search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M20 20l-4-4",
   x: "M6 6l12 12 M18 6L6 18",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
+  lock: "M6 11h12v10H6z M8 11V7a4 4 0 0 1 8 0v4",
+  sparkle: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z",
+  doc: "M6 3h9l4 4v14H6z M14 3v5h5 M9 13h7 M9 17h5",
+  translate: "M4 5h9 M8.5 3v2 M6 5c0 4 3 7 6 8 M11 5c0 4-3 7-6 8 M13 21l4-9 4 9 M14.5 18h5",
+  edit: "M4 20h4L19 9l-4-4L4 16z M13 7l4 4",
 } as const;
 
 export type IconName = keyof typeof PATHS;

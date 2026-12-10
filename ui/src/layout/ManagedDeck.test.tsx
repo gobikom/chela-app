@@ -3,19 +3,17 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import i18n from "../i18n";
-import { plusButton } from "../test/header";
+import { plusButton, startFromHome } from "../test/header";
 import { managementEvent } from "../bridge/management";
 import { ManagedDeck } from "./ManagedDeck";
+import { AppShell } from "./AppShell";
 import { SafetyModeProvider } from "./safety";
 import { ManagedApp } from "../ManagedApp";
 import { FixtureSocket } from "../test/fixture-socket";
 
-/** "+" opens the start dialog; type a folder and press Start (no recents in these snapshots). */
-async function startTask(user: ReturnType<typeof userEvent.setup>, folder = "~/project") {
-  await user.click(plusButton());
-  await user.type(screen.getByRole("textbox", { name: "Or type a folder path" }), folder);
-  await user.click(screen.getByRole("button", { name: "Start task" }));
-}
+/** "+" opens Home; pick a folder (no recents in these snapshots), type a message and press Send. */
+const startTask = (user: ReturnType<typeof userEvent.setup>, folder = "~/project") =>
+  startFromHome(user, { screen, within }, folder);
 
 /** A task's Close button lives in its own panel (v6: the close sits in the task's header row, not in the tab strip). */
 const closeBtn = (n: 1 | 2) =>
@@ -115,14 +113,14 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   act(() => management.frame({ type: "result", operation: "close", id: second, disposition: "accepted" }));
   expect(screen.getByRole("tab", { name: /^Task 2/ })).toBeInTheDocument();
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "closing" }] }));
-  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   expect(b.closed).toBe(true);
   expect(closeBtn(2)).toHaveAccessibleDescription("This task is already closing.");
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "unconfirmed" }] }));
   expect(closeBtn(2)).toHaveAccessibleDescription("This task can't be closed in its current state.");
   expect(closeBtn(1)).not.toHaveAttribute("aria-disabled");
   expect(closeBtn(2)).toHaveAttribute("aria-disabled", "true");
-  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   expect(document.getElementById(`composer-${second}`)).toBeDisabled();
   expect(screen.getByText("Task 2: Task exit could not be confirmed")).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
@@ -259,8 +257,9 @@ it("recovers focus as tasks arrive and leave and translates duplicate receipts",
   await startTask(user);
   const { request } = JSON.parse(management.sent[0]!);
   act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "duplicate" }));
-  expect(screen.getByText("No open tasks")).toHaveFocus();
   expect(screen.getByText(/This task action was already received/)).toBeVisible();
+  // Home is the empty state: it keeps the message, and stops waiting.
+  expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("Tidy this folder");
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
   expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveFocus();
   await user.click(closeBtn(1));
@@ -540,7 +539,7 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
   expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
   expect(closeBtn(2)).not.toHaveAttribute("aria-disabled");
-  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   try {
     await act(() => i18n.changeLanguage("th"));
     expect(within(updates).getByText("สลับไปงานอื่นหรือออกจาก Chela App")).toBeVisible();
@@ -723,9 +722,11 @@ it("create from Settings returns to Tasks with focus on a visible element", asyn
   act(() => management().frame({ type: "snapshot", tasks: [initial] }));
   await user.click(screen.getByRole("button", { name: "Settings" }));
   await startTask(user);
-  act(() => management().frame({ type: "result", operation: "create", id: JSON.parse(management().sent[0]!).request, disposition: "accepted" }));
+  const request = JSON.parse(management().sent[0]!).request;
+  act(() => management().frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  act(() => management().frame({ type: "snapshot", tasks: [initial, { task: second, request, phase: "ready" }] }));
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
   expect(document.activeElement).not.toBe(document.body);
   expect(document.activeElement).toBeVisible();
 });
@@ -762,32 +763,33 @@ it("never re-shows a dismissed model refusal when a preferences save or another 
     token: "fixture", connected: true, startupFailures: [], tasks: event.tasks, create, close: vi.fn(),
     open: () => new FixtureSocket() as unknown as WebSocket,
   };
-  const view = render(<ManagedDeck {...props} inFlight={false} />);
+  const deck = (extra: { inFlight: boolean; saving?: boolean; outcome?: "model_not_offered" }) => <AppShell><ManagedDeck {...props} {...extra} /></AppShell>;
+  const view = render(deck({ inFlight: false }));
   const user = userEvent.setup();
   await startTask(user);
   expect(create).toHaveBeenCalledTimes(1);
-  view.rerender(<ManagedDeck {...props} inFlight />);
-  // The create is refused while the dialog is open: the dialog explains it, then the user cancels.
-  view.rerender(<ManagedDeck {...props} inFlight={false} outcome="model_not_offered" />);
+  view.rerender(deck({ inFlight: true }));
+  // The create is refused while Home is open: Home keeps the message and explains it next to the composer.
+  view.rerender(deck({ inFlight: false, outcome: "model_not_offered" }));
   const refusal = "That model is no longer offered. Pick another one.";
-  expect(within(screen.getByRole("dialog")).getByRole("alert")).toHaveTextContent(refusal);
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent(refusal);
+  expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("Tidy this folder");
+  await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
   expect(screen.queryByText(refusal)).toBeNull();
   // A save keeps New task and Close disabled while it waits, and its result raises nothing.
-  view.rerender(<ManagedDeck {...props} inFlight={false} saving outcome="model_not_offered" />);
-  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
+  view.rerender(deck({ inFlight: false, saving: true, outcome: "model_not_offered" }));
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
-  view.rerender(<ManagedDeck {...props} inFlight={false} saving={false} outcome="model_not_offered" />);
+  view.rerender(deck({ inFlight: false, saving: false, outcome: "model_not_offered" }));
   expect(screen.queryByText(refusal)).toBeNull();
   expect(plusButton()).not.toHaveAttribute("aria-disabled");
   // Nor does any later command this deck did not send as a create.
-  view.rerender(<ManagedDeck {...props} inFlight outcome="model_not_offered" />);
-  view.rerender(<ManagedDeck {...props} inFlight={false} outcome="model_not_offered" />);
+  view.rerender(deck({ inFlight: true, outcome: "model_not_offered" }));
+  view.rerender(deck({ inFlight: false, outcome: "model_not_offered" }));
   expect(screen.queryByText(refusal)).toBeNull();
 });
 
-it("still shows a create's model refusal that arrives after the dialog was left for Settings", async () => {
+it("still shows a create's model refusal that arrives after Home was left for Settings", async () => {
   const event = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial] }));
   if (!event || event.type !== "snapshot") throw new Error("valid fixture");
   const props = {
@@ -795,14 +797,14 @@ it("still shows a create's model refusal that arrives after the dialog was left 
     open: () => new FixtureSocket() as unknown as WebSocket,
   };
   const deck = (inFlight: boolean, outcome?: "model_not_offered") => (
-    <SafetyModeProvider mode="choose"><ManagedDeck {...props} inFlight={inFlight} outcome={outcome} /></SafetyModeProvider>
+    <AppShell><SafetyModeProvider mode="choose"><ManagedDeck {...props} inFlight={inFlight} outcome={outcome} /></SafetyModeProvider></AppShell>
   );
   const view = render(deck(false));
   const user = userEvent.setup();
   await startTask(user);
   view.rerender(deck(true));
-  await user.click(screen.getByRole("button", { name: "Change in Settings" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(screen.queryByRole("textbox", { name: "Message to chela" })).toBeNull();
   view.rerender(deck(false, "model_not_offered"));
   expect(screen.getByText("That model is no longer offered. Pick another one.")).toBeVisible();
 });
@@ -832,7 +834,7 @@ it("keeps the model-refusal status region mounted before its text, so it is anno
     open: () => new FixtureSocket() as unknown as WebSocket,
   };
   const deck = (inFlight: boolean, outcome?: "model_not_offered") => (
-    <SafetyModeProvider mode="choose"><ManagedDeck {...props} inFlight={inFlight} outcome={outcome} /></SafetyModeProvider>
+    <AppShell><SafetyModeProvider mode="choose"><ManagedDeck {...props} inFlight={inFlight} outcome={outcome} /></SafetyModeProvider></AppShell>
   );
   const view = render(deck(false));
   const region = () => screen.getAllByRole("status").find((el) => el.tagName === "P")!;
@@ -841,7 +843,7 @@ it("keeps the model-refusal status region mounted before its text, so it is anno
   const user = userEvent.setup();
   await startTask(user);
   view.rerender(deck(true));
-  await user.click(screen.getByRole("button", { name: "Change in Settings" }));
+  await user.click(screen.getByRole("button", { name: "Settings" }));
   view.rerender(deck(false, "model_not_offered"));
   expect(region()).toBe(before);
   expect(before).toHaveTextContent("That model is no longer offered. Pick another one.");

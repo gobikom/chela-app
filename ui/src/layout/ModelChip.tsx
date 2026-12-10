@@ -1,0 +1,91 @@
+import { useId, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useOwner } from "../bridge/owner";
+import { modelLabel, useModelChoice } from "./model-choice";
+import { PopoverPanel } from "./PopoverPanel";
+import { usePreferences } from "./preferences";
+
+const CHIP = "inline-flex min-h-[30px] max-w-[220px] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-[12.5px] font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
+const NOTE = "px-2.5 py-1 text-xs text-muted";
+
+/** One-letter mark of a service, drawn beside the model name (decoration: the service is also named in words). */
+function Mark({ letter }: { letter: string }) {
+  return <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-[10px] font-extrabold text-accent-t">{letter}</span>;
+}
+
+/**
+ * Home's model picker (v6 `03-pop-model`, deviation D4): only the models the bridge really offers (the same catalog
+ * as AI services), for the NEW task. The v6 "Greyed until Verified" rule cannot apply (the app cannot check sign-in),
+ * so every offered model is selectable and the popover says so honestly. With one model there is nothing to pick:
+ * it is shown as a label. With none, nothing is shown.
+ */
+export function ModelChip({ disabled = false }: { disabled?: boolean }) {
+  const { t } = useTranslation();
+  const choice = useModelChoice();
+  const preferences = usePreferences();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const id = useId();
+  const selected = choice.selected;
+  if (!choice.managed || selected === null) return null;
+  const name = modelLabel(selected.id);
+  const service = t(`ai.provider.${selected.provider}`);
+  if (!choice.canChoose) {
+    return (
+      <span data-chip="model" title={selected.id} className="inline-flex min-h-[30px] items-center gap-1.5 px-2.5 text-[12.5px] text-text2">
+        <Mark letter={service.charAt(0)} />
+        <span className="sr-only">{`${t("model.chip_label")}: `}</span>
+        <span className="truncate">{name}</span>
+      </span>
+    );
+  }
+  return (
+    <>
+      <button type="button" data-chip="model" aria-haspopup="dialog" aria-expanded={anchor !== null}
+        aria-disabled={disabled || undefined} title={selected.id}
+        aria-label={`${t("model.chip_label")}: ${name}, ${service}`}
+        onClick={disabled ? undefined : (event) => { const next = event.currentTarget; setAnchor((now) => (now === next ? null : next)); }}
+        className={CHIP}>
+        <Mark letter={service.charAt(0)} />
+        <span className="min-w-0 truncate">{name}</span>
+        <span aria-hidden="true" className="text-[10px] text-dim">▾</span>
+      </button>
+      {anchor !== null && (
+        <PopoverPanel anchor={anchor} label={t("model.for_new")} onClose={() => setAnchor(null)} width={320}>
+          <span id={`${id}-t`} className="px-2.5 pt-1.5 text-[11.5px] font-bold uppercase tracking-[.04em] text-muted">{t("model.for_new")}</span>
+          <div role="radiogroup" aria-labelledby={`${id}-t`} className="flex flex-col gap-px">
+            {choice.models.map((model) => (
+              <label key={model.id} title={model.id}
+                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
+                <input type="radio" name={`${id}-model`} value={model.id} checked={model.id === selected.id}
+                  aria-labelledby={`${id}-${model.id}-n`}
+                  onChange={() => { choice.select(model.id); preferences?.change({ model: model.id }); }}
+                  className="peer sr-only" />
+                <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
+                <span id={`${id}-${model.id}-n`} className="min-w-0 leading-[1.35]">
+                  <span className="block truncate font-semibold">{modelLabel(model.id)}</span>
+                  <span className="block truncate text-xs text-muted">{t(`ai.provider.${model.provider}`)}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <p className={NOTE}>{t("ai.cant_check")}</p>
+        </PopoverPanel>
+      )}
+    </>
+  );
+}
+
+/** A running task's model (v6 P0-2, deviation D4): a label, no picker. The full id is the title. */
+export function TaskModelLabel() {
+  const { t } = useTranslation();
+  const info = useOwner((s) => s.taskInfo);
+  if (!info || info.model === null) return null;
+  const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
+  return (
+    <span data-chip="task-model" title={`${info.model}\n${t("model.fixed")}`} className="inline-flex min-h-[30px] items-center gap-1.5 px-2.5 text-[12.5px] text-text2">
+      {service !== null && <Mark letter={service.charAt(0)} />}
+      <span className="sr-only">{`${t("model.chip_label")}: `}</span>
+      <span className="truncate">{modelLabel(info.model)}</span>
+    </span>
+  );
+}

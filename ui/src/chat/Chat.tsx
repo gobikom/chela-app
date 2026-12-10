@@ -9,12 +9,13 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
+import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { useModelChoice } from "../layout/model-choice";
 import type { Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
@@ -84,12 +85,17 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, onFirstPromptDone }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
   taskScoped?: boolean;
   showStopHint?: boolean;
+  /** The chips under the message box (a task's locked folder and Safety, its model, Skills). */
+  bar?: ReactNode;
+  /** The message Home started this task with: sent once when the connection opens, or put back as a draft. */
+  firstPrompt?: string | null;
+  onFirstPromptDone?: () => void;
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
@@ -124,6 +130,22 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     },
   });
 
+  // The first prompt of a task started from Home goes out once, as soon as the connection is open. If it cannot
+  // be sent (or the connection is lost for good before that), it is not dropped: it comes back as the draft.
+  const firstHandled = useRef(false);
+  useEffect(() => {
+    if (firstPrompt === null || firstHandled.current) return;
+    const lost = stopped !== null || connection === "terminal" || connection === "failed";
+    if (!lost && !(interactive && connection === "open")) return;
+    firstHandled.current = true;
+    const sent = lost ? false : client.sendPrompt ? client.sendPrompt(firstPrompt) : client.send({ type: "prompt", text: firstPrompt });
+    if (sent !== true) {
+      owner.getState().fail(sent === "too_long" ? "prompt_too_long" : "send_failed");
+      setTimeout(() => restoreDraft.current?.(firstPrompt), 0);
+    } else if (!client.sendPrompt) owner.getState().addUser(firstPrompt);
+    onFirstPromptDone?.();
+  }, [firstPrompt, interactive, connection, stopped, client, owner, onFirstPromptDone]);
+
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
   const [announce, setAnnounce] = useState("");
@@ -151,7 +173,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
     maxRows: 6,
     placeholder: t("chat.placeholder"),
-    className: "min-h-[3rem] max-h-[10rem] flex-1 resize-none overflow-y-auto bg-transparent p-1 text-sm placeholder:text-muted focus:outline-none",
+    className: "min-h-[3rem] max-h-[10rem] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none",
   };
 
   return (
@@ -200,31 +222,33 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div aria-live="polite" className="sr-only">
           {announce}
         </div>
-        <ComposerPrimitive.Root className="m-3 flex shrink-0 items-end gap-2 rounded-md border border-control bg-raised p-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent">
+        <ComposerPrimitive.Root className={`m-3 ${COMPOSER_BOX} focus-within:outline focus-within:outline-2 focus-within:outline-accent`}>
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
           {composerId === "composer-input"
             ? <ComposerPrimitive.Input id="composer-input" {...composerProps} />
             : <ComposerPrimitive.Input id={composerId} {...composerProps} />}
-          {running ? (
-            <ThreadPrimitive.If running>
-              <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
-                <Button variant="ghost" shape="round">
-                  <span className="sr-only">{t("chat.interrupt")}</span>
-                  <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
+          <div className="flex items-end gap-1.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{bar}</div>
+            {running ? (
+              <ThreadPrimitive.If running>
+                <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
+                  <Button variant="ghost" shape="round">
+                    <span className="sr-only">{t("chat.interrupt")}</span>
+                    <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
+                  </Button>
+                </ComposerPrimitive.Cancel>
+              </ThreadPrimitive.If>
+            ) : (
+              <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
+                <Button shape="round">
+                  <span className="sr-only">{t("chat.send")}</span>
+                  <SendGlyph />
                 </Button>
-              </ComposerPrimitive.Cancel>
-            </ThreadPrimitive.If>
-          ) : (
-            <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
-              <Button shape="round">
-                <span className="sr-only">{t("chat.send")}</span>
-                <svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
-              </Button>
-            </ComposerPrimitive.Send>
-          )}
+              </ComposerPrimitive.Send>
+            )}
+          </div>
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>

@@ -166,16 +166,13 @@ it("shows not_saved in AI services when the model was the change", async () => {
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-it("shows the model-gone note until the user picks a model, and the New task dialog shows the default", async () => {
+it("shows the model-gone note until the user picks a model, and Home's model picker shows the default", async () => {
   const { snapshot } = setup({ language: null, sandbox: null, model: GPT.id, model_reset: false });
   await act(async () => {});
   await userEvent.setup().click(plusButton());
-  expect(screen.getByText("Model: gpt-6.2 · ChatGPT")).toBeVisible();
-  await userEvent.setup().keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Model: gpt-6.2, ChatGPT" })).toBeVisible();
   snapshot({ language: null, sandbox: null, model: null, model_reset: true });
-  await userEvent.setup().click(plusButton());
-  expect(screen.getByText("Model: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
-  await userEvent.setup().keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Model: claude-sonnet-5, Claude (Claude Code)" })).toBeVisible();
   await go("Settings");
   await tab("AI services");
   expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
@@ -197,7 +194,8 @@ it("holds a save behind a create in flight and sends exactly one after it ends",
   const { management } = setup();
   const u = userEvent.setup();
   await userEvent.setup().click(plusButton());
-  await u.click(screen.getByRole("button", { name: "Start task" }));
+  await u.type(screen.getByRole("textbox", { name: "Message to chela" }), "Tidy this folder");
+  await u.click(screen.getByRole("button", { name: "Send" }));
   const create = JSON.parse(management.sent.at(-1)!) as { type: string; request: string };
   expect(create.type).toBe("create");
   await go("Settings");

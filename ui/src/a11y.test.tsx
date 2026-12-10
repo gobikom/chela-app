@@ -247,13 +247,13 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       screen.getByText(i18n.t("welcome.folder_chosen"));
       await check();
     });
-    it("New task dialog with the native picker, after a failed pick", async () => {
+    it("Home with the native picker, after a failed pick", async () => {
       stubIpc(() => Promise.reject(new Error("denied")));
       managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await check();
-      await u.click(screen.getByRole("button", { name: i18n.t("newtask.choose") }));
+      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: i18n.t("ctx.choose") }));
       screen.getByText(i18n.t("newtask.picker_failed"));
       await check();
     });
@@ -263,27 +263,64 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await rail("ai_services");
       await check();
     });
-    it("New task dialog with recents", async () => {
+    it("Home", async () => {
       managed();
       await userEvent.setup().click(plusButton());
+      screen.getByRole("heading", { level: 1, name: i18n.t("home.title") });
+      await check();
+    });
+    it("Home with a draft, Send ready", async () => {
+      managed();
+      const u = userEvent.setup();
+      await u.click(plusButton());
+      await u.click(screen.getByRole("button", { name: new RegExp(i18n.t("home.suggest.sort.title")) }));
+      await check();
+    });
+    it("Home, two tasks open", async () => {
+      managed(choice, [initial, other]);
+      await userEvent.setup().click(plusButton());
+      expect(document.querySelector("[data-home-full]")).toHaveTextContent(i18n.t("home.full"));
+      await check();
+    });
+    it("Home, folder and Safety popover", async () => {
+      managed();
+      const u = userEvent.setup();
+      await u.click(plusButton());
+      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
       screen.getByRole("dialog");
       await check();
     });
-    it("New task dialog, empty path error", async () => {
+    it("Home, typed-path popover with the empty-path error", async () => {
       managed({ ...choice, recent_folders: [] });
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: i18n.t("newtask.start") }));
+      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: i18n.t("ctx.use_path") }));
       screen.getByRole("alert");
       await check();
     });
-    it("New task dialog, model error", async () => {
+    it("Home, model popover", async () => {
+      managed();
+      const u = userEvent.setup();
+      await u.click(plusButton());
+      await u.click(screen.getByRole("button", { name: /^(Model|โมเดล):/ }));
+      screen.getByRole("dialog");
+      await check();
+    });
+    it("Home, model error", async () => {
       const { management } = managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: i18n.t("newtask.start") }));
+      await u.type(screen.getByRole("textbox", { name: i18n.t("chat.input_label") }), "hello{Enter}");
       act(() => management().frame({ type: "rejected", reason: "model_not_offered" }));
       screen.getByText(i18n.t("ai.error.model_not_offered"));
+      await check();
+    });
+    it("a task's locked chip and its popover", async () => {
+      const { task } = managed();
+      act(() => task(first).frame(info));
+      await userEvent.setup().click(screen.getByRole("button", { name: new RegExp(`${i18n.t("ctx.locked_chip")}$`) }));
+      screen.getByRole("dialog");
       await check();
     });
     it.each(TURN_FAILURE_REASONS)("failed reply bubble: %s", async (reason) => {

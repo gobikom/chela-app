@@ -1,0 +1,157 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it } from "vitest";
+import i18n from "../i18n";
+import { plusButton } from "../test/header";
+import en from "../i18n/en.json";
+import { ManagedApp } from "../ManagedApp";
+
+class FixtureSocket {
+  readyState = 1;
+  onopen: (() => void) | null = null;
+  onclose: ((event?: { code: number }) => void) | null = null;
+  onmessage: ((message: { data: string }) => void) | null = null;
+  sent: string[] = [];
+  send(value: string) { this.sent.push(value); }
+  close() { this.onclose?.(); }
+  frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
+}
+
+const initial = { task: "0000000000000001", request: null, phase: "ready" };
+const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
+const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
+const user = () => userEvent.setup();
+
+function setup(models: object[] = [CLAUDE, GPT]) {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
+    ...(models.length > 0 && { models, default_model: (models[0] as { id: string }).id }),
+  }));
+  return management;
+}
+const sent = (management: FixtureSocket) => JSON.parse(management.sent.at(-1)!) as Record<string, string>;
+const chip = () => screen.getByRole("button", { name: /^Model:/ });
+const message = () => screen.getByRole("textbox", { name: "Message to chela" });
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+});
+
+it("shows the model chip with the default when two or more models are offered, and nothing invented", async () => {
+  setup();
+  await user().click(plusButton());
+  expect(chip()).toHaveAccessibleName("Model: claude-sonnet-5, Claude (Claude Code)");
+  expect(chip()).toHaveAttribute("title", CLAUDE.id);
+  expect(chip()).toHaveAttribute("aria-haspopup", "dialog");
+});
+
+it("its popover lists exactly the offered models, says it cannot check sign-in, and a pick sets the new task's model", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(chip());
+  const popover = screen.getByRole("dialog", { name: "Model for this new task" });
+  const radios = within(popover).getAllByRole("radio");
+  expect(radios.map((r) => r.getAttribute("value"))).toEqual([CLAUDE.id, GPT.id]);
+  expect(within(popover).getByRole("radio", { name: /claude-sonnet-5/ })).toBeChecked();
+  expect(within(popover).getByText(en["ai.cant_check"])).toBeVisible();
+  // No "Verified", no "Test connection", no key field: the app cannot check.
+  expect(popover).not.toHaveTextContent(/verified|test connection|api key/i);
+  await u.click(within(popover).getByRole("radio", { name: /gpt-6.2/ }));
+  await u.keyboard("{Escape}");
+  expect(chip()).toHaveAccessibleName("Model: gpt-6.2, ChatGPT");
+  expect(chip()).toHaveFocus();
+  await u.type(message(), "hello");
+  await u.click(screen.getByRole("button", { name: "Send" }));
+  expect(sent(management)).toMatchObject({ type: "create", folder: "~/shop", sandbox: "workspace-write", model: GPT.id });
+});
+
+it("omits model while the choice is the default, so old creates stay byte-identical", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "hello");
+  await u.click(screen.getByRole("button", { name: "Send" }));
+  expect(Object.keys(sent(management)).sort()).toEqual(["folder", "request", "sandbox", "type"]);
+});
+
+it("has no picker with one model (a plain label) or none (nothing)", async () => {
+  setup([CLAUDE]);
+  await user().click(plusButton());
+  expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
+  expect(document.querySelector('[data-chip="model"]')).toHaveTextContent("Model: claude-sonnet-5");
+  expect(document.querySelector('[data-chip="model"]')).toHaveAttribute("title", CLAUDE.id);
+});
+
+it("has no model chip at all when the bridge offers no model", async () => {
+  setup([]);
+  await user().click(plusButton());
+  expect(document.querySelector('[data-chip="model"]')).toBeNull();
+});
+
+it("model_not_offered: inline message, the draft stays, the choice resets to the default, focus on the model chip", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(chip());
+  await u.click(screen.getByRole("radio", { name: /gpt-6.2/ }));
+  await u.keyboard("{Escape}");
+  await u.type(message(), "hello");
+  await u.click(screen.getByRole("button", { name: "Send" }));
+  expect(sent(management).model).toBe(GPT.id);
+  act(() => management.frame({ type: "rejected", reason: "model_not_offered" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("That model is no longer offered. Pick another one.");
+  expect(message()).toHaveValue("hello");
+  expect(chip()).toHaveAccessibleName("Model: claude-sonnet-5, Claude (Claude Code)");
+  expect(chip()).toHaveFocus();
+  // The status line stays out of it, like folder errors.
+  expect(document.body).not.toHaveTextContent(en["tabs.manager.invalid"]);
+});
+
+it("is localized in Thai", async () => {
+  await i18n.changeLanguage("th");
+  setup();
+  await user().click(plusButton());
+  expect(screen.getByRole("button", { name: "โมเดล: claude-sonnet-5, Claude (Claude Code)" })).toBeVisible();
+  await user().click(screen.getByRole("button", { name: /^โมเดล:/ }));
+  expect(screen.getByRole("dialog", { name: "โมเดลของงานใหม่นี้" })).toBeVisible();
+});
+
+it("model_not_offered with one model left: the alert still shows and focus falls back to Send", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(chip());
+  await u.click(screen.getByRole("radio", { name: /gpt-6.2/ }));
+  await u.keyboard("{Escape}");
+  await u.type(message(), "hello");
+  await u.click(screen.getByRole("button", { name: "Send" }));
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models: [CLAUDE], default_model: CLAUDE.id,
+  }));
+  act(() => management.frame({ type: "rejected", reason: "model_not_offered" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("That model is no longer offered. Pick another one.");
+  expect(screen.queryByRole("button", { name: /^Model:/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Send" })).toHaveFocus();
+});
+
+it("a stale model choice is dropped when the catalog no longer lists it", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(chip());
+  await u.click(screen.getByRole("radio", { name: /gpt-6.2/ }));
+  const snap = (models: object[]) => ({ type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models, default_model: CLAUDE.id });
+  act(() => management.frame(snap([CLAUDE])));
+  act(() => management.frame(snap([CLAUDE, GPT])));
+  expect(chip()).toHaveAccessibleName("Model: claude-sonnet-5, Claude (Claude Code)");
+});

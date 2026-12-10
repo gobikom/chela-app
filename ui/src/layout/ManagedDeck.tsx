@@ -11,7 +11,11 @@ import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
 import { TaskView, useChangesBadge, useNewTaskAction, useSection } from "./AppShell";
 import { FolderBar } from "./FolderBar";
-import { NewTaskDialog } from "./NewTaskDialog";
+import { SkillsChip } from "./Composer";
+import { TaskContextChip } from "./FolderChip";
+import { MODEL_ERROR, createErrorKey } from "./folder";
+import { Home } from "./Home";
+import { TaskModelLabel } from "./ModelChip";
 import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport } from "./TaskStatus";
@@ -31,7 +35,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, token, open, selected, initial, closeReason, onClose, onVisible, onReport }: {
+function Panel({ task, number, token, open, selected, initial, closeReason, firstPrompt, onFirstPromptDone, onClose, onVisible, onReport }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -41,6 +45,9 @@ function Panel({ task, number, token, open, selected, initial, closeReason, onCl
   initial: boolean;
   /** Why Close does nothing right now (null while it works), in the person's language. */
   closeReason: string | null;
+  /** What Home started this task with, until the task has sent it (or given it back as a draft). */
+  firstPrompt: string | null;
+  onFirstPromptDone: () => void;
   onClose: () => void;
   /** Reports this task's store while it is the selected one, so AI services can read the visible task. */
   onVisible: (update: (current: TaskStore | null) => TaskStore | null) => void;
@@ -111,6 +118,9 @@ function Panel({ task, number, token, open, selected, initial, closeReason, onCl
               interactive={ready && client !== null}
               taskScoped
               showStopHint={ready || task.phase === "stopped"}
+              bar={<><TaskContextChip /><SkillsChip /><TaskModelLabel /></>}
+              firstPrompt={firstPrompt}
+              onFirstPromptDone={onFirstPromptDone}
             />
           </section>
           <Workspace />
@@ -149,16 +159,21 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const { preset } = useSafetyChoice();
   const modelChoice = useModelChoice();
   const [visible, setVisible] = useState<TaskStore | null>(null);
-  const [dialog, setDialog] = useState(false);
-  // A model refusal that arrives with no dialog open to explain it is shown here instead (until the next dialog).
+  // Home's draft, folder and the answer to its last create live here, so leaving Home and coming back keeps them.
+  const [draft, setDraft] = useState("");
+  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  // The message Home sent with a create; once the new task appears it becomes that task's first prompt.
+  const sending = useRef<string | null>(null);
+  const [firstPrompt, setFirstPrompt] = useState<{ task: TaskId; text: string } | null>(null);
+  const [homeSending, setHomeSending] = useState(false);
+  // A model refusal that arrives while Home is not on screen (the Welcome started the task) is shown here instead.
   const [modelRefusedClosed, setModelRefusedClosed] = useState(false);
   const wasInFlight = useRef(false);
   // Set when this deck sent a create, so only that create's result can raise the refusal notice.
   const createSent = useRef(false);
   // New task and Close wait for any command, a preferences save included (one command at a time).
   const busy = inFlight || saving;
-  const dialogOpen = useRef(false);
-  dialogOpen.current = dialog;
   // Per-task report (attention, tab state, changed files, folder), sent by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
   const [reports, setReports] = useState<Record<TaskId, TaskReport>>({});
   const onReport = useCallback((id: TaskId, next: TaskReport | null) => {
@@ -190,27 +205,47 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const [failedNotices, setFailedNotices] = useState<TaskId[]>([]);
   const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
   const deferredRemoval = useRef<ManagedTask | undefined>(undefined);
+  const homeOn = section === "home" || (section === "tasks" && !current);
+  const homeOnRef = useRef(false);
+  homeOnRef.current = homeOn;
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+  const { reset: resetModel } = modelChoice;
+  // The bridge's answer to a create this deck sent. A refusal keeps Home's draft and says why, next to the composer.
   useEffect(() => {
-    if (wasInFlight.current && !inFlight) {
-      if (createSent.current && outcome === "model_not_offered" && !dialogOpen.current) setModelRefusedClosed(true);
+    if (wasInFlight.current && !inFlight && createSent.current) {
+      const key = createErrorKey(outcome);
+      if (key !== null) {
+        if (sending.current !== null) {
+          sending.current = null;
+          setHomeSending(false);
+          setHomeError(key);
+        }
+        // Nobody is looking at Home (the person left it, or the Welcome started this create): say it here.
+        if (key === MODEL_ERROR && !homeOnRef.current) setModelRefusedClosed(true);
+        // The list changed under the choice: fall back to the default model.
+        if (key === MODEL_ERROR) resetModel();
+      } else if (outcome === "duplicate" && sending.current !== null) {
+        // The bridge already had this create: nothing new will start, so stop waiting and keep the draft.
+        sending.current = null;
+        setHomeSending(false);
+      }
       createSent.current = false;
     }
     wasInFlight.current = inFlight;
-  }, [inFlight, outcome]);
-  useEffect(() => { if (dialog) setModelRefusedClosed(false); }, [dialog]);
+  }, [inFlight, outcome, resetModel]);
+  useEffect(() => { if (homeOn) setModelRefusedClosed(false); }, [homeOn]);
+  // A refused model sends the person to where they pick another one (or to Send, when there is nothing to pick).
+  useEffect(() => {
+    if (homeError !== MODEL_ERROR || !homeOnRef.current) return;
+    const target = document.querySelector<HTMLElement>('button[data-chip="model"]') ?? document.querySelector<HTMLElement>('[data-task-action="send"]');
+    target?.focus();
+  }, [homeError]);
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
     else if (usable(newTask.current)) newTask.current?.focus();
     else empty.current?.focus();
   }
-  // After the dialog closes without starting: "+" when it is usable, else the nearest focusable spot. Never the page.
-  const restoreFocus = useRef(false);
-  useLayoutEffect(() => {
-    if (dialog || !restoreFocus.current) return;
-    restoreFocus.current = false;
-    if (usable(newTask.current)) newTask.current?.focus();
-    else focusCurrent();
-  });
   useLayoutEffect(() => {
     const previous = lastFocus.current;
     if (previous && (!previous.isConnected || previous.matches(":disabled") || (current && previous === empty.current)) &&
@@ -261,7 +296,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
     }));
   }, [tasks, startupFailures, pendingClose, acceptedCloses]);
 
-  // Sends a create with the folder plus this session's Safety (or the given one) and model, as the New task dialog does.
+  // Sends a create with the folder plus this session's Safety (or the given one) and model.
   function startIn(folder: string, sandbox?: SafetyChoice): boolean {
     const sent = create({
       folder,
@@ -280,10 +315,20 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
     if (added) {
       follow.current = null;
       setRequested(added.task);
-    } else if (!inFlight && outcome !== null && outcome !== "accepted") {
+      // A task started from Home: show it, and hand it the message Home was holding.
+      const text = sending.current;
+      if (text !== null) {
+        sending.current = null;
+        setHomeSending(false);
+        setDraft("");
+        setFirstPrompt({ task: added.task, text });
+      }
+      // Followed to the new task, wherever it was started from.
+      if (sectionRef.current === "home") show("tasks");
+    } else if (!inFlight && outcome !== null && outcome !== "accepted" && outcome !== "duplicate") {
       follow.current = null;
     }
-  }, [tasks, inFlight, outcome]);
+  }, [tasks, inFlight, outcome, show]);
   const welcomeStart = {
     available: connected && tasks.length < 2,
     start: (folder: string, sandbox: SafetyChoice | undefined) => {
@@ -297,14 +342,33 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const unlistedFailures = failedNotices.filter((id) =>
     !tasks.some((task) => task.task === id && startupFailed(task.phase)));
 
-  // Why "New task" cannot run right now (null when it can); shown to the person, never raw bridge text.
-  const newTaskReason = !connected ? t("tabs.reason.offline") : tasks.length >= 2 ? t("tabs.reason.limit") : busy ? t("tabs.reason.busy") : null;
-  const openNewTask = () => {
-    // Leave Settings first so the task view is what the dialog opens over.
-    flushSync(() => show("tasks"));
-    setDialog(true);
-  };
-  useNewTaskAction({ reason: newTaskReason, open: openNewTask });
+  // Home is always reachable: it says itself why Send cannot run (offline, two tasks open, busy), in words.
+  const [homeFocus, setHomeFocus] = useState(0);
+  const openNewTask = () => { show("home"); setHomeFocus((n) => n + 1); };
+  useNewTaskAction({ reason: null, open: openNewTask });
+  const recent = recentFolders;
+  const homeFolder = pickedFolder ?? recent[0] ?? null;
+  function sendHome() {
+    const text = draft.trim();
+    if (text === "" || homeFolder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return;
+    setHomeError(null);
+    follow.current = tasks.map((task) => task.task);
+    sending.current = text;
+    setHomeSending(true);
+    if (!startIn(homeFolder)) {
+      follow.current = null;
+      sending.current = null;
+      setHomeSending(false);
+      setHomeError("tabs.manager.not_sent");
+    }
+  }
+  // A task that vanished before it could take Home's message (it failed to start) gives the message back.
+  useEffect(() => {
+    if (firstPrompt && !tasks.some((task) => task.task === firstPrompt.task)) {
+      setDraft((now) => (now === "" ? firstPrompt.text : now));
+      setFirstPrompt(null);
+    }
+  }, [tasks, firstPrompt]);
   const headerContent = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
@@ -349,8 +413,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           );
         })}
       </div>
-      <TipButton ref={newTask} data-task-action="new" label={t("tabs.new")} reason={newTaskReason} side="below-start" onActivate={openNewTask}
-        className={`grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${newTaskReason ? "text-dim" : "text-muted"}`}>
+      <TipButton ref={newTask} data-task-action="new" label={t("tabs.new")} side="below-start" onActivate={openNewTask}
+        className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg">
         <Icon name="plus" size={16} />
         <span className="sr-only">{t("tabs.new")}</span>
       </TipButton>
@@ -403,9 +467,9 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
         )}
       </div>
       <VisibleTask store={visible}>
-      <TaskView className="flex min-h-0 flex-1 flex-col">
+      <TaskView className={current ? "flex min-h-0 flex-1 flex-col" : "shrink-0"}>
       <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
-        tabIndex={-1} className="px-3 text-sm text-muted">
+        tabIndex={-1} className="sr-only">
         {connected && !current && t("tabs.empty")}
       </div>
       {tasks.map((task, index) => (
@@ -418,31 +482,23 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           initial={task.request === null}
           number={index + 1}
           closeReason={!connected ? t("tabs.reason.offline") : busy ? t("tabs.reason.busy") : task.phase === "closing" ? t("tabs.reason.closing") : task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped" ? t("tabs.reason.close_unavailable") : null}
+          firstPrompt={firstPrompt?.task === task.task ? firstPrompt.text : null}
+          onFirstPromptDone={() => setFirstPrompt((now) => (now?.task === task.task ? null : now))}
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
           onReport={onReport}
         />
       ))}
       </TaskView>
+      {homeOn && (
+        <Home draft={draft} onDraft={(text) => { setDraft(text); }} folder={homeFolder} recent={recent}
+          onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
+          full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
+          onSend={sendHome} focusKey={section === "home" ? homeFocus : 0} />
+      )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
       <Welcome folderStart={welcomeStart} />
       </VisibleTask>
-      {dialog && (
-        <NewTaskDialog
-          recent={recentFolders}
-          inFlight={inFlight}
-          outcome={outcome}
-          start={(folder) => startIn(folder)}
-          openSettings={() => { setDialog(false); show("safety_settings", { focusHeading: true }); }}
-          openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
-          close={(accepted) => {
-            // After a cancel the "+" button gets focus back (once the dialog's inert backdrop is gone);
-            // after an accepted start the focus recovery above moves it to the new task.
-            restoreFocus.current = !accepted;
-            setDialog(false);
-          }}
-        />
-      )}
     </div>
   );
 }

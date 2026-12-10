@@ -51,11 +51,13 @@ export function useDismissibleTip(hostId: string) {
   };
 }
 
-type Side = "right" | "below-start" | "below-end";
+type Side = "right" | "below-start" | "below-end" | "above-start";
 const PLACE: Record<Side, { tip: string; bridge: string }> = {
   right: { tip: "start-[calc(100%+10px)] top-1/2 -translate-y-1/2", bridge: "-start-[10px] inset-y-0 w-[10px]" },
   "below-start": { tip: "start-0 top-[calc(100%+8px)]", bridge: "-top-2 inset-x-0 h-2" },
   "below-end": { tip: "end-0 top-[calc(100%+8px)]", bridge: "-top-2 inset-x-0 h-2" },
+  // For controls at the bottom of the window (the task composer), where a label below would extend the page.
+  "above-start": { tip: "start-0 bottom-[calc(100%+8px)]", bridge: "-bottom-2 inset-x-0 h-2" },
 };
 
 /** The label. `invisible` (not just transparent) while hidden, so it neither shows nor catches the pointer. */
