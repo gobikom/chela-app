@@ -58,7 +58,7 @@ it("CLI: one Tab stop, a named tablist, and the tab controls a labelled tabpanel
   const plus = within(screen.getByRole("banner")).getByRole("button", { name: "New task" });
   expect(plus).toHaveAttribute("aria-disabled", "true");
   expect(plus).toHaveAccessibleDescription("This window runs one task.");
-  expect(plus.querySelector("[data-tip]")).toHaveTextContent("This window runs one task.");
+  expect(plus.querySelector("[data-tip]")).toHaveAttribute("data-reason", "This window runs one task.");
 });
 
 it("has one h1 on the Tasks screen (F12)", () => {

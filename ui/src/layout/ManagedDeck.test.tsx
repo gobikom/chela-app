@@ -107,16 +107,21 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   await user.type(panel.getByRole("textbox"), "keep A");
   await user.click(closeBtn(2));
   expect(management.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: second }]);
-  expect(closeBtn(1)).toBeDisabled();
-  expect(closeBtn(2)).toBeDisabled();
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
+  expect(closeBtn(2)).toHaveAttribute("aria-disabled", "true");
+  // Disabled, not hidden: still focusable, with the reason described and drawn in its tooltip.
+  expect(closeBtn(1)).toHaveAccessibleDescription("Another task action is still in progress.");
+  expect(closeBtn(1).querySelector("[data-tip]")).toHaveAttribute("data-reason", "Another task action is still in progress.");
   act(() => management.frame({ type: "result", operation: "close", id: second, disposition: "accepted" }));
   expect(screen.getByRole("tab", { name: /^Task 2/ })).toBeInTheDocument();
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "closing" }] }));
   expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(b.closed).toBe(true);
+  expect(closeBtn(2)).toHaveAccessibleDescription("This task is already closing.");
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "unconfirmed" }] }));
-  expect(closeBtn(1)).toBeEnabled();
-  expect(closeBtn(2)).toBeDisabled();
+  expect(closeBtn(2)).toHaveAccessibleDescription("This task can't be closed in its current state.");
+  expect(closeBtn(1)).not.toHaveAttribute("aria-disabled");
+  expect(closeBtn(2)).toHaveAttribute("aria-disabled", "true");
   expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(document.getElementById(`composer-${second}`)).toBeDisabled();
   expect(screen.getByText("Task 2: Task exit could not be confirmed")).toBeVisible();
@@ -387,7 +392,7 @@ it("retains a failed startup with unresolved exit and attributes its eventual re
   expect(within(updates).getByText("Task 1: Task could not start. Its exit could not be confirmed")).toBeVisible();
   expect(within(updates).getByText("Quit Chela App.")).toBeVisible();
   expect(within(updates).queryByText(/switch to another task/i)).toBeNull();
-  expect(closeBtn(1)).toBeDisabled();
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect(within(updates).getByText("Task could not start")).toBeVisible();
   expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
@@ -440,7 +445,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(screen.getByRole("textbox")).toHaveValue("unsent draft");
   expect(screen.getByRole("textbox")).toBeDisabled();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  expect(closeBtn(1)).toBeEnabled();
+  expect(closeBtn(1)).not.toHaveAttribute("aria-disabled");
   expect(open).toHaveBeenCalledTimes(3);
   view.unmount();
 
@@ -533,8 +538,8 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   expect(within(updates).getByText("Switch to another task or quit Chela App.")).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
   expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
-  expect(closeBtn(1)).toBeDisabled();
-  expect(closeBtn(2)).toBeEnabled();
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
+  expect(closeBtn(2)).not.toHaveAttribute("aria-disabled");
   expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   try {
     await act(() => i18n.changeLanguage("th"));
@@ -772,7 +777,7 @@ it("never re-shows a dismissed model refusal when a preferences save or another 
   // A save keeps New task and Close disabled while it waits, and its result raises nothing.
   view.rerender(<ManagedDeck {...props} inFlight={false} saving outcome="model_not_offered" />);
   expect(plusButton()).toHaveAttribute("aria-disabled", "true");
-  expect(closeBtn(1)).toBeDisabled();
+  expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
   view.rerender(<ManagedDeck {...props} inFlight={false} saving={false} outcome="model_not_offered" />);
   expect(screen.queryByText(refusal)).toBeNull();
   expect(plusButton()).not.toHaveAttribute("aria-disabled");
@@ -841,3 +846,4 @@ it("keeps the model-refusal status region mounted before its text, so it is anno
   expect(region()).toBe(before);
   expect(before).toHaveTextContent("That model is no longer offered. Pick another one.");
 });
+

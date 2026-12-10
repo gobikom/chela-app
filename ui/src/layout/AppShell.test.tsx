@@ -50,7 +50,7 @@ it("shows the Changes count in its name and a badge, only when files changed", (
   expect(document.querySelector("[data-badge]")).toBeNull();
   view.rerender(<AppShell><Badge count={14} /></AppShell>);
   const changes = screen.getByRole("button", { name: "Changes, 14 files" });
-  expect(changes.querySelector("[data-badge]")).toHaveTextContent("14");
+  expect(changes.querySelector("[data-badge]")).toHaveAttribute("data-count", "14");
   view.rerender(<AppShell><Badge count={1} /></AppShell>);
   expect(screen.getByRole("button", { name: "Changes, 1 file" })).toBeInTheDocument();
 });
@@ -60,7 +60,7 @@ it("gives every rail button a tooltip label, shown on hover and on keyboard focu
   const user = userEvent.setup();
   const settings = screen.getByRole("button", { name: "Settings" });
   const tip = settings.querySelector<HTMLElement>("[data-tip]")!;
-  expect(tip).toHaveTextContent("Settings");
+  expect(tip).toHaveAttribute("data-label", "Settings");
   expect(tip).toHaveAttribute("aria-hidden", "true");
   expect(tip).toHaveAttribute("data-shown", "false");
   await user.hover(settings);
@@ -73,20 +73,21 @@ it("gives every rail button a tooltip label, shown on hover and on keyboard focu
   expect(tip).toHaveAttribute("data-shown", "true");
 });
 
-it("WCAG 1.4.13: the tooltip stays while the pointer is over it, and Escape anywhere dismisses it until re-entry", async () => {
+it("WCAG 1.4.13: the tooltip is hoverable via its bridge, stays while the pointer is over it, and Escape anywhere dismisses it until re-entry", async () => {
   render(<AppShell><button type="button">elsewhere</button></AppShell>);
   const user = userEvent.setup();
   const changes = screen.getByRole("button", { name: "Changes" });
   const tip = changes.querySelector<HTMLElement>("[data-tip]")!;
-  // Hoverable: it is a child of the control (the pointer moving onto it is still "over the control"), never pointer-events-none, and it bridges the gap.
-  expect(tip.className).not.toContain("pointer-events-none");
-  expect(tip.className).toContain("before:inset-y-0");
+  const bridge = tip.querySelector<HTMLElement>("[data-tip-bridge]")!;
   await user.hover(changes);
   expect(tip).toHaveAttribute("data-shown", "true");
+  expect(tip.className).toMatch(/(^|\s)visible(\s|$)/);
+  // Not in the way until the pointer has travelled onto it through the bridge: it then takes the pointer and stays.
+  expect(tip.className).toContain("pointer-events-none");
+  await user.hover(bridge);
+  expect(tip.className).toContain("pointer-events-auto");
   await user.hover(tip);
   expect(tip).toHaveAttribute("data-shown", "true");
-  // Hidden labels are `invisible`, so they cannot catch the pointer; shown ones are `visible`.
-  expect(tip.className).toMatch(/(^|\s)visible(\s|$)/);
   // Escape from a different focused element (the control itself is not focused): a document listener hears it.
   screen.getByRole("button", { name: "elsewhere" }).focus();
   await user.keyboard("{Escape}");
@@ -95,6 +96,32 @@ it("WCAG 1.4.13: the tooltip stays while the pointer is over it, and Escape anyw
   await user.unhover(tip);
   await user.hover(changes);
   expect(tip).toHaveAttribute("data-shown", "true");
+});
+
+it("the tooltip never blocks other content: gone when the pointer leaves, and on a press anywhere else", async () => {
+  render(<AppShell><button type="button">elsewhere</button></AppShell>);
+  const user = userEvent.setup();
+  const customize = screen.getByRole("button", { name: "Customize" });
+  const tip = customize.querySelector<HTMLElement>("[data-tip]")!;
+  await user.hover(customize);
+  await user.hover(tip.querySelector("[data-tip-bridge]")!);
+  expect(tip.className).toContain("pointer-events-auto");
+  await user.unhover(customize);
+  expect(tip).toHaveAttribute("data-shown", "false");
+  expect(tip.className).toContain("pointer-events-none");
+  // A press somewhere else dismisses it even while the pointer is still counted as over the control.
+  await user.hover(customize);
+  expect(tip).toHaveAttribute("data-shown", "true");
+  await user.pointer({ keys: "[MouseLeft>]", target: screen.getByRole("button", { name: "elsewhere" }) });
+  expect(tip).toHaveAttribute("data-shown", "false");
+});
+
+it("the visible label text equals the name: the tooltip words and the badge number are drawn by CSS, not DOM text", () => {
+  render(<AppShell><Badge count={14} /></AppShell>);
+  const changes = screen.getByRole("button", { name: "Changes, 14 files" });
+  expect(changes).toHaveTextContent(/^$/);
+  expect(changes.querySelector("[data-tip]")).toHaveAttribute("data-label", "Changes, 14 files");
+  expect(changes.querySelector("[data-badge]")).toHaveAttribute("data-count", "14");
 });
 
 it("Escape is only listened for while a tooltip is shown", async () => {

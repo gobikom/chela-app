@@ -132,9 +132,10 @@ test("tooltips: hover shows the reason on a disabled control, the pointer can mo
   await search.hover();
   const tip = search.locator("[data-tip]");
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveText("Coming soon");
+  await expect(tip).toHaveAttribute("data-reason", "Coming soon");
   await expectAxeClean(page, "disabled Search tooltip shown");
-  // Onto the label itself (hoverable): it stays.
+  // Onto the label itself (hoverable) the way a pointer travels: across the bridge, then onto it. It stays.
+  await tip.locator("[data-tip-bridge]").hover();
   await tip.hover();
   await expect(tip).toBeVisible();
   await page.keyboard.press("Escape");
@@ -145,6 +146,75 @@ test("tooltips: hover shows the reason on a disabled control, the pointer can mo
   await expect(page.locator('[data-rail="settings"] [data-tip]')).toBeVisible();
   await expectAxeClean(page, "rail tooltip on focus");
 });
+
+/** Switches the UI language through Settings, as a person would. */
+async function useThai(page: Page) {
+  await page.locator('[data-rail="settings"]').click();
+  await page.getByRole("tab", { name: "Language & display" }).click();
+  await page.getByText("ไทย", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "th");
+}
+
+/** axe's experimental label-content-name-mismatch (WCAG 2.5.3) is off by default; the rail's badge and tooltip must pass it. */
+async function expectLabelInName(page: Page, step: string) {
+  const { violations } = await new AxeBuilder({ page }).withRules(["label-content-name-mismatch"]).analyze();
+  expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`), `label in name at: ${step}`).toEqual([]);
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+    test(`rail Changes with a badge and its tooltip shown is axe-clean, label-content-name included (${lang} ${width}x${height})`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const bridge = await installFakeBridge(page);
+      await page.goto(MANAGED_ROUTE);
+      await startTaskWithKeyboard(page);
+      bridge.push({ type: "changed_files", files: ["a.md", "b.md"], more: 12, outside: 0, unshown: 0, unlisted: false });
+      if (lang === "th") await useThai(page);
+      const changes = page.locator('[data-rail="changes"]');
+      await expect(changes.locator("[data-badge]")).toHaveAttribute("data-count", "14");
+      await changes.hover();
+      await expect(changes.locator("[data-tip]")).toBeVisible();
+      await expectAxeClean(page, `badge + tooltip ${lang} ${width}x${height}`);
+      await expectLabelInName(page, `badge + tooltip ${lang} ${width}x${height}`);
+      // Same by keyboard focus.
+      await page.mouse.move(width / 2, height / 2);
+      await page.locator('[data-rail="customize"]').focus();
+      await page.keyboard.press("ArrowUp");
+      await expect(changes.locator("[data-tip]")).toBeVisible();
+      await expectLabelInName(page, `badge + focus tooltip ${lang} ${width}x${height}`);
+    });
+  }
+}
+
+for (const lang of ["en", "th"] as const) {
+  test(`960x640 (${lang}): a click aimed at the Skills tab right after hovering the rail is not caught by a tooltip`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    if (lang === "th") await useThai(page);
+    await page.locator('[data-rail="customize"]').click();
+    const skills = page.getByRole("tab", { name: lang === "en" ? "Skills" : "สกิล" });
+    const instructions = page.getByRole("tab", { name: lang === "en" ? "Instructions" : "คำสั่งประจำ" });
+    for (const rail of ["home", "customize"]) {
+      await page.locator(`[data-rail="${rail}"]`).hover();
+      await expect(page.locator(`[data-rail="${rail}"] [data-tip]`)).toBeVisible();
+      // Straight from the rail to the tab: the click must land on the tab (Playwright fails it if anything intercepts).
+      await instructions.click({ timeout: 3000 });
+      await expect(instructions).toHaveAttribute("aria-selected", "true");
+      await page.locator(`[data-rail="${rail}"]`).hover();
+      await skills.click({ timeout: 3000 });
+      await expect(skills).toHaveAttribute("aria-selected", "true");
+    }
+    // The hoverable part still works: onto the bridge, then the label, and it stays.
+    await page.locator('[data-rail="settings"]').hover();
+    const tip = page.locator('[data-rail="settings"] [data-tip]');
+    await expect(tip).toBeVisible();
+    await page.locator('[data-rail="settings"] [data-tip-bridge]').hover();
+    await tip.hover();
+    await expect(tip).toBeVisible();
+  });
+}
 
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });

@@ -146,6 +146,8 @@
   "tabs.reason.busy": "ยังทำคำสั่งงานก่อนหน้าไม่เสร็จ",
   "tabs.reason.offline": "ยังไม่ได้เชื่อมต่อกับตัวควบคุมงาน",
   "tabs.reason.single": "หน้าต่างนี้รันได้ทีละงานเดียว",
+  "tabs.reason.closing": "งานนี้กำลังปิดอยู่แล้ว",
+  "tabs.reason.close_unavailable": "ปิดงานนี้ไม่ได้ในสถานะตอนนี้",
   "tabs.soon": "เร็ว ๆ นี้",
   "workspace.activity": "กิจกรรม",
   "workspace.activity.input_not_accepted": "ไม่ได้รับข้อมูลที่ส่งเข้าไป",

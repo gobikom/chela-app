@@ -124,7 +124,7 @@ function RailButton({ slot, index, focus, setFocus, refs, current, count, reason
       tabIndex={index === focus ? 0 : -1}
       onFocus={() => setFocus(index)}
       onActivate={onActivate}
-      label={label}
+      label={name}
       reason={reason}
       aria-label={name}
       aria-current={current ? "page" : undefined}
@@ -133,10 +133,10 @@ function RailButton({ slot, index, focus, setFocus, refs, current, count, reason
     >
       <Icon name={slot.icon} size={20} />
       {slot.key === "changes" && count > 0 && (
-        <span aria-hidden="true" data-badge
-          className="absolute right-0 top-px h-[18px] min-w-[18px] rounded-full bg-accent px-[5px] text-center text-[10.5px] font-extrabold leading-[18px] text-accent-fg">
-          {count}
-        </span>
+        // The number is drawn by CSS, not DOM text: the button's name ("Changes, 14 files") already says it, and a
+        // second visible text node would have to be inside that name (WCAG 2.5.3).
+        <span aria-hidden="true" data-badge data-count={count}
+          className="absolute right-0 top-px h-[18px] min-w-[18px] rounded-full bg-accent px-[5px] text-center text-[10.5px] font-extrabold leading-[18px] text-accent-fg after:content-[attr(data-count)]" />
       )}
     </TipButton>
   );

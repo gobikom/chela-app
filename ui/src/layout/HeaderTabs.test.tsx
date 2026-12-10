@@ -75,7 +75,7 @@ it("sums the changed files of the open tasks into the rail badge and drops a tas
   act(() => task(first).frame({ type: "changed_files", files: ["a", "b"], more: 1, outside: 0, unshown: 0, unlisted: false }));
   act(() => task(second).frame({ type: "changed_files", files: ["c"], more: 0, outside: 0, unshown: 0, unlisted: false }));
   expect(screen.getByRole("button", { name: "Changes, 4 files" })).toBeInTheDocument();
-  expect(document.querySelector("[data-badge]")).toHaveTextContent("4");
+  expect(document.querySelector("[data-badge]")).toHaveAttribute("data-count", "4");
 });
 
 it("the rail's New task runs the same dialog as +, and is disabled when two tasks are open", async () => {
@@ -108,9 +108,9 @@ it("drops a closed task's share of the badge when a snapshot no longer lists it"
   const { task, management } = setup();
   act(() => task(first).frame({ type: "changed_files", files: ["a", "b"], more: 1, outside: 0, unshown: 0, unlisted: false }));
   act(() => task(second).frame({ type: "changed_files", files: ["c"], more: 0, outside: 0, unshown: 0, unlisted: false }));
-  expect(document.querySelector("[data-badge]")).toHaveTextContent("4");
+  expect(document.querySelector("[data-badge]")).toHaveAttribute("data-count", "4");
   act(() => management().frame({ type: "snapshot", tasks: [other], sandbox_choice: true, recent_folders: ["~/shop"] }));
-  expect(document.querySelector("[data-badge]")).toHaveTextContent("1");
+  expect(document.querySelector("[data-badge]")).toHaveAttribute("data-count", "1");
   expect(screen.getByRole("button", { name: "Changes, 1 file" })).toBeInTheDocument();
   act(() => management().frame({ type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/shop"] }));
   expect(document.querySelector("[data-badge]")).toBeNull();
@@ -123,7 +123,7 @@ it("says why New task cannot run: at the limit, in the rail and on +, to the eye
   for (const button of [rail, plusButton()]) {
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAccessibleDescription("Two tasks are open. Close one to start another.");
-    expect(button.querySelector("[data-tip]")).toHaveTextContent("Two tasks are open. Close one to start another.");
+    expect(button.querySelector("[data-tip]")).toHaveAttribute("data-reason", "Two tasks are open. Close one to start another.");
   }
 });
 

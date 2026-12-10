@@ -1,28 +1,43 @@
-import { forwardRef, useEffect, useId, useState, type ButtonHTMLAttributes, type FocusEvent, type ReactNode } from "react";
+import { forwardRef, useEffect, useId, useState, type ButtonHTMLAttributes, type FocusEvent } from "react";
 
 /**
- * Hover/focus label for a control (WCAG 1.4.13). It is shown while the pointer is over the control OR the label itself
- * (the label is a child of the control and a 10px bridge closes the gap, so the pointer can travel onto it), and while
- * the control has keyboard focus. Escape dismisses it from anywhere on the page while it is shown, until the control is
- * entered or focused again. It is decoration (`aria-hidden`): the control carries its own name and, when it is disabled,
- * a hidden description with the reason.
+ * Hover/focus label for a control (WCAG 1.4.13). It is shown while the pointer is over the control OR the label itself,
+ * and while the control has keyboard focus. It goes away as soon as the pointer has left both, on a press anywhere else,
+ * and on Escape from anywhere on the page, until the control is entered or focused again.
+ *
+ * It must not block the page: the label ignores the pointer until the pointer has actually travelled onto it through the
+ * 10px bridge beside the control, so a pointer that goes straight to some other control (or a click aimed there) reaches
+ * that control, not the label. Its words are drawn by CSS from data attributes: they are decoration (`aria-hidden`, and
+ * not text in the DOM), because the control carries its own name and, when disabled, a hidden description with the reason.
+ * That also keeps the control's visible label text equal to its name (WCAG 2.5.3).
  */
-export function useDismissibleTip() {
+export function useDismissibleTip(hostId: string) {
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [engaged, setEngaged] = useState(false);
   const active = hover || focus;
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setDismissed(true); };
+    const onPress = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest(`[data-tip-host="${hostId}"]`)) setDismissed(true);
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [active]);
+    document.addEventListener("pointerdown", onPress, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPress, true);
+    };
+  }, [active, hostId]);
   return {
     shown: active && !dismissed,
+    engaged,
+    engage: () => setEngaged(true),
     handlers: {
       onPointerEnter: () => { setHover(true); setDismissed(false); },
-      onPointerLeave: () => setHover(false),
+      onPointerLeave: () => { setHover(false); setEngaged(false); },
       onFocus: (event: FocusEvent<HTMLElement>) => {
         // Keyboard focus only: a click's focus must not keep the label up after the pointer leaves.
         let visible = true;
@@ -35,18 +50,22 @@ export function useDismissibleTip() {
 }
 
 type Side = "right" | "below-start" | "below-end";
-const PLACE: Record<Side, string> = {
-  right: "start-[calc(100%+10px)] top-1/2 -translate-y-1/2 before:-start-[10px] before:inset-y-0 before:w-[10px]",
-  "below-start": "start-0 top-[calc(100%+8px)] before:-top-2 before:inset-x-0 before:h-2",
-  "below-end": "end-0 top-[calc(100%+8px)] before:-top-2 before:inset-x-0 before:h-2",
+const PLACE: Record<Side, { tip: string; bridge: string }> = {
+  right: { tip: "start-[calc(100%+10px)] top-1/2 -translate-y-1/2", bridge: "-start-[10px] inset-y-0 w-[10px]" },
+  "below-start": { tip: "start-0 top-[calc(100%+8px)]", bridge: "-top-2 inset-x-0 h-2" },
+  "below-end": { tip: "end-0 top-[calc(100%+8px)]", bridge: "-top-2 inset-x-0 h-2" },
 };
 
-/** The label itself. `invisible` (not opacity) while hidden, so it neither shows nor catches the pointer. */
-export function TipLabel({ shown, side = "right", children }: { shown: boolean; side?: Side; children: ReactNode }) {
+/** The label. `invisible` (not just transparent) while hidden, so it neither shows nor catches the pointer. */
+export function TipLabel({ shown, engaged, onEngage, side = "right", label, reason }: {
+  shown: boolean; engaged: boolean; onEngage: () => void; side?: Side; label?: string; reason?: string | null;
+}) {
+  const place = PLACE[side];
   return (
-    <span aria-hidden="true" data-tip data-shown={shown}
-      className={`absolute z-40 w-max max-w-[260px] whitespace-normal rounded-lg border border-line2 bg-[#2a2a2a] px-2.5 py-1 text-start text-[12.5px] font-semibold leading-normal text-fg shadow-[0_8px_20px_rgba(0,0,0,.5)] before:absolute before:content-[''] ${PLACE[side]} ${shown ? "visible" : "invisible"}`}>
-      {children}
+    <span aria-hidden="true" data-tip data-shown={shown} data-label={label} data-reason={reason ?? undefined}
+      className={`absolute z-40 w-max max-w-[260px] whitespace-normal rounded-lg border border-line2 bg-[#2a2a2a] px-2.5 py-1 text-start text-[12.5px] leading-normal text-fg shadow-[0_8px_20px_rgba(0,0,0,.5)] before:block before:font-semibold before:content-[attr(data-label)] after:block after:font-normal after:text-text2 after:content-[attr(data-reason)] ${place.tip} ${shown ? "visible" : "invisible"} ${shown && engaged ? "pointer-events-auto" : "pointer-events-none"}`}>
+      {/* The bridge over the gap is the only part that listens before the pointer has arrived. */}
+      <span data-tip-bridge onPointerEnter={onEngage} className={`pointer-events-auto absolute ${place.bridge}`} />
     </span>
   );
 }
@@ -68,7 +87,7 @@ export const TipButton = forwardRef<HTMLButtonElement, Props>(function TipButton
   { label, reason = null, side = "right", onActivate, className = "", children, onFocus, onBlur, onPointerEnter, onPointerLeave, ...rest }, ref,
 ) {
   const reasonId = useId();
-  const tip = useDismissibleTip();
+  const tip = useDismissibleTip(reasonId);
   const disabled = reason !== null;
   return (
     <button
@@ -82,14 +101,12 @@ export const TipButton = forwardRef<HTMLButtonElement, Props>(function TipButton
       onPointerLeave={(event) => { tip.handlers.onPointerLeave(); onPointerLeave?.(event); }}
       onFocus={(event) => { tip.handlers.onFocus(event); onFocus?.(event); }}
       onBlur={(event) => { tip.handlers.onBlur(); onBlur?.(event); }}
+      data-tip-host={reasonId}
       className={`relative ${className}`}
     >
       {children}
       {(label || reason) && (
-        <TipLabel shown={tip.shown} side={side}>
-          {label && <span>{label}</span>}
-          {reason && <span className={label ? "block font-normal text-text2" : undefined}>{reason}</span>}
-        </TipLabel>
+        <TipLabel shown={tip.shown} engaged={tip.engaged} onEngage={tip.engage} side={side} label={label} reason={reason} />
       )}
       {disabled && <span id={reasonId} hidden>{reason}</span>}
     </button>

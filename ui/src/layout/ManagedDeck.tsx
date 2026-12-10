@@ -31,7 +31,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, token, open, selected, initial, closeDisabled, onClose, onVisible, onReport }: {
+function Panel({ task, number, token, open, selected, initial, closeReason, onClose, onVisible, onReport }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -39,7 +39,8 @@ function Panel({ task, number, token, open, selected, initial, closeDisabled, on
   open?: Open;
   selected: boolean;
   initial: boolean;
-  closeDisabled: boolean;
+  /** Why Close does nothing right now (null while it works), in the person's language. */
+  closeReason: string | null;
   onClose: () => void;
   /** Reports this task's store while it is the selected one, so AI services can read the visible task. */
   onVisible: (update: (current: TaskStore | null) => TaskStore | null) => void;
@@ -95,11 +96,11 @@ function Panel({ task, number, token, open, selected, initial, closeDisabled, on
         {/* The task's own header row: where it works and how much it may change, plus Close. */}
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
-          <button data-task-action="close" type="button" aria-label={t("tabs.close", { number })} title={t("tabs.close", { number })}
-            disabled={closeDisabled} onClick={onClose}
-            className="ms-auto grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg disabled:opacity-50">
+          <TipButton data-task-action="close" aria-label={t("tabs.close", { number })} label={t("tabs.close", { number })}
+            reason={closeReason} side="below-end" onActivate={onClose}
+            className={`ms-auto grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${closeReason ? "text-dim" : "text-muted"}`}>
             <Icon name="x" size={14} />
-          </button>
+          </TipButton>
         </div>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
@@ -416,7 +417,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           selected={current?.task === task.task}
           initial={task.request === null}
           number={index + 1}
-          closeDisabled={!connected || busy || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
+          closeReason={!connected ? t("tabs.reason.offline") : busy ? t("tabs.reason.busy") : task.phase === "closing" ? t("tabs.reason.closing") : task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped" ? t("tabs.reason.close_unavailable") : null}
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
           onReport={onReport}
