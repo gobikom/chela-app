@@ -159,3 +159,55 @@ test("setup page: enabled control borders reach 3:1 against both sides", async (
     expect(r.inside, `${r.id} border vs its own fill`).toBeGreaterThanOrEqual(3);
   }
 });
+
+const SIGN_IN = {
+  codex_command: "'/Applications/My Tools/chela' login codex",
+  grok_command: "'/Applications/My Tools/chela' login grok",
+  grok_unconfirmed: false,
+};
+
+for (const lang of ["en", "th"] as const) {
+  test(`setup page (${lang}): the sign-in page is axe-clean, numbered inside the column, no ring on the heading`, async ({ page }) => {
+    await open(page, { ...base, mode: "failed", need: null, failure: "sign_in", editable: true, sign_in: SIGN_IN }, lang);
+    await expect(page.locator("#view-failed")).toBeVisible();
+    await expect(page.locator("#signin")).toBeVisible();
+    await expect(page.locator("#title")).toHaveText(lang === "en" ? "Sign in to your AI service" : "เข้าสู่ระบบบริการ AI");
+    await expect(page.locator("#signin-cmd-codex")).toHaveText(SIGN_IN.codex_command);
+    await expect(page.locator("#signin-cmd-grok")).toHaveText(SIGN_IN.grok_command);
+    await expect(page.locator("#signin-opt-key")).toBeVisible();
+    await expect(page.locator("#failed-change")).toBeVisible();
+    // Two steps, each number inside the content column (not hanging left of it).
+    const items = page.locator("#signin ol.steps > li");
+    await expect(items).toHaveCount(2);
+    const column = await page.locator("#view-failed").boundingBox();
+    for (let i = 0; i < 2; i++) {
+      const box = await items.nth(i).boundingBox();
+      expect(box!.x, `step ${i + 1} left`).toBeGreaterThanOrEqual(column!.x);
+    }
+    const numbers = await items.evaluateAll((lis) => lis.map((li) => getComputedStyle(li, "::before").content));
+    expect(numbers.every((c) => c !== "none" && c !== "")).toBe(true);
+    // The failure moved focus to the heading on load (announced), with no visible ring.
+    await expect(page.locator("#title")).toBeFocused();
+    expect(await page.locator("#title").evaluate((h) => getComputedStyle(h).outlineStyle)).toBe("none");
+    await expectAxeClean(page, `sign-in ${lang}`);
+    for (const r of await borderContrasts(page, ["signin-copy-codex", "signin-copy-grok"])) {
+      expect(r.opaque, `${r.id} has a solid border (${r.border})`).toBe(true);
+      expect(r.outside, `${r.id} border vs background behind it`).toBeGreaterThanOrEqual(3);
+    }
+
+    // Grok not confirmed: its row says so, without a command.
+    await page.unrouteAll();
+    await open(page, { ...base, mode: "failed", need: null, failure: "sign_in", editable: true, sign_in: { ...SIGN_IN, grok_command: null, grok_unconfirmed: true } }, lang);
+    await expect(page.locator("#signin-grok-unconfirmed")).toBeVisible();
+    await expect(page.locator("#signin-card-grok")).toBeHidden();
+    await expectAxeClean(page, `sign-in grok unconfirmed ${lang}`);
+
+    // No absolute chela path: no command at all, the settings instead.
+    await page.unrouteAll();
+    await open(page, { ...base, mode: "failed", need: null, failure: "sign_in", editable: true, sign_in: { codex_command: null, grok_command: null, grok_unconfirmed: false } }, lang);
+    await expect(page.locator("#signin-opt-nopath")).toBeVisible();
+    await expect(page.locator("#signin-opt-codex")).toBeHidden();
+    await expect(page.locator("#signin code:visible")).toHaveCount(0);
+    await expectAxeClean(page, `sign-in no path ${lang}`);
+  });
+}

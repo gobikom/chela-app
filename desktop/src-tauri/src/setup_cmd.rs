@@ -75,6 +75,10 @@ pub(crate) enum Failure {
     /// chela refused its approval channel (`wire::APPROVAL_CHANNEL_REFUSED`): a setting of this
     /// computer, which the settings form cannot change.
     Approval,
+    /// chela could not sign in to its AI service (`run::reason_code` `sign_in_required`). The
+    /// app does not guess which service: the page lists the sign-ins chela offers
+    /// ([`SignInHelp`]), then the API-key / settings option, so the settings can help.
+    SignIn,
     Other,
 }
 
@@ -147,6 +151,8 @@ impl Offered {
 
 struct State {
     mode: Mode,
+    /// The sign-in options of a sign-in failure ([`sign_in_help`]), else `None`.
+    sign_in: Option<SignInHelp>,
     offered: Offered,
     /// Bumped by every new form session ([`Gate::open`]): a save that began in an older one
     /// never overwrites the newer state ([`Gate::finish`]).
@@ -184,6 +190,7 @@ impl State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snapshot {
     mode: Mode,
+    sign_in: Option<SignInHelp>,
     session: u64,
     version: u64,
     code: Option<String>,
@@ -196,6 +203,7 @@ impl Default for Gate {
     fn default() -> Self {
         Self(Mutex::new(State {
             mode: Mode::Idle,
+            sign_in: None,
             offered: Offered::default(),
             session: 0,
             version: 0,
@@ -219,6 +227,7 @@ impl Gate {
         let state = self.lock();
         Snapshot {
             mode: state.mode,
+            sign_in: state.sign_in.clone(),
             session: state.session,
             version: state.version,
             code: state.code.clone(),
@@ -235,8 +244,14 @@ impl Gate {
 
     /// A new form session (the app found a new problem): nothing is offered yet.
     fn open(&self, mode: Mode) -> u64 {
+        self.open_with(mode, None)
+    }
+
+    /// [`Gate::open`] with the sign-in options the page shows for this problem.
+    fn open_with(&self, mode: Mode, sign_in: Option<SignInHelp>) -> u64 {
         let mut state = self.lock();
         state.mode = mode;
+        state.sign_in = sign_in;
         state.offered = Offered::default();
         state.session = state.session.wrapping_add(1);
         state.touch();
@@ -359,6 +374,7 @@ pub(crate) fn failure_for(why: &str) -> Failure {
         "folder_shared" => Failure::FolderShared,
         "sandbox_refused" => Failure::Sandbox,
         "approval_refused" => Failure::Approval,
+        "sign_in_required" => Failure::SignIn,
         _ => Failure::Other,
     }
 }
@@ -409,16 +425,80 @@ pub(crate) fn needed(handle: &AppHandle, need: Need) {
 
 /// chela did not start (main thread). Set before the stop wait, so the page is already plain.
 /// `editable`: the launch read `config.json`, so changing it can help.
-pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool) {
-    failed_with(handle, failure_for(why), editable);
+/// `sign_in`: the options [`sign_in_help`] found, shown only with [`Failure::SignIn`].
+pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool, sign_in: Option<SignInHelp>) {
+    let failure = failure_for(why);
+    let sign_in = sign_in.filter(|_| failure == Failure::SignIn);
+    open_failed(handle, failure, editable, sign_in);
 }
 
 /// Like [`failed`], with the failure already known (main thread).
 /// `editable` is also false when the settings cannot fix this failure.
 pub(crate) fn failed_with(handle: &AppHandle, failure: Failure, editable: bool) {
+    open_failed(handle, failure, editable, None);
+}
+
+fn open_failed(handle: &AppHandle, failure: Failure, editable: bool, sign_in: Option<SignInHelp>) {
     let editable = editable && failure.settings_can_fix();
-    let version = handle.state::<Gate>().open(Mode::Failed(failure, editable));
+    let version = handle
+        .state::<Gate>()
+        .open_with(Mode::Failed(failure, editable), sign_in);
     refresh(handle, version);
+}
+
+/// The sign-in options the page lists when chela could not sign in. The app does not know which
+/// AI service failed, so it offers every Terminal sign-in chela has, each under a fixed label.
+/// Commands exist only for a chela configured by an absolute path (`None` otherwise: the page
+/// then points to the settings). Paths and fixed words only (rule #21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct SignInHelp {
+    /// `'<chela>' login codex`.
+    pub(crate) codex_command: Option<String>,
+    /// `'<chela>' login grok`, only when the app confirmed this chela takes it.
+    pub(crate) grok_command: Option<String>,
+    /// The chela path is usable, but the app could not confirm `login grok`
+    /// ([`wire::LOGIN_GROK`], an older or unreadable version). Never "it cannot".
+    pub(crate) grok_unconfirmed: bool,
+}
+
+/// The sign-in options for the chela that ran. Blocking: it runs `chela --version` (bounded by
+/// [`VERSION_WAIT`]) for the Grok row, only for an absolute path.
+pub(crate) fn sign_in_help(chela: &Path) -> SignInHelp {
+    let Some(codex) = login_command(chela, "codex") else {
+        return SignInHelp::default();
+    };
+    let grok = grok_login(chela)
+        .then(|| login_command(chela, "grok"))
+        .flatten();
+    SignInHelp {
+        codex_command: Some(codex),
+        grok_unconfirmed: grok.is_none(),
+        grok_command: grok,
+    }
+}
+
+/// This chela has `chela login grok` (its `--version`, [`wire::supports_login_grok`]).
+fn grok_login(chela: &Path) -> bool {
+    version_output(chela, VERSION_WAIT)
+        .as_deref()
+        .and_then(parse_version)
+        .is_some_and(wire::supports_login_grok)
+}
+
+/// `'<configured chela>' login <target>` as typed in Terminal: the configured absolute path,
+/// single-quoted, never a PATH lookup (Terminal's PATH, an alias or a shell function could pick
+/// another `chela` than the one the app ran and checked). `None`: the path is not absolute (a
+/// bare name or a relative dev override would resolve somewhere else in Terminal) or not text.
+fn login_command(chela: &Path, target: &str) -> Option<String> {
+    if !chela.is_absolute() {
+        return None;
+    }
+    Some(format!("{} login {target}", shell_quote(chela.to_str()?)))
+}
+
+/// One POSIX shell word, always single-quoted (a `'` inside becomes `'\''`).
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// Stamps a launch notice when it happens (`run::publish_notice`'s callers).
@@ -680,6 +760,8 @@ pub(crate) struct Status {
     editable: bool,
     /// The saved UI language (`en`/`th`), else the page follows the system.
     language: Option<&'static str>,
+    /// A sign-in failure's options (the configured chela path and fixed words only).
+    sign_in: Option<SignInHelp>,
     /// Offered model ids: the fixed list, plus the saved one first when it is not in it.
     models: Vec<String>,
     /// Saved values to start from (paths and a checked model id only).
@@ -739,6 +821,7 @@ fn status_from(
         need,
         failure,
         editable,
+        sign_in: None,
         language: language.map(|l| match l {
             Language::En => "en",
             Language::Th => "th",
@@ -801,6 +884,10 @@ fn status_at(
         version: snapshot.version,
         session: snapshot.session,
         code: snapshot.code.clone(),
+        sign_in: match snapshot.mode {
+            Mode::Failed(..) | Mode::Saving(Prev::Failed(_)) => snapshot.sign_in.clone(),
+            _ => None,
+        },
         ..status_from(snapshot.mode, record, language, suggested)
     }
 }

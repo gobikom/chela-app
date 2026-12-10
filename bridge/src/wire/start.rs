@@ -85,6 +85,20 @@ pub fn supported_version(found: &str) -> bool {
     Version::parse(found).is_ok_and(|v| supports(&v))
 }
 
+/// The chela versions chela-app offers `chela login grok` for: from 1.51.0 (chela#1241), the
+/// first release whose CLI chela-app has confirmed takes it. Below that (or when the version
+/// cannot be read) the app cannot confirm it, which is not the same as the version lacking it.
+pub const LOGIN_GROK: &str = ">=1.51.0";
+
+/// Whether a `chela --version` number has `chela login grok` ([`LOGIN_GROK`]).
+pub fn supports_login_grok(found: &str) -> bool {
+    Version::parse(found).is_ok_and(|v| {
+        VersionReq::parse(LOGIN_GROK)
+            .expect("valid LOGIN_GROK")
+            .matches(&v)
+    })
+}
+
 /// Never repeats chela's `version` text (#200): a parsed version is shown as its three numbers
 /// only (a pre-release or build tag is dropped), anything else as a fixed word.
 fn check_version(start: &Value) -> Result<()> {
@@ -111,6 +125,50 @@ fn startup_json(line: &str) -> std::io::Result<Value> {
         };
         error(&format!("invalid chela startup JSON: {class}"))
     })
+}
+
+/// How long, and how many lines, the bridge still reads chela's stdout after a failed write of
+/// the auth line or the probe, looking for a sign-in cause ([`codes::sign_in_cause`]).
+const AFTER_WRITE_WAIT: Duration = Duration::from_secs(2);
+const AFTER_WRITE_LINES: usize = 66;
+
+/// A fatal (or unflagged) chela `error` frame whose fixed code is a sign-in cause.
+fn sign_in_error(v: &Value) -> Option<&'static str> {
+    if v["type"] != "error" || v["fatal"] == false {
+        return None;
+    }
+    codes::sign_in_cause(codes::error_code(v["code"].as_str()))
+}
+
+/// The probe could not be written (chela closed its stdin, or stopped reading). What chela
+/// already wrote may still say why: read it, bounded, and keep a sign-in cause. Never ready;
+/// without a sign-in cause the write's own error stands.
+async fn after_failed_write<R: tokio::io::AsyncBufRead + Unpin>(
+    lines: &mut R,
+    cause: &mut Option<&'static str>,
+    failed: std::io::Error,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    let read = async {
+        for _ in 0..AFTER_WRITE_LINES {
+            let Ok(Some(line)) = startup_line(lines).await else {
+                return;
+            };
+            let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if let Some(found) = sign_in_error(&event) {
+                cause.get_or_insert(found);
+            }
+            if event["type"] == "process_end" {
+                return;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(AFTER_WRITE_WAIT, read).await;
+    match cause.and_then(codes::sign_in_cause) {
+        Some(found) => error(&format!("chela ended before readiness: {found}")).into(),
+        None => failed.into(),
+    }
 }
 
 async fn startup_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R) -> Result<Option<String>> {
@@ -476,11 +534,17 @@ async fn ready(
     let mut lines = BufReader::new(stdout);
     let mut buffered = VecDeque::new();
     let start: Result<Value> = async {
-        input
-            .stdin
-            .write_all(input.signer.auth_init().as_bytes())
-            .await?;
-        input.send("interrupt", Some("probe-0"), json!({})).await?;
+        let written = async {
+            input
+                .stdin
+                .write_all(input.signer.auth_init().as_bytes())
+                .await?;
+            input.send("interrupt", Some("probe-0"), json!({})).await
+        }
+        .await;
+        if let Err(failed) = written {
+            return Err(after_failed_write(&mut lines, cause, failed).await);
+        }
         let first = startup_line(&mut lines)
             .await?
             .ok_or_else(|| error("chela stdout closed before process_start"))?;
@@ -490,6 +554,10 @@ async fn ready(
         }
         if refuses_sandbox(&start) {
             return Err(error(SANDBOX_REFUSED).into());
+        }
+        // chela could not sign in before it even announced itself: keep the fixed cause.
+        if let Some(found) = sign_in_error(&start) {
+            return Err(error(&format!("chela startup failed: {found}")).into());
         }
         if start["type"] != "process_start" || start["seq"] != 0 {
             return Err(error(&format!(
@@ -530,6 +598,10 @@ async fn ready(
                 _ if buffered.len() < 64 => buffered.push_back(event),
                 _ => return Err(error("too many chela events before readiness").into()),
             }
+        }
+        // chela left without a `process_end`: a sign-in cause it reported still stands.
+        if let Some(found) = cause.and_then(codes::sign_in_cause) {
+            return Err(error(&format!("chela ended before readiness: {found}")).into());
         }
         Err(error("chela closed stdout before readiness").into())
     }
@@ -1114,5 +1186,97 @@ pwd -P > ran
             let err = startup_json(line).unwrap_err().to_string();
             assert_eq!(err, format!("invalid chela startup JSON: {class}"));
         }
+    }
+
+    #[test]
+    fn login_grok_is_chela_1_51_and_later() {
+        for yes in ["1.51.0", "1.54.0+be86f77", "1.99.3"] {
+            assert!(supports_login_grok(yes), "{yes}");
+        }
+        for no in ["1.49.1", "1.50.9", "garbage", ""] {
+            assert!(!supports_login_grok(no), "{no}");
+        }
+    }
+
+    fn broken_pipe() -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Broken pipe (os error 32)")
+    }
+
+    /// The probe write failed (chela exited without reading stdin): what chela already wrote is
+    /// still read, and a fatal sign-in cause survives; nothing else changes the write's error.
+    #[tokio::test]
+    async fn a_failed_probe_write_keeps_a_sign_in_cause_chela_already_wrote() {
+        let start = r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#;
+        let end = r#"{"type":"process_end","reason":"secret_reason"}"#;
+        let cases = [
+            (
+                format!(
+                    "{start}\n{{\"type\":\"error\",\"code\":\"provider_auth\",\"message\":\"secret_message\"}}\n{end}\n"
+                ),
+                Some("chela ended before readiness: provider_auth"),
+            ),
+            // The fatal error first, no process_start, no process_end (EOF).
+            (
+                "{\"type\":\"error\",\"fatal\":true,\"code\":\"token_expired\"}\n".to_owned(),
+                Some("chela ended before readiness: token_expired"),
+            ),
+            // Bad lines are skipped, not fatal.
+            (
+                format!("not json\n{start}\n{{\"type\":\"error\",\"code\":\"provider_auth\"}}\n"),
+                Some("chela ended before readiness: provider_auth"),
+            ),
+            // A non-fatal one, another code, or nothing: the write's own error.
+            (
+                format!(
+                    "{start}\n{{\"type\":\"error\",\"fatal\":false,\"code\":\"provider_auth\"}}\n{end}\n"
+                ),
+                None,
+            ),
+            (
+                format!("{start}\n{{\"type\":\"error\",\"code\":\"provider_init\"}}\n{end}\n"),
+                None,
+            ),
+            (String::new(), None),
+            // A cause after process_end is not read.
+            (
+                format!("{start}\n{end}\n{{\"type\":\"error\",\"code\":\"provider_auth\"}}\n"),
+                None,
+            ),
+        ];
+        for (out, expected) in cases {
+            let mut lines = out.as_bytes();
+            let mut cause = None;
+            let err = after_failed_write(&mut lines, &mut cause, broken_pipe())
+                .await
+                .to_string();
+            match expected {
+                Some(text) => assert_eq!(err, text, "{out}"),
+                None => assert_eq!(err, broken_pipe().to_string(), "{out}"),
+            }
+            assert!(!err.contains("secret_"), "{err}");
+        }
+        // A cause already recorded before the write failed also stands.
+        let mut cause = Some("token_expired");
+        let err = after_failed_write(&mut &b""[..], &mut cause, broken_pipe()).await;
+        assert_eq!(
+            err.to_string(),
+            "chela ended before readiness: token_expired"
+        );
+        // A recorded cause that is not a sign-in one does not.
+        let mut cause = Some("usage");
+        let err = after_failed_write(&mut &b""[..], &mut cause, broken_pipe()).await;
+        assert_eq!(err.to_string(), broken_pipe().to_string());
+    }
+
+    /// A chela that never ends its stdout cannot hold the failed start open: the read is bounded.
+    #[tokio::test]
+    async fn the_read_after_a_failed_write_is_bounded() {
+        let (_tx, rx) = tokio::io::duplex(64);
+        let mut lines = BufReader::new(rx);
+        let mut cause = None;
+        let started = std::time::Instant::now();
+        let err = after_failed_write(&mut lines, &mut cause, broken_pipe()).await;
+        assert_eq!(err.to_string(), broken_pipe().to_string());
+        assert!(started.elapsed() < AFTER_WRITE_WAIT + Duration::from_secs(2));
     }
 }

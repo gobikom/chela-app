@@ -311,3 +311,78 @@ async fn start_refuses_folders_the_launch_policy_refuses() {
         "nothing was spawned"
     );
 }
+
+/// A fake chela that plays `output` at once, before reading anything (no argv check): it closes
+/// its stdin first, so the bridge's auth line and probe may find no reader at all.
+async fn run_unread(output: &str) -> Result<wire::Wire> {
+    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = SPAWN.lock().await;
+    let dir = tempfile::tempdir()?;
+    let child = dir.path().join("fake-chela");
+    let script = format!("#!/bin/sh\nexec 0<&-\ncat <<'EOT'\n{output}\nEOT\n");
+    std::fs::write(&child, script)?;
+    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
+    let wire = wire::start(&child, dir.path(), "m1").await;
+    drop(dir);
+    wire
+}
+
+/// codex #255 M1: chela writes its frames and exits before it reads the probe. Whether the
+/// probe write then fails (no reader) or lands in the pipe, the fixed sign-in cause it reported
+/// survives: process_end, the fatal error first, or stdout closing after it.
+#[tokio::test]
+async fn a_sign_in_cause_survives_a_chela_that_never_read_the_probe() {
+    let start = start(Some("1.49.1"));
+    let fatal =
+        |code: &str| json!({"type":"error","code":code,"fatal":true,"message":"SECRET_MSG"});
+    let end = json!({"type":"process_end","reason":"SECRET_REASON"});
+    // Which of the bridge's two sign-in texts comes back depends on whether the probe write
+    // raced chela's exit (it failed: "ended before readiness") or landed in the pipe (the
+    // frames were read in order). Both are sign-in texts the desktop matches whole.
+    let cases = [
+        (
+            format!("{start}\n{}\n{end}", fatal("provider_auth")),
+            "provider_auth",
+        ),
+        (
+            format!("{start}\n{}", fatal("token_expired")),
+            "token_expired",
+        ),
+        (fatal("provider_auth").to_string(), "provider_auth"),
+    ];
+    for (output, cause) in cases {
+        let ended = format!("chela ended before readiness: {cause}");
+        let failed = format!("chela startup failed: {cause}");
+        for _ in 0..5 {
+            let err = run_unread(&output).await.err().unwrap().to_string();
+            assert!(err == ended || err == failed, "{output}\n=> {err}");
+            assert!(!err.contains("SECRET"), "{err}");
+        }
+    }
+}
+
+/// Without a recognised sign-in cause the failure stays generic (never readiness).
+#[tokio::test]
+async fn no_sign_in_cause_keeps_the_generic_failure() {
+    let start = start(Some("1.49.1"));
+    let cases = [
+        format!(
+            "{start}\n{}\n{}",
+            json!({"type":"error","code":"provider_init"}),
+            json!({"type":"process_end"})
+        ),
+        format!(
+            "{start}\n{}",
+            json!({"type":"error","fatal":false,"code":"provider_auth"})
+        ),
+        json!({"type":"error","code":"usage"}).to_string(),
+        start.clone(),
+    ];
+    for output in cases {
+        let err = run_unread(&output).await.err().unwrap().to_string();
+        assert!(
+            !err.contains("provider_auth") && !err.contains("token_expired"),
+            "{output}\n=> {err}"
+        );
+    }
+}

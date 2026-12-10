@@ -366,6 +366,8 @@ pub(crate) fn start_bridge(handle: AppHandle) {
     if let Err(msg) = check_ui(cfg.ui_dir.as_deref()) {
         return show_error(&handle, &for_build(msg, bundled_build()));
     }
+    // The configured executable, for a sign-in failure's commands (`setup_cmd::sign_in_help`).
+    let chela = cfg.chela.clone();
     let pending = match life(&handle).prepare(|| {
         let rt = tauri::async_runtime::handle();
         let _runtime = rt.inner().enter();
@@ -407,10 +409,19 @@ pub(crate) fn start_bridge(handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let ready = observe(worker).await;
         let failed = ready.as_ref().err().map(|e| diag::scrub(e));
+        let sign_in = match &ready {
+            Err(why) if reason_code(why) == "sign_in_required" => {
+                // Blocking (a bounded `chela --version` for Grok): off the async workers.
+                tauri::async_runtime::spawn_blocking(move || setup_cmd::sign_in_help(&chela))
+                    .await
+                    .ok()
+            }
+            _ => None,
+        };
         post_held("CHELA_APP_SMOKE_HOLD_READY", move || {
             let h = handle.clone();
             if handle
-                .run_on_main_thread(move || on_ready(&h, ready))
+                .run_on_main_thread(move || on_ready(&h, ready, sign_in))
                 .is_err()
             {
                 let why = failed.map(|f| format!(": {f}")).unwrap_or_default();
@@ -441,7 +452,12 @@ async fn observe<T>(
 }
 
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
-fn on_ready(handle: &AppHandle, ready: Result<TaskReady, String>) {
+/// `sign_in`: the help for a `sign_in_required` failure ([`setup_cmd::sign_in_help`]).
+fn on_ready(
+    handle: &AppHandle,
+    ready: Result<TaskReady, String>,
+    sign_in: Option<setup_cmd::SignInHelp>,
+) {
     let life = life(handle);
     let ready = match ready {
         Ok(ready) => ready,
@@ -462,7 +478,7 @@ fn on_ready(handle: &AppHandle, ready: Result<TaskReady, String>) {
                     smoke_notice_status("owned startup version rejected");
                 }
                 // Before the bounded stop wait: the page turns plain at once (#227).
-                setup_cmd::failed(handle, &why, reads_config_file());
+                setup_cmd::failed(handle, &why, reads_config_file(), sign_in);
                 return fail(handle, stop, &why);
             }
         },
@@ -1588,6 +1604,17 @@ fn notice_code(text: &str, outcome: Option<&Teardown>) -> String {
     page_code(reason_code(text), outcome)
 }
 
+/// chela could not sign in to its AI service: a bridge prefix, then one of the bridge's fixed
+/// sign-in cause codes (`codes::sign_in_cause`), never chela's text. Matched as the whole text
+/// only: the readiness error the desktop classifies never carries a teardown note (that travels
+/// separately, as the `Teardown`), so a longer text is not one of these.
+const SIGN_IN_REASONS: [&str; 4] = [
+    "chela ended before readiness: provider_auth",
+    "chela ended before readiness: token_expired",
+    "chela startup failed: provider_auth",
+    "chela startup failed: token_expired",
+];
+
 /// Fixed error texts, matched whole (or followed by the bridge's own `"; "` teardown note).
 const EXACT_REASONS: [(&str, &str); 24] = [
     (NO_FILE, "settings_missing"),
@@ -1643,6 +1670,9 @@ const PREFIX_REASONS: [(&str, &str); 9] = [
 /// The fixed reason code of a raw launch error: a whole fixed text or a fixed prefix, never a
 /// fragment found somewhere inside the text. Anything else is `app_failed`.
 pub(crate) fn reason_code(text: &str) -> &'static str {
+    if SIGN_IN_REASONS.contains(&text) {
+        return "sign_in_required";
+    }
     let exact = EXACT_REASONS.iter().find(|(fixed, _)| {
         text.strip_prefix(fixed)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with("; "))
@@ -2764,8 +2794,30 @@ exec sleep 60
             ),
             (
                 "chela ended before readiness: provider_auth",
+                "failed:sign_in_required",
+            ),
+            (
+                "chela ended before readiness: token_expired",
+                "failed:sign_in_required",
+            ),
+            // A sign-in text is matched whole: a note after it is not one.
+            (
+                "chela ended before readiness: provider_auth; chela may still be running",
                 "failed:chela_ended",
             ),
+            (
+                "chela startup failed: token_expired; x",
+                "failed:chela_failed",
+            ),
+            (
+                "chela ended before readiness: provider_auth_x",
+                "failed:chela_ended",
+            ),
+            (
+                "chela ended before readiness: provider_init",
+                "failed:chela_ended",
+            ),
+            ("chela ended before readiness: other", "failed:chela_ended"),
             (
                 "chela ended before readiness: no cause reported",
                 "failed:chela_ended",
@@ -2776,7 +2828,24 @@ exec sleep 60
                 "readiness probe rejected: queue_full",
                 "failed:chela_failed",
             ),
-            ("chela startup failed: provider_auth", "failed:chela_failed"),
+            (
+                "chela startup failed: provider_auth",
+                "failed:sign_in_required",
+            ),
+            (
+                "chela startup failed: token_expired",
+                "failed:sign_in_required",
+            ),
+            ("chela startup failed: usage", "failed:chela_failed"),
+            (
+                "chela startup failed: token_expired more",
+                "failed:chela_failed",
+            ),
+            // Only the ended / startup-failed causes: a timeout keeps its own code.
+            (
+                "chela readiness timed out: provider_auth",
+                "failed:readiness_timeout",
+            ),
             (
                 "chela stdin, stdout or stderr is not piped",
                 "failed:chela_failed",
@@ -2843,11 +2912,73 @@ exec sleep 60
         for text in exact {
             assert!(start.contains(&format!("\"{text}\"")), "{text}");
         }
+        // A sign-in text: one of the bridge's prefixes, then one of its fixed sign-in causes.
+        for text in SIGN_IN_REASONS {
+            let (prefix, cause) = ["chela ended before readiness: ", "chela startup failed: "]
+                .iter()
+                .find_map(|prefix| Some((*prefix, text.strip_prefix(prefix)?)))
+                .expect(text);
+            assert!(start.contains(&format!("\"{prefix}")), "{text}");
+            assert_eq!(
+                chela_bridge::codes::sign_in_cause(cause),
+                Some(cause),
+                "{text}"
+            );
+        }
         for (prefix, _) in PREFIX_REASONS {
             if matches!(prefix, "config.json" | "cannot start: ") {
                 continue; // the desktop's own texts, not the bridge's
             }
             assert!(start.contains(&format!("\"{prefix}")), "{prefix}");
+        }
+    }
+
+    /// codex #255 M1, wire to Setup: a real bridge start against a chela that writes its frames
+    /// and exits before reading the probe ends on the setup page's sign-in failure, and only
+    /// with a recognised cause. The page then lists the sign-in options; no service is guessed.
+    #[cfg(unix)]
+    #[test]
+    fn a_chela_that_cannot_sign_in_reaches_setup_as_a_sign_in_failure() {
+        use crate::setup_cmd::{Failure, failure_for};
+        use std::os::unix::fs::PermissionsExt;
+        let start = r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#;
+        let fatal = |code: &str| format!(r#"{{"type":"error","fatal":true,"code":"{code}"}}"#);
+        let end = r#"{"type":"process_end","reason":"x"}"#;
+        let cases = [
+            (format!("{start}\n{}\n{end}", fatal("provider_auth")), true),
+            (format!("{start}\n{}", fatal("token_expired")), true),
+            (fatal("provider_auth"), true),
+            (format!("{start}\n{}\n{end}", fatal("provider_init")), false),
+            (format!("{start}\n{end}"), false),
+        ];
+        for (output, sign_in) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let chela = dir.path().join("fake-chela");
+            std::fs::write(
+                &chela,
+                format!("#!/bin/sh\nexec 0<&-\ncat <<'EOT'\n{output}\nEOT\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&chela, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let err = tauri::async_runtime::block_on(chela_bridge::wire::start(
+                &chela,
+                dir.path(),
+                "chatgpt-codex/gpt-6.2",
+            ))
+            .err()
+            .expect("never ready")
+            .to_string();
+            let code = notice_code(&err, None);
+            if sign_in {
+                assert_eq!(code, "failed:sign_in_required", "{output}\n=> {err}");
+                assert_eq!(failure_for(&err), Failure::SignIn, "{err}");
+            } else {
+                assert_ne!(code, "failed:sign_in_required", "{output}\n=> {err}");
+                assert!(
+                    !matches!(failure_for(&err), Failure::SignIn),
+                    "{output}\n=> {err}"
+                );
+            }
         }
     }
 

@@ -85,6 +85,22 @@
       'failed.sandbox': 'This chela is too old to keep its work inside your work folder, so chela-app didn’t start it. Update chela, or check the settings to choose a newer one.',
       'failed.approval': 'chela can’t ask for your approval on this computer, so chela-app didn’t start it. This is a security setting of the computer, not of chela-app. Ask whoever looks after this computer for help.',
       'failed.other': 'Something went wrong while starting chela. Close this window and open chela-app again. If it happens again, check the settings.',
+      'failed.sign_in': 'chela couldn’t sign in to your AI service, so it didn’t start.',
+      'code.sign_in_required': 'chela couldn’t sign in to your AI service, so it didn’t start. Sign in again or check its API key, then open chela-app again.',
+      'signin.title': 'Sign in to your AI service',
+      'signin.pick': 'Sign in again with the option for the AI service you use:',
+      'signin.device': 'Run the command in Terminal. It shows a link and a code: open the link in your browser and enter the code.',
+      'signin.if_chatgpt': 'If you use ChatGPT:',
+      'signin.if_grok': 'If you use Grok:',
+      'signin.grok_unconfirmed': 'chela-app couldn’t confirm that this version of chela supports signing in to Grok. Update chela, then sign in.',
+      'signin.if_subscription': 'If you use ChatGPT or Grok:',
+      'signin.no_path': 'chela-app can show the sign-in command only when chela is set by its full path. Check the settings to choose chela, then sign in.',
+      'signin.if_key': 'If you use an API key or another service:',
+      'signin.key': 'Check the key set up for chela, or check the settings to choose another model.',
+      'signin.reopen': 'When you’ve signed in, close this window and open chela-app again.',
+      'signin.copy': 'Copy',
+      'signin.copied': 'Copied',
+      'signin.copy_failed': 'Couldn’t copy. Select the command and copy it yourself.',
       'failed.change': 'Check settings',
       'failed.reopen': 'Closing this window quits chela-app.',
       'saved.title': 'Settings saved',
@@ -170,6 +186,22 @@
       'failed.sandbox': 'chela ตัวนี้เก่าเกินไป จำกัดงานให้อยู่ในโฟลเดอร์งานไม่ได้ chela-app จึงไม่เปิดใช้ กรุณาอัปเดต chela หรือตรวจการตั้งค่าเพื่อเลือกตัวที่ใหม่กว่า',
       'failed.approval': 'chela ขออนุมัติจากคุณในเครื่องนี้ไม่ได้ chela-app จึงไม่เปิดใช้ นี่เป็นการตั้งค่าความปลอดภัยของเครื่อง ไม่ใช่ของ chela-app กรุณาขอความช่วยเหลือจากผู้ดูแลเครื่องนี้',
       'failed.other': 'เกิดข้อผิดพลาดระหว่างเปิด chela ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า',
+      'failed.sign_in': 'chela เข้าสู่ระบบบริการ AI ของคุณไม่ได้ จึงเริ่มทำงานไม่ได้',
+      'code.sign_in_required': 'chela เข้าสู่ระบบบริการ AI ของคุณไม่ได้ จึงเริ่มทำงานไม่ได้ เข้าสู่ระบบใหม่หรือตรวจคีย์ API แล้วเปิด chela-app อีกครั้ง',
+      'signin.title': 'เข้าสู่ระบบบริการ AI',
+      'signin.pick': 'เข้าสู่ระบบอีกครั้งตามบริการ AI ที่คุณใช้:',
+      'signin.device': 'พิมพ์คำสั่งในแอป Terminal ระบบจะแสดงลิงก์และรหัส ให้เปิดลิงก์ในเบราว์เซอร์แล้วกรอกรหัส',
+      'signin.if_chatgpt': 'ถ้าใช้ ChatGPT:',
+      'signin.if_grok': 'ถ้าใช้ Grok:',
+      'signin.grok_unconfirmed': 'chela-app ยืนยันไม่ได้ว่า chela รุ่นนี้รองรับการเข้าสู่ระบบ Grok กรุณาอัปเดต chela แล้วเข้าสู่ระบบ',
+      'signin.if_subscription': 'ถ้าใช้ ChatGPT หรือ Grok:',
+      'signin.no_path': 'chela-app แสดงคำสั่งเข้าสู่ระบบได้เฉพาะเมื่อตั้ง chela ด้วยที่อยู่เต็ม กรุณาตรวจการตั้งค่าเพื่อเลือก chela แล้วเข้าสู่ระบบ',
+      'signin.if_key': 'ถ้าใช้คีย์ API หรือบริการอื่น:',
+      'signin.key': 'ตรวจคีย์ที่ตั้งไว้ให้ chela หรือตรวจการตั้งค่าเพื่อเลือกโมเดลอื่น',
+      'signin.reopen': 'เมื่อเข้าสู่ระบบเสร็จแล้ว ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
+      'signin.copy': 'คัดลอก',
+      'signin.copied': 'คัดลอกแล้ว',
+      'signin.copy_failed': 'คัดลอกไม่ได้ กรุณาเลือกคำสั่งแล้วคัดลอกเอง',
       'failed.change': 'ตรวจการตั้งค่า',
       'failed.reopen': 'การปิดหน้าต่างนี้จะปิด chela-app',
       'saved.title': 'บันทึกการตั้งค่าแล้ว',
@@ -178,14 +210,15 @@
   };
 
   var CHELA_STATUS = ['ok', 'unsupported', 'not_chela', 'not_runnable', 'not_found'];
-  var FAILURES = ['not_ready', 'version', 'cannot_start', 'folder', 'folder_shared', 'sandbox', 'approval', 'other'];
+  var FAILURES = ['not_ready', 'version', 'cannot_start', 'folder', 'folder_shared', 'sandbox', 'approval', 'sign_in', 'other'];
   var FOLDER_ERRORS = ['home', 'root', 'not_project', 'shared', 'invalid'];
   var CODES = [
     'settings_missing', 'settings_partial', 'config_dir', 'settings_invalid', 'ui_missing',
     'readiness_timeout', 'chela_version', 'chela_cannot_start', 'approval_refused',
     'sandbox_refused', 'chela_ended', 'app_init', 'chat_failed', 'chela_failed', 'app_failed',
-    'folder_refused', 'folder_shared',
+    'folder_refused', 'folder_shared', 'sign_in_required',
   ];
+  var COPIED_MS = 2000;
   var ERRORS = ['model_invalid', 'save_failed', 'busy', 'not_allowed', 'picker_failed', 'not_offered', 'failed'];
 
   // The page shows exactly one view, derived in `render` from the backend's state (`S.status`,
@@ -225,6 +258,8 @@
     coolUntil: { chela: 0, folder: 0 },
     // What was last announced (a view and its failure), so a change is announced once.
     announced: null,
+    // A sign-in command copy: `{ which: 'codex'|'grok', state: null|'copied'|'failed', id }` or null.
+    copy: null,
     chela: { searching: false, path: null, status: null },
     folder: null,
     // Fixed keys only; the text is looked up at render time, so a language switch re-renders it.
@@ -298,6 +333,16 @@
       reason: CODES.indexOf(reason) >= 0 ? reason : 'app_failed',
       stop: code.indexOf('+stop_unconfirmed') > 0,
     };
+  }
+
+  /** The heading of the app's failure: a sign-in has its own. */
+  function failedTitle(failure) {
+    return failure === 'sign_in' ? t('signin.title') : t('failed.title');
+  }
+
+  /** The heading of a code-only error: a sign-in has its own. */
+  function errorTitle(reason) {
+    return reason === 'sign_in_required' ? t('signin.title') : t('error.title');
   }
 
   /** The form came from the app's failure view (saving then asks to reopen). */
@@ -378,11 +423,11 @@
     var next = null;
     if (S.view === 'failed' && fromFailure()) {
       var failure = FAILURES.indexOf(S.status.failure) >= 0 ? S.status.failure : 'other';
-      next = { key: 'failed:' + failure, text: t('failed.title') + ': ' + t('failed.' + failure) };
+      next = { key: 'failed:' + failure, text: failedTitle(failure) + ': ' + t('failed.' + failure) };
     } else if (S.view === 'failed') {
       var code = statusCode();
       var reason = code ? code.reason : 'app_failed';
-      next = { key: 'code:' + reason, text: t('error.title') + ': ' + t('code.' + reason) };
+      next = { key: 'code:' + reason, text: errorTitle(reason) + ': ' + t('code.' + reason) };
     } else if (S.view === 'form') {
       var why = S.status && S.status.need === 'invalid' ? t('setup.invalid') : t('setup.sub');
       next = { key: 'form', text: t('setup.title') + ': ' + why };
@@ -585,6 +630,116 @@
     );
   }
 
+  /** A command the app sent (the configured chela path, quoted, and fixed words), or null. */
+  function command(value) {
+    if (typeof value !== 'string' || !value || value.length > 4096) return null;
+    return /[\u0000-\u001f\u007f]/.test(value) ? null : value;
+  }
+
+  /**
+   * The sign-in options of a sign-in failure (`setup_cmd::SignInHelp`). The app does not know
+   * which AI service failed: it offers each Terminal sign-in chela has, by a fixed label. A
+   * Grok command shows only when the app confirmed it, and no command shows without the codex
+   * one (no absolute chela path).
+   */
+  function signInOptions() {
+    var help = S.status && S.status.sign_in && typeof S.status.sign_in === 'object' ? S.status.sign_in : {};
+    var codex = command(help.codex_command);
+    return {
+      codex: codex,
+      grok: codex ? command(help.grok_command) : null,
+      grokUnconfirmed: !!codex && help.grok_unconfirmed === true,
+    };
+  }
+
+  /**
+   * Copies one sign-in command, exactly as shown. Without clipboard access the command is
+   * selected instead, so Cmd+C works, and the page says so.
+   */
+  function copyCommand(which) {
+    var text = signInOptions()[which];
+    if (!text) return;
+    var id = (S.copy ? S.copy.id : 0) + 1;
+    function settle(state) {
+      if (S.copy && S.copy.id > id) return;
+      S.copy = { which: which, state: state, id: id };
+      if (state === 'failed') {
+        var code = $('signin-cmd-' + which);
+        var selection = window.getSelection && window.getSelection();
+        if (code && selection) {
+          var range = document.createRange();
+          range.selectNodeContents(code);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      } else {
+        setTimeout(function () {
+          if (S.copy && S.copy.id === id) {
+            S.copy = null;
+            render();
+          }
+        }, COPIED_MS);
+      }
+      render();
+    }
+    S.copy = { which: which, state: null, id: id };
+    var clip = navigator.clipboard;
+    var written;
+    try {
+      written = clip && typeof clip.writeText === 'function' ? clip.writeText(text) : Promise.reject('none');
+    } catch (e) {
+      written = Promise.reject(e);
+    }
+    Promise.resolve(written).then(
+      function () {
+        settle('copied');
+      },
+      function () {
+        settle('failed');
+      },
+    );
+  }
+
+  /**
+   * The sign-in steps: 1. sign in again, by the option for the service the person uses
+   * (ChatGPT, Grok, an API key or another service), 2. reopen. Fixed text and the app's
+   * commands only.
+   */
+  function renderSignIn(failure) {
+    var show = failure === 'sign_in';
+    $('signin').hidden = !show;
+    if (!show) return;
+    var o = signInOptions();
+    setText('signin-pick', t('signin.pick'));
+    $('signin-device').hidden = !o.codex;
+    setText('signin-device', t('signin.device'));
+    $('signin-opt-codex').hidden = !o.codex;
+    $('signin-opt-grok').hidden = !o.codex;
+    $('signin-opt-nopath').hidden = !!o.codex;
+    setText('signin-label-codex', t('signin.if_chatgpt'));
+    setText('signin-label-grok', t('signin.if_grok'));
+    setText('signin-label-nopath', t('signin.if_subscription'));
+    setText('signin-nopath', t('signin.no_path'));
+    setText('signin-label-key', t('signin.if_key'));
+    setText('signin-key', t('signin.key'));
+    ['codex', 'grok'].forEach(function (which) {
+      var value = o[which];
+      $('signin-card-' + which).hidden = !value;
+      setText('signin-cmd-' + which, value || '');
+      var copied = !!S.copy && S.copy.which === which && S.copy.state === 'copied';
+      setText('signin-copy-' + which, t(copied ? 'signin.copied' : 'signin.copy'));
+    });
+    $('signin-grok-unconfirmed').hidden = !o.grokUnconfirmed;
+    setText('signin-grok-unconfirmed', t('signin.grok_unconfirmed'));
+    setText('signin-reopen', t('signin.reopen'));
+    var state = S.copy ? S.copy.state : null;
+    setMsg(
+      'signin-copy-msg',
+      state === 'copied' ? t('signin.copied') : state === 'failed' ? t('signin.copy_failed') : '',
+      state === 'failed' ? 'warn' : '',
+    );
+  }
+
   // ---- rendering: everything on screen comes from S.view and the data above ----
 
   var modelsKey = null;
@@ -711,20 +866,22 @@
       renderForm();
     } else if (appFailure) {
       var failure = FAILURES.indexOf(S.status.failure) >= 0 ? S.status.failure : 'other';
-      title = t('failed.title');
+      title = failedTitle(failure);
       setText('failed-text', t('failed.' + failure));
       $('failed-change').hidden = !S.status.editable;
       setDisabled('failed-change', !!S.busy);
       setText('failed-change', t('failed.change'));
       setText('failed-reopen', t('failed.reopen'));
     } else if (view === 'failed') {
-      title = t('error.title');
-      sub = t('error.sub');
-      setText('error-text', t('code.' + (code ? code.reason : 'app_failed')));
+      var reason = code ? code.reason : 'app_failed';
+      title = errorTitle(reason);
+      sub = reason === 'sign_in_required' ? '' : t('error.sub');
+      setText('error-text', t('code.' + reason));
     } else {
       title = t('saved.title');
       setText('saved-text', t('saved.body'));
     }
+    renderSignIn(appFailure ? S.status.failure : null);
     setText('title', title);
     setText('subtitle', sub);
     // An unconfirmed stop is kept on screen whatever the view.
@@ -753,6 +910,11 @@
     });
     $('view-setup').addEventListener('submit', save);
     $('failed-change').addEventListener('click', checkSettings);
+    ['codex', 'grok'].forEach(function (which) {
+      $('signin-copy-' + which).addEventListener('click', function () {
+        copyCommand(which);
+      });
+    });
     var status = $('status');
     if (status && typeof MutationObserver === 'function') {
       new MutationObserver(onPush).observe(status, {
