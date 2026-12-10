@@ -71,6 +71,14 @@ body:lang(th) {
   line-height: 1.6;
 }
 
+/* A one-line ellipsis box (overflow hidden) clips to its line box. Thai fonts paint above and below a tight line box
+   (stacked tone marks over upper vowels, lower vowels), so give the clip room on both sides without moving anything:
+   padding grows the clip box, the equal negative margin takes the space back. */
+:lang(th) .truncate {
+  padding-block: 0.25em;
+  margin-block: -0.25em;
+}
+
 :lang(th) .tracking-wide {
   letter-spacing: normal;
 }

@@ -21,18 +21,22 @@ const MODELS = [
 type Clip = { kind: string; text: string; where: string };
 
 /**
- * Visible text that does not fit:
- * - an element whose content is wider or taller than its box while it hides the rest (overflow hidden/clip, an ellipsis,
- *   a line clamp), or that needs a horizontal scroll bar;
- * - text that spills outside a control's border;
- * - a field (input, textarea, select) whose placeholder, value or chosen option is wider than the field, or (textarea)
- *   taller than it while the field cannot scroll to it;
- * - text past the window's left or right edge, or below the window's bottom where no ancestor scrolls to it.
- * "Visible" means rendered: display, visibility and a size over 1px (so screen-reader-only text is out), not aria-hidden,
- * which also marks decoration that is on screen (the rail's change count). Text drawn by ::before/::after counts.
+ * One rule, on rendered text bounds. Every visible piece of text is taken as the rects the browser painted it in:
+ * - a text node: Range.getClientRects();
+ * - a field's placeholder, value or chosen option, and text drawn by ::before/::after: a measuring clone laid over the
+ *   element with its font, padding, border and width, holding that text.
+ * Each rect must lie inside the clip rect of every box that clips it on the way up: an ancestor whose overflow isn't
+ * visible, the field itself, and a control (button, tab, option, radio, label, chip, badge), whose border its in-flow
+ * text must not cross (a tooltip layer the control hosts is out of flow). A scroll container that can reveal the rect (it overflows, and the rect is not before its scroll origin) ends
+ * the walk for that rect at the container's own visible box. Absolutely and fixed positioned boxes skip the ancestors
+ * that are not their containing block. Finally the rect must lie inside the viewport, unless the page itself scrolls to
+ * it; text in a position:fixed box can never be scrolled to. Separately, an ellipsis box whose content is wider than it
+ * is reported. "Visible" means display, visibility, opacity and a size over 1px (sr-only text is out); aria-hidden is
+ * not a reason to skip, since it also marks decoration that is on screen (the rail's change count).
  */
 async function findClips(page: Page): Promise<Clip[]> {
   return page.evaluate(() => {
+    type Box = { left: number; top: number; right: number; bottom: number };
     const out: { kind: string; text: string; where: string }[] = [];
     const describe = (el: Element) => {
       const parts: string[] = [];
@@ -51,89 +55,116 @@ async function findClips(page: Page): Promise<Clip[]> {
       }
       return false;
     };
-    const pseudo = (el: Element) => ["::before", "::after"].map((p) => getComputedStyle(el, p).content)
-      .filter((c) => c && c !== "none" && c !== "normal" && c !== '""')
-      .map((c) => (c.startsWith('"') ? c.slice(1, -1) : c.startsWith("attr(") ? (el.getAttribute(c.slice(5, -1)) ?? "") : "")).join("");
-    const own = (el: Element) => ([...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? "").join("") + pseudo(el)).trim();
-    const text = (el: Element) => ((el.textContent ?? "") + pseudo(el)).replace(/\s+/g, " ").trim().slice(0, 80);
-    const width = document.documentElement.clientWidth;
-    const height = document.documentElement.clientHeight;
-    // A scroll container above `el` that can bring it into view (or the page itself, when it scrolls).
-    const scrolls = (el: Element) => {
-      for (let e: Element | null = el.parentElement; e; e = e.parentElement) {
+    const CONTROL = "button, a, [role=tab], [role=option], [role=radio], label, [data-chip], [data-badge]";
+    const FIELD = "input, textarea, select";
+    const inside = (r: Box, c: Box) => r.left >= c.left - 1 && r.right <= c.right + 1 && r.top >= c.top - 1 && r.bottom <= c.bottom + 1;
+    const paddingBox = (e: Element): Box => {
+      const r = e.getBoundingClientRect();
+      const left = r.left + e.clientLeft;
+      const top = r.top + e.clientTop;
+      return { left, top, right: left + e.clientWidth, bottom: top + e.clientHeight };
+    };
+    const clips = (s: CSSStyleDeclaration) => s.overflowX !== "visible" || s.overflowY !== "visible";
+    const scrollable = (e: Element, s: CSSStyleDeclaration) =>
+      ["auto", "scroll"].some((v) => s.overflowX === v || s.overflowY === v) && (e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1);
+    // The rect can be scrolled into the container's view: it is not before the scroll origin, and within its extent.
+    const reveals = (e: Element, r: Box) => {
+      const box = paddingBox(e);
+      const x = r.left - box.left + e.scrollLeft;
+      const y = r.top - box.top + e.scrollTop;
+      return x >= -1 && y >= -1 && x + (r.right - r.left) <= e.scrollWidth + 1 && y + (r.bottom - r.top) <= e.scrollHeight + 1;
+    };
+    const positioned = (s: CSSStyleDeclaration) => s.position !== "static" || s.transform !== "none" || s.filter !== "none" || s.contain.includes("paint");
+
+    /** Walks one painted rect up from `start` (the element that holds the text; for a field, the field). */
+    const judge = (rect: Box, start: Element, text: string, self: boolean) => {
+      if (rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0) return;
+      let r = rect;
+      let fixed = false;
+      let skip: "absolute" | "fixed" | null = null;
+      // A control's border bounds only its in-flow text: a tooltip or popover layer it hosts sits outside it by design.
+      let layer = false;
+      for (let e: Element | null = start; e && e !== document.documentElement; e = e.parentElement) {
         const s = getComputedStyle(e);
-        if ((s.overflowY === "auto" || s.overflowY === "scroll") && e.scrollHeight > e.clientHeight + 1) return true;
-      }
-      const root = document.scrollingElement!;
-      return getComputedStyle(document.body).overflowY !== "hidden" && root.scrollHeight > root.clientHeight + 1;
-    };
-    const canvas = document.createElement("canvas").getContext("2d")!;
-    const measure = (value: string, s: CSSStyleDeclaration) => {
-      canvas.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
-      canvas.letterSpacing = s.letterSpacing === "normal" ? "0px" : s.letterSpacing;
-      return canvas.measureText(value).width;
-    };
-    const px = (v: string) => Number.parseFloat(v) || 0;
-    for (const el of document.querySelectorAll<HTMLElement>("body *")) {
-      if (el instanceof SVGElement) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width <= 1 || r.height <= 1 || hidden(el)) continue;
-      const s = getComputedStyle(el);
-      const inner = r.width - px(s.paddingLeft) - px(s.paddingRight) - px(s.borderLeftWidth) - px(s.borderRightWidth);
-      if (el instanceof HTMLInputElement && ["text", "search", ""].includes(el.type)) {
-        const shown = el.value || el.placeholder;
-        if (shown && measure(shown, s) > inner + 1) out.push({ kind: el.value ? "field-value" : "field-placeholder", text: shown.slice(0, 80), where: describe(el) });
-        continue;
-      }
-      if (el instanceof HTMLSelectElement) {
-        const shown = el.selectedOptions[0]?.text ?? "";
-        if (shown && measure(shown, s) > inner + 1) out.push({ kind: "field-select", text: shown.slice(0, 80), where: describe(el) });
-        continue;
-      }
-      if (el instanceof HTMLTextAreaElement) {
-        // The placeholder cannot scroll: lay it out in a twin with the field's own box and font.
-        if (!el.value && el.placeholder) {
-          const twin = document.createElement("div");
-          for (const prop of ["font", "letterSpacing", "lineHeight", "padding", "border", "boxSizing", "whiteSpace", "overflowWrap", "wordBreak"] as const) twin.style[prop] = s[prop];
-          Object.assign(twin.style, { position: "absolute", visibility: "hidden", left: "0", top: "0", width: `${r.width}px` });
-          twin.textContent = el.placeholder;
-          document.body.append(twin);
-          const need = twin.getBoundingClientRect().height;
-          twin.remove();
-          if (need > r.height + 1) out.push({ kind: "field-placeholder", text: el.placeholder.slice(0, 80), where: describe(el) });
-        }
-        continue;
-      }
-      if (text(el) === "") continue;
-      const clipsX = s.overflowX === "hidden" || s.overflowX === "clip";
-      const clipsY = s.overflowY === "hidden" || s.overflowY === "clip";
-      if (el.scrollWidth > el.clientWidth + 1 && (clipsX || s.textOverflow === "ellipsis")) out.push({ kind: "clipped-x", text: text(el), where: describe(el) });
-      else if (el.scrollWidth > el.clientWidth + 1 && (s.overflowX === "auto" || s.overflowX === "scroll") && el.tagName !== "PRE" && el.tagName !== "CODE") out.push({ kind: "scroll-x", text: text(el), where: describe(el) });
-      if (el.scrollHeight > el.clientHeight + 1 && clipsY && s.webkitLineClamp === "none") out.push({ kind: "clipped-y", text: text(el), where: describe(el) });
-      if (s.webkitLineClamp !== "none" && el.scrollHeight > el.clientHeight + 1) out.push({ kind: "line-clamped", text: text(el), where: describe(el) });
-      if (own(el) !== "") {
-        if (r.right > width + 1) out.push({ kind: "past-window-right", text: text(el), where: describe(el) });
-        if (r.left < -1) out.push({ kind: "past-window-left", text: text(el), where: describe(el) });
-        if (r.bottom > height + 1 && !scrolls(el)) out.push({ kind: "below-window", text: text(el), where: describe(el) });
-      }
-      // Text that spills out of a bordered or filled control (overflow visible: it paints outside the box).
-      const control = el.matches("button, a, [role=tab], [role=option], [role=radio], label, [data-chip], [data-badge]");
-      if (control) {
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          const parent = node.parentElement;
-          if (!parent || (node.textContent ?? "").trim() === "" || hidden(parent) || parent.closest("[role=tooltip]")) continue;
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          const t = range.getBoundingClientRect();
-          if (t.width > 0 && (t.left < r.left - 1 || t.right > r.right + 1 || t.top < r.top - 2 || t.bottom > r.bottom + 2)) {
-            out.push({ kind: "spills", text: text(el), where: describe(el) });
-            break;
+        const isStart = e === start;
+        // Ancestors that are not the containing block of an out-of-flow box do not clip it.
+        const applies = isStart || skip === null || (skip === "absolute" ? positioned(s) : (s.transform !== "none" || s.filter !== "none"));
+        if (applies) {
+          skip = null;
+          if (scrollable(e, s) && !(isStart && self)) {
+            if (!reveals(e, r)) { out.push({ kind: "clipped", text, where: describe(start) }); return; }
+            // Scrolled into view, the text shows somewhere in the container's visible box.
+            const box = paddingBox(e);
+            r = { left: box.left, top: box.top, right: Math.min(box.right, box.left + (r.right - r.left)), bottom: Math.min(box.bottom, box.top + (r.bottom - r.top)) };
+          } else if (clips(s) || (e.matches(CONTROL) && !layer) || (isStart && e.matches(FIELD))) {
+            const border = e.matches(CONTROL) && !clips(s);
+            if (!inside(r, border ? e.getBoundingClientRect() : paddingBox(e))) { out.push({ kind: border ? "spills" : "clipped", text, where: describe(start) }); return; }
           }
         }
+        if (s.position === "absolute" || s.position === "fixed") layer = true;
+        if (s.position === "fixed") { fixed = true; skip = "fixed"; }
+        else if (s.position === "absolute") skip = skip === "fixed" ? "fixed" : "absolute";
+      }
+      const view = { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight };
+      if (inside(r, view)) return;
+      const root = document.scrollingElement!;
+      const pageScrolls = getComputedStyle(document.body).overflowY !== "hidden" && getComputedStyle(document.documentElement).overflowY !== "hidden"
+        && (root.scrollHeight > root.clientHeight + 1 || root.scrollWidth > root.clientWidth + 1);
+      if (!fixed && pageScrolls && reveals(root, r)) return;
+      out.push({ kind: "outside-window", text, where: describe(start) });
+    };
+
+    // Text that is not a DOM text node: a field's text and ::before/::after content, laid out in a clone over the element.
+    const measured: { el: Element; text: string; wrap: boolean }[] = [];
+    const visible = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 && !hidden(el); };
+    for (const el of document.querySelectorAll("body *")) {
+      if (el instanceof SVGElement || !visible(el)) continue;
+      if (el instanceof HTMLInputElement && ["text", "search", ""].includes(el.type) && (el.value || el.placeholder)) measured.push({ el, text: el.value || el.placeholder, wrap: false });
+      else if (el instanceof HTMLTextAreaElement && !el.value && el.placeholder) measured.push({ el, text: el.placeholder, wrap: true });
+      else if (el instanceof HTMLSelectElement && el.selectedOptions[0]) measured.push({ el, text: el.selectedOptions[0].text, wrap: false });
+      for (const which of ["::before", "::after"]) {
+        const c = getComputedStyle(el, which).content;
+        const text = c.startsWith('"') ? c.slice(1, -1) : c.startsWith("attr(") ? (el.getAttribute(c.slice(5, -1)) ?? "") : "";
+        if (text.trim()) measured.push({ el, text, wrap: true });
       }
     }
-    return out;
+    for (const { el, text, wrap } of measured) {
+      const s = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      const twin = document.createElement("div");
+      for (const prop of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "paddingLeft", "paddingRight",
+        "paddingTop", "paddingBottom", "borderLeftWidth", "borderRightWidth", "borderTopWidth", "borderBottomWidth", "textAlign", "textTransform",
+        "overflowWrap", "wordBreak", "direction"] as const) twin.style[prop] = s[prop];
+      Object.assign(twin.style, { position: "fixed", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, boxSizing: "border-box",
+        borderStyle: "solid", borderColor: "transparent", whiteSpace: wrap ? s.whiteSpace : "pre", visibility: "hidden", margin: "0", zIndex: "-1" });
+      twin.textContent = text;
+      document.body.append(twin);
+      const range = document.createRange();
+      range.selectNodeContents(twin.firstChild!);
+      const rects = [...range.getClientRects()].map((q) => ({ left: q.left, top: q.top, right: q.right, bottom: q.bottom }));
+      twin.remove();
+      const field = el.matches(FIELD);
+      for (const q of rects) judge(q, el, text.slice(0, 80), !field);
+    }
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(FIELD + ", script, style") || (node.textContent ?? "").trim() === "" || !visible(parent)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const text = (node.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+      for (const q of range.getClientRects()) judge({ left: q.left, top: q.top, right: q.right, bottom: q.bottom }, parent, text, false);
+    }
+
+    for (const el of document.querySelectorAll<HTMLElement>("body *")) {
+      if (getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth + 1 && visible(el)) {
+        out.push({ kind: "ellipsis", text: (el.textContent ?? "").trim().slice(0, 80), where: describe(el) });
+      }
+    }
+    // One report per element and kind.
+    const seen = new Set<string>();
+    return out.filter((c) => { const k = `${c.kind}|${c.where}|${c.text}`; if (seen.has(k)) return false; seen.add(k); return true; });
   });
 }
 
@@ -434,14 +465,38 @@ test("the clipping detector fails each kind of clipped Thai text it checks for",
     below.style.cssText = "position: fixed; top: 700px; left: 200px";
     below.textContent = "อยู่ใต้ขอบหน้าต่าง";
     document.body.append(left, right, below);
+    // Codex round 2: (1) a field whose Thai placeholder runs past the right edge; (2) a fixed label below the window on
+    // a page that does scroll; (3) Thai text painted far past the right edge from a box that ends inside the window.
+    const edge = document.createElement("input");
+    edge.dataset.fx = "edge-input";
+    edge.placeholder = text;
+    edge.style.cssText = "position: fixed; top: 360px; left: 760px; width: 400px";
+    const fixedBelow = document.createElement("div");
+    fixedBelow.dataset.fx = "fixed-below";
+    fixedBelow.style.cssText = "position: fixed; top: 900px; left: 300px";
+    fixedBelow.textContent = "ป้ายที่ตรึงไว้ใต้หน้าต่าง";
+    const painted = document.createElement("div");
+    painted.dataset.fx = "painted-past";
+    painted.style.cssText = "position: fixed; top: 420px; left: 840px; width: 100px; white-space: nowrap";
+    painted.textContent = text + text;
+    const tall = document.createElement("div");
+    tall.style.cssText = "height: 3000px";
+    document.body.style.overflow = "auto";
+    // Control: in-flow text below the window on a page that scrolls can be reached, so it is not reported.
+    const reachable = document.createElement("div");
+    reachable.dataset.fx = "reachable";
+    reachable.textContent = "ข้อความที่เลื่อนลงไปอ่านได้";
+    document.body.append(edge, fixedBelow, painted, tall, reachable);
   }, long);
   const clips = await findClips(page);
   const found = (fx: string, kind: string) => clips.some((c) => c.where.includes(`[data-fx=${fx}]`) && c.kind === kind);
   for (const [fx, kind] of [
-    ["spill", "spills"], ["ellipsis", "clipped-x"], ["cut", "clipped-y"], ["placeholder", "field-placeholder"],
-    ["value", "field-value"], ["textarea", "field-placeholder"], ["select", "field-select"], ["badge", "clipped-x"],
-    ["left", "past-window-left"], ["right", "past-window-right"], ["below", "below-window"],
+    ["spill", "spills"], ["ellipsis", "ellipsis"], ["cut", "clipped"], ["placeholder", "clipped"],
+    ["value", "clipped"], ["textarea", "clipped"], ["select", "clipped"], ["badge", "clipped"],
+    ["left", "outside-window"], ["right", "outside-window"], ["below", "outside-window"],
+    ["edge-input", "outside-window"], ["fixed-below", "outside-window"], ["painted-past", "outside-window"],
   ]) expect(found(fx!, kind!), `${fx} reported as ${kind}: ${JSON.stringify(clips)}`).toBe(true);
+  expect(clips.filter((c) => c.where.includes("[data-fx=reachable]")), "reachable by scrolling the page").toEqual([]);
 });
 
 /**
