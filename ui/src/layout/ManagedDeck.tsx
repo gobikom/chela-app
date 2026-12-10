@@ -450,7 +450,8 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
       id: task.task,
       title: tabTitle(index + 1, reports[task.task]?.folder ?? null),
       state: stateLabel(state),
-      select: () => { setRequested(task.task); show("tasks"); document.getElementById(`tab-${task.task}`)?.focus(); },
+      // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
+      select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
     };
   }));
   const headerContent = (

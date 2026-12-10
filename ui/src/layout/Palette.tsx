@@ -53,9 +53,9 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
   return <PaletteContext.Provider value={value}>{children}</PaletteContext.Provider>;
 }
 
-/** A modal dialog (or a popover that holds focus) is open and is not the palette itself. */
+/** A dialog is open and is not the palette itself: a modal (Welcome) or a chip's popover (folder / safety, model), which are non-modal `role=dialog` layers. */
 function otherModalOpen(): boolean {
-  return document.querySelector('[aria-modal="true"]:not([data-palette]), dialog[open], [data-popover-open]') !== null;
+  return document.querySelector('[aria-modal="true"]:not([data-palette]), [role="dialog"]:not([data-palette]), dialog[open]') !== null;
 }
 
 /** Registers the open tasks with the palette (and clears them on unmount). `select` may change every render. */

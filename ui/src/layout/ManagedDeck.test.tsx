@@ -867,5 +867,5 @@ it("lists the open tasks in the command palette by their tab titles, and selecti
   await user.click(tasks[1]!);
   expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
   expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveFocus();
+  await vi.waitFor(() => expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveFocus());
 });

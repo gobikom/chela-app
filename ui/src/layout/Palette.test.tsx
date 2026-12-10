@@ -122,8 +122,8 @@ describe("shortcut guards", () => {
     expect(dialog()).not.toBeNull();
   });
 
-  it("does not open over an open popover that marks itself", async () => {
-    render(<AppShell><div data-popover-open><button type="button">chip</button></div></AppShell>);
+  it("does not open over an open chip popover (a non-modal dialog layer)", async () => {
+    render(<AppShell><div role="dialog" aria-label="Folder"><button type="button">chip</button></div></AppShell>);
     await userEvent.setup().keyboard("{Control>}k{/Control}");
     expect(dialog()).toBeNull();
   });
