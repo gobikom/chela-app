@@ -457,3 +457,111 @@ test("an unfinished language pick in step 0 does not survive a reload", async ({
   await expect(page.getByRole("heading", { level: 1, name: "Choose your language · เลือกภาษา" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
 });
+
+/**
+ * Non-text contrast (3:1) measured in the real page. `edge` is the colour whose contrast is wanted: an element's border, or
+ * the inset bar of the selected tab. It is compared with the element's own fill ("own") or with everything behind the element,
+ * the translucent surfaces above the page composited in order ("behind"). The outer edge of a bordered control is judged
+ * against "behind" (a tinted warning box, for example), not only against its own fill.
+ */
+async function edgeContrast(locator: import("@playwright/test").Locator, edge: "border" | "bar", against: "own" | "behind"): Promise<number> {
+  return locator.evaluate((el, [edgeKind, mode]) => {
+    const parse = (c: string) => (c.match(/[\d.]+/g) ?? []).map(Number);
+    const lin = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+    const lum = (c: number[]) => 0.2126 * lin(c[0]!) + 0.7152 * lin(c[1]!) + 0.0722 * lin(c[2]!);
+    const over = (top: number[], under: number[]) => { const a = top[3] ?? 1; return [0, 1, 2].map((i) => top[i]! * a + under[i]! * (1 - a)); };
+    // Layers from the page down to `start`, composited bottom-up.
+    const flatten = (start: Element | null) => {
+      const layers: number[][] = [];
+      for (let node = start; node; node = node.parentElement) {
+        const c = parse(getComputedStyle(node).backgroundColor);
+        if (c.length >= 3 && (c[3] ?? 1) > 0) layers.push(c);
+        if (c.length >= 3 && (c[3] ?? 1) === 1) break;
+      }
+      return layers.reverse().reduce((under, top) => over(top, under), [12, 12, 12]);
+    };
+    const style = getComputedStyle(el);
+    const base = mode === "own" ? flatten(el) : flatten(el.parentElement);
+    const colour = edgeKind === "border" ? parse(style.borderTopColor) : parse((style.boxShadow.match(/rgba?\([^)]*\)/g) ?? []).filter((c) => (parse(c)[3] ?? 1) > 0).pop() ?? "");
+    if (colour.length < 3) throw new Error(`no ${edgeKind} colour on ${el.tagName}`);
+    const [hi, lo] = [lum(over(colour, base)), lum(base)].sort((x, y) => y - x);
+    return (hi! + 0.05) / (lo! + 0.05);
+  }, [edge, against] as const);
+}
+const borderContrast = (locator: import("@playwright/test").Locator) => edgeContrast(locator, "border", "own");
+
+/** Home's open-tasks list and the no-service note (v6 5d): axe, the layout at both sizes, and the real clicks, in both languages. */
+const LONG_FOLDER = "~/Documents/" + "โฟลเดอร์งานบัญชีที่ชื่อยาวมาก".repeat(6) + "-and-a-very-long-english-name-".repeat(3);
+for (const lang of ["en", "th"] as const) {
+  for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+    test(`Home open-tasks list: axe-clean, one line per row, no horizontal scroll, search and Open work (${lang} ${width}x${height})`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const bridge = await installFakeBridge(page, { models: [{ id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }] });
+      await page.goto(MANAGED_ROUTE);
+      await startTaskWithKeyboard(page);
+      if (lang === "th") await useThai(page);
+      // A folder name too long for the row: cut with an ellipsis, never wrapped, never scrolled.
+      bridge.push({ type: "task_info", folder: LONG_FOLDER, sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt", skills: 3, connectors: 0 });
+      // The selected task tab's cue (the inset accent bar) against the tab's own fill. Measured while the task page is on.
+      const tab = page.getByRole("tab", { name: lang === "en" ? /^Task 1/ : /^งาน 1/ });
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      // Polled: the tab's fill fades in (a transition), so the first reading can be a half-way colour.
+      await expect.poll(() => edgeContrast(tab, "bar", "own"), { message: "selected tab cue contrast" }).toBeGreaterThanOrEqual(3);
+      await page.locator('[data-rail="home"]').click();
+      const list = page.locator("[data-home-tasks]");
+      await expect(list).toBeVisible();
+      const row = list.locator("[data-open-task]");
+      await expect(row).toHaveCount(1);
+      await expect(row).toContainText(lang === "en" ? "Task 1" : "งาน 1");
+      await expect(row).toContainText(lang === "en" ? "Open" : "เปิด");
+      await expect(page.locator("[data-home-noservice]")).toHaveCount(0);
+      const cell = row.locator("[title]");
+      await expect(cell).toHaveAttribute("title", /ยาวมาก/);
+      const box = await cell.boundingBox();
+      expect(box!.height, "the row title stays on one line").toBeLessThan(26);
+      expect(await cell.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("pre");
+      expect(await cell.locator("bdi").evaluate((el) => el.scrollWidth > el.clientWidth), "the long name is cut").toBe(true);
+      await expectNoHorizontalScroll(page, `home list ${lang} ${width}x${height}`);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(0);
+      await expectAxeClean(page, `home list ${lang} ${width}x${height}`);
+      // Search: no match, then back.
+      const field = page.getByRole("textbox", { name: lang === "en" ? "Search open tasks" : "ค้นหางานที่เปิดอยู่" });
+      expect(await borderContrast(field), "search border contrast").toBeGreaterThanOrEqual(3);
+      await field.fill("zzzz");
+      await expect(row).toHaveCount(0);
+      await expect(page.locator("[data-home-tasks-none]")).toBeVisible();
+      await expectAxeClean(page, `home list no match ${lang} ${width}x${height}`);
+      await field.fill("");
+      await expect(row).toHaveCount(1);
+      // Open: the chip's row opens the task tab by keyboard.
+      await row.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("tab", { name: lang === "en" ? /^Task 1/ : /^งาน 1/ })).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator("[data-home-tasks]")).toHaveCount(0);
+    });
+
+    test(`Home no-service note: shown when the bridge offers no model, axe-clean, inline sign-in help with Copy buttons (${lang} ${width}x${height})`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await installFakeBridge(page);
+      await page.goto(MANAGED_ROUTE);
+      if (lang === "th") await useThai(page);
+      await page.locator('[data-rail="home"]').click();
+      const note = page.locator("[data-home-noservice]");
+      await expect(note).toBeVisible();
+      await expect(page.locator("[data-home-tasks-empty]")).toBeVisible();
+      await expectNoHorizontalScroll(page, `no-service ${lang} ${width}x${height}`);
+      await expectAxeClean(page, `no-service ${lang} ${width}x${height}`);
+      await expect(note.getByRole("button", { name: lang === "en" ? "Copy" : "คัดลอก" })).toHaveCount(2);
+      await expect(note).toContainText("chela login codex");
+      await expect(note).toContainText("chela login grok");
+      // The Copy buttons' border is a control boundary: 3:1 against what it sits on, computed in the real page.
+      const copy = note.getByRole("button").first();
+      expect(await borderContrast(copy), "Copy border vs its own fill").toBeGreaterThanOrEqual(3);
+      for (const button of await note.getByRole("button").all()) {
+        expect(await edgeContrast(button, "border", "behind"), "Copy outer edge vs the warning surface behind it").toBeGreaterThanOrEqual(3);
+      }
+    });
+  }
+}
