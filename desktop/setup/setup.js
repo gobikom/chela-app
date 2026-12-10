@@ -78,6 +78,8 @@
       'failed.version': 'This version of chela doesn’t work with chela-app. Update chela, or check the settings to choose another one.',
       'failed.cannot_start': 'chela-app couldn’t run chela. It may have been moved or removed. Please check the settings.',
       'failed.folder': 'The work folder in the settings can’t be used: it is your home folder, a folder that holds it, or a system folder. Check the settings to choose a project folder.',
+      'failed.sandbox': 'This chela is too old to keep its work inside your work folder, so chela-app didn’t start it. Update chela, or check the settings to choose a newer one.',
+      'failed.approval': 'chela can’t ask for your approval on this computer, so chela-app didn’t start it. This is a security setting of the computer, not of chela-app. Ask whoever looks after this computer for help.',
       'failed.other': 'Something went wrong while starting chela. Close this window and open chela-app again. If it happens again, check the settings.',
       'failed.change': 'Check settings',
       'failed.reopen': 'Closing this window quits chela-app.',
@@ -157,6 +159,8 @@
       'failed.version': 'chela รุ่นนี้ใช้กับ chela-app ไม่ได้ กรุณาอัปเดต chela หรือตรวจการตั้งค่าเพื่อเลือกตัวอื่น',
       'failed.cannot_start': 'chela-app เปิด chela ไม่ได้ อาจถูกย้ายหรือลบไปแล้ว กรุณาตรวจการตั้งค่า',
       'failed.folder': 'โฟลเดอร์งานในการตั้งค่าใช้ไม่ได้ เพราะเป็นโฟลเดอร์บ้าน โฟลเดอร์ที่มีโฟลเดอร์บ้านอยู่ข้างใน หรือโฟลเดอร์ระบบ กรุณาตรวจการตั้งค่าเพื่อเลือกโฟลเดอร์โปรเจกต์',
+      'failed.sandbox': 'chela ตัวนี้เก่าเกินไป จำกัดงานให้อยู่ในโฟลเดอร์งานไม่ได้ chela-app จึงไม่เปิดใช้ กรุณาอัปเดต chela หรือตรวจการตั้งค่าเพื่อเลือกตัวที่ใหม่กว่า',
+      'failed.approval': 'chela ขออนุมัติจากคุณในเครื่องนี้ไม่ได้ chela-app จึงไม่เปิดใช้ นี่เป็นการตั้งค่าความปลอดภัยของเครื่อง ไม่ใช่ของ chela-app กรุณาขอความช่วยเหลือจากผู้ดูแลเครื่องนี้',
       'failed.other': 'เกิดข้อผิดพลาดระหว่างเปิด chela ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า',
       'failed.change': 'ตรวจการตั้งค่า',
       'failed.reopen': 'การปิดหน้าต่างนี้จะปิด chela-app',
@@ -166,7 +170,7 @@
   };
 
   var CHELA_STATUS = ['ok', 'unsupported', 'not_chela', 'not_runnable', 'not_found'];
-  var FAILURES = ['not_ready', 'version', 'cannot_start', 'folder', 'other'];
+  var FAILURES = ['not_ready', 'version', 'cannot_start', 'folder', 'sandbox', 'approval', 'other'];
   var FOLDER_ERRORS = ['home', 'root', 'not_project', 'invalid'];
   var CODES = [
     'settings_missing', 'settings_partial', 'config_dir', 'settings_invalid', 'ui_missing',

@@ -693,6 +693,42 @@ describe("setup page: chela did not start", () => {
     expect(text("save-msg")).toBe("");
   });
 
+  it("explains the fixed sandbox and approval refusals, and offers settings only where they help", async () => {
+    mount(setupStatus({ mode: "failed", need: null, failure: "sandbox", editable: true }));
+    await flush();
+    expect(text("failed-text")).toBe(
+      "This chela is too old to keep its work inside your work folder, so chela-app didn’t start it. Update chela, or check the settings to choose a newer one.",
+    );
+    expect(visible("failed-change")).toBe(true);
+    await click("lang");
+    expect(text("failed-text")).toMatch(/^chela ตัวนี้เก่าเกินไป จำกัดงานให้อยู่ในโฟลเดอร์งานไม่ได้/);
+    // The app sends approval as not editable: the settings cannot change the computer.
+    mount(setupStatus({ mode: "failed", need: null, failure: "approval", editable: false }));
+    await flush();
+    expect(text("failed-text")).toMatch(/^chela can’t ask for your approval on this computer, so chela-app didn’t start it\./);
+    expect(text("failed-text")).not.toMatch(/check the settings|Check settings/i);
+    expect(visible("failed-change")).toBe(false);
+    await click("lang");
+    expect(text("failed-text")).toMatch(/^chela ขออนุมัติจากคุณในเครื่องนี้ไม่ได้/);
+  });
+
+  it("shows its own text for every failure the app can send (setup_cmd::Failure)", async () => {
+    const rust = read("desktop/src-tauri/src/setup_cmd.rs");
+    const block = /pub\(crate\) enum Failure \{([\s\S]*?)\n\}/.exec(rust)?.[1] ?? "";
+    const keys = Array.from(block.matchAll(/^\s{4}([A-Z][A-Za-z]*),$/gm), (m) =>
+      (m[1] ?? "").replace(/[A-Z]/g, (c, i: number) => (i ? "_" : "") + c.toLowerCase()),
+    );
+    expect(keys).toEqual(expect.arrayContaining(["not_ready", "sandbox", "approval", "folder", "other"]));
+    const english = (key: string) => new RegExp(`'failed\\.${key}': '([^']*)'`).exec(script)?.[1] ?? `missing ${key}`;
+    for (const key of keys) {
+      expect(script.split(`'failed.${key}':`).length - 1, key).toBe(2);
+      mount(setupStatus({ mode: "failed", need: null, failure: key, editable: false }));
+      await flush();
+      expect(text("failed-text"), key).toBe(english(key));
+      if (key !== "other") expect(text("failed-text"), key).not.toBe(english("other"));
+    }
+  });
+
   it("has a plain text for every failure key and hides the settings when they cannot help", async () => {
     for (const [failure, re] of [
       ["version", /version of chela/],

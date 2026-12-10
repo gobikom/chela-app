@@ -66,7 +66,20 @@ pub(crate) enum Failure {
     CannotStart,
     /// The bridge refused the configured work folder (`folder::LAUNCH_FOLDER_REFUSED`).
     Folder,
+    /// chela refused its sandbox setting (`wire::SANDBOX_REFUSED`): an older chela. Choosing an
+    /// updated chela in the settings fixes it.
+    Sandbox,
+    /// chela refused its approval channel (`wire::APPROVAL_CHANNEL_REFUSED`): a setting of this
+    /// computer, which the settings form cannot change.
+    Approval,
     Other,
+}
+
+impl Failure {
+    /// Whether changing chela-app's settings can fix it (the page offers "Check settings").
+    pub(crate) const fn settings_can_fix(self) -> bool {
+        !matches!(self, Self::Approval)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,16 +246,17 @@ pub(crate) fn need_for(msg: &str) -> Option<Need> {
     }
 }
 
-/// A readiness failure as a fixed key (the bridge's own fixed prefixes).
+/// A readiness failure as a fixed key: the same exact fixed texts and fixed prefixes as the
+/// page's code ([`run::reason_code`]), never a fragment of a detail.
 pub(crate) fn failure_for(why: &str) -> Failure {
-    if why.starts_with("chela readiness timed out") {
-        Failure::NotReady
-    } else if why.starts_with("unsupported chela version ") {
-        Failure::Version
-    } else if why.starts_with("cannot start chela") {
-        Failure::CannotStart
-    } else {
-        Failure::Other
+    match run::reason_code(why) {
+        "readiness_timeout" => Failure::NotReady,
+        "chela_version" => Failure::Version,
+        "chela_cannot_start" => Failure::CannotStart,
+        "folder_refused" => Failure::Folder,
+        "sandbox_refused" => Failure::Sandbox,
+        "approval_refused" => Failure::Approval,
+        _ => Failure::Other,
     }
 }
 
@@ -271,7 +285,9 @@ pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool) {
 }
 
 /// Like [`failed`], with the failure already known (main thread).
+/// `editable` is also false when the settings cannot fix this failure.
 pub(crate) fn failed_with(handle: &AppHandle, failure: Failure, editable: bool) {
+    let editable = editable && failure.settings_can_fix();
     handle.state::<Gate>().open(Mode::Failed(failure, editable));
     refresh(handle);
 }

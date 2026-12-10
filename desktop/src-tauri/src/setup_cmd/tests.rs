@@ -85,6 +85,53 @@ fn readiness_failures_become_fixed_keys() {
     assert_eq!(failure_for("chela ended before readiness"), Failure::Other);
 }
 
+/// The bridge's fixed refusals keep their own failure (and copy), matched on the exact fixed
+/// text (or it followed by the bridge's own `"; "` teardown note), never on a fragment.
+#[test]
+fn fixed_sandbox_and_approval_refusals_keep_their_own_failure() {
+    use chela_bridge::wire::{APPROVAL_CHANNEL_REFUSED, SANDBOX_REFUSED};
+    assert_eq!(failure_for(SANDBOX_REFUSED), Failure::Sandbox);
+    assert_eq!(
+        failure_for(&format!("{SANDBOX_REFUSED}; chela may still be running")),
+        Failure::Sandbox
+    );
+    assert_eq!(failure_for(APPROVAL_CHANNEL_REFUSED), Failure::Approval);
+    assert_eq!(
+        failure_for(chela_bridge::folder::LAUNCH_FOLDER_REFUSED),
+        Failure::Folder
+    );
+    for detail in [
+        format!("x {SANDBOX_REFUSED}"),
+        format!("{SANDBOX_REFUSED}x"),
+        format!("chela ended before readiness: 1 ({APPROVAL_CHANNEL_REFUSED})"),
+        "refused its sandbox setting".to_owned(),
+    ] {
+        assert!(
+            matches!(failure_for(&detail), Failure::Other | Failure::NotReady),
+            "{detail}"
+        );
+        assert_ne!(failure_for(&detail), Failure::Sandbox, "{detail}");
+        assert_ne!(failure_for(&detail), Failure::Approval, "{detail}");
+    }
+    // Settings can fix a sandbox refusal (choose an updated chela), not an approval refusal.
+    assert!(Failure::Sandbox.settings_can_fix());
+    assert!(!Failure::Approval.settings_can_fix());
+    for (failure, key) in [
+        (Failure::Sandbox, "sandbox"),
+        (Failure::Approval, "approval"),
+    ] {
+        let s = status_from(
+            Mode::Failed(failure, failure.settings_can_fix()),
+            None,
+            None,
+            None,
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["failure"], key);
+        assert_eq!(json["editable"], failure.settings_can_fix());
+    }
+}
+
 #[test]
 fn only_the_setup_window_on_the_bundled_origin_is_served() {
     let bundled = if cfg!(windows) {
