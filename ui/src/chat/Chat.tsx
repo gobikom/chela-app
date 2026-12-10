@@ -19,10 +19,11 @@ import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
 import { useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
-import type { Message } from "../bridge/store";
+import { answerable, type Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
 import { TipButton } from "../ui/Tooltip";
+import { ApprovalCard } from "./ApprovalCard";
 import { ErrorCard } from "./ErrorCard";
 import { Thinking } from "./Thinking";
 
@@ -112,9 +113,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou } = useOwner((s) => s);
   const last = messages[messages.length - 1];
-  const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
+  // A card means chela waits on the user, not that it is thinking; it needs a live, open, interactive task.
+  const live = interactive && stopped === null && connection === "open";
+  const cards = useMemo(() => (live ? asks : []), [live, asks]);
+  const silent = cards.length === 0 && running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
   // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
   // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
   const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
@@ -128,9 +132,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const online = useOnline();
   const onlineNow = useRef(online);
   onlineNow.current = online;
+  // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
+  const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
+  // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
+  // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
+  const busy = running || waiting;
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
-    isRunning: running,
+    isRunning: busy,
     isDisabled: stopped !== null || connection !== "open",
     convertMessage: convert,
     onNew: async (message) => {
@@ -153,7 +162,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       if (!client.sendPrompt) owner.getState().addUser(text);
     },
     onCancel: async () => {
-      if (!client.send({ type: "interrupt" })) owner.getState().fail("interrupt_failed");
+      if (client.send({ type: "interrupt" })) owner.getState().noteStop();
+      else owner.getState().fail("interrupt_failed");
     },
   });
 
@@ -205,13 +215,40 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { code: error, defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
 
-  // The approval wait is its own status line, independent of `note`: an error or a failed Stop never hides it,
+  // The status-only approval wait (a reconnect lost the ask, so no card) is its own status line, independent of `note`: an error or a failed Stop never hides it,
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
   // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
   // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
   const connected = interactive && stopped === null && connection === "open" && !error;
-  // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
-  const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
+  // Polite one-shot announcement per ask; focus never moves (the user may be typing).
+  // Every new ask is announced with its own number in the turn, so two asks in a row never read as the same text;
+  // when the shown card moves on to one announced earlier, that is announced too. Cleared when no card is left.
+  const card = cards[0];
+  const announced = useRef<{ ids: Set<string>; shown: string | null }>({ ids: new Set(), shown: null });
+  const [askAnnounce, setAskAnnounce] = useState("");
+  useEffect(() => {
+    const seen = announced.current;
+    if (!running) seen.ids.clear();
+    const fresh = cards.filter((ask) => !seen.ids.has(ask.id));
+    for (const ask of fresh) seen.ids.add(ask.id);
+    const latest = fresh.at(-1);
+    // The shown card moved on to an ask announced earlier: said even when a new ask arrives in the same update.
+    const promoted = card !== undefined && card.id !== seen.shown && !fresh.includes(card);
+    const parts: string[] = [];
+    if (promoted) parts.push(t("approval.announce_next", { index: 1, total: cards.length, title: t(`approval.title.${card.kind}`) }));
+    if (fresh.length > 1) {
+      // Several asks in one update: one announcement that names how many, never just the last one.
+      parts.push(t("approval.announce_many", {
+        first: seen.ids.size - fresh.length + 1, last: seen.ids.size, count: fresh.length,
+        title: t(`approval.title.${(card ?? latest!).kind}`),
+      }));
+    } else if (latest !== undefined) {
+      parts.push(t("approval.announce", { n: seen.ids.size, title: t(`approval.title.${latest.kind}`) }));
+    }
+    if (parts.length > 0) setAskAnnounce(parts.join(" "));
+    else if (card === undefined) setAskAnnounce("");
+    seen.shown = card?.id ?? null;
+  }, [cards, card, running, t]);
   const inputDisabled = !interactive || connection === "terminal";
   const composerProps = {
     disabled: inputDisabled,
@@ -242,12 +279,38 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             </div>
           </ThreadPrimitive.Empty>
           <ThreadPrimitive.Messages components={components} />
+          {/* One card at a time (#251): the oldest open ask, with how many wait behind it. Keyed by id, so the next
+              ask is a fresh card that arms itself again before it takes a click. */}
+          {card !== undefined && (
+            <ApprovalCard key={card.id} ask={card} index={1} total={cards.length} client={client}
+              onFocusLost={() => document.getElementById(composerId)?.focus()} />
+          )}
           {silent && <Thinking since={turnStartedAt} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
-        {waiting && (
+        {waiting && cards.length === 0 && (
           <p role="status" className="px-4 pb-1 text-sm text-muted">
-            {t("status.approval_pending")}
+            {/* No card: either a reconnect lost the ask, or its id is one the app must never answer (#200). */}
+            {t(pendingApprovals.some((id) => !answerable(id)) ? "approval.unanswerable" : "approval.lost")}
+          </p>
+        )}
+        {/* While the turn runs: how the last ask ended. The store clears it when the turn ends; a Deny then stays as
+            the turn's result ("Not done" ✕), never ✓, unless the user's own Stop ended the turn. */}
+        {interactive && running && approvalOutcome !== null && cards.length === 0 && (
+          <p role="status" className="px-4 pb-1 text-sm text-muted">
+            {approvalOutcome === "denied" && <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>}
+            {t(`approval.outcome.${approvalOutcome}`)}
+          </p>
+        )}
+        {interactive && !running && lastEnd !== null && denied && !stoppedByYou && (
+          <p role="status" className="px-4 pb-1 text-sm text-muted">
+            <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>{t("approval.outcome.denied")}
+          </p>
+        )}
+        {interactive && stoppedByYou && !running && (
+          <p role="status" className="px-4 pb-1 text-sm text-muted">
+            {/* v6: a Stop is ■, never ✓. */}
+            <span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}
           </p>
         )}
         {firstPrompt !== null && firstPromptFailed && (
@@ -272,6 +335,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div aria-live="polite" className="sr-only">
           {announce}
         </div>
+        <div aria-live="polite" className="sr-only">
+          {askAnnounce}
+        </div>
         <ComposerPrimitive.Root className={`m-3 ${COMPOSER_BOX} focus-within:outline focus-within:outline-2 focus-within:outline-accent`}>
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
@@ -281,7 +347,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             : <ComposerPrimitive.Input id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{bar}</div>
-            {running ? (
+            {busy ? (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
                   <Button variant="ghost" shape="round">

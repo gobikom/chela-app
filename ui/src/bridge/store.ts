@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ActivityCategory, Provider, SandboxPreset, StopReason, TurnFailureReason, UiCommand, UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type Provider, type SandboxPreset, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -9,6 +9,46 @@ export type Message = {
   failure?: TurnFailureReason;
 };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
+/** What kind of thing chela asks to do. A closed set derived from the tool id; the tool string itself is never kept. */
+export type ApprovalKind = "command" | "file" | "web" | "agent" | "connector" | "other";
+/**
+ * One open ask. `masked`: the bridge says `action` is chela's own masked `action_display` (`action_masked`); when it
+ * is false `action` may be chela's raw text and is never rendered.
+ */
+export type ApprovalAsk = { id: string; kind: ApprovalKind; action: string; masked: boolean };
+/**
+ * How the last ask ended. `closed`: chela's ack came back with an error, so the answer never landed. `auto_denied`:
+ * the bridge declined a request it could not show (#200), so the user was never asked.
+ */
+export type ApprovalOutcome = "allowed" | "denied" | "closed" | "cancelled" | "auto_denied";
+
+/**
+ * The bridge's fixed id for a request whose own id was not a short token (#200, `MALFORMED_APPROVAL_ID` in
+ * bridge/src/session.rs). It names no request chela can be answered for, so it never gets a card.
+ */
+export const MALFORMED_APPROVAL_ID = "bridge-malformed-approval";
+/** The id shape the bridge forwards (`valid_approval_id`); anything else is never answered from the UI. */
+const APPROVAL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+/** Whether the UI may offer Allow / Deny for this id. */
+export function answerable(id: string): boolean {
+  return id !== MALFORMED_APPROVAL_ID && APPROVAL_ID.test(id);
+}
+
+/** chela's tool ids (chela-tools) by kind. Anything not listed is "other", which claims nothing about the action. */
+const KINDS: Record<string, ApprovalKind> = {
+  bash: "command", monitor_start: "command", monitor_stop: "command",
+  edit_file: "file", write_file: "file", apply_patch: "file",
+  web_fetch: "web", http_fetch: "web", web_search: "web",
+  agent_send: "agent", agent_list: "agent", agent_status: "agent", await_reply: "agent", ping_reply: "agent",
+};
+/** chela's own tools reach the model through its built-in MCP server (`mcp__chela__*`): not a user connector. */
+const CHELA_MCP = "mcp__chela__";
+export function kindOf(tool: string): ApprovalKind {
+  if (Object.hasOwn(KINDS, tool)) return KINDS[tool]!;
+  if (tool.startsWith(CHELA_MCP)) return "other";
+  return tool.startsWith("mcp__") ? "connector" : "other";
+}
+
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
 export type State = {
@@ -28,6 +68,33 @@ export type State = {
    * (see `approvalReply`), so it can only ever answer the card it was given for. Cleared with `pendingApprovals`.
    */
   approvalNonces: ReadonlyMap<string, string>;
+  /**
+   * The asks the UI can answer, oldest first, kept in step with `pendingApprovals` (same branch adds, same events
+   * remove, a turn end or start empties them). `action` is chela's display text; `masked` says chela sent it as its
+   * masked `action_display` (the bridge's `action_masked`), the only case the card may show it. `reason` and the tool
+   * string are never kept. Only a live ask carries an id, so a reconnect's status-only wait has no entry here.
+   */
+  asks: ApprovalAsk[];
+  /** The ask whose answer was sent and not yet resolved or refused; null when none. Only that card is disabled. */
+  answering: string | null;
+  /**
+   * How the last SHOWN ask in the running turn ended (`error !== null` is "closed", the raw text is never read), or
+   * `auto_denied` when the bridge declined one during this turn without asking. Cleared by the next ask and when the
+   * turn starts or ends: it describes a running turn only.
+   */
+  approvalOutcome: ApprovalOutcome | null;
+  /**
+   * The user said Deny to an ask in the running or last turn. Sticky for the turn: a later ask or outcome never
+   * clears it, so a turn that then ends cleanly is still "Not done" (✕), never ✓. Reset by `turn_started`.
+   */
+  denied: boolean;
+  /** The user's Stop reached the bridge during the running turn; cleared when a turn starts or ends. */
+  stopSent: boolean;
+  /**
+   * The last turn ended because the user pressed Stop: Stop was sent in that turn and chela ended it as
+   * `interrupted`. Any other unclean end (a drop, a dead agent, a failure) is not the user's doing. Reset by `turn_started`.
+   */
+  stoppedByYou: boolean;
   /**
    * The bridge's last observed approval wait, from its `approval_status` frame on THIS socket; null until that
    * frame arrives (an older bridge never sends it) and again whenever the socket changes. Once set it is the
@@ -58,6 +125,10 @@ export type State = {
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
+  /** The user's Stop was sent for the running turn (no-op when none runs). */
+  noteStop: () => void;
+  /** The answer to ask `id` was written to the socket (no-op unless that ask is still open). */
+  noteAnswer: (id: string) => void;
   /** A frame was unreadable: show it and end any running turn (its end may be the lost frame). The reason is for the client's log. */
   drop: (reason: string) => void;
   apply: (event: UiEvent, now?: number) => void;
@@ -79,11 +150,29 @@ function markLastAssistant(messages: Message[], failure?: TurnFailureReason): Me
  */
 const CLEAN = new Set(["done", "assistant_stopped", "end_turn"]);
 
+/** Decisions this UI sends (or an older one did) that allow the action; anything else is never read as "allowed". */
+const ALLOWING = new Set(["once", "always"]);
+
+/** Bridge errors that refuse an `approval_reply`: the answer did not land, so the card that sent it is answerable again. */
+export const REPLY_REFUSED: ReadonlySet<string> = new Set(["unknown_approval", "bad_decision", "stale_approval", "bad_command"]);
+
+/** Take one ask out of the pending sets (its card, its nonce, and its in-flight answer). */
+function settle(s: State, id: string): Partial<State> {
+  const approvalNonces = new Map(s.approvalNonces);
+  approvalNonces.delete(id);
+  return {
+    pendingApprovals: s.pendingApprovals.filter((pending) => pending !== id),
+    approvalNonces,
+    asks: s.asks.filter((ask) => ask.id !== id),
+    ...(s.answering === id && { answering: null }),
+  };
+}
+
 /**
  * The ONLY code that clears `running`. Marking the reply and the announcement both follow `lastEnd`,
  * so a new way for a turn to end cannot forget either. No-op when no turn is running.
  */
-function endTurn(s: State, clean: boolean): Partial<State> {
+function endTurn(s: State, clean: boolean, stopReason?: string): Partial<State> {
   if (!s.running) return {};
   // A recorded failure overrides a clean stop reason (fail closed) and any later "interrupted" cause.
   const failed = s.failure !== null;
@@ -92,6 +181,11 @@ function endTurn(s: State, clean: boolean): Partial<State> {
     turnStartedAt: null,
     pendingApprovals: [],
     approvalNonces: new Map(),
+    asks: [],
+    answering: null,
+    approvalOutcome: null,
+    stopSent: false,
+    stoppedByYou: !failed && !clean && s.stopSent && stopReason === "interrupted",
     lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
     messages: clean && !failed ? s.messages : markLastAssistant(s.messages, s.failure ?? undefined),
   };
@@ -127,6 +221,12 @@ export function createTaskStore(): TaskStore {
     failure: null,
     pendingApprovals: [],
     approvalNonces: new Map(),
+    asks: [],
+    answering: null,
+    approvalOutcome: null,
+    denied: false,
+    stopSent: false,
+    stoppedByYou: false,
     approvalStatus: null,
     changes: null,
     taskInfo: null,
@@ -157,6 +257,8 @@ export function createTaskStore(): TaskStore {
         : message),
     })),
     fail: (code) => set({ error: code }),
+    noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
+    noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
     drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
     apply: (event, now = Date.now()) =>
       set((s) => {
@@ -171,6 +273,12 @@ export function createTaskStore(): TaskStore {
               failure: null,
               pendingApprovals: [],
               approvalNonces: new Map(),
+              asks: [],
+              answering: null,
+              approvalOutcome: null,
+              denied: false,
+              stopSent: false,
+              stoppedByYou: false,
               error: null,
               messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
             };
@@ -183,7 +291,7 @@ export function createTaskStore(): TaskStore {
             return { messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }] };
           }
           case "turn_ended":
-            return endTurn(s, CLEAN.has(event.stop_reason));
+            return endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason);
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running
@@ -193,7 +301,12 @@ export function createTaskStore(): TaskStore {
             return { ...endTurn(s, false), stopped: event.reason };
           case "error":
             // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
-            return { error: event.code, ...(event.code === "events_lost" ? endTurn(s, false) : {}) };
+            // A refused reply makes only the card that sent it answerable again, never every card.
+            return {
+              error: event.code,
+              ...(REPLY_REFUSED.has(event.code) && { answering: null }),
+              ...(event.code === "events_lost" ? endTurn(s, false) : {}),
+            };
           case "activity":
             return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
           case "approval_status":
@@ -205,20 +318,46 @@ export function createTaskStore(): TaskStore {
           case "task_info":
             return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors } };
           case "approval_asked":
-            // Passive: only a running turn can wait on an approval; the id is kept to match its resolution.
-            // #251: a repeat of a pending id keeps the first card's nonce, so a reply can never bind to another card.
+            // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
+            // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,
+            // so the status line tells the user, but it never gets a card: no Allow for a request that cannot be named.
+            // #251: a repeat of a pending id keeps the first card and its nonce, so a reply can never bind to another card.
             return s.running && !s.pendingApprovals.includes(event.id)
-              ? { pendingApprovals: [...s.pendingApprovals, event.id], approvalNonces: new Map(s.approvalNonces).set(event.id, event.nonce) }
+              ? {
+                pendingApprovals: [...s.pendingApprovals, event.id],
+                approvalNonces: new Map(s.approvalNonces).set(event.id, event.nonce),
+                ...(answerable(event.id) && {
+                  // An unmasked action may be chela's raw text: it is never kept, not even unrendered.
+                  asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action_masked ? event.action : "", masked: event.action_masked }],
+                }),
+                approvalOutcome: null,
+              }
               : {};
-          case "approval_resolved":
-          case "approval_auto_denied":
-            // `approval_auto_denied` `duplicate_approval` (#251): the bridge cancelled this card for safety.
+          case "approval_resolved": {
             if (!s.pendingApprovals.includes(event.id)) return {};
-            {
-              const approvalNonces = new Map(s.approvalNonces);
-              approvalNonces.delete(event.id);
-              return { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id), approvalNonces };
-            }
+            const shown = s.asks.some((ask) => ask.id === event.id);
+            // `error` is a fixed code from the bridge: only whether it is there is read, except chela#1192's
+            // `approval_cancelled` (chela withdrew the request itself). A decision this UI never sends reads as no
+            // outcome at all rather than "allowed".
+            const outcome = event.error === APPROVAL_CANCELLED ? "cancelled" as const
+              : event.error !== null ? "closed" as const
+              : event.decision === "reject" ? "denied" as const
+                : ALLOWING.has(event.decision) ? "allowed" as const : null;
+            return {
+              ...settle(s, event.id),
+              ...(shown && { approvalOutcome: outcome, ...(outcome === "denied" && { denied: true }) }),
+            };
+          }
+          case "approval_auto_denied": {
+            // The bridge declined a request without asking (it could not show it, or #251 `duplicate_approval`: chela
+            // reused the id, so the bridge cancelled the card for safety). The malformed placeholder names no real
+            // request, so it never clears one that happens to share its id.
+            const named = event.id !== MALFORMED_APPROVAL_ID && s.pendingApprovals.includes(event.id);
+            return {
+              ...(named && settle(s, event.id)),
+              ...(s.running && { approvalOutcome: "auto_denied" as const }),
+            };
+          }
           default:
             return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
         }

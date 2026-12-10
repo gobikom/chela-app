@@ -137,16 +137,23 @@ pub enum UiEvent {
     },
     /// `nonce` (#251): the bridge's own unguessable card nonce (128 random bits, hex). The UI
     /// echoes it in `approval_reply`, so a reply can only ever answer the card it was given for.
+    /// `action_masked` (#203 Q1 = B): true only when chela supplied `action_display`, its own
+    /// text with secrets masked, and `action` is that text. When false, `action` is chela's raw
+    /// action (the B10 fallback), which may hold what masking would hide: the UI never shows it.
     ApprovalAsked {
         id: String,
         nonce: String,
         tool: String,
         action: String,
+        action_masked: bool,
         reason: String,
     },
     ApprovalResolved {
         id: String,
         decision: String,
+        /// A fixed code, never chela's text: an ack reason from `codes::ack_reason`, the bridge's
+        /// own `turn ended` / `chela error`, or `approval_cancelled` when chela withdrew the
+        /// request itself (chela#1192).
         error: Option<String>,
     },
     /// The bridge denied an approval itself; `code` is stable (`no_readable_action`,

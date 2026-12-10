@@ -153,6 +153,9 @@ it("folder bar wraps the path in an LTR bdi and does not draw a spoofable path",
   expect(bar()?.querySelector("bdi")).toBeNull();
   expect(bar()).not.toHaveAttribute("title");
   expect(bar()).toHaveTextContent("Edits in folder");
+  // A fixed label stands in for the name, so the bar never silently drops the folder.
+  expect(bar()).toHaveTextContent(en["ctx.folder_unshown"]);
+  expect(bar()).toHaveAttribute("data-unshown", "true");
 });
 
 it("folder bar at narrow widths hides the label visually and shows the basename; the title keeps the full path", () => {

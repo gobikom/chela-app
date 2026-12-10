@@ -102,21 +102,35 @@ function failureIds(value: unknown): TaskId[] | null {
 }
 
 // Display text only: bounded, and no control or bidi characters (the bridge rejects those too).
-// Control characters and every Unicode format character (Cf: bidi controls, zero-width, BOM, tags).
-const FORMAT = /\p{Cf}/u;
+// Control characters, every Unicode format character (Cf: bidi controls, zero-width, BOM, tags), the line and
+// paragraph separators (U+2028/2029), every space other than the plain one (Zs: no-break, en/em, ideographic…),
+// glyphs that draw as blank (Hangul fillers, the blank Braille pattern) and every default-ignorable code point
+// (variation selectors, invisible fillers): each can hide or fake a gap or a break.
+const FORMAT = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029\u115F\u1160\u3164\uFFA0\u2800]|(?! )\p{Zs}/u;
 export function spoofable(text: string): boolean {
+  return controlOrFormat(text) || FORMAT.test(text);
+}
+
+/**
+ * The snapshot's own validity rule for folder text: control characters and Unicode format characters (Cf) only, as
+ * the bridge rejects. Deliberately looser than `spoofable`: a saved recent folder with a no-break or ideographic space
+ * (a Thai or Japanese name) must not reject the whole snapshot on every launch. Such a folder is accepted here and
+ * its name is simply not drawn (`spoofable` at the display sites falls back to a fixed label).
+ */
+const CF = /\p{Cf}/u;
+function controlOrFormat(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
   }
-  return FORMAT.test(text);
+  return CF.test(text);
 }
 
 function recentFolders(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > RECENT_LIMIT) return null;
   const folders: string[] = [];
   for (const folder of value as unknown[]) {
-    if (typeof folder !== "string" || folder.length === 0 || folder.length > FOLDER_LIMIT || spoofable(folder)) {
+    if (typeof folder !== "string" || folder.length === 0 || folder.length > FOLDER_LIMIT || controlOrFormat(folder)) {
       return null;
     }
     folders.push(folder);

@@ -1,1 +1,2 @@
 {"type":"approval_request","id":"a2","action_hash":"h2","tool":"bash","action":"ls","reason":"list files"}
+{"type":"approval_request","id":"a3","action_hash":"h3","tool":"bash","action":"cat notes.txt","action_display":null,"reason":"read"}

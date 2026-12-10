@@ -385,6 +385,32 @@ it("Get started creates the task once, in the picked folder, with the step-3 Saf
   expect(screen.getByRole("tab", { name: /Task 2/ })).toHaveAttribute("aria-selected", "true");
 });
 
+it("step 2 shows a fixed label for a launch folder whose name could spoof, instead of dropping the row", async () => {
+  setup({ taskInfo: { ...info, folder: "~/evil\u202Efdp.exe" } });
+  await toStep2();
+  const row = dialog().querySelector("[data-welcome-folder]") as HTMLElement;
+  expect(row).toHaveTextContent(en["ctx.folder_unshown"]);
+  expect(row.textContent).not.toMatch(/evil|exe/);
+  expect(row).not.toHaveAttribute("title");
+  expect(row.querySelector("bdi")).toBeNull();
+});
+
+it("a picked folder whose name could spoof shows the fixed label, and the create still gets the picked path", async () => {
+  const picked = "/Users/a/evil\u202Efdp.exe";
+  stubIpc(() => Promise.resolve(picked));
+  const { management } = setup();
+  const u = await toStep2();
+  await pickIn(u);
+  const row = dialog().querySelector("[data-welcome-folder]") as HTMLElement;
+  expect(row).toHaveTextContent(en["ctx.folder_unshown"]);
+  expect(row.textContent).not.toMatch(/evil|exe/);
+  expect(row).not.toHaveAttribute("title");
+  await u.click(screen.getByRole("button", { name: "Continue" }));
+  await u.click(screen.getByRole("button", { name: "Get started" }));
+  expect(creates(management)).toHaveLength(1);
+  expect(creates(management)[0]).toMatchObject({ type: "create", folder: picked });
+});
+
 it("Get started without a pick in step 2 creates no task", async () => {
   stubIpc(() => Promise.resolve(null));
   const { management } = setup();

@@ -1,1 +1,2 @@
-{"type":"approval_asked","id":"a2","nonce":"<card-nonce>","tool":"bash","action":"ls","reason":"list files"}
+{"type":"approval_asked","id":"a2","nonce":"<card-nonce>","tool":"bash","action":"ls","action_masked":false,"reason":"list files"}
+{"type":"approval_asked","id":"a3","nonce":"<card-nonce>","tool":"bash","action":"cat notes.txt","action_masked":false,"reason":"read"}

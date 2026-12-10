@@ -25,18 +25,18 @@ export function FolderBar() {
   const narrow = useSyncExternalStore(subscribe, narrowNow, () => false);
   if (!info) return null;
   const level = info.sandbox === null ? null : t(`safety.short.${info.sandbox}`);
-  const folder = spoofable(info.folder) ? null : info.folder;
+  const folder = info.folder;
+  // A name that could spoof (rule #21) shows a fixed label, never the text.
+  const hidden = spoofable(folder);
   return (
-    <p data-folder-bar title={folder ?? undefined} className="flex min-w-0 max-w-[calc(100%-40px)] items-baseline gap-x-1 whitespace-nowrap text-[12.5px] text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
-      {folder !== null && <span className={narrow ? "sr-only" : "shrink-0"}>{t("folder.bar")}</span>}
-      {folder !== null && " "}
-      {folder !== null && (
-        <span className="min-w-0 truncate text-fg max-[720px]:max-w-full"><bdi dir="ltr">{narrow ? basename(folder) : folder}</bdi></span>
-      )}
-      {folder !== null && level !== null && " "}
+    <p data-folder-bar data-unshown={hidden || undefined} title={hidden ? undefined : folder} className="flex min-w-0 max-w-[calc(100%-40px)] items-baseline gap-x-1 whitespace-nowrap text-[12.5px] text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
+      <span className={narrow ? "sr-only" : "shrink-0"}>{t("folder.bar")}</span>
+      {" "}
+      <span className="min-w-0 truncate text-fg max-[720px]:max-w-full">{hidden ? t("ctx.folder_unshown") : <bdi dir="ltr">{narrow ? basename(folder) : folder}</bdi>}</span>
+      {level !== null && " "}
       {level !== null && (
         <span className={`shrink-0 max-[720px]:shrink ${info.sandbox === "danger-full-access" ? "text-warn" : ""}`}>
-          {`${folder !== null ? "· " : ""}${level}`}
+          {`· ${level}`}
         </span>
       )}
     </p>

@@ -211,8 +211,10 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
 
   const providers = serviceProviders(choice.models, info);
   const accounts = providers.filter((p) => ACCOUNT_SERVICES.includes(p));
-  const launchFolder = info === null || spoofable(info.folder) ? null : info.folder;
-  const folder = chosen ?? launchFolder;
+  // The folder shown: the picked one, else the launch folder. A name that could spoof (rule #21) shows a fixed
+  // label instead; the picked path itself still goes to the create unchanged.
+  const folder = chosen ?? (info === null ? null : info.folder);
+  const folderHidden = folder !== null && spoofable(folder);
   const titles = { 1: "welcome.ai_title", 2: "welcome.folder_title", 3: "welcome.safety_title" } as const;
   const subs = { 0: null, 1: "welcome.ai_sub", 2: "welcome.folder_sub", 3: mode === "choose" ? "welcome.safety_sub" : null } as const;
   const labelId = `${id}-label`;
@@ -286,12 +288,17 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
           {step === 2 && (
             <>
               {folder !== null && (
-                <div data-welcome-folder title={folder} className="flex items-center gap-3 rounded-2xl border border-line bg-card px-4 py-3.5 text-sm">
+                <div data-welcome-folder data-unshown={folderHidden || undefined} title={folderHidden ? undefined : folder}
+                  className="flex items-center gap-3 rounded-2xl border border-line bg-card px-4 py-3.5 text-sm">
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-raised text-accent-t"><Icon name="folder" size={16} /></span>
-                  <span className="flex min-w-0 flex-col leading-snug">
-                    <span className="font-semibold">{basename(folder)}</span>
-                    <span className="truncate font-mono text-xs text-muted"><bdi dir="ltr">{folder}</bdi></span>
-                  </span>
+                  {folderHidden ? (
+                    <span className="font-semibold leading-snug">{t("ctx.folder_unshown")}</span>
+                  ) : (
+                    <span className="flex min-w-0 flex-col leading-snug">
+                      <span className="font-semibold">{basename(folder)}</span>
+                      <span className="truncate font-mono text-xs text-muted"><bdi dir="ltr">{folder}</bdi></span>
+                    </span>
+                  )}
                 </div>
               )}
               {canPick && folderStart?.available && !replaying && <ChooseFolder chosen={chosen !== null} onPicked={setChosen} />}

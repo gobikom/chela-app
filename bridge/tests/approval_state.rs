@@ -601,3 +601,65 @@ async fn a_lagged_controller_is_resent_the_still_unresolved_wait() {
 async fn a_lagged_controller_reads_the_silent_cleared_snapshot_not_a_watch_notification() {
     lagged_controller_resync(false).await;
 }
+
+/// chela#1192 through the real driver: chela withdraws the open request. The card is resolved
+/// with the fixed code (never chela's reason), the wait clears, a late reply with the card's own
+/// nonce is refused and never reaches chela, and a controller attaching afterwards sees no wait.
+#[tokio::test]
+async fn a_cancelled_request_clears_the_wait_refuses_a_late_reply_and_a_reattach_sees_no_wait() {
+    let cancel = r#"{"type":"approval_cancelled","id":"p","reason":"ac21_marker_reason"}"#;
+    let marker = r#"{"type":"thinking","text":"post-cancel-marker"}"#;
+    let rig = rig(&after_prompt(&format!(
+        "printf '%s\\n' '{cancel}'; printf '%s\\n' '{marker}'; "
+    )))
+    .await;
+    let mut ws = rig.connect().await;
+    assert!(!status_of(&mut ws).await, "nothing waiting before prompt");
+    send(&mut ws, PROMPT).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (mut nonce, mut resolved, mut marked) = (None, false, false);
+    while !(resolved && marked) {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("missing the cancel or the marker");
+        assert!(
+            !frame.to_string().contains("ac21_marker"),
+            "chela's reason never reaches the UI: {frame}"
+        );
+        if frame["type"] == "approval_asked" {
+            nonce = frame["nonce"].as_str().map(str::to_owned);
+        }
+        if frame["type"] == "approval_resolved" {
+            assert_eq!(
+                frame,
+                json!({"type":"approval_resolved","id":"p","decision":"reject","error":"approval_cancelled"})
+            );
+            resolved = true;
+        }
+        marked |= frame == json!({"type":"thinking","text":"post-cancel-marker"});
+    }
+    let nonce = nonce.expect("the card was shown first");
+    let late = json!({"type":"approval_reply","id":"p","nonce":nonce,"decision":"once"});
+    send(&mut ws, &late.to_string()).await;
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
+            .await
+            .expect("the late reply was never refused");
+        if frame["type"] == "error" {
+            assert_eq!(frame["code"], "unknown_approval");
+            break;
+        }
+    }
+    drop(ws);
+    let mut again = attach_when_free(&rig).await;
+    assert!(
+        !status_of(&mut again).await,
+        "a withdrawn request is not waiting after a reattach"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        rig.recorded().is_empty(),
+        "nothing was answered to chela: {:?}",
+        rig.recorded()
+    );
+}
