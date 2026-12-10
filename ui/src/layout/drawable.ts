@@ -1,0 +1,13 @@
+// A folder name comes from the computer, not from chela, yet it can still be built to look like something else (invisible
+// characters, line separators, padding spaces). The same allowlist as the Changes screen: letters, marks (Thai tone marks
+// and vowels), numbers, punctuation, symbols and the plain space. Anything else is not drawn as itself.
+const ALLOWED = /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u;
+// Letters and symbols that pass the allowlist yet draw nothing (Default_Ignorable, variation selectors).
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}︀-️\u{E0100}-\u{E01EF}]/u;
+// Blanks listed by hand: braille blank, Hangul fillers, Mongolian vowel separator, invisible math operators.
+const BLANK = /[\u2800\u3164\u115F\u1160\uFFA0\u180E\u2062-\u2064]/u;
+
+/** Whether a name cannot be drawn so that it reads as exactly itself: empty, outside the allowlist, invisible, or padded with spaces. */
+export function unsafeName(name: string): boolean {
+  return name === "" || name !== name.trim() || !ALLOWED.test(name) || INVISIBLE.test(name) || BLANK.test(name);
+}

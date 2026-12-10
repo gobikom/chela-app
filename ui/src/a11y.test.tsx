@@ -369,6 +369,39 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       screen.getByText(i18n.t("ai.error.model_not_offered"));
       await check();
     });
+    it("Home, open-tasks list (two tasks, one working)", async () => {
+      const { task } = managed(choice, [initial, other]);
+      act(() => task(first).frame(info));
+      act(() => task(first).frame({ type: "turn_started" }));
+      act(() => task(second).frame({ ...info, folder: "~/งานบัญชี" }));
+      await userEvent.setup().click(plusButton());
+      expect(document.querySelectorAll("[data-open-task]")).toHaveLength(2);
+      await check();
+    });
+    it("Home, open-tasks list filtered, then with no match", async () => {
+      const { task } = managed(choice, [initial, other]);
+      act(() => task(first).frame(info));
+      act(() => task(second).frame({ ...info, folder: "~/Downloads" }));
+      const u = userEvent.setup();
+      await u.click(plusButton());
+      const box = screen.getByRole("textbox", { name: i18n.t("home.tasks.search") });
+      await u.type(box, "down");
+      expect(document.querySelectorAll("[data-open-task]")).toHaveLength(1);
+      await check();
+      await u.type(box, "zzz");
+      expect(document.querySelector("[data-home-tasks-none]")).not.toBeNull();
+      await check();
+    });
+    it("Home, no open task (empty line, history line)", async () => {
+      managed(choice, []);
+      expect(document.querySelector("[data-home-tasks-empty]")).not.toBeNull();
+      await check();
+    });
+    it("Home, no AI service set up (the note with its action)", async () => {
+      managed({ ...choice, models: [], default_model: null }, []);
+      expect(document.querySelector("[data-home-noservice]")).not.toBeNull();
+      await check();
+    });
     it("a task's locked chip and its popover", async () => {
       const { task } = managed();
       act(() => task(first).frame(info));

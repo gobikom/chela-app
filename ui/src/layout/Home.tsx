@@ -1,7 +1,13 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
+import { CopyCommand } from "../ui/CopyCommand";
 import { HomeComposer } from "./Composer";
+import { unsafeName } from "./drawable";
+import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
+import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
 
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
 export const SUGGESTIONS = [
@@ -11,7 +17,19 @@ export const SUGGESTIONS = [
   { key: "rename", icon: "edit" },
 ] as const satisfies readonly { key: string; icon: IconName }[];
 
+/** One open task, as Home lists it. `folder` is the folder's name (null when unknown); Home itself refuses one that cannot be drawn safely. */
+/** Terminal sign-in commands. Constants, never translated and never text from chela (same as Settings > AI services). */
+const LOGIN_SERVICES = [
+  { provider: "chatgpt", command: "chela login codex" },
+  { provider: "grok", command: "chela login grok" },
+] as const;
+
+export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState };
+
 export type HomeProps = {
+  /** The open tasks (at most two), in tab order. Past tasks do not exist here. */
+  openTasks: HomeTask[];
+  onOpenTask: (id: TaskId) => void;
   draft: string;
   onDraft: (text: string) => void;
   folder: string | null;
@@ -37,11 +55,15 @@ export type HomeProps = {
 
 /**
  * Home (v6 `05-home`, D2): the title, the composer (message, folder + Safety chip, model picker, Send) and the four
- * suggestion cards. Send creates the task; the message is delivered as its first prompt by the deck. The open-tasks
- * list is a later batch (5d).
+ * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
+ * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent }: HomeProps) {
+export function Home({ openTasks, onOpenTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent }: HomeProps) {
   const { t } = useTranslation();
+  // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
+  // launch), so the note says just that and points to the sign-in help.
+  const { models } = useModelChoice();
+  const noService = connected && models.length === 0;
   // Priority: what the person cannot fix here first, then what they can.
   const reason = !connected ? t("tabs.reason.offline")
     : full ? t("tabs.reason.limit")
@@ -61,6 +83,21 @@ export function Home({ draft, onDraft, folder, recent, onFolder, full, connected
             onPut={() => onPutNotSent(task)} onDismiss={() => onDismissNotSent(task)} />
         ))}
         {full && <p role="status" className="rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px] text-warn" data-home-full>{t("home.full")}</p>}
+        {noService && (
+          <div data-home-noservice className="flex flex-col gap-2 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px]">
+            <p role="status" className="flex gap-2 text-warn"><span aria-hidden="true">⚠</span><span>{t("home.noservice.text")}</span></p>
+            <p className="text-text2">{t("ai.signin.device_steps")}</p>
+            <ul className="m-0 flex list-none flex-col gap-2 p-0">
+              {LOGIN_SERVICES.map(({ provider, command }) => (
+                <li key={provider} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="min-w-[64px] font-semibold text-fg">{t(`ai.provider.${provider}`)}</span>
+                  <CopyCommand command={command} />
+                </li>
+              ))}
+            </ul>
+            <p className="text-text2">{t("ai.keys.note")}</p>
+          </div>
+        )}
         <HomeComposer value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
           onFolder={onFolder} busy={sending || busy} focusKey={focusKey}
           folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined} />
@@ -79,7 +116,74 @@ export function Home({ draft, onDraft, folder, recent, onFolder, full, connected
             </button>
           ))}
         </section>
+        <OpenTasks tasks={openTasks} onOpen={onOpenTask} />
       </div>
     </div>
+  );
+}
+
+/** Every word typed must appear in the row's text (v6 `hasAll`), whatever the case. */
+function matches(query: string, text: string): boolean {
+  const words = query.toLocaleLowerCase().split(/\s+/).filter((word) => word !== "");
+  const hay = text.toLocaleLowerCase();
+  return words.every((word) => hay.includes(word));
+}
+
+/**
+ * The open tasks (v6 `05-home` list, open tasks only): status icon, "Task N · folder", the state in words, and an "Open"
+ * chip. A row opens its tab. The folder is a name from the computer: drawn in `<bdi>` as plain text, cut with an
+ * ellipsis (never wrapped, never scrolled; the full text is in `title`), and not drawn at all when it could spoof.
+ */
+function OpenTasks({ tasks, onOpen }: { tasks: HomeTask[]; onOpen: (id: TaskId) => void }) {
+  const { t } = useTranslation();
+  const [query, setQuery] = useState("");
+  // Once the person has used the search, every change (even clearing it) says how many tasks are shown.
+  const [used, setUsed] = useState(false);
+  const stateLabel = useStateLabel();
+  const tabTitle = useTabTitle();
+  const rows = tasks.map((task) => {
+    const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
+    return { ...task, folder, words: stateLabel(task.state), title: tabTitle(task.number, folder) };
+  });
+  const shown = rows.filter((row) => matches(query, `${row.title} ${row.words}`));
+  return (
+    <section aria-labelledby="home-tasks-title" data-home-tasks className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <h2 id="home-tasks-title" className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("home.tasks.title")}</h2>
+        {tasks.length > 0 && (
+          <div role="search" className="relative inline-flex items-center">
+            <span aria-hidden="true" className="pointer-events-none absolute start-2.5 text-muted"><Icon name="search" size={14} /></span>
+            <input type="text" value={query} onChange={(event) => { setUsed(true); setQuery(event.target.value); }} aria-label={t("home.tasks.search")}
+              placeholder={t("home.tasks.search")} autoComplete="off" spellCheck={false} data-home-search
+              className="min-h-[32px] w-[240px] max-w-full rounded-lg border border-control bg-ctl ps-8 pe-2.5 text-[13px] text-fg placeholder:text-dim" />
+          </div>
+        )}
+      </div>
+      {/* Always mounted so the count after each keystroke is announced. */}
+      <p role="status" className="sr-only">{used ? t("home.tasks.shown", { count: shown.length }) : ""}</p>
+      {tasks.length === 0 ? (
+        <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-[13px] text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</p>
+      ) : shown.length === 0 ? (
+        <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-[13px] text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card p-0">
+          {shown.map((row) => (
+            <li key={row.id}>
+              <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
+                className="flex min-h-[48px] w-full items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+                <StatusIcon state={row.state} />
+                <span className="flex min-w-0 flex-1 whitespace-pre text-[14px] font-medium" title={row.title}>
+                  {/* The folder name is its own clipped box, so what is cut off never sits over the words beside it. */}
+                  {row.folder === null ? row.title : <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi></>}
+                </span>
+                <span className="shrink-0 whitespace-nowrap text-[13px] text-muted">{row.words}</span>
+                <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.tasks.open")}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>
+    </section>
   );
 }

@@ -585,7 +585,12 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
       ))}
       </TaskView>
       {homeOn && (
-        <Home draft={draft} onDraft={(text) => { setDraft(text); }} folder={homeFolder} recent={recent}
+        <Home openTasks={tasks.map((task, index) => ({
+            id: task.task, number: index + 1, folder: reports[task.task]?.folder ?? null,
+            state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
+          }))}
+          onOpenTask={(id) => { setRequested(id); show("tasks"); }}
+          draft={draft} onDraft={(text) => { setDraft(text); }} folder={homeFolder} recent={recent}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
