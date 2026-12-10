@@ -1,6 +1,7 @@
+import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useChangesBadge, useSection } from "./AppShell";
+import { useChangesRegistry, useSection } from "./AppShell";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
 import { usePaletteTasks } from "./Palette";
@@ -17,7 +18,8 @@ export function TaskTabs() {
   // Visible = the task is what is on screen. A connection that is open already means the socket exists.
   const visible = section === "tasks";
   const report = useTaskReport(visible, true, null);
-  useChangesBadge(report.changes);
+  const { state, folder, data, readOnly } = report;
+  useChangesRegistry(useMemo(() => [{ id: "cli", number: 1, folder, state, changes: data, readOnly }], [folder, state, data, readOnly]));
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { attention } = report;

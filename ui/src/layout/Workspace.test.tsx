@@ -139,9 +139,23 @@ it("sits above Activity inside the Task details pane", () => {
   expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Changed files", "Activity"]);
 });
 
-it("shows counts and no file paths or more line while SHOW_PATHS is off", () => {
-  expect(SHOW_PATHS).toBe(false);
-  const { container } = render(<Workspace />, { wrapper });
+it("lists paths by default now that SHOW_PATHS is on (v6 plan Q2 = A)", () => {
+  expect(SHOW_PATHS).toBe(true);
+  render(<Workspace />, { wrapper });
+  frame({ files: [PATH] });
+  expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual([PATH]);
+});
+
+it("draws exactly the names the bridge sends and says how many it refused (it re-judges none)", () => {
+  render(<Workspace />, { wrapper });
+  // The bridge is the only judge of a name (bridge/src/changes.rs classify); a name it sent is drawn as text, left to right.
+  frame({ files: ["ok.txt", "a b", "file\\ノート.txt", "ก๊อป-🎉.md"], unshown: 3 });
+  expect(changes().getAllByRole("listitem").map((r) => r.textContent)).toEqual(["ok.txt", "a b", "file\\ノート.txt", "ก๊อป-🎉.md"]);
+  expect(changes().getByText("3 file names can't be shown safely")).toBeInTheDocument();
+});
+
+it("shows counts and no file paths or more line while showPaths is off", () => {
+  const { container } = render(<Workspace showPaths={false} />, { wrapper });
   frame({ files: [PATH, "a.txt"], more: 3 });
   expect(changes().getByRole("status")).toHaveTextContent("5 files changed in this task");
   expect(changes().queryByText(/and 3 more/)).not.toBeInTheDocument();
@@ -162,7 +176,7 @@ it("lists paths as ltr text only when showPaths is on", () => {
 });
 
 it("shows the unlisted, outside and unshown lines only when they apply, in English and Thai", async () => {
-  render(<Workspace />, { wrapper });
+  render(<Workspace showPaths={false} />, { wrapper });
   frame({ files: ["a.txt"] });
   expect(changes().queryByText(/ran commands/)).not.toBeInTheDocument();
   expect(changes().queryByText(/outside the work folder/)).not.toBeInTheDocument();
@@ -208,4 +222,13 @@ it("shows the more line only with paths", () => {
   render(<Workspace showPaths />, { wrapper });
   frame({ files: ["a.txt"], more: 3 });
   expect(changes().getByText("…and 3 more")).toBeInTheDocument();
+});
+
+it("a long name wraps inside the pane and carries its full text in a title", () => {
+  const long = `${"x".repeat(290)}.md`; // under the 300-character cap
+  render(<Workspace />, { wrapper });
+  frame({ files: [long] });
+  const item = changes().getByRole("listitem");
+  expect(item).toHaveAttribute("title", long);
+  expect(item.className).toContain("overflow-wrap:anywhere");
 });

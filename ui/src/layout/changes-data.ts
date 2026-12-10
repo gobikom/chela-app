@@ -1,0 +1,52 @@
+import type { ChangedFiles } from "../bridge/store";
+import type { TabState } from "./TaskStatus";
+
+/**
+ * What one open task contributes to Changes: its latest `changed_files` (null until the first frame, and again after a
+ * reconnect, as the store resets it) plus the facts the screen words around it. Registered with the shell by whoever
+ * owns the tasks (the deck, or the single-task page), the same way attention is reported up.
+ */
+export type ChangesGroup = {
+  /** Stable key for the task filter (the task's id; "cli" on the single-task page). */
+  id: string;
+  /** The task's 1-based position, for "Task N". */
+  number: number;
+  /** The work folder's name, or null when unknown or not safe to draw. */
+  folder: string | null;
+  state: TabState;
+  changes: ChangedFiles | null;
+  readOnly: boolean;
+};
+
+/** Files chela's file tools changed in this task, listed or not: what the badge, the headers and the screen all count. */
+export function groupTotal(changes: ChangedFiles | null): number {
+  return changes ? changes.files.length + changes.more : 0;
+}
+
+/** Sum over the open tasks (the rail badge). */
+export function totalOf(groups: readonly ChangesGroup[]): number {
+  return groups.reduce((sum, group) => sum + groupTotal(group.changes), 0);
+}
+
+// There is no name check here. The bridge is the only judge of which names may be shown: it classifies every changed
+// path on its own OS (bridge/src/changes.rs `classify`, the only place `changed_files.files` is filled) and sends a name
+// only when it is safe, counting the rest in `unshown`. The UI draws what it is sent, as text.
+
+/** A relative path as text: the folder part ("" at the top of the work folder) and the file name. Never touches a filesystem. */
+export function splitPath(path: string): { dir: string; name: string } {
+  // The bridge joins display names with "/" only (a backslash it let through is an ordinary filename character), so only "/" separates.
+  const cut = path.lastIndexOf("/");
+  return cut < 0 ? { dir: "", name: path } : { dir: path.slice(0, cut), name: path.slice(cut + 1) };
+}
+
+/** Files grouped by their parent folder text, in the order each folder first appears. */
+export function byFolder(files: readonly string[]): { dir: string; count: number }[] {
+  const order: string[] = [];
+  const counts = new Map<string, number>();
+  for (const file of files) {
+    const { dir } = splitPath(file);
+    if (!counts.has(dir)) order.push(dir);
+    counts.set(dir, (counts.get(dir) ?? 0) + 1);
+  }
+  return order.map((dir) => ({ dir, count: counts.get(dir) ?? 0 }));
+}

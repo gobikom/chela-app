@@ -432,6 +432,29 @@ mod tests {
         Classified::Shown(path.into())
     }
 
+    /// The UI draws only what this verdict lets through and keeps no name rule of its own, so the
+    /// platform-dependent cases live here: a backslash is an ordinary character on Unix (and the
+    /// look-alike letter beside it hides the name) but a separator on Windows.
+    #[test]
+    fn backslash_names_follow_this_platforms_verdict() {
+        if cfg!(unix) {
+            assert_eq!(at_root("file\\ノート.txt"), Classified::Unshown);
+            assert_eq!(at_root("dir\\NUL.txt"), shown("dir\\NUL.txt"));
+        } else {
+            assert_ne!(at_root("file\\ノート.txt"), shown("file\\ノート.txt"));
+            assert_eq!(at_root("dir\\NUL.txt"), Classified::Unshown);
+            assert_eq!(at_root("dir\\file.\\next"), Classified::Unshown);
+        }
+        assert_eq!(
+            at_root(&"a".repeat(MAX_SHOWN_CHARS)),
+            shown(&"a".repeat(MAX_SHOWN_CHARS))
+        );
+        assert_eq!(
+            at_root(&"a".repeat(MAX_SHOWN_CHARS + 1)),
+            Classified::Unshown
+        );
+    }
+
     #[test]
     fn path_table() {
         let long = "a".repeat(MAX_SHOWN_CHARS + 1);

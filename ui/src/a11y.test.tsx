@@ -176,6 +176,26 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await u.click(screen.getByRole("button", { name: i18n.t("rail.changes_count", { count: 4 }) }));
       await check();
     });
+    it("Changes: Files and Folders views, the task filter, fixed lines, a Read only task and nothing yet", async () => {
+      const { task } = managed(choice, [initial, other]);
+      act(() => task(first).frame(info));
+      act(() => task(first).frame({ type: "changed_files", files: ["menu.txt", "docs/price list.txt", "docs/notes/a.md"], more: 2, outside: 1, unshown: 1, unlisted: true }));
+      act(() => task(second).frame({ ...info, folder: "~/blog", sandbox: "read-only" }));
+      act(() => task(second).frame({ type: "changed_files", files: [], more: 0, outside: 0, unshown: 0, unlisted: false }));
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("rail.changes_count", { count: 5 }) }));
+      await check();
+      await u.click(screen.getByRole("button", { name: i18n.t("changes.view_folders") }));
+      expect(screen.getByRole("button", { name: i18n.t("changes.view_folders") })).toHaveAttribute("aria-pressed", "true");
+      await check();
+      await u.selectOptions(screen.getByRole("combobox", { name: i18n.t("changes.task_filter") }), second);
+      await check();
+    });
+    it("Changes with no open task", async () => {
+      managed(choice, []);
+      await press(i18n.t("rail.changes"));
+      await check();
+    });
     it("every task tab state: needs OK, working, done, can't continue", async () => {
       const { task } = managed(choice, [initial, other]);
       act(() => task(first).frame({ type: "turn_started" }));
