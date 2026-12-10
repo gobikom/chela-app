@@ -624,7 +624,7 @@ for (const lang of ["en", "th"] as const) {
     await page.goto(MANAGED_ROUTE);
     await startTaskWithKeyboard(page);
     await expect(page.getByText("14 files changed in this task")).toBeVisible();
-    const long = `${"very-long-file-name-".repeat(30)}.md`;
+    const long = `${"very-long-file-name-".repeat(14)}.md`;
     bridge.push({ type: "changed_files", files: [long, "a\\b.txt", "a/b.txt", `deep/${"d".repeat(120)}/x.md`], more: 0, outside: 0, unshown: 0, unlisted: false });
     // Task pane (right of the chat) first: no sideways scroll on the pane or the page.
     const pane = page.getByRole("complementary", { name: "Task details" });
@@ -683,7 +683,7 @@ for (const lang of ["en", "th"] as const) {
     await expect(page.getByText("14 files changed in this task")).toBeVisible();
     const folder = `/home/${"folder-".repeat(34)}`;
     bridge.push({ type: "task_info", folder, sandbox: "workspace-write", model: null, provider: "chatgpt", skills: null, connectors: null });
-    bridge.push({ type: "changed_files", files: [`${"very-long-file-name-".repeat(30)}.md`, `deep/${"d".repeat(200)}/x.md`, "a  b", "a b", "   ", "a\u034Fb", "a\uFE0Eb"], more: 0, outside: 0, unshown: 0, unlisted: false });
+    bridge.push({ type: "changed_files", files: [`${"very-long-file-name-".repeat(14)}.md`, `deep/${"d".repeat(200)}/x.md`, "a  b", "a b", "   ", "a\u034Fb", "a\uFE0Eb"], more: 0, outside: 0, unshown: 0, unlisted: false });
     if (lang === "th") await useThai(page);
     await page.locator('[data-rail="changes"]').click();
     const list = page.getByRole("region", { name: lang === "en" ? "Changed files by task" : "ไฟล์ที่เปลี่ยนแยกตามงาน" });

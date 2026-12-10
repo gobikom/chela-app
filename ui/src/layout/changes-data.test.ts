@@ -25,7 +25,19 @@ describe("empty components and Windows parity", () => {
   it.each(["a.txt.", "a.txt ", "dir./a", "dir /a"])("hides a trailing dot or space in %j", (name) => expect(unsafeName(name)).toBe(true));
   it.each(["PROGRA~1", "docs/ab~2.txt"])("hides the 8.3 alias %j", (name) => expect(unsafeName(name)).toBe(true));
   it.each(["a:b", "dir/f.txt:stream", "C:/x:y", "ab:", "1:/x"])("hides the ':' in %j", (name) => expect(unsafeName(name)).toBe(true));
-  it.each(["C:/x", "c:\\x"])("keeps the drive prefix of %j out of the colon rule", (name) => expect(name.slice(3).includes(":")).toBe(false));
+  it.each(["C:/x", "c:\\x", "C:/dir/x.txt"])("keeps the drive prefix of %j out of the colon rule", (name) => expect(unsafeName(name)).toBe(false));
+  it.each(["dir\\NUL.txt", "dir\\file.\\next", "NUL\\x", "a\\..\\b", "../x", "a/../b"])("splits on both separators and refuses '..': %j", (name) =>
+    expect(unsafeName(name)).toBe(true),
+  );
+  it("keeps a backslash name that is otherwise safe out of the way: dir\\file.txt is shown", () => expect(unsafeName("dir\\file.txt")).toBe(false));
+  it("caps a name at 300 characters (301 unshown), counting characters not bytes", () => {
+    expect(unsafeName("a".repeat(300))).toBe(false);
+    expect(unsafeName("a".repeat(301))).toBe(true);
+    expect(unsafeName(`${"d".repeat(149)}/${"e".repeat(150)}`)).toBe(false);
+    expect(unsafeName(`${"d".repeat(150)}/${"e".repeat(150)}`)).toBe(true);
+    expect(unsafeName("ก".repeat(300))).toBe(false); // 900 bytes, 300 characters
+    expect(unsafeName("😀".repeat(300))).toBe(true); // 300 characters but 1200 bytes: over the 1024-byte input cap
+  });
   it.each(["console.txt", "com10", "COMX", "lpt", "a.con", "a~b", "x/CONSOLE", "COM\u00B9x"])("still shows %j", (name) =>
     expect(unsafeName(name)).toBe(false),
   );

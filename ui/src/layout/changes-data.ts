@@ -111,12 +111,33 @@ function unsafePart(part: string): boolean {
   return markPolicyHides(points) || lookalikeHides(points) || part !== part.normalize("NFC");
 }
 
+/** Mirrors `MAX_INPUT_PATH` (bridge/src/changes.rs:23): bytes of the raw path. */
+const MAX_INPUT_PATH = 1024;
+/** Mirrors `MAX_SHOWN_CHARS` (bridge/src/changes.rs:25-26): characters of the relative path shown. */
+const MAX_SHOWN_CHARS = 300;
+
 /**
- * Whether a name cannot be drawn so that it reads as exactly itself (rule v2 above, per part between "/"). Spaces
- * inside a part are fine singly: `white-space: pre` keeps them.
+ * Whether a name cannot be drawn so that it reads as exactly itself. This is the bridge's `classify` path
+ * (bridge/src/changes.rs:142-245) as one function, step by step, run as if on Windows whatever the platform (the UI
+ * cannot trust it, and being stricter than the bridge is fine). Names arrive already relative, so the steps about the
+ * work folder (root, absolute, Outside) have no counterpart.
+ *   1. empty or longer than 1024 bytes -> unshown                      (changes.rs:132-134)
+ *   2. a ":" outside a leading `C:\` or `C:/` -> unshown                (changes.rs:136-141, stream_colon 247-257)
+ *   3. split on BOTH "/" and "\\"; a ".." part -> unshown               (changes.rs:142-145; Windows reads both separators)
+ *   4. no parts (the work folder itself) -> unshown                    (changes.rs:160-162)
+ *   5. any part fails the shared name rule or is a Win32 alias         (changes.rs:163-166, unsafe_name 173-182,
+ *      -> unshown; an empty part is unshown too                          win32_alias 235-245)
+ *   6. more than 300 characters once joined -> unshown                 (changes.rs:163-169)
+ * A single space inside a part is fine: `white-space: pre` keeps it.
  */
 export function unsafeName(path: string): boolean {
-  return path === "" || streamColon(path) || path.split("/").some((part) => unsafePart(part) || win32Alias(part));
+  if (path === "" || new TextEncoder().encode(path).length > MAX_INPUT_PATH) return true; // 1
+  if (streamColon(path)) return true; // 2
+  const parts = path.split(/[/\\]/); // 3
+  if (parts.includes("..")) return true;
+  if (parts.length === 0) return true; // 4 (split never gives none; kept for the step list)
+  if (parts.some((part) => unsafePart(part) || win32Alias(part))) return true; // 5
+  return [...parts.join("/")].length > MAX_SHOWN_CHARS; // 6
 }
 
 // Windows names the bridge refuses on Windows (bridge/src/changes.rs: WIN32_DEVICES, win32_alias, stream_colon). The UI

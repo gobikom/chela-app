@@ -225,7 +225,7 @@ it("shows the more line only with paths", () => {
 });
 
 it("a long name wraps inside the pane and carries its full text in a title", () => {
-  const long = `${"x".repeat(300)}.md`;
+  const long = `${"x".repeat(290)}.md`; // under the 300-character cap
   render(<Workspace />, { wrapper });
   frame({ files: [long] });
   const item = changes().getByRole("listitem");
