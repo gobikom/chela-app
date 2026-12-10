@@ -23,7 +23,7 @@ fn good_chela(dir: &Path) -> PathBuf {
 }
 
 fn begin(gate: &Gate) -> Result<Prev, &'static str> {
-    gate.begin_save().map(|(prev, _)| prev)
+    gate.begin_save().map(|(prev, _, _)| prev)
 }
 
 fn offer(exes: &[&Path], folders: &[&Path]) -> Offered {
@@ -639,7 +639,7 @@ fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_rele
     // The same chela through a save: refused within the bound, and the form is free again.
     let gate = Gate::default();
     gate.set(Mode::Needed(Need::Missing));
-    let prev = begin(&gate).unwrap();
+    let (prev, _, session) = gate.begin_save().unwrap();
     assert_eq!(begin(&gate), Err("busy"));
     let work = d.join("work");
     fs::create_dir_all(&work).unwrap();
@@ -655,15 +655,21 @@ fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_rele
     let written = build(req(&held, &work, MODELS[0]), &ctx).map(drop);
     assert!(started.elapsed() < Duration::from_secs(4));
     assert_eq!(written, Err("chela_not_runnable"));
-    assert_eq!(settle(&gate, prev, written), Err("chela_not_runnable"));
+    assert_eq!(
+        settle(&gate, session, prev, written),
+        Err("chela_not_runnable")
+    );
     assert_eq!(begin(&gate), Ok(Prev::Needed(Need::Missing)), "not busy");
     // A failure from the worker itself (e.g. a panic) releases it the same way.
     let prev = Prev::Needed(Need::Missing);
-    assert_eq!(settle(&gate, prev, Err("save_failed")), Err("save_failed"));
+    assert_eq!(
+        settle(&gate, session, prev, Err("save_failed")),
+        Err("save_failed")
+    );
     assert!(gate.form_open());
     assert_eq!(begin(&gate), Ok(prev));
     // Success is left to the caller.
-    assert_eq!(settle(&gate, prev, Ok(())), Ok(()));
+    assert_eq!(settle(&gate, session, prev, Ok(())), Ok(()));
     assert_eq!(begin(&gate), Err("busy"));
 }
 
@@ -701,12 +707,12 @@ fn save_refuses_paths_the_backend_did_not_offer() {
     // Nothing is recorded while the form is not offered.
     gate.offer_executable(&chela);
     gate.open(Mode::Needed(Need::Missing));
-    let (_, offered) = gate.begin_save().unwrap();
+    let (_, offered, _) = gate.begin_save().unwrap();
     assert_eq!(offered, Offered::default(), "a new session starts empty");
     gate.set(Mode::Needed(Need::Missing));
     gate.offer_executable(&chela); // discovery or the chela picker
     gate.offer_folder(&work); // the folder picker or the saved record
-    let (_, offered) = gate.begin_save().unwrap();
+    let (_, offered, _) = gate.begin_save().unwrap();
     gate.set(Mode::Needed(Need::Missing));
     let ctx = Context {
         home: None,
@@ -727,7 +733,7 @@ fn save_refuses_paths_the_backend_did_not_offer() {
     );
     // A new problem opens a new session: earlier offers are gone.
     gate.open(Mode::Failed(Failure::NotReady, true));
-    let (_, offered) = gate.begin_save().unwrap();
+    let (_, offered, _) = gate.begin_save().unwrap();
     assert!(!offered.has_executable(&chela) && !offered.has_folder(&work));
     // Not recorded where the form cannot be used.
     gate.open(Mode::Failed(Failure::NotReady, false));
@@ -735,7 +741,7 @@ fn save_refuses_paths_the_backend_did_not_offer() {
     gate.open(Mode::Idle);
     gate.offer_folder(&work);
     gate.set(Mode::Needed(Need::Missing));
-    let (_, offered) = gate.begin_save().unwrap();
+    let (_, offered, _) = gate.begin_save().unwrap();
     assert!(!offered.has_folder(&work));
     // Bounded: the oldest offer is dropped first.
     let mut many = Offered::default();
@@ -941,4 +947,34 @@ fn a_refused_launch_folder_routes_to_setup() {
     assert_eq!(begin(&gate), Ok(Prev::Failed(Failure::Folder)));
     let s = status_from(Mode::Failed(Failure::Folder, true), None, None, None);
     assert_eq!(serde_json::to_value(&s).unwrap()["failure"], "folder");
+}
+
+/// A save that began before a newer failure opened a new form session never overwrites it:
+/// neither its success (no start, no "reopen") nor its error (no going back to the old form).
+#[test]
+fn a_late_save_never_overwrites_a_newer_failure() {
+    let gate = Gate::default();
+    gate.open(Mode::Needed(Need::Missing));
+    let (prev, _, session) = gate.begin_save().unwrap();
+    // A newer launch failure arrives while the save is still running.
+    gate.open(Mode::Failed(Failure::NotReady, true));
+    assert!(
+        !gate.finish(session, Mode::Idle),
+        "the stale success is refused"
+    );
+    assert_eq!(gate.mode(), Mode::Failed(Failure::NotReady, true));
+    assert_eq!(
+        settle(&gate, session, prev, Err("save_failed")),
+        Err(SUPERSEDED)
+    );
+    assert_eq!(gate.mode(), Mode::Failed(Failure::NotReady, true));
+    // A save that began in the newer session (same mode shape) is not confused with the old one.
+    let (_, _, newer) = gate.begin_save().unwrap();
+    assert_ne!(newer, session);
+    assert!(!gate.finish(session, Mode::Idle));
+    assert!(gate.finish(newer, Mode::Failed(Failure::NotReady, true)));
+    // In the same session, a save still settles as before.
+    let (prev, _, same) = gate.begin_save().unwrap();
+    assert_eq!(settle(&gate, same, prev, Err("busy")), Err("busy"));
+    assert_eq!(gate.mode(), Mode::Failed(Failure::NotReady, true));
 }

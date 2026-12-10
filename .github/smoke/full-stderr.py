@@ -59,7 +59,7 @@ def smoke(binary, scratch, case, mounted):
     gate = scratch / "setup-gate"
     delivered = scratch / "delivered"
     expected_notice = 'unsupported chela version (found 0.0.0; need >=1.49.1, <2.0.0)'
-    # The page gets only the fixed code for it (run::notice_code, rule #21); the notice keeps the text.
+    # The page gets only the fixed code for it (run::reason_code, rule #21); the notice keeps the text.
     expected_code = "failed:chela_version"
     child_gate = scratch / "child-gate"
     bridge_gate = scratch / "bridge-start"

@@ -130,6 +130,9 @@ impl Offered {
 struct State {
     mode: Mode,
     offered: Offered,
+    /// Bumped by every new form session ([`Gate::open`]): a save that began in an older one
+    /// never overwrites the newer state ([`Gate::finish`]).
+    session: u64,
 }
 
 /// What the setup page may do now, and which paths it was offered. Managed app state.
@@ -140,6 +143,7 @@ impl Default for Gate {
         Self(Mutex::new(State {
             mode: Mode::Idle,
             offered: Offered::default(),
+            session: 0,
         }))
     }
 }
@@ -153,7 +157,8 @@ impl Gate {
         self.lock().mode
     }
 
-    /// Same form session (a failed save goes back, a success moves on).
+    /// Same form session, no new session (tests).
+    #[cfg(test)]
     fn set(&self, mode: Mode) {
         self.lock().mode = mode;
     }
@@ -163,6 +168,18 @@ impl Gate {
         let mut state = self.lock();
         state.mode = mode;
         state.offered = Offered::default();
+        state.session = state.session.wrapping_add(1);
+    }
+
+    /// Ends a save begun in `session`: sets `mode` only if no newer session opened since (a
+    /// newer failure, its "Check settings" and its warning stay). `false`: superseded.
+    fn finish(&self, session: u64, mode: Mode) -> bool {
+        let mut state = self.lock();
+        let current = state.session == session && matches!(state.mode, Mode::Saving(_));
+        if current {
+            state.mode = mode;
+        }
+        current
     }
 
     /// The form may be on screen (a save may be in progress).
@@ -191,7 +208,7 @@ impl Gate {
 
     /// Needed/Failed -> Saving, with what was offered. Anything else is `busy` (one save at a
     /// time, none while running).
-    fn begin_save(&self) -> Result<(Prev, Offered), &'static str> {
+    fn begin_save(&self) -> Result<(Prev, Offered, u64), &'static str> {
         let mut state = self.lock();
         let prev = match state.mode {
             Mode::Needed(need) => Prev::Needed(need),
@@ -199,7 +216,7 @@ impl Gate {
             Mode::Idle | Mode::Failed(_, false) | Mode::Saving(_) => return Err("busy"),
         };
         state.mode = Mode::Saving(prev);
-        Ok((prev, state.offered.clone()))
+        Ok((prev, state.offered.clone(), state.session))
     }
 }
 
@@ -798,9 +815,23 @@ fn write_config(dir: &Path, settings: &Settings) -> Result<(), &'static str> {
 
 /// A failed save (refused, timed out, panicked) returns the gate from `Saving` to where it was,
 /// so the form can try again; a success leaves it to the caller's next state.
-fn settle(gate: &Gate, prev: Prev, written: Result<(), &'static str>) -> Result<(), &'static str> {
-    written.inspect_err(|_| gate.set(prev.mode()))
+/// A failed save goes back to the form it began in, unless a newer session replaced it
+/// (`superseded`: the page keeps what it shows now).
+fn settle(
+    gate: &Gate,
+    session: u64,
+    prev: Prev,
+    written: Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    match written {
+        Ok(()) => Ok(()),
+        Err(e) if gate.finish(session, prev.mode()) => Err(e),
+        Err(_) => Err(SUPERSEDED),
+    }
 }
+
+/// A save reply from an older form session: the page ignores it.
+const SUPERSEDED: &str = "superseded";
 
 /// Checks and writes `config.json`. `starting`: the launch had stopped on its settings, so the
 /// app starts now. `reopen`: chela had already failed this run, so the person reopens the app.
@@ -811,7 +842,7 @@ pub(crate) async fn setup_save(
 ) -> Result<&'static str, &'static str> {
     authorized(&window)?;
     let handle = window.app_handle().clone();
-    let (prev, offered) = handle.state::<Gate>().begin_save()?;
+    let (prev, offered, session) = handle.state::<Gate>().begin_save()?;
     let target = handle.clone();
     let written = tauri::async_runtime::spawn_blocking(move || {
         let dir = config_dir(&target).ok_or("save_failed")?;
@@ -831,10 +862,16 @@ pub(crate) async fn setup_save(
     .await
     .unwrap_or(Err("save_failed"));
     let gate = handle.state::<Gate>();
-    settle(&gate, prev, written)?;
+    settle(&gate, session, prev, written)?;
+    let next = match prev {
+        Prev::Needed(_) => Mode::Idle,
+        Prev::Failed(failure) => Mode::Failed(failure, true),
+    };
+    if !gate.finish(session, next) {
+        return Err(SUPERSEDED);
+    }
     match prev {
         Prev::Needed(_) => {
-            gate.set(Mode::Idle);
             let target = handle.clone();
             if handle
                 .run_on_main_thread(move || run::start_bridge(target))
@@ -844,10 +881,7 @@ pub(crate) async fn setup_save(
             }
             Ok("starting")
         }
-        Prev::Failed(failure) => {
-            gate.set(Mode::Failed(failure, true));
-            Ok("reopen")
-        }
+        Prev::Failed(_) => Ok("reopen"),
     }
 }
 

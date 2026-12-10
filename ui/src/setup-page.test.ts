@@ -416,6 +416,40 @@ describe("setup page: chela did not start", () => {
     expectNoRaw();
   });
 
+  it("a late save reply never replaces a newer failure, its settings action or its warning", async () => {
+    for (const late of [() => "starting", () => Promise.reject("save_failed"), () => Promise.reject("busy")]) {
+      let finish: () => void = () => {};
+      mount(setupStatus({ working_directory: "/home/u/w" }), {
+        setup_save: () => new Promise<void>((r) => (finish = r)).then(late),
+      });
+      await flush();
+      await submit();
+      expect(text("save")).toBe("Saving…");
+      // The app pushes a newer failure while the save is still waiting.
+      handlers.setup_status = () =>
+        setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" });
+      await window.chelaSetupRefresh?.();
+      deliver("failed:readiness_timeout+stop_unconfirmed");
+      await flush();
+      finish();
+      await flush();
+      expect(visible("view-failed")).toBe(true);
+      expect(visible("failed-change")).toBe(true);
+      expect(visible("stop-note")).toBe(true);
+      expect(byId("status").getAttribute("data-status")).toBe("failed:readiness_timeout+stop_unconfirmed");
+      expect(text("save-msg")).toBe("");
+      await click("failed-change");
+      expect(visible("view-setup")).toBe(true);
+      expect(text("save")).not.toBe("Saving…");
+    }
+    // The app's own "superseded" reply is ignored the same way.
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => Promise.reject("superseded") });
+    await flush();
+    await submit();
+    expect(visible("view-setup")).toBe(true);
+    expect(text("save-msg")).toBe("");
+  });
+
   it("has a plain text for every failure key and hides the settings when they cannot help", async () => {
     for (const [failure, re] of [
       ["version", /version of chela/],
@@ -467,15 +501,40 @@ describe("setup page: starting and other errors", () => {
     expect(text("error-text")).toMatch(/^chela ไม่พร้อมทำงาน/);
   });
 
-  it("knows every code the app can send (run::notice_code), in English and Thai", () => {
+  /** Every reason code `run::reason_code` can give (both fixed tables, plus the generic one). */
+  const backendCodes = () => {
     const rust = read("desktop/src-tauri/src/run.rs");
-    const block = /const CODES: \[\(&str, &str\); \d+\] = \[([\s\S]*?)\n {4}\];/.exec(rust)?.[1] ?? "";
-    const codes = new Set(Array.from(block.matchAll(/\(\s*"[^"]*",\s*"([a-z_]+)"\s*,?\s*\)/g), (m) => m[1]));
-    codes.add("app_failed");
-    expect(codes.size).toBeGreaterThan(10);
+    const codes = new Set<string>(["app_failed"]);
+    for (const table of ["EXACT_REASONS", "PREFIX_REASONS"]) {
+      const re = new RegExp(`const ${table}: \\[\\(&str, &str\\); \\d+\\] = \\[([\\s\\S]*?)\\n\\];`);
+      const block = re.exec(rust)?.[1] ?? "";
+      const found = Array.from(block.matchAll(/,\s*"([a-z_]+)"\s*,?\s*\)/g), (m) => m[1] ?? "");
+      expect(found.length, table).toBeGreaterThan(5);
+      for (const code of found) codes.add(code);
+    }
+    return codes;
+  };
+
+  it("knows every code the app can send (run::reason_code), in English and Thai", () => {
+    const codes = backendCodes();
+    expect(codes.has("folder_refused")).toBe(true);
     for (const code of codes) {
       expect(script, code).toContain(`'code.${code}':`);
       expect(script.split(`'code.${code}':`).length - 1, code).toBe(2);
+    }
+  });
+
+  it("shows its own text for every code the app can send (the runtime allowlist, not only i18n)", async () => {
+    const english = (code: string) => new RegExp(`'code\\.${code}': '([^']*)'`).exec(script)?.[1] ?? `missing ${code}`;
+    const generic = english("app_failed");
+    for (const code of backendCodes()) {
+      mount(setupStatus({ mode: "starting", need: null }));
+      await flush();
+      deliver(`failed:${code}`);
+      await flush();
+      expect(visible("view-error"), code).toBe(true);
+      expect(text("error-text"), code).toBe(english(code));
+      if (code !== "app_failed") expect(text("error-text"), code).not.toBe(generic);
     }
   });
 

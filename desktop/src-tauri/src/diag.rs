@@ -125,6 +125,9 @@ pub fn init() -> Result<(), String> {
 /// The status line stays pending until the ready Setup window accepts its submission.
 pub struct NoticeEntry {
     pub text: String,
+    /// The fixed reason code for the setup page (`run::reason_code` of the raw reason, before
+    /// any teardown warning was added to `text`).
+    pub reason: &'static str,
     pub outcome: Option<Teardown>,
 }
 
@@ -137,13 +140,17 @@ pub struct Notice {
 }
 
 impl Notice {
-    pub fn set(&mut self, text: String, outcome: Option<Teardown>) {
+    pub fn set(&mut self, text: String, reason: &'static str, outcome: Option<Teardown>) {
         if !self
             .pending
             .as_ref()
             .is_some_and(|entry| entry.outcome.is_some())
         {
-            self.pending = Some(Arc::new(NoticeEntry { text, outcome }));
+            self.pending = Some(Arc::new(NoticeEntry {
+                text,
+                reason,
+                outcome,
+            }));
             self.retried = false;
         }
     }
@@ -225,7 +232,7 @@ mod tests {
     #[test]
     fn failed_submission_retains_notice_and_owner_until_ready_retry() {
         let mut n = Notice::default();
-        n.set("boom".into(), Some(Teardown::TimedOut));
+        n.set("boom".into(), "app_failed", Some(Teardown::TimedOut));
         assert!(n.begin().is_none());
         n.page_ready();
         let attempt = n.begin().unwrap();
@@ -248,14 +255,14 @@ mod tests {
         let mut n = Notice::default();
         n.page_ready();
         assert!(n.begin().is_none());
-        n.set("same".into(), None);
+        n.set("same".into(), "app_failed", None);
         let old = n.begin().unwrap();
-        n.set("same".into(), Some(Teardown::TimedOut));
+        n.set("same".into(), "app_failed", Some(Teardown::TimedOut));
         assert!(n.begin().is_none());
         assert_eq!(n.finish(&old, true), (false, true));
         let new = n.begin().unwrap();
         assert!(!Arc::ptr_eq(&old, &new));
-        n.set("unrelated".into(), None);
+        n.set("unrelated".into(), "app_failed", None);
         assert_eq!(new.text, "same");
         assert!(matches!(new.outcome, Some(Teardown::TimedOut)));
         assert_eq!(n.finish(&new, true), (true, false));

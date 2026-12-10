@@ -50,7 +50,7 @@
 #  no #status    negative control: #status removed before delivery. Waits for the page's "eval ran"
 #                marker (missing marker = FAIL), then asserts no rendered file exists and the reason
 #                appeared in the body fallback instead.
-#  #227 / rule #21: the page never gets the text. "Rendered" means the fixed code from run::notice_code
+#  #227 / rule #21: the page never gets the text. "Rendered" means the fixed code from run::reason_code
 #                (`failed:<reason>[+stop_unconfirmed]`) in #status's data-status (or the body fallback);
 #                the stderr checks keep the full scrubbed text.
 # Rule: every assertion of ABSENCE runs only after a positive readiness signal from the code path under

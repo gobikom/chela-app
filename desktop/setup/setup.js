@@ -172,6 +172,7 @@
     'settings_missing', 'settings_partial', 'config_dir', 'settings_invalid', 'ui_missing',
     'readiness_timeout', 'chela_version', 'chela_cannot_start', 'approval_refused',
     'sandbox_refused', 'chela_ended', 'app_init', 'chat_failed', 'chela_failed', 'app_failed',
+    'folder_refused',
   ];
   var ERRORS = ['model_invalid', 'save_failed', 'busy', 'not_allowed', 'picker_failed', 'not_offered', 'failed'];
 
@@ -183,6 +184,9 @@
     editing: false,
     saved: false,
     saving: false,
+    // Bumped whenever the app pushes something newer (a status refresh or a launch code): a save
+    // reply from before that is stale and never replaces what the newer push shows.
+    gen: 0,
     view: null,
     chela: { searching: false, path: null, status: null },
     // Set once the person chose chela themselves: a late discovery result never replaces it.
@@ -293,6 +297,7 @@
   function refresh() {
     return invoke('setup_status').then(
       function (st) {
+        S.gen++;
         S.status = st;
         if (!S.langChosen && (st.language === 'en' || st.language === 'th')) S.lang = st.language;
         var formNeeded = st.mode === 'setup' || (st.mode === 'failed' && st.editable);
@@ -495,8 +500,19 @@
     S.saveError = null;
     render();
     var request = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
+    var at = S.gen;
+    // A reply after a newer push (or the app's own `superseded`) only ends the wait: the newer
+    // failure, its "Check settings" and its warning stay.
+    function stale(reply) {
+      if (at === S.gen && reply !== 'superseded') return false;
+      S.saving = false;
+      S.editing = false;
+      render();
+      return true;
+    }
     invoke('setup_save', { request: request }).then(
       function (next) {
+        if (stale(next)) return;
         S.saving = false;
         if (next === 'reopen') {
           S.saved = true;
@@ -510,6 +526,7 @@
         focusTitle();
       },
       function (e) {
+        if (stale(e)) return;
         S.saving = false;
         var key = typeof e === 'string' ? e : 'failed';
         if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
@@ -549,6 +566,7 @@
     var status = $('status');
     if (status && typeof MutationObserver === 'function') {
       new MutationObserver(function () {
+        if (status.hasAttribute('data-status')) S.gen++;
         render();
       }).observe(status, { attributes: true, attributeFilter: ['data-status'] });
     }
