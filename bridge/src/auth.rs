@@ -15,6 +15,11 @@ impl Guard {
         Self { token, port }
     }
 
+    /// The bridge's own port (the only one its Host and Origin checks accept).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     fn loopback(&self, value: Option<&str>, prefix: &str) -> bool {
         let port = self.port;
         ["127.0.0.1", "localhost"]

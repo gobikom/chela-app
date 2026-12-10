@@ -168,8 +168,13 @@ pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router 
 }
 
 /// Every route answers only a loopback Host (DNS rebinding); `/ws` re-checks it in `Guard`.
+/// Every response, the static UI and a refused Host included, carries the security headers
+/// (CSP, nosniff, no-referrer; #231).
 pub(crate) fn guard_host(router: Router, guard: Arc<Guard>) -> Router {
-    router.layer(middleware::from_fn_with_state(guard, host_only))
+    let headers = headers::SecurityHeaders::new(guard.port());
+    router
+        .layer(middleware::from_fn_with_state(guard, host_only))
+        .layer(middleware::from_fn_with_state(headers, headers::add))
 }
 
 async fn host_only(State(guard): State<Arc<Guard>>, req: Request, next: Next) -> Response {
@@ -567,4 +572,5 @@ fn error_json(code: &str) -> String {
     serde_json::json!({"type":"error","code":code}).to_string()
 }
 
+mod headers;
 pub(crate) mod task_routes;
