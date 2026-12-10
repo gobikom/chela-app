@@ -34,6 +34,7 @@ type Status = {
   working_directory: string | null;
   suggested_folder: string | null;
   suggested_folder_exists: boolean;
+  folder_confined: boolean;
 };
 
 const setupStatus = (over: Partial<Status> = {}): Status => ({
@@ -47,6 +48,7 @@ const setupStatus = (over: Partial<Status> = {}): Status => ({
   working_directory: null,
   suggested_folder: null,
   suggested_folder_exists: false,
+  folder_confined: false,
   ...over,
 });
 
@@ -303,12 +305,24 @@ describe("setup page: choices", () => {
     expect(saveCalls()[0]?.[1]).toMatchObject({ request: { working_directory: "/home/u/chela" } });
   });
 
-  it("says where chela may write, in the 1b wording", async () => {
-    mount(setupStatus({ language: "th" }));
+  it("promises folder-only writes (1b wording) only where the app confines chela", async () => {
+    mount(setupStatus({ language: "th", folder_confined: true }));
     await flush();
     expect(text("folder-help")).toMatch(/^chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้/);
     await click("lang");
     expect(text("folder-help")).toMatch(/^chela can create, edit and move files only in this folder\./);
+  });
+
+  it("says something neutral where chela is not confined (Linux, Windows)", async () => {
+    for (const confined of [false, undefined]) {
+      mount(setupStatus({ folder_confined: confined as boolean }));
+      await flush();
+      expect(text("folder-help")).toMatch(/^chela starts its work in this folder\./);
+      expect(text("folder-help")).not.toMatch(/only in this folder/);
+      await click("lang");
+      expect(text("folder-help")).toMatch(/^chela เริ่มทำงานในโฟลเดอร์นี้/);
+      expect(text("folder-help")).not.toMatch(/เฉพาะในโฟลเดอร์นี้/);
+    }
   });
 
   it("re-renders an error already on screen when the language changes", async () => {
@@ -349,6 +363,30 @@ describe("setup page: chela did not start", () => {
     expect(text("saved-text")).toMatch(/open chela-app again/);
   });
 
+  it("keeps the unconfirmed-stop warning in the failed, settings and saved views", async () => {
+    mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
+      setup_save: () => "reopen",
+    });
+    deliver("failed:readiness_timeout+stop_unconfirmed");
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(visible("stop-note")).toBe(true);
+    expect(text("stop-note")).toBe("chela may still be running. If your computer seems slow, restart it.");
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
+    expect(visible("stop-note")).toBe(true);
+    await submit();
+    expect(visible("view-saved")).toBe(true);
+    expect(visible("stop-note")).toBe(true);
+    await click("lang");
+    expect(text("stop-note")).toBe("chela อาจยังทำงานอยู่ ถ้าเครื่องช้าผิดปกติ ให้รีสตาร์ทเครื่อง");
+    // Without the flag there is no warning.
+    mount(setupStatus({ mode: "failed", need: null, failure: "not_ready" }));
+    deliver("failed:readiness_timeout");
+    await flush();
+    expect(visible("stop-note")).toBe(false);
+  });
+
   it("has a plain text for every failure key and hides the settings when they cannot help", async () => {
     for (const [failure, re] of [
       ["version", /version of chela/],
@@ -383,9 +421,9 @@ describe("setup page: starting and other errors", () => {
     await flush();
     deliver("failed:chat_failed+stop_unconfirmed");
     await flush();
-    expect(text("error-text")).toBe(
-      "chela-app couldn’t open its main window. Close this window and open it again. chela may still be running. If your computer seems slow, restart it.",
-    );
+    expect(text("error-text")).toBe("chela-app couldn’t open its main window. Close this window and open it again.");
+    expect(visible("stop-note")).toBe(true);
+    expect(text("stop-note")).toBe("chela may still be running. If your computer seems slow, restart it.");
     deliver("failed:some_new_reason");
     await flush();
     expect(text("error-text")).toMatch(/^Something went wrong while starting\./);

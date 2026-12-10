@@ -47,6 +47,7 @@
       'folder.label': 'Work folder',
       'folder.none': 'No folder chosen yet',
       'folder.choose': 'Choose…',
+      'folder.help_open': 'chela starts its work in this folder. Don’t use your whole home folder. You can make a new folder in the window that opens.',
       'folder.help': 'chela can create, edit and move files only in this folder. Don’t use your whole home folder. You can make a new folder in the window that opens.',
       'folder.home': 'That is your whole home folder. Please choose or make a folder inside it.',
       'folder.invalid': 'This folder can’t be used. Please choose another one.',
@@ -121,6 +122,7 @@
       'folder.label': 'โฟลเดอร์งาน',
       'folder.none': 'ยังไม่ได้เลือกโฟลเดอร์',
       'folder.choose': 'เลือก…',
+      'folder.help_open': 'chela เริ่มทำงานในโฟลเดอร์นี้ อย่าเลือกทั้งโฟลเดอร์บ้าน (โฮม) สร้างโฟลเดอร์ใหม่ได้ในหน้าต่างที่เปิดขึ้น',
       'folder.help': 'chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้ อย่าเลือกทั้งโฟลเดอร์บ้าน (โฮม) สร้างโฟลเดอร์ใหม่ได้ในหน้าต่างที่เปิดขึ้น',
       'folder.home': 'นั่นคือโฟลเดอร์บ้านทั้งหมด กรุณาเลือกหรือสร้างโฟลเดอร์ย่อยข้างใน',
       'folder.invalid': 'ใช้โฟลเดอร์นี้ไม่ได้ กรุณาเลือกโฟลเดอร์อื่น',
@@ -353,7 +355,8 @@
     setText('folder-suggest', t('folder.suggest'));
     $('folder-new').hidden = !(sug && S.folder === sug && !st.suggested_folder_exists);
     setText('folder-new', t('folder.new'));
-    setText('folder-help', t('folder.help'));
+    // Promise folder-only writes only where the app runs chela confined to it (macOS today).
+    setText('folder-help', st.folder_confined === true ? t('folder.help') : t('folder.help_open'));
     var folderMsg = '';
     if (S.folderError === 'home' || S.folderError === 'invalid') folderMsg = t('folder.' + S.folderError);
     else if (S.folderError) folderMsg = t('err.' + S.folderError);
@@ -390,7 +393,7 @@
       var code = statusCode();
       title = t('error.title');
       sub = t('error.sub');
-      setText('error-text', t('code.' + code.reason) + (code.stop ? ' ' + t('code.stop_unconfirmed') : ''));
+      setText('error-text', t('code.' + code.reason));
     } else if (view === 'setup') {
       title = t('setup.title');
       sub = t('setup.sub');
@@ -408,6 +411,10 @@
     }
     setText('title', title);
     setText('subtitle', sub);
+    // An unconfirmed stop is kept on screen whatever view the person is in.
+    var current = statusCode();
+    $('stop-note').hidden = !(current && current.stop);
+    setText('stop-note', t('code.stop_unconfirmed'));
     var changed = S.view !== null && S.view !== view;
     S.view = view;
     return changed;

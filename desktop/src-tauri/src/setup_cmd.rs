@@ -490,6 +490,16 @@ pub(crate) struct Status {
     suggested_folder: Option<String>,
     /// Whether that folder already exists (else saving with it creates it).
     suggested_folder_exists: bool,
+    /// chela is kept to the work folder on this platform (`folder_confined`), so the page may
+    /// say it writes only there.
+    folder_confined: bool,
+}
+
+/// Whether tasks started by this build run under a filesystem sandbox: the same decision the
+/// bridge makes when it starts chela (`wire::DEFAULT_SANDBOX`, macOS only today; Linux and Windows
+/// pass none). The setup page promises folder-only writes only when this is true.
+pub(crate) const fn folder_confined() -> bool {
+    wire::DEFAULT_SANDBOX.is_some()
 }
 
 /// The suggested work folder: `chela` in the home folder.
@@ -535,6 +545,7 @@ fn status_from(
         working_directory,
         suggested_folder: suggested.and_then(|p| p.to_str()).map(str::to_owned),
         suggested_folder_exists: suggested.is_some_and(Path::is_dir),
+        folder_confined: folder_confined(),
     }
 }
 
@@ -690,9 +701,12 @@ fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
     if !create && !working_directory.is_dir() {
         return Err("folder_invalid");
     }
-    if working_directory.parent().is_none()
-        || ctx.home.is_some_and(|h| same_dir(&working_directory, h))
-    {
+    // The root as written, or anything that resolves to it (a symlink to `/`, `/..`, ...).
+    let root = working_directory.parent().is_none()
+        || working_directory
+            .canonicalize()
+            .is_ok_and(|c| c.parent().is_none());
+    if root || ctx.home.is_some_and(|h| same_dir(&working_directory, h)) {
         return Err("folder_home");
     }
     match check_chela(&executable, ctx.wait) {

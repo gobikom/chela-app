@@ -808,3 +808,45 @@ fn the_suggested_folder_is_created_only_when_saved_with_it() {
     let s = status_from(Mode::Needed(Need::Missing), None, None, Some(&suggested));
     assert!(s.suggested_folder_exists);
 }
+
+#[test]
+fn the_folder_promise_follows_the_bridge_sandbox_decision() {
+    assert_eq!(
+        folder_confined(),
+        chela_bridge::wire::DEFAULT_SANDBOX.is_some()
+    );
+    assert_eq!(folder_confined(), cfg!(target_os = "macos"));
+    let s = status_from(Mode::Needed(Need::Missing), None, None, None);
+    assert_eq!(s.folder_confined, folder_confined());
+}
+
+/// A picked or suggested folder that resolves to `/` is the root, however it is written.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_resolves_to_the_root_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let chela = good_chela(d);
+    let link = d.join("rootlink");
+    std::os::unix::fs::symlink("/", &link).unwrap();
+    let dotdot = PathBuf::from("/usr/..");
+    let work = d.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let offered = offer(&[&chela], &[&link, &dotdot, &work, Path::new("/")]);
+    let ctx = Context {
+        home: None,
+        saved: None,
+        offered: &offered,
+        suggested: Some(&link),
+        wait: WAIT,
+    };
+    for root in [link.as_path(), dotdot.as_path(), Path::new("/")] {
+        assert_eq!(
+            build(req(&chela, root, MODELS[0]), &ctx).err(),
+            Some("folder_home"),
+            "{}",
+            root.display()
+        );
+    }
+    assert!(build(req(&chela, &work, MODELS[0]), &ctx).is_ok());
+}
