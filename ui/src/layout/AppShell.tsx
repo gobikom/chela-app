@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Changes } from "./Changes";
 import { Customize, type CustomizeTab } from "./Customize";
 import { ModelChoiceProvider } from "./model-choice";
+import { Palette, PaletteProvider, isApple, usePalette } from "./Palette";
 import { Settings, type SettingsTab } from "./Settings";
 import { SafetyProvider } from "./safety";
 import { Icon, type IconName } from "../ui/icons";
@@ -11,7 +12,7 @@ import { TipButton } from "../ui/Tooltip";
 /** The four screens the rail reaches. `tasks` is the task view itself (no rail slot: the header tabs are its way in). */
 export type Section = "home" | "tasks" | "changes" | "customize" | "settings";
 /** Everything `show` can open: a screen, or one tab of Customize / Settings. */
-export type Target = Section | CustomizeTab | "ai_services" | "safety_settings";
+export type Target = Section | CustomizeTab | "ai_services" | "safety_settings" | "display_settings" | "about_settings";
 
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
 // `focusHeading`: the screen was opened by an in-page button (not the rail), so it should move focus to its h1.
@@ -176,6 +177,7 @@ function Rail() {
 function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
   const { t } = useTranslation();
   const { show } = useSection();
+  const { openPalette } = usePalette();
   return (
     <header className="col-span-2 row-start-1 flex min-w-0 items-center gap-1.5 border-b border-line px-3">
       {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
@@ -187,13 +189,12 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
       </button>
       <div ref={slot} className="flex min-w-0 items-center gap-1.5" />
       <span className="flex-1" />
-      {/* Search arrives with the command palette: shown as it will look, but it does nothing yet, and says so. */}
-      <TipButton reason={t("tabs.soon")} side="below-end" data-header="search"
-        className="inline-flex min-h-[30px] shrink-0 cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line2 bg-ctl px-3.5 text-[13.5px] font-medium text-dim">
+      <button type="button" data-header="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={(event) => openPalette(event.currentTarget)}
+        className="inline-flex min-h-[30px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line2 bg-ctl px-3.5 text-[13.5px] font-medium text-muted hover:bg-ctl-h hover:text-fg">
         <Icon name="search" size={14} />
         {t("header.search")}
-        <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] leading-[1.3]">⌘K</kbd>
-      </TipButton>
+        <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] leading-[1.3]">{isApple() ? "⌘K" : "Ctrl K"}</kbd>
+      </button>
     </header>
   );
 }
@@ -209,6 +210,8 @@ const SECTION_TARGET: Record<Target, { section: Section; customize?: CustomizeTa
   connectors: { section: "customize", customize: "connectors" },
   ai_services: { section: "settings", settings: "ai" },
   safety_settings: { section: "settings", settings: "safety" },
+  display_settings: { section: "settings", settings: "display" },
+  about_settings: { section: "settings", settings: "about" },
 };
 
 /**
@@ -240,11 +243,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     <SectionContext.Provider value={value}>
     <SafetyProvider>
     <ModelChoiceProvider>
+    <PaletteProvider>
     <div className="grid h-screen min-h-[640px] min-w-[960px] grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <Header slot={setHeaderSlot} />
       <Rail />
       <main className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col">{children}</main>
     </div>
+    <Palette />
+    </PaletteProvider>
     </ModelChoiceProvider>
     </SafetyProvider>
     </SectionContext.Provider>

@@ -317,5 +317,19 @@
   "notsent.maybe_body": "The task ended before chela confirmed it. It may already have run, so check the task before you send it again.",
   "notsent.maybe_caution": "Put it back only if you are sure it did not run.",
   "notsent.dismiss": "Dismiss",
-  "notsent.dismiss_label": "Dismiss this message notice"
+  "notsent.dismiss_label": "Dismiss this message notice",
+  "palette.label": "Command palette",
+  "palette.placeholder": "Search tasks, screens and actions…",
+  "palette.tasks": "Tasks",
+  "palette.goto": "Go to",
+  "palette.actions": "Actions",
+  "palette.empty": "Nothing found.",
+  "palette.move": "move",
+  "palette.open": "open",
+  "palette.close": "close",
+  "palette.count_one": "1 result",
+  "palette.count_other": "{{count}} results",
+  "palette.new_elsewhere": "New task in another folder…",
+  "palette.model": "Model for new tasks…",
+  "palette.switch_lang": "เปลี่ยนภาษาเป็นไทย"
 }

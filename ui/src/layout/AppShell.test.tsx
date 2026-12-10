@@ -222,13 +222,12 @@ it("leaves modified arrow keys to the browser", async () => {
   }
 });
 
-it("shows a disabled Search in the header, honest about not working yet", () => {
+it("shows an enabled Search in the header that opens the command palette", async () => {
   render(<AppShell><p>body</p></AppShell>);
   const search = within(screen.getByRole("banner")).getByRole("button", { name: /Search/ });
-  expect(search).toHaveAttribute("aria-disabled", "true");
-  expect(search).toHaveAccessibleDescription("Coming soon");
-  search.focus();
-  expect(search).toHaveFocus();
+  expect(search).not.toHaveAttribute("aria-disabled");
+  await userEvent.setup().click(search);
+  expect(screen.getByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
 });
 
 const current = () => rail().filter((b) => b.getAttribute("aria-current") === "page");

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useChangesBadge, useSection } from "./AppShell";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
+import { usePaletteTasks } from "./Palette";
 import { StatusIcon, useStateLabel, useTabTitle, useTaskReport } from "./TaskStatus";
 
 /** The CLI page has one task: its tab and the tabpanel (App.tsx) point at each other. */
@@ -22,6 +23,7 @@ export function TaskTabs() {
   const { attention } = report;
   const title = tabTitle(1, report.folder);
   const words = stateLabel(report.state);
+  usePaletteTasks([{ id: "cli", title, state: words, select: () => { show("tasks"); document.getElementById(CLI_TAB)?.focus(); } }]);
   const content = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1">
