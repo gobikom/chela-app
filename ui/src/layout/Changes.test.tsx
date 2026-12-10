@@ -153,6 +153,12 @@ it("Undo all is disabled but focusable, with its reason described; Preview says 
   expect(main).not.toHaveTextContent(/can be undone|can't be undone/);
 });
 
+it("a task with no changed files has no Undo all; one with files does", async () => {
+  await open([g("a", 1, { changes: { files: ["a.txt"] } }), g("b", 2, { folder: "blog" })]);
+  expect(screen.getAllByRole("button", { name: "Undo all from this task" })).toHaveLength(1);
+  expect(within(screen.getByRole("region", { name: /^Task 2/ })).queryByRole("button", { name: "Undo all from this task" })).toBeNull();
+});
+
 it("no open task: an honest empty line and a zero count", async () => {
   await open([]);
   expect(screen.getByRole("status")).toHaveTextContent("No files changed yet.");

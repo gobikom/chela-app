@@ -101,7 +101,8 @@ function markPolicyHides(points: readonly number[]): boolean {
 }
 
 function unsafePart(part: string): boolean {
-  if (part === "") return false;
+  // An empty component ("/", "a/", "a//b") is not a name; the bridge rejects it too.
+  if (part === "") return true;
   const points = [...part].map((c) => c.codePointAt(0)!);
   // 1-2. Every code point is drawable or U+0020, and none is invisible.
   if (points.some((c) => (c !== 0x20 && !inTable(DRAWABLE, c)) || inTable(INVISIBLE, c))) return true;
@@ -115,7 +116,33 @@ function unsafePart(part: string): boolean {
  * inside a part are fine singly: `white-space: pre` keeps them.
  */
 export function unsafeName(path: string): boolean {
-  return path === "" || path.split("/").some(unsafePart);
+  return path === "" || streamColon(path) || path.split("/").some((part) => unsafePart(part) || win32Alias(part));
+}
+
+// Windows names the bridge refuses on Windows (bridge/src/changes.rs: WIN32_DEVICES, win32_alias, stream_colon). The UI
+// cannot trust the platform it is shown on, so these apply everywhere.
+const WIN32_DEVICES = new Set([
+  "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+  ...Array.from({ length: 10 }, (_, i) => `COM${i}`),
+  ...Array.from({ length: 10 }, (_, i) => `LPT${i}`),
+  "COM\u00B9", "COM\u00B2", "COM\u00B3", "LPT\u00B9", "LPT\u00B2", "LPT\u00B3",
+]);
+
+/** ASCII-only upper-casing, like Rust's eq_ignore_ascii_case (so "com\u00B9" folds but non-ASCII letters do not). */
+function asciiUpper(text: string): string {
+  return text.replace(/[a-z]/g, (c) => c.toUpperCase());
+}
+
+/** A part Windows would read as something else: a device, a trailing dot or space, or an 8.3 short name. */
+function win32Alias(part: string): boolean {
+  const base = part.split(".")[0]!.replace(/ +$/, "");
+  return part.endsWith(".") || part.endsWith(" ") || WIN32_DEVICES.has(asciiUpper(base)) || /~[0-9]/.test(part);
+}
+
+/** A ":" (an NTFS stream) anywhere but a leading `C:\` or `C:/` drive prefix. */
+function streamColon(raw: string): boolean {
+  const drive = /^[A-Za-z]:[\\/]/.test(raw);
+  return (drive ? raw.slice(3) : raw).includes(":");
 }
 
 /**

@@ -15,7 +15,7 @@ function UndoAll() {
   const { t } = useTranslation();
   return (
     <TipButton label={t("changes.undo_all")} reason={t("changes.undo_needs_update")} side="below-end"
-      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line2 bg-ctl px-3.5 text-[13.5px] font-medium text-dim">
+      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-dashed border-line2 bg-transparent px-3.5 text-[13.5px] font-medium text-dim opacity-70">
       <Icon name="undo" size={14} />
       {t("changes.undo_all")}
     </TipButton>
@@ -99,7 +99,7 @@ function Group({ group, view, showPaths }: { group: ChangesGroup; view: View; sh
         </h2>
         <span className="text-[13px] text-muted">{group.readOnly ? t("safety.read_only") : t("changes.group_count", { count: total })}</span>
         <span className="flex-1" />
-        <UndoAll />
+        {total > 0 && <UndoAll />}
       </div>
       {showPaths && files.length > 0 && !group.readOnly && (
         view === "files"
