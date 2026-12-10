@@ -193,8 +193,11 @@
     formReady: false,
     // Incremented per save; a reply counts only for the latest save while the view is `saving`.
     saveSeq: 0,
-    // Picker requests still waiting (each one checks what it returns): Save waits for them.
+    // Picker requests still waiting (each one checks what it returns): Save and the other
+    // pickers wait for them, so two checks never overlap.
     pending: 0,
+    // Incremented per picker request; only the latest one's result is used.
+    pickSeq: 0,
     chela: { searching: false, path: null, status: null },
     // Set once the person chose chela themselves: a late discovery result never replaces it.
     chelaPicked: false,
@@ -352,19 +355,25 @@
 
   /** A picker request: counted while it runs, so Save cannot send what it is replacing. */
   function picking(cmd, done, failed) {
-    if (S.view !== 'form') return;
+    if (S.view !== 'form' || S.pending > 0) return;
+    var seq = ++S.pickSeq;
     S.pending++;
     render();
+    function settle(apply) {
+      S.pending--;
+      if (seq === S.pickSeq) apply();
+      render();
+    }
     invoke(cmd).then(
       function (value) {
-        S.pending--;
-        done(value);
-        render();
+        settle(function () {
+          done(value);
+        });
       },
       function (e) {
-        S.pending--;
-        failed(errKey(e));
-        render();
+        settle(function () {
+          failed(errKey(e));
+        });
       },
     );
   }
@@ -402,7 +411,7 @@
 
   function useSuggested() {
     var sug = suggested();
-    if (!sug || S.view !== 'form') return;
+    if (!sug || S.view !== 'form' || S.pending > 0) return;
     S.folder = sug;
     S.folderError = null;
     S.saveError = null;
@@ -549,9 +558,10 @@
 
     setMsg('save-msg', S.saveError ? t(S.saveError) : '', 'bad');
     setText('save', saving ? t('save.busy') : fromFailure() ? t('save.only') : t('save.start'));
-    // Disabled controls: everything while saving; Save also while a check is pending.
+    // Disabled controls: everything while saving; the pickers and Save also while a picker
+    // request (and its check) is pending, so requests never overlap.
     ['chela-pick', 'folder-pick', 'folder-suggest'].forEach(function (id) {
-      setDisabled(id, saving);
+      setDisabled(id, saving || S.pending > 0);
     });
     $('model').disabled = saving;
     setDisabled('save', !canSave());

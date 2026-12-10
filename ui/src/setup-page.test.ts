@@ -416,6 +416,46 @@ describe("setup page: chela did not start", () => {
     expectNoRaw();
   });
 
+  it("codex reproduction: two picker checks never overlap, and Save writes the latest pick", async () => {
+    const resolvers: Array<(v: { path: string; status: string }) => void> = [];
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_pick_chela: () => new Promise((r) => resolvers.push(r)),
+      setup_pick_folder: () => "/home/u/other",
+      setup_save: () => "starting",
+    });
+    await flush();
+    const picks = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_pick_chela").length;
+    const folderPicks = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_pick_folder").length;
+    // The first pick is still checking its file: the pickers and Save are disabled and inert.
+    await click("chela-pick");
+    expect(picks()).toBe(1);
+    for (const id of ["chela-pick", "folder-pick", "save"]) {
+      expect(byId(id).getAttribute("aria-disabled"), id).toBe("true");
+    }
+    await click("chela-pick");
+    await click("folder-pick");
+    await submit();
+    expect(picks()).toBe(1);
+    expect(folderPicks()).toBe(0);
+    expect(saveCalls()).toHaveLength(0);
+    // The older check finishes: its file is shown, and everything is enabled again.
+    resolvers[0]?.({ path: "/opt/old/chela", status: "ok" });
+    await flush();
+    expect(text("chela-path")).toBe("/opt/old/chela");
+    for (const id of ["chela-pick", "folder-pick", "save"]) {
+      expect(byId(id).getAttribute("aria-disabled"), id).toBeNull();
+    }
+    // A second pick replaces it; Save sends exactly that one.
+    await click("chela-pick");
+    expect(picks()).toBe(2);
+    resolvers[1]?.({ path: "/opt/new/chela", status: "ok" });
+    await flush();
+    expect(text("chela-path")).toBe("/opt/new/chela");
+    await submit();
+    expect(saveCalls()).toHaveLength(1);
+    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: "/opt/new/chela" } });
+  });
+
   it("codex reproductions: a late code-only error after Save, and Save during a picker check", async () => {
     /** A form on screen is never disabled unless a save is running. */
     const noStuckForm = () => {
