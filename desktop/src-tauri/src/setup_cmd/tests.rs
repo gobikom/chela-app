@@ -978,3 +978,49 @@ fn a_late_save_never_overwrites_a_newer_failure() {
     assert_eq!(settle(&gate, same, prev, Err("busy")), Err("busy"));
     assert_eq!(gate.mode(), Mode::Failed(Failure::NotReady, true));
 }
+
+/// The saved executable is exactly the requested one, checked again at save time: never the
+/// previous record's chela, and a requested file that fails its check is refused even when the
+/// saved one still works.
+#[cfg(unix)]
+#[test]
+fn a_save_stores_exactly_the_requested_chela_after_checking_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let old = d.join("old");
+    let new = d.join("new");
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&new).unwrap();
+    let previous = good_chela(&old);
+    let picked = good_chela(&new);
+    let broken = script(d, "broken", "echo 'not chela'");
+    let work = d.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let saved = Settings {
+        executable: previous.clone(),
+        working_directory: work.clone(),
+        model: MODELS[0].into(),
+        models: Vec::new(),
+    };
+    let offered = offer(&[&previous, &picked, &broken], &[&work]);
+    let ctx = Context {
+        home: None,
+        saved: Some(&saved),
+        offered: &offered,
+        suggested: None,
+        wait: WAIT,
+    };
+    let built = build(req(&picked, &work, MODELS[0]), &ctx).unwrap();
+    assert_eq!(built.executable, picked);
+    assert_ne!(built.executable, previous);
+    assert_eq!(
+        build(req(&broken, &work, MODELS[0]), &ctx).err(),
+        Some("chela_not_chela")
+    );
+    // The file is checked as it is now, not as it was when it was picked.
+    fs::write(&picked, "#!/bin/sh\necho 'chela 0.1.0'\n").unwrap();
+    assert_eq!(
+        build(req(&picked, &work, MODELS[0]), &ctx).err(),
+        Some("chela_unsupported")
+    );
+}

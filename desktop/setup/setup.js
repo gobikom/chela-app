@@ -176,18 +176,25 @@
   ];
   var ERRORS = ['model_invalid', 'save_failed', 'busy', 'not_allowed', 'picker_failed', 'not_offered', 'failed'];
 
+  // The page is in exactly one view state; `render` derives every element from it.
+  //   form      the settings form, controls enabled (Save waits for pending checks)
+  //   saving    the form, every control disabled, one save request in flight
+  //   starting  the app is starting chela
+  //   failed    chela-app could not start: the app's failure (with "Check settings" when the
+  //             form can help) or, without one, the fixed text of its delivered code
+  //   saved     the settings were saved; the person reopens the app
+  var VIEWS = ['form', 'saving', 'starting', 'failed', 'saved'];
+
   var S = {
+    view: 'starting',
     lang: /^th\b/i.test(navigator.language || '') ? 'th' : 'en',
     langChosen: false,
     status: null,
     formReady: false,
-    editing: false,
-    saved: false,
-    saving: false,
-    // Bumped whenever the app pushes something newer (a status refresh or a launch code): a save
-    // reply from before that is stale and never replaces what the newer push shows.
-    gen: 0,
-    view: null,
+    // Incremented per save; a reply counts only for the latest save while the view is `saving`.
+    saveSeq: 0,
+    // Picker requests still waiting (each one checks what it returns): Save waits for them.
+    pending: 0,
     chela: { searching: false, path: null, status: null },
     // Set once the person chose chela themselves: a late discovery result never replaces it.
     chelaPicked: false,
@@ -248,6 +255,12 @@
     if (el.className !== cls) el.className = cls;
   }
 
+  function setDisabled(id, off) {
+    var el = $(id);
+    if (off) el.setAttribute('aria-disabled', 'true');
+    else el.removeAttribute('aria-disabled');
+  }
+
   /** The app's fixed code (`failed:<reason>[+stop_unconfirmed]`) or null. */
   function statusCode() {
     var s = $('status');
@@ -260,12 +273,55 @@
     };
   }
 
-  function currentView() {
-    if (S.saved) return 'saved';
-    var st = S.status;
-    if (st && st.mode === 'setup') return 'setup';
-    if (st && st.mode === 'failed') return S.editing && st.editable ? 'setup' : 'failed';
-    return statusCode() ? 'error' : 'starting';
+  /** The form came from the app's failure view (saving then asks to reopen). */
+  function fromFailure() {
+    return !!S.status && S.status.mode === 'failed';
+  }
+
+  /** Save is possible only in `form`, with no picker check still running. */
+  function canSave() {
+    return S.view === 'form' && S.pending === 0 && !S.chela.searching;
+  }
+
+  // ---- transitions: each one sets S.view, then renders ----
+
+  function go(view) {
+    S.view = VIEWS.indexOf(view) >= 0 ? view : 'failed';
+    render();
+  }
+
+  /** What the app says now (a pull on load, or its push): its mode decides the view. */
+  function applyStatus(st) {
+    S.status = st;
+    if (!S.langChosen && (st.language === 'en' || st.language === 'th')) S.lang = st.language;
+    var formNeeded = st.mode === 'setup' || (st.mode === 'failed' && st.editable);
+    if (formNeeded && !S.formReady) initForm(st);
+    if (st.mode === 'setup') go('form');
+    else if (st.mode === 'failed') go('failed');
+    else go(statusCode() ? 'failed' : 'starting');
+  }
+
+  /**
+   * The app delivered a fixed code. While the app is starting (also during a save that starts
+   * it) the code is the outcome: `failed`. The form (the fix), the failure view and the saved
+   * confirmation stay; their texts and the stop warning update. Anything that is not a fixed
+   * code is never shown.
+   */
+  function onCode() {
+    if (!statusCode()) {
+      // No (valid) code any more: a code-only failure has nothing left to show.
+      if (S.view === 'failed' && !fromFailure()) go('starting');
+      else render();
+      return;
+    }
+    if (S.view === 'starting' || (S.view === 'saving' && !fromFailure())) go('failed');
+    else render();
+  }
+
+  function refresh() {
+    return invoke('setup_status').then(applyStatus, function () {
+      render();
+    });
   }
 
   function findChela() {
@@ -294,21 +350,131 @@
     findChela();
   }
 
-  function refresh() {
-    return invoke('setup_status').then(
-      function (st) {
-        S.gen++;
-        S.status = st;
-        if (!S.langChosen && (st.language === 'en' || st.language === 'th')) S.lang = st.language;
-        var formNeeded = st.mode === 'setup' || (st.mode === 'failed' && st.editable);
-        if (formNeeded && !S.formReady) initForm(st);
+  /** A picker request: counted while it runs, so Save cannot send what it is replacing. */
+  function picking(cmd, done, failed) {
+    if (S.view !== 'form') return;
+    S.pending++;
+    render();
+    invoke(cmd).then(
+      function (value) {
+        S.pending--;
+        done(value);
         render();
       },
-      function () {
+      function (e) {
+        S.pending--;
+        failed(errKey(e));
         render();
       },
     );
   }
+
+  function pickChela() {
+    picking(
+      'setup_pick_chela',
+      function (found) {
+        if (found) {
+          S.chelaPicked = true;
+          S.chela = { searching: false, path: found.path || null, status: found.status };
+        }
+        S.chelaError = null;
+        S.saveError = null;
+      },
+      function (key) {
+        S.chelaError = key;
+      },
+    );
+  }
+
+  function pickFolder() {
+    picking(
+      'setup_pick_folder',
+      function (path) {
+        if (path) S.folder = path;
+        S.folderError = null;
+        S.saveError = null;
+      },
+      function (key) {
+        S.folderError = key;
+      },
+    );
+  }
+
+  function useSuggested() {
+    var sug = suggested();
+    if (!sug || S.view !== 'form') return;
+    S.folder = sug;
+    S.folderError = null;
+    S.saveError = null;
+    render();
+    $('folder-pick').focus();
+  }
+
+  function checkSettings() {
+    if (S.view !== 'failed' || !fromFailure() || !S.status.editable) return;
+    if (!S.formReady) initForm(S.status);
+    go('form');
+    focusTitle();
+  }
+
+  function save(ev) {
+    if (ev) ev.preventDefault();
+    if (!canSave()) return;
+    var need = !S.chela.path ? 'need.chela' : S.chela.status !== 'ok' ? 'need.chela_ok' : !S.folder ? 'need.folder' : null;
+    if (need) {
+      S.saveError = need;
+      render();
+      $(need === 'need.folder' ? 'folder-pick' : 'chela-pick').focus();
+      return;
+    }
+    S.folderError = null;
+    S.chelaError = null;
+    S.saveError = null;
+    var seq = ++S.saveSeq;
+    go('saving');
+    var request = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
+    // Only the latest save, and only while still `saving`: anything the app pushed meanwhile
+    // (a newer status or a launch code) already moved the page on.
+    function current() {
+      return seq === S.saveSeq && S.view === 'saving';
+    }
+    invoke('setup_save', { request: request }).then(
+      function (next) {
+        if (!current()) return;
+        if (next === 'superseded') return refresh();
+        if (next === 'reopen') {
+          go('saved');
+        } else {
+          // The app starts now: the old launch code no longer applies.
+          var s = $('status');
+          if (s) s.removeAttribute('data-status');
+          S.status = Object.assign({}, S.status, { mode: 'starting' });
+          go('starting');
+        }
+        focusTitle();
+      },
+      function (e) {
+        if (!current()) return;
+        var key = typeof e === 'string' ? e : 'failed';
+        if (key === 'superseded') return refresh();
+        go('form');
+        if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
+          S.folderError = key.slice('folder_'.length);
+          render();
+          $('folder-pick').focus();
+        } else if (/^chela_(unsupported|not_chela|not_runnable)$/.test(key)) {
+          S.chela = { searching: false, path: S.chela.path, status: key.slice('chela_'.length) };
+          render();
+          $('chela-pick').focus();
+        } else {
+          S.saveError = 'err.' + errKey(key);
+          render();
+        }
+      },
+    );
+  }
+
+  // ---- rendering: everything on screen comes from S.view and the data above ----
 
   var modelsKey = null;
 
@@ -337,6 +503,7 @@
 
   function renderForm() {
     var st = S.status || {};
+    var saving = S.view === 'saving';
     $('setup-invalid').hidden = st.need !== 'invalid';
     setText('setup-invalid', t('setup.invalid'));
     setText('chela-label', t('chela.label'));
@@ -381,57 +548,63 @@
     renderModels();
 
     setMsg('save-msg', S.saveError ? t(S.saveError) : '', 'bad');
-    var save = $('save');
-    var fromFailed = st.mode === 'failed';
-    setText('save', S.saving ? t('save.busy') : fromFailed ? t('save.only') : t('save.start'));
-    if (S.saving) save.setAttribute('aria-disabled', 'true');
-    else save.removeAttribute('aria-disabled');
+    setText('save', saving ? t('save.busy') : fromFailure() ? t('save.only') : t('save.start'));
+    // Disabled controls: everything while saving; Save also while a check is pending.
+    ['chela-pick', 'folder-pick', 'folder-suggest'].forEach(function (id) {
+      setDisabled(id, saving);
+    });
+    $('model').disabled = saving;
+    setDisabled('save', !canSave());
   }
 
   function render() {
-    var view = currentView();
-    var html = document.documentElement;
-    html.lang = S.lang;
+    var view = S.view;
+    var code = statusCode();
+    document.documentElement.lang = S.lang;
     setText('lang', t('lang.switch'));
     $('lang').setAttribute('lang', S.lang === 'en' ? 'th' : 'en');
     $('lang').setAttribute('aria-label', t('lang.switch_aria'));
-    ['starting', 'error', 'setup', 'failed', 'saved'].forEach(function (v) {
-      $('view-' + v).hidden = v !== view;
+    // The `failed` state shows the app's failure when it reported one, else its code.
+    var appFailure = view === 'failed' && fromFailure();
+    var shown = {
+      'view-starting': view === 'starting',
+      'view-setup': view === 'form' || view === 'saving',
+      'view-failed': appFailure,
+      'view-error': view === 'failed' && !appFailure,
+      'view-saved': view === 'saved',
+    };
+    Object.keys(shown).forEach(function (id) {
+      $(id).hidden = !shown[id];
     });
     var title = '';
     var sub = '';
     if (view === 'starting') {
       title = t('starting.title');
       setText('starting-text', t('starting.wait'));
-    } else if (view === 'error') {
-      var code = statusCode();
-      title = t('error.title');
-      sub = t('error.sub');
-      setText('error-text', t('code.' + code.reason));
-    } else if (view === 'setup') {
+    } else if (view === 'form' || view === 'saving') {
       title = t('setup.title');
       sub = t('setup.sub');
       renderForm();
-    } else if (view === 'failed') {
+    } else if (appFailure) {
       var failure = FAILURES.indexOf(S.status.failure) >= 0 ? S.status.failure : 'other';
       title = t('failed.title');
       setText('failed-text', t('failed.' + failure));
       $('failed-change').hidden = !S.status.editable;
       setText('failed-change', t('failed.change'));
       setText('failed-reopen', t('failed.reopen'));
+    } else if (view === 'failed') {
+      title = t('error.title');
+      sub = t('error.sub');
+      setText('error-text', t('code.' + (code ? code.reason : 'app_failed')));
     } else {
       title = t('saved.title');
       setText('saved-text', t('saved.body'));
     }
     setText('title', title);
     setText('subtitle', sub);
-    // An unconfirmed stop is kept on screen whatever view the person is in.
-    var current = statusCode();
-    $('stop-note').hidden = !(current && current.stop);
+    // An unconfirmed stop is kept on screen whatever the view.
+    $('stop-note').hidden = !(code && code.stop);
     setText('stop-note', t('code.stop_unconfirmed'));
-    var changed = S.view !== null && S.view !== view;
-    S.view = view;
-    return changed;
   }
 
   /** After a change the person caused: move focus to the new view's heading. */
@@ -439,110 +612,6 @@
     var h = $('title');
     h.setAttribute('tabindex', '-1');
     h.focus();
-  }
-
-  function pickChela() {
-    invoke('setup_pick_chela').then(
-      function (found) {
-        if (found) {
-          S.chelaPicked = true;
-          S.chela = { searching: false, path: found.path || null, status: found.status };
-        }
-        S.chelaError = null;
-        S.saveError = null;
-        render();
-      },
-      function (e) {
-        S.chelaError = errKey(e);
-        render();
-      },
-    );
-  }
-
-  function pickFolder() {
-    invoke('setup_pick_folder').then(
-      function (path) {
-        if (path) S.folder = path;
-        S.folderError = null;
-        S.saveError = null;
-        render();
-      },
-      function (e) {
-        S.folderError = errKey(e);
-        render();
-      },
-    );
-  }
-
-  function useSuggested() {
-    var sug = suggested();
-    if (!sug) return;
-    S.folder = sug;
-    S.folderError = null;
-    S.saveError = null;
-    render();
-    $('folder-pick').focus();
-  }
-
-  function save(ev) {
-    if (ev) ev.preventDefault();
-    if (S.saving) return;
-    var need = !S.chela.path ? 'need.chela' : S.chela.status !== 'ok' ? 'need.chela_ok' : !S.folder ? 'need.folder' : null;
-    if (need) {
-      S.saveError = need;
-      render();
-      $(need === 'need.folder' ? 'folder-pick' : 'chela-pick').focus();
-      return;
-    }
-    S.saving = true;
-    S.folderError = null;
-    S.chelaError = null;
-    S.saveError = null;
-    render();
-    var request = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
-    var at = S.gen;
-    // A reply after a newer push (or the app's own `superseded`) only ends the wait: the newer
-    // failure, its "Check settings" and its warning stay.
-    function stale(reply) {
-      if (at === S.gen && reply !== 'superseded') return false;
-      S.saving = false;
-      S.editing = false;
-      render();
-      return true;
-    }
-    invoke('setup_save', { request: request }).then(
-      function (next) {
-        if (stale(next)) return;
-        S.saving = false;
-        if (next === 'reopen') {
-          S.saved = true;
-        } else {
-          // The app starts now: the old launch code no longer applies.
-          var s = $('status');
-          if (s) s.removeAttribute('data-status');
-          S.status = Object.assign({}, S.status, { mode: 'starting' });
-        }
-        render();
-        focusTitle();
-      },
-      function (e) {
-        if (stale(e)) return;
-        S.saving = false;
-        var key = typeof e === 'string' ? e : 'failed';
-        if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
-          S.folderError = key.slice('folder_'.length);
-          render();
-          $('folder-pick').focus();
-        } else if (/^chela_(unsupported|not_chela|not_runnable)$/.test(key)) {
-          S.chela = { searching: false, path: S.chela.path, status: key.slice('chela_'.length) };
-          render();
-          $('chela-pick').focus();
-        } else {
-          S.saveError = 'err.' + errKey(key);
-          render();
-        }
-      },
-    );
   }
 
   function init() {
@@ -555,23 +624,17 @@
     $('folder-pick').addEventListener('click', pickFolder);
     $('folder-suggest').addEventListener('click', useSuggested);
     $('model').addEventListener('change', function (ev) {
-      S.model = ev.target.value;
+      if (S.view === 'form') S.model = ev.target.value;
     });
     $('view-setup').addEventListener('submit', save);
-    $('failed-change').addEventListener('click', function () {
-      S.editing = true;
-      render();
-      focusTitle();
-    });
+    $('failed-change').addEventListener('click', checkSettings);
     var status = $('status');
     if (status && typeof MutationObserver === 'function') {
-      new MutationObserver(function () {
-        if (status.hasAttribute('data-status')) S.gen++;
-        render();
-      }).observe(status, { attributes: true, attributeFilter: ['data-status'] });
+      new MutationObserver(onCode).observe(status, { attributes: true, attributeFilter: ['data-status'] });
     }
     window.chelaSetupRefresh = refresh;
-    render();
+    // Before the first status: a code already delivered is the outcome.
+    go(statusCode() ? 'failed' : 'starting');
     refresh();
   }
 

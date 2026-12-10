@@ -416,6 +416,85 @@ describe("setup page: chela did not start", () => {
     expectNoRaw();
   });
 
+  it("codex reproductions: a late code-only error after Save, and Save during a picker check", async () => {
+    /** A form on screen is never disabled unless a save is running. */
+    const noStuckForm = () => {
+      if (visible("view-setup") && text("save") !== "Saving…") {
+        expect(byId("save").getAttribute("aria-disabled")).toBeNull();
+        expect(byId("chela-pick").getAttribute("aria-disabled")).toBeNull();
+      }
+    };
+    // 1a. Save, then a code-only launch error before the save reply: the error wins, the late
+    // reply is dropped, and the page never goes back to a disabled form.
+    let finish: (v: string) => void = () => {};
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_save: () => new Promise<string>((r) => (finish = r)),
+    });
+    await flush();
+    await submit();
+    expect(byId("save").getAttribute("aria-disabled")).toBe("true");
+    deliver("failed:ui_missing");
+    await flush();
+    expect(visible("view-error")).toBe(true);
+    expect(visible("view-setup")).toBe(false);
+    expect(text("error-text")).toBe("Part of chela-app is missing. Please install the app again, then open it.");
+    finish("starting");
+    await flush();
+    expect(visible("view-error")).toBe(true);
+    noStuckForm();
+    // 1b. Save, the reply, then a code-only error: starting -> failed.
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => "starting" });
+    await flush();
+    await submit();
+    expect(visible("view-starting")).toBe(true);
+    deliver("failed:chela_ended+stop_unconfirmed");
+    await flush();
+    expect(visible("view-error")).toBe(true);
+    expect(text("error-text")).toMatch(/^chela stopped while starting/);
+    expect(visible("stop-note")).toBe(true);
+    noStuckForm();
+    // 1c. The app then reopens the form (a settings problem): it is usable.
+    handlers.setup_status = () => setupStatus({ need: "invalid", working_directory: "/home/u/w" });
+    await window.chelaSetupRefresh?.();
+    await flush();
+    expect(visible("view-setup")).toBe(true);
+    noStuckForm();
+    await submit();
+    expect(saveCalls()).toHaveLength(2);
+
+    // 2. A picked chela is still being checked: Save waits, then sends the new one.
+    let picked: (v: { path: string; status: string }) => void = () => {};
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_pick_chela: () => new Promise((r) => (picked = r)),
+      setup_save: () => "starting",
+    });
+    await flush();
+    expect(text("chela-path")).toBe("/home/u/.local/bin/chela");
+    await click("chela-pick");
+    expect(byId("save").getAttribute("aria-disabled")).toBe("true");
+    await submit();
+    expect(saveCalls()).toHaveLength(0);
+    picked({ path: "/opt/new/chela", status: "ok" });
+    await flush();
+    expect(byId("save").getAttribute("aria-disabled")).toBeNull();
+    await submit();
+    expect(saveCalls()).toHaveLength(1);
+    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: "/opt/new/chela" } });
+
+    // 3. A late teardown code after a recovery save keeps the saved confirmation (and warns).
+    mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
+      setup_save: () => "reopen",
+    });
+    await flush();
+    await click("failed-change");
+    await submit();
+    expect(visible("view-saved")).toBe(true);
+    deliver("failed:readiness_timeout+stop_unconfirmed");
+    await flush();
+    expect(visible("view-saved")).toBe(true);
+    expect(visible("stop-note")).toBe(true);
+  });
+
   it("a late save reply never replaces a newer failure, its settings action or its warning", async () => {
     for (const late of [() => "starting", () => Promise.reject("save_failed"), () => Promise.reject("busy")]) {
       let finish: () => void = () => {};
