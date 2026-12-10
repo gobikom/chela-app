@@ -200,6 +200,13 @@
     // its handler returns early; a reply applies only if its id is still the busy one.
     busy: null,
     requestSeq: 0,
+    // Status requests (pulls and pushes) are numbered; a reply applies only if it is newer than
+    // the last status applied, so an older reply never undoes a newer state.
+    statusSeq: 0,
+    statusApplied: 0,
+    // What was last announced (a view and its failure), so a change is announced once.
+    announced: null,
+    loaded: false,
     chela: { searching: false, path: null, status: null },
     folder: null,
     // Fixed keys only; the text is looked up at render time, so a language switch re-renders it.
@@ -315,20 +322,59 @@
 
   // ---- transitions: each one sets S.view, then renders ----
 
-  function go(view) {
+  /** Sets the view state (the caller renders). */
+  function setView(view) {
     S.view = VIEWS.indexOf(view) >= 0 ? view : 'failed';
+    // Leaving the form or a failure for another view: the next failure or reopened form is news.
+    if (S.announced !== null && S.view !== 'failed' && S.view !== 'form') S.announced = 'view:' + S.view;
+  }
+
+  function go(view) {
+    setView(view);
     render();
   }
 
   /** What the app says now (a pull on load, or its push): its mode decides the view. */
   function applyStatus(st) {
     S.status = st;
+    S.loaded = true;
     if (!S.langChosen && (st.language === 'en' || st.language === 'th')) S.lang = st.language;
     var formNeeded = st.mode === 'setup' || (st.mode === 'failed' && st.editable);
     if (formNeeded && !S.formReady) initForm(st);
     if (st.mode === 'setup') go('form');
     else if (st.mode === 'failed') go('failed');
     else go(statusCode() ? 'failed' : 'starting');
+    announce();
+  }
+
+  /**
+   * After a change the app caused (not the person): a new failure, or the form the app reopened,
+   * is announced (assertive) with its fixed text, and focus moves to its heading. The same
+   * failure is announced once; a language switch does not announce again.
+   */
+  function announce() {
+    var next = null;
+    if (S.view === 'failed' && fromFailure()) {
+      var failure = FAILURES.indexOf(S.status.failure) >= 0 ? S.status.failure : 'other';
+      next = { key: 'failed:' + failure, text: t('failed.title') + ': ' + t('failed.' + failure) };
+    } else if (S.view === 'failed') {
+      var code = statusCode();
+      var reason = code ? code.reason : 'app_failed';
+      next = { key: 'code:' + reason, text: t('error.title') + ': ' + t('code.' + reason) };
+    } else if (S.view === 'form') {
+      var why = S.status && S.status.need === 'invalid' ? t('setup.invalid') : t('setup.sub');
+      next = { key: 'form', text: t('setup.title') + ': ' + why };
+    }
+    var key = next ? next.key : 'view:' + S.view;
+    if (key === S.announced) return;
+    var first = S.announced === null;
+    S.announced = key;
+    // The first form on load is not news; a failure always is.
+    if (!next || (first && next.key === 'form')) return;
+    var region = $('announce');
+    region.textContent = '';
+    region.textContent = next.text;
+    focusTitle();
   }
 
   /**
@@ -346,12 +392,21 @@
     }
     if (S.view === 'starting' || (S.view === 'saving' && !fromFailure())) go('failed');
     else render();
+    announce();
   }
 
   function refresh() {
-    return invoke('setup_status').then(applyStatus, function () {
-      render();
-    });
+    var seq = ++S.statusSeq;
+    return invoke('setup_status').then(
+      function (st) {
+        if (seq <= S.statusApplied) return; // an older reply: a newer status already applied
+        S.statusApplied = seq;
+        applyStatus(st);
+      },
+      function () {
+        render();
+      },
+    );
   }
 
   function findChela() {
@@ -444,27 +499,28 @@
     S.chelaError = null;
     S.saveError = null;
     var req = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
-    S.view = 'saving';
+    setView('saving');
     request('setup_save', { request: req }, function (ok, value) {
       // Still `saving` only if nothing the app pushed meanwhile (a newer status or a launch
       // code) already moved the page on.
       if (S.view !== 'saving') return;
       var key = typeof value === 'string' ? value : 'failed';
       if (key === 'superseded') {
-        S.view = 'starting';
+        setView('starting');
         refresh();
       } else if (ok && key === 'reopen') {
-        S.view = 'saved';
+        setView('saved');
         focusTitle();
       } else if (ok) {
         // The app starts now: the old launch code no longer applies.
         var s = $('status');
         if (s) s.removeAttribute('data-status');
         S.status = Object.assign({}, S.status, { mode: 'starting' });
-        S.view = 'starting';
+        S.statusApplied = S.statusSeq;
+        setView('starting');
         focusTitle();
       } else {
-        S.view = 'form';
+        setView('form');
         if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
           S.folderError = key.slice('folder_'.length);
           render();

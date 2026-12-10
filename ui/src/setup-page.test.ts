@@ -746,6 +746,94 @@ describe("setup page: chela did not start", () => {
 });
 
 describe("setup page: starting and other errors", () => {
+  it("an older status reply never undoes a newer one (deferred replies)", async () => {
+    const replies: Array<(v: unknown) => void> = [];
+    mount(setupStatus({ mode: "starting", need: null }));
+    handlers.setup_status = () => new Promise((r) => replies.push(r));
+    // A: a pull, B: the app's push after a readiness failure. B answers first.
+    void window.chelaSetupRefresh?.();
+    void window.chelaSetupRefresh?.();
+    expect(replies).toHaveLength(2);
+    replies[1]?.(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }));
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(visible("failed-change")).toBe(true);
+    // A arrives late with an older state: nothing changes.
+    replies[0]?.(setupStatus({ mode: "starting", need: null }));
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(visible("failed-change")).toBe(true);
+
+    // A save that starts the app: a status reply issued before it cannot bring the form back.
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => "starting" });
+    await flush();
+    const late: Array<(v: unknown) => void> = [];
+    handlers.setup_status = () => new Promise((r) => late.push(r));
+    void window.chelaSetupRefresh?.();
+    await submit();
+    expect(visible("view-starting")).toBe(true);
+    late[0]?.(setupStatus({ working_directory: "/home/u/w" }));
+    await flush();
+    expect(visible("view-starting")).toBe(true);
+  });
+
+  for (const lang of ["en", "th"] as const) {
+    it(`announces an async failure and moves focus to its heading (${lang})`, async () => {
+      const th = lang === "th";
+      mount(setupStatus({ mode: "starting", need: null, language: lang }));
+      await flush();
+      expect(text("announce")).toBe("");
+      expect(byId("announce").getAttribute("role")).toBe("alert");
+      // A code-only failure.
+      deliver("failed:ui_missing");
+      await flush();
+      expect(text("announce")).toBe(
+        th
+          ? "เปิด chela-app ไม่ได้: ส่วนหนึ่งของ chela-app หายไป กรุณาติดตั้งแอปใหม่ แล้วเปิดอีกครั้ง"
+          : "chela-app can’t start: Part of chela-app is missing. Please install the app again, then open it.",
+      );
+      expect(document.activeElement?.id).toBe("title");
+      expect(byId("title").getAttribute("tabindex")).toBe("-1");
+      // A readiness failure the app pushes: announced again with its own text.
+      byId("lang").focus();
+      handlers.setup_status = () =>
+        setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w", language: lang });
+      await window.chelaSetupRefresh?.();
+      await flush();
+      expect(text("announce")).toBe(
+        th
+          ? "chela เริ่มทำงานไม่ได้: chela ไม่พร้อมทำงานภายในเวลาที่กำหนด ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า"
+          : "chela didn’t start: chela didn’t get ready in time. Close this window and open chela-app again. If it happens again, check the settings.",
+      );
+      expect(document.activeElement?.id).toBe("title");
+      // The same failure again (its code arriving) is not announced twice; nor is a language switch.
+      byId("lang").focus();
+      deliver("failed:readiness_timeout+stop_unconfirmed");
+      await flush();
+      expect(document.activeElement?.id).toBe("lang");
+      const said = text("announce");
+      await click("lang");
+      expect(text("announce")).toBe(said);
+    });
+  }
+
+  it("does not announce the first form on load, but does when the app reopens it", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => "starting" });
+    await flush();
+    expect(visible("view-setup")).toBe(true);
+    expect(text("announce")).toBe("");
+    await submit();
+    expect(visible("view-starting")).toBe(true);
+    expect(text("announce")).toBe("");
+    byId("lang").focus();
+    handlers.setup_status = () => setupStatus({ need: "invalid", working_directory: "/home/u/w" });
+    await window.chelaSetupRefresh?.();
+    await flush();
+    expect(visible("view-setup")).toBe(true);
+    expect(text("announce")).toBe("Set up chela-app: Your saved settings don’t work any more. Please check them below.");
+    expect(document.activeElement?.id).toBe("title");
+  });
+
   it("shows Starting, then the app's fixed error text when one arrives", async () => {
     mount(setupStatus({ mode: "starting", need: null }));
     await flush();

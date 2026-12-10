@@ -28,13 +28,16 @@
         <!-- Shown in every view while the app's code carries +stop_unconfirmed. -->
         <p id="stop-note" class="note warn" role="status" hidden></p>
 
+        <!-- Async changes the app caused (a failure, a reopened form), announced with fixed text. -->
+        <p id="announce" class="sr-only" role="alert" aria-atomic="true"></p>
+
         <!-- The app puts a fixed code here (data-status), never text (rule #21). -->
         <p id="status" hidden></p>
 
         <section id="view-error" class="view" hidden>
           <div class="note bad">
             <svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2z M12 10v5 M12 18h.01" /></svg>
-            <p id="error-text" role="alert"></p>
+            <p id="error-text"></p>
           </div>
         </section>
 
