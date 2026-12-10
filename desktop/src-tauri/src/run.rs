@@ -104,6 +104,10 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 /// Debug smoke holds release on their own after this, so a dead smoke never pins the app.
 const HOLD_MAX: Duration = Duration::from_secs(60);
+/// Chat window logical size (width, height) when it opens.
+const CHAT_SIZE: (f64, f64) = (1280., 800.);
+/// The smallest logical size the Chat window can be resized to; the UI shell lays out from here.
+const CHAT_MIN: (f64, f64) = (960., 640.);
 
 /// One complete source per launch: the three core environment values, else `config.json`.
 /// The list is `config.json`'s extra `models` (always empty from the environment).
@@ -627,6 +631,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     crate::picker::grant(handle, port);
     let built = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch))
         .title("chela-app")
+        .inner_size(CHAT_SIZE.0, CHAT_SIZE.1)
+        .min_inner_size(CHAT_MIN.0, CHAT_MIN.1)
         .visible(false)
         // The token sits in this URL; keep the webview profile non-persistent so history and
         // caches never store it (WebView2 InPrivate, WebKit ephemeral context).
@@ -1601,6 +1607,13 @@ mod tests {
     use std::{cell::Cell, fs};
 
     const SENTINEL: &str = "sentinel-secret-9137";
+
+    #[test]
+    fn chat_window_opens_at_1280x800_and_keeps_960x640_minimum() {
+        assert_eq!(CHAT_SIZE, (1280., 800.));
+        assert_eq!(CHAT_MIN, (960., 640.));
+        assert!(CHAT_MIN.0 <= CHAT_SIZE.0 && CHAT_MIN.1 <= CHAT_SIZE.1);
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         move |k| {
