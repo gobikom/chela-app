@@ -972,6 +972,65 @@ fn a_folder_the_bridge_refuses_is_not_saved() {
     assert!(build(req(&chela, &work, MODELS[0]), &ctx).is_ok());
 }
 
+/// Setup applies the bridge's ownership rule too (#196): a folder others could change is not
+/// saved (`folder_shared`), and the suggested folder it creates is closed whatever the umask.
+#[cfg(unix)]
+#[test]
+fn a_folder_others_could_change_is_not_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let chela = good_chela(d);
+    let shared = d.join("shared");
+    let below = d.join("open/inside");
+    fs::create_dir_all(&shared).unwrap();
+    fs::create_dir_all(&below).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    fs::set_permissions(d.join("open"), fs::Permissions::from_mode(0o777)).unwrap();
+    fs::set_permissions(&below, fs::Permissions::from_mode(0o755)).unwrap();
+    let offered = offer(&[&chela], &[&shared, &below]);
+    let ctx = Context {
+        home: None,
+        saved: None,
+        offered: &offered,
+        suggested: None,
+        wait: WAIT,
+    };
+    for folder in [&shared, &below] {
+        assert!(!permitted(&folder.canonicalize().unwrap()));
+        assert_eq!(
+            build(req(&chela, folder, MODELS[0]), &ctx).err(),
+            Some("folder_shared"),
+            "{}",
+            folder.display()
+        );
+    }
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(permitted(&shared.canonicalize().unwrap()));
+    assert!(build(req(&chela, &shared, MODELS[0]), &ctx).is_ok());
+    // A suggested folder inside an open parent is refused before it is made.
+    let suggested = d.join("open/chela");
+    let offered = offer(&[&chela], &[&suggested]);
+    let ctx = Context {
+        home: None,
+        saved: None,
+        offered: &offered,
+        suggested: Some(&suggested),
+        wait: WAIT,
+    };
+    assert_eq!(
+        build(req(&chela, &suggested, MODELS[0]), &ctx).err(),
+        Some("folder_shared")
+    );
+    assert!(!suggested.exists());
+    // In a closed parent it is made 0755 or narrower, so the launch accepts it.
+    fs::set_permissions(d.join("open"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(build(req(&chela, &suggested, MODELS[0]), &ctx).is_ok());
+    let mode = fs::metadata(&suggested).unwrap().permissions().mode();
+    assert_eq!(mode & 0o022, 0, "{mode:o}");
+    assert!(permitted(&suggested.canonicalize().unwrap()));
+}
+
 /// The strictest launch preset is the default one: no remembered Safety can make the launch
 /// refuse a folder that `permitted` accepted.
 #[test]
@@ -1003,6 +1062,20 @@ fn a_refused_launch_folder_routes_to_setup() {
         refused_launch(chela_bridge::folder::LAUNCH_FOLDER_REFUSED),
         Some(Failure::Folder)
     );
+    assert_eq!(
+        refused_launch(chela_bridge::folder::LAUNCH_FOLDER_SHARED),
+        Some(Failure::FolderShared)
+    );
+    assert_eq!(
+        failure_for(chela_bridge::folder::LAUNCH_FOLDER_SHARED),
+        Failure::FolderShared
+    );
+    let s = status_from(Mode::Failed(Failure::FolderShared, true), None, None, None);
+    assert_eq!(
+        serde_json::to_value(&s).unwrap()["failure"],
+        "folder_shared"
+    );
+    assert!(Failure::FolderShared.settings_can_fix());
     assert_eq!(refused_launch("cannot start chela"), None);
     assert_eq!(refused_launch(""), None);
     let gate = Gate::default();

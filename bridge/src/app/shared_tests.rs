@@ -978,6 +978,56 @@ fn mounted_idle_reading_peer_stays_connected() {
     let _ = token;
 }
 
+/// A launch folder another account could change (open to group/world writes) fails the start
+/// with its own fixed message before anything is spawned (#196), and a launch folder that
+/// cannot be resolved is not handed to chela either.
+#[test]
+fn a_shared_or_missing_launch_folder_fails_the_start_with_a_fixed_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
+    let config = fixture_config(&shared, "A");
+    let error = prepare_driver(&config, &TaskStart::default())
+        .err()
+        .expect("refused");
+    assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_SHARED);
+    let error = super::prepare(config).err().expect("refused");
+    assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_SHARED);
+    assert!(!shared.join("pid").exists(), "nothing was spawned");
+    let config = fixture_config(&dir.path().join("gone"), "A");
+    let error = prepare_driver(&config, &TaskStart::default())
+        .err()
+        .expect("refused");
+    assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_UNAVAILABLE);
+}
+
+/// A chosen folder swapped for a symlink (to another directory, such as the home folder)
+/// after it was validated is refused right before the spawn; nothing runs in either place.
+#[test]
+fn a_chosen_folder_swapped_after_validation_is_refused_before_the_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+    let victim = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    std::fs::create_dir(&project).unwrap();
+    let folder = crate::folder::resolve(project.to_str().unwrap()).unwrap();
+    crate::folder::permit(folder.path(), wire::DEFAULT_SANDBOX).unwrap();
+    std::fs::rename(&project, dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(victim.path(), &project).unwrap();
+    let start = TaskStart {
+        folder: Some(folder),
+        ..TaskStart::default()
+    };
+    let error = prepare_driver(&fixture_config(launch.path(), "A"), &start)
+        .err()
+        .expect("refused");
+    assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
+    assert!(!victim.path().join("pid").exists());
+    assert!(!launch.path().join("pid").exists());
+    assert!(!dir.path().join("moved/pid").exists());
+}
+
 /// A create naming a folder through a symlink reaches the native owner as the canonical
 /// target; chela is spawned there (`--cwd` last) and the task socket's `task_info` shows the
 /// target, never the link (AC5, AC6, AC8).

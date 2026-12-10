@@ -9,6 +9,7 @@ type Result = Extract<ManagementEvent, { type: "result" }>;
 /** Folder refusals keep their own code so each one can show its own message (`folder.error.*`). */
 export const FOLDER_OUTCOMES = [
   "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable", "folder_busy",
+  "folder_shared",
 ] as const;
 export type FolderOutcome = (typeof FOLDER_OUTCOMES)[number];
 export type Outcome = Result["disposition"] | "busy" | "invalid" | "not_sent" | "model_not_offered" | FolderOutcome;

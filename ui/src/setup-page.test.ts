@@ -299,6 +299,12 @@ describe("setup page: missing settings", () => {
     await click("lang");
     expect(text("folder-msg")).toMatch(/^โฟลเดอร์นี้มีโฟลเดอร์บ้านหรือไฟล์ระบบอยู่/);
     await click("lang");
+    reply = "folder_shared";
+    await submit();
+    expect(text("folder-msg")).toMatch(/^Other people who use this computer could change this folder/);
+    await click("lang");
+    expect(text("folder-msg")).toMatch(/^ผู้ใช้คนอื่นในเครื่องนี้แก้ไขโฟลเดอร์นี้/);
+    await click("lang");
     reply = "chela_not_chela";
     await submit();
     expect(text("chela-msg")).toBe("This file isn’t the chela program. Please choose another file.");
@@ -560,6 +566,26 @@ describe("setup page: chela did not start", () => {
     deliver("failed:readiness_timeout");
     await flush();
     expect(visible("stop-note")).toBe(false);
+  });
+
+  it("#196: sends a launch folder others could change back to the settings, with its own text", async () => {
+    mount(setupStatus({ mode: "failed", need: null, failure: "folder_shared", working_directory: "/tmp/shared" }), {
+      setup_save: () => "reopen",
+    });
+    deliver("failed:folder_shared");
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(text("failed-text")).toMatch(/other people who use this computer could change it/);
+    expect(text("failed-text")).not.toMatch(/system folder/);
+    expect(visible("failed-change")).toBe(true);
+    await click("lang");
+    expect(text("failed-text")).toMatch(/ผู้ใช้คนอื่นในเครื่องนี้/);
+    await click("lang");
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
+    await submit();
+    expect(visible("view-saved")).toBe(true);
+    expectNoRaw();
   });
 
   it("sends a launch-refused folder back to the settings, then asks to reopen", async () => {

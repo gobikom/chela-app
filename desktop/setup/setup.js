@@ -29,6 +29,7 @@
       'code.app_failed': 'Something went wrong while starting. Close this window and open chela-app again.',
       'code.stop_unconfirmed': 'chela may still be running. If your computer seems slow, restart it.',
       'code.folder_refused': 'The work folder in the settings can’t be used. It is your home folder, a folder that holds it, or a system folder. Please choose a project folder.',
+      'code.folder_shared': 'The work folder in the settings can’t be used: other people who use this computer could change it or a folder above it. Please choose a folder only you can change, such as one inside your home folder.',
       'folder.suggest': 'Use a folder named “chela” in your home folder',
       'folder.new': 'This folder doesn’t exist yet. It will be made when you save.',
       'err.not_offered': 'Please choose it again with the Choose… button.',
@@ -54,6 +55,7 @@
       'folder.invalid': 'This folder can’t be used. Please choose another one.',
       'folder.root': 'That is the top folder of the whole computer. Please choose a project folder.',
       'folder.not_project': 'This folder holds your home folder or system files. Please choose a project folder, or make one inside your home folder.',
+      'folder.shared': 'Other people who use this computer could change this folder or a folder above it. Please choose a folder only you can change, such as one inside your home folder.',
       'model.label': 'AI model for new tasks',
       'model.honest': 'chela app can’t check sign-in yet. Your first task will tell you if something is wrong.',
       'model.saved': 'saved',
@@ -79,6 +81,7 @@
       'failed.version': 'This version of chela doesn’t work with chela-app. Update chela, or check the settings to choose another one.',
       'failed.cannot_start': 'chela-app couldn’t run chela. It may have been moved or removed. Please check the settings.',
       'failed.folder': 'The work folder in the settings can’t be used: it is your home folder, a folder that holds it, or a system folder. Check the settings to choose a project folder.',
+      'failed.folder_shared': 'The work folder in the settings can’t be used: other people who use this computer could change it or a folder above it. Check the settings to choose a folder only you can change, such as one inside your home folder.',
       'failed.sandbox': 'This chela is too old to keep its work inside your work folder, so chela-app didn’t start it. Update chela, or check the settings to choose a newer one.',
       'failed.approval': 'chela can’t ask for your approval on this computer, so chela-app didn’t start it. This is a security setting of the computer, not of chela-app. Ask whoever looks after this computer for help.',
       'failed.other': 'Something went wrong while starting chela. Close this window and open chela-app again. If it happens again, check the settings.',
@@ -111,6 +114,7 @@
       'code.app_failed': 'เกิดข้อผิดพลาดระหว่างเริ่มทำงาน ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
       'code.stop_unconfirmed': 'chela อาจยังทำงานอยู่ ถ้าเครื่องช้าผิดปกติ ให้รีสตาร์ทเครื่อง',
       'code.folder_refused': 'โฟลเดอร์งานในการตั้งค่าใช้ไม่ได้ เพราะเป็นโฟลเดอร์บ้าน โฟลเดอร์ที่มีโฟลเดอร์บ้านอยู่ข้างใน หรือโฟลเดอร์ระบบ กรุณาเลือกโฟลเดอร์โปรเจกต์',
+      'code.folder_shared': 'โฟลเดอร์งานในการตั้งค่าใช้ไม่ได้ เพราะผู้ใช้คนอื่นในเครื่องนี้แก้ไขโฟลเดอร์นี้หรือโฟลเดอร์ที่อยู่เหนือขึ้นไปได้ กรุณาเลือกโฟลเดอร์ที่มีแค่คุณแก้ไขได้ เช่น โฟลเดอร์ในโฟลเดอร์บ้าน',
       'folder.suggest': 'ใช้โฟลเดอร์ชื่อ “chela” ในโฟลเดอร์บ้าน',
       'folder.new': 'ยังไม่มีโฟลเดอร์นี้ ระบบจะสร้างให้เมื่อกดบันทึก',
       'err.not_offered': 'กรุณาเลือกใหม่อีกครั้งด้วยปุ่ม “เลือก…”',
@@ -136,6 +140,7 @@
       'folder.invalid': 'ใช้โฟลเดอร์นี้ไม่ได้ กรุณาเลือกโฟลเดอร์อื่น',
       'folder.root': 'นั่นคือโฟลเดอร์บนสุดของทั้งเครื่อง กรุณาเลือกโฟลเดอร์โปรเจกต์',
       'folder.not_project': 'โฟลเดอร์นี้มีโฟลเดอร์บ้านหรือไฟล์ระบบอยู่ กรุณาเลือกโฟลเดอร์โปรเจกต์ หรือสร้างโฟลเดอร์ใหม่ในโฟลเดอร์บ้าน',
+      'folder.shared': 'ผู้ใช้คนอื่นในเครื่องนี้แก้ไขโฟลเดอร์นี้หรือโฟลเดอร์ที่อยู่เหนือขึ้นไปได้ กรุณาเลือกโฟลเดอร์ที่มีแค่คุณแก้ไขได้ เช่น โฟลเดอร์ในโฟลเดอร์บ้าน',
       'model.label': 'โมเดล AI สำหรับงานใหม่',
       'model.honest': 'chela app ยังตรวจการเข้าสู่ระบบไม่ได้ ถ้ามีปัญหา งานแรกจะแจ้งให้ทราบ',
       'model.saved': 'ที่บันทึกไว้',
@@ -161,6 +166,7 @@
       'failed.version': 'chela รุ่นนี้ใช้กับ chela-app ไม่ได้ กรุณาอัปเดต chela หรือตรวจการตั้งค่าเพื่อเลือกตัวอื่น',
       'failed.cannot_start': 'chela-app เปิด chela ไม่ได้ อาจถูกย้ายหรือลบไปแล้ว กรุณาตรวจการตั้งค่า',
       'failed.folder': 'โฟลเดอร์งานในการตั้งค่าใช้ไม่ได้ เพราะเป็นโฟลเดอร์บ้าน โฟลเดอร์ที่มีโฟลเดอร์บ้านอยู่ข้างใน หรือโฟลเดอร์ระบบ กรุณาตรวจการตั้งค่าเพื่อเลือกโฟลเดอร์โปรเจกต์',
+      'failed.folder_shared': 'โฟลเดอร์งานในการตั้งค่าใช้ไม่ได้ เพราะผู้ใช้คนอื่นในเครื่องนี้แก้ไขโฟลเดอร์นี้หรือโฟลเดอร์ที่อยู่เหนือขึ้นไปได้ กรุณาตรวจการตั้งค่าเพื่อเลือกโฟลเดอร์ที่มีแค่คุณแก้ไขได้ เช่น โฟลเดอร์ในโฟลเดอร์บ้าน',
       'failed.sandbox': 'chela ตัวนี้เก่าเกินไป จำกัดงานให้อยู่ในโฟลเดอร์งานไม่ได้ chela-app จึงไม่เปิดใช้ กรุณาอัปเดต chela หรือตรวจการตั้งค่าเพื่อเลือกตัวที่ใหม่กว่า',
       'failed.approval': 'chela ขออนุมัติจากคุณในเครื่องนี้ไม่ได้ chela-app จึงไม่เปิดใช้ นี่เป็นการตั้งค่าความปลอดภัยของเครื่อง ไม่ใช่ของ chela-app กรุณาขอความช่วยเหลือจากผู้ดูแลเครื่องนี้',
       'failed.other': 'เกิดข้อผิดพลาดระหว่างเปิด chela ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า',
@@ -172,13 +178,13 @@
   };
 
   var CHELA_STATUS = ['ok', 'unsupported', 'not_chela', 'not_runnable', 'not_found'];
-  var FAILURES = ['not_ready', 'version', 'cannot_start', 'folder', 'sandbox', 'approval', 'other'];
-  var FOLDER_ERRORS = ['home', 'root', 'not_project', 'invalid'];
+  var FAILURES = ['not_ready', 'version', 'cannot_start', 'folder', 'folder_shared', 'sandbox', 'approval', 'other'];
+  var FOLDER_ERRORS = ['home', 'root', 'not_project', 'shared', 'invalid'];
   var CODES = [
     'settings_missing', 'settings_partial', 'config_dir', 'settings_invalid', 'ui_missing',
     'readiness_timeout', 'chela_version', 'chela_cannot_start', 'approval_refused',
     'sandbox_refused', 'chela_ended', 'app_init', 'chat_failed', 'chela_failed', 'app_failed',
-    'folder_refused',
+    'folder_refused', 'folder_shared',
   ];
   var ERRORS = ['model_invalid', 'save_failed', 'busy', 'not_allowed', 'picker_failed', 'not_offered', 'failed'];
 

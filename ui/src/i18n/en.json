@@ -123,6 +123,7 @@
   "folder.error.not_allowed": "This location can't be used as a work folder. Choose another folder.",
   "folder.error.unavailable": "chela app can't open this folder. On a Mac, check System Settings → Privacy & Security → Files and Folders.",
   "folder.error.busy": "chela app is still checking another folder. Try again in a moment.",
+  "folder.error.shared": "Other people who use this computer could change this folder or a folder above it. Choose a folder only you can change, such as one inside your home folder.",
   "folder.error.unconfirmed": "chela app couldn't confirm that the new task started. Check the task list before you try again.",
   "chat.empty_title": "What can I help with today?",
   "tabs.task": "Task 1",

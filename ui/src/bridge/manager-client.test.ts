@@ -279,7 +279,7 @@ it("sends the folder and Safety level, and gives every folder refusal its own ou
   const expected: Record<string, string> = {
     folder_missing: "folder_missing", folder_not_a_folder: "folder_not_a_folder",
     folder_not_allowed: "folder_not_allowed", folder_unavailable: "folder_unavailable",
-    folder_busy: "folder_busy", sandbox_unavailable: "invalid", confirm_required: "invalid", invalid: "invalid", busy: "busy",
+    folder_busy: "folder_busy", folder_shared: "folder_shared", sandbox_unavailable: "invalid", confirm_required: "invalid", invalid: "invalid", busy: "busy",
     model_not_offered: "model_not_offered",
   };
   // Every closed-set reason has a deliberate outcome.

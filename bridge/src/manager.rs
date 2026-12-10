@@ -47,7 +47,7 @@ const MAX_WRITE_BUFFER: usize = 16384;
 const MAX_SNAPSHOT_TASKS: usize = 32;
 /// Every `rejected` reason the carrier sends. Closed set, mirrored by the UI
 /// (`REJECTED_REASONS` in ui/src/bridge/management.ts) through a shared fixture.
-pub const REJECTED_REASONS: [&str; 10] = [
+pub const REJECTED_REASONS: [&str; 11] = [
     "invalid",
     "busy",
     FolderError::Missing.as_code(),
@@ -55,6 +55,7 @@ pub const REJECTED_REASONS: [&str; 10] = [
     FolderError::NotAllowed.as_code(),
     FolderError::Unavailable.as_code(),
     FolderError::Busy.as_code(),
+    FolderError::Shared.as_code(),
     "sandbox_unavailable",
     "confirm_required",
     MODEL_NOT_OFFERED,

@@ -56,6 +56,8 @@ pub enum FolderError {
     Unavailable,
     /// Too many folder checks are still running (a slow or hung filesystem); try again later.
     Busy,
+    /// Another account could change the folder or a folder above it ([`exclusive`], #196).
+    Shared,
 }
 
 impl FolderError {
@@ -66,21 +68,35 @@ impl FolderError {
             Self::NotAllowed => "folder_not_allowed",
             Self::Unavailable => "folder_unavailable",
             Self::Busy => "folder_busy",
+            Self::Shared => "folder_shared",
         }
     }
 
     /// Every code, for the contract drift guard.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Missing,
         Self::NotAFolder,
         Self::NotAllowed,
         Self::Unavailable,
         Self::Busy,
+        Self::Shared,
     ];
 }
 
 /// The launch folder failed [`permit`]. Fixed text: the path is not repeated (#21).
 pub const LAUNCH_FOLDER_REFUSED: &str = "the work folder is your home folder, a folder that contains it, or a system folder; choose a project folder instead";
+
+/// The launch folder failed [`exclusive`]: another account could change it or a folder above
+/// it. Fixed text: the path is not repeated (#21, #196).
+pub const LAUNCH_FOLDER_SHARED: &str = "other accounts on this computer can change the work folder or a folder above it; choose a folder only you can change";
+
+/// The launch folder could not be resolved to a canonical folder, so it cannot be checked.
+/// Fixed text (#21, #196).
+pub const LAUNCH_FOLDER_UNAVAILABLE: &str = "the work folder could not be opened";
+
+/// The folder no longer resolves to the path that was checked, right before chela is spawned
+/// ([`recheck`]). Fixed text (#21, #196).
+pub const FOLDER_CHANGED: &str = "the work folder changed after it was checked; choose it again";
 
 /// Per-task start options, validated. `None` fields mean the launch folder (`Config.cwd`),
 /// [`crate::wire::DEFAULT_SANDBOX`] and the launch model (`Config.model`): a missing field never
@@ -293,8 +309,114 @@ pub(crate) fn resolve_in(raw: &str, home: Option<&Path>) -> Result<WorkFolder, F
 /// folder; every other start refuses the home folder, its ancestors and system locations with
 /// `folder_not_allowed`. Blocking (canonicalizes the home folder).
 pub fn permit(folder: &Path, sandbox: Option<SandboxPreset>) -> Result<(), FolderError> {
+    policy(folder, sandbox)?;
+    exclusive(folder)
+}
+
+/// The location part of [`permit`] only (home, its ancestors, system locations), for a folder
+/// that does not exist yet (desktop setup checks [`exclusive`] on its parent instead).
+pub fn policy(folder: &Path, sandbox: Option<SandboxPreset>) -> Result<(), FolderError> {
     let home = home().and_then(|h| std::fs::canonicalize(h).ok());
     permit_in(folder, sandbox, home.as_deref())
+}
+
+/// Right before chela is spawned in the validated canonical `folder`: whether it still resolves
+/// to exactly that path and still passes [`exclusive`] (the caller refuses with
+/// [`FOLDER_CHANGED`] otherwise). Blocking. Unix only; elsewhere the existing behaviour stays.
+pub fn recheck(folder: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::fs::canonicalize(folder).is_ok_and(|now| now == folder) && exclusive(folder).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        true
+    }
+}
+
+#[cfg(unix)]
+/// Owner and permission bits of one directory on the path, as [`exclusive`] reads them.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    uid: u32,
+    mode: u32,
+}
+
+#[cfg(unix)]
+const GROUP_OR_OTHER_WRITE: u32 = 0o022;
+#[cfg(unix)]
+const STICKY: u32 = 0o1000;
+
+#[cfg(unix)]
+/// Whether no account other than `me` (and root) can replace `dir`'s entry `child` (the next
+/// directory toward the work folder; `None` when `dir` is the work folder itself) or anything
+/// inside `dir`. A sticky directory that others can write (`/tmp`, `/Users/Shared`) is allowed
+/// only above the work folder, and only when its `child` belongs to `me` and is closed to
+/// others: then no other account can rename, remove or replace that child.
+fn safe_entry(dir: Entry, child: Option<Entry>, me: u32) -> bool {
+    if dir.uid != me && dir.uid != 0 {
+        return false;
+    }
+    if dir.mode & GROUP_OR_OTHER_WRITE == 0 {
+        return true;
+    }
+    dir.mode & STICKY != 0
+        && child.is_some_and(|c| c.uid == me && c.mode & GROUP_OR_OTHER_WRITE == 0)
+}
+
+#[cfg(unix)]
+mod ids {
+    unsafe extern "C" {
+        /// POSIX `geteuid(2)`: always succeeds, no arguments, no memory access.
+        pub safe fn geteuid() -> u32;
+    }
+}
+
+/// Refuses (`folder_shared`) a canonical folder that another account could swap for a symlink,
+/// or change, between the bridge's check and chela's own use of the path (#196): the folder and
+/// every folder above it up to `/` must belong to the user or root and be closed to group and
+/// other writes, except a sticky folder above it (see [`safe_entry`]). Group-writable folders
+/// are refused even when the group holds only the user: the bridge cannot prove that. Mode bits
+/// only: an access control list that grants another account write access is not read. Blocking.
+///
+/// Windows keeps the existing behaviour (no ownership rule): its folders are protected by ACLs
+/// the bridge does not evaluate, and only the location [`policy`] applies.
+pub fn exclusive(folder: &Path) -> Result<(), FolderError> {
+    #[cfg(unix)]
+    {
+        exclusive_for(folder, ids::geteuid())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn exclusive_for(folder: &Path, me: u32) -> Result<(), FolderError> {
+    use std::os::unix::fs::MetadataExt;
+    if !folder.is_absolute() {
+        return Err(FolderError::NotAllowed);
+    }
+    let mut child = None;
+    for dir in folder.ancestors() {
+        let meta = std::fs::symlink_metadata(dir).map_err(|_| FolderError::Unavailable)?;
+        // A canonical path holds no symlinks; one now means the path changed under us.
+        if !meta.file_type().is_dir() {
+            return Err(FolderError::Shared);
+        }
+        let entry = Entry {
+            uid: meta.uid(),
+            mode: meta.mode(),
+        };
+        if !safe_entry(entry, child, me) {
+            return Err(FolderError::Shared);
+        }
+        child = Some(entry);
+    }
+    Ok(())
 }
 
 fn permit_in(
@@ -587,6 +709,7 @@ mod tests {
         assert_eq!(FolderError::NotAllowed.as_code(), "folder_not_allowed");
         assert_eq!(FolderError::Unavailable.as_code(), "folder_unavailable");
         assert_eq!(FolderError::Busy.as_code(), "folder_busy");
+        assert_eq!(FolderError::Shared.as_code(), "folder_shared");
     }
 
     #[test]
@@ -718,6 +841,176 @@ mod tests {
                 Ok(()),
                 "{fine}"
             );
+        }
+    }
+
+    #[cfg(unix)]
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn me() -> u32 {
+        ids::geteuid()
+    }
+
+    /// The ownership rule on its own, independent of any real filesystem (#196).
+    #[cfg(unix)]
+    #[test]
+    fn the_ownership_rule_allows_only_the_user_root_and_closed_or_sticky_parents() {
+        const ME: u32 = 501;
+        const OTHER: u32 = 502;
+        let e = |uid, mode| Entry { uid, mode };
+        let mine = e(ME, 0o40755);
+        // Closed folders of the user or root are fine, as the folder or above it.
+        for dir in [e(ME, 0o40755), e(ME, 0o40700), e(0, 0o40755), e(0, 0o40555)] {
+            assert!(safe_entry(dir, None, ME), "{dir:?}");
+            assert!(safe_entry(dir, Some(mine), ME), "{dir:?}");
+        }
+        // Another owner, even closed: they could chmod it, or rename what it holds.
+        assert!(!safe_entry(e(OTHER, 0o40755), None, ME));
+        assert!(!safe_entry(e(OTHER, 0o40755), Some(mine), ME));
+        // Group- or world-writable, not sticky: refused at every level, whoever owns it.
+        for mode in [0o40775, 0o40757, 0o40777, 0o40770, 0o40720, 0o40702] {
+            for uid in [ME, 0] {
+                assert!(!safe_entry(e(uid, mode), None, ME), "{mode:o}");
+                assert!(!safe_entry(e(uid, mode), Some(mine), ME), "{mode:o}");
+            }
+        }
+        // A sticky shared parent (`/tmp`): only above the folder, only over the user's own
+        // closed child.
+        let tmp = e(0, 0o41777);
+        assert!(safe_entry(tmp, Some(e(ME, 0o40700)), ME));
+        assert!(safe_entry(tmp, Some(e(ME, 0o40755)), ME));
+        assert!(
+            !safe_entry(tmp, None, ME),
+            "the work folder itself is shared"
+        );
+        assert!(!safe_entry(tmp, Some(e(OTHER, 0o40700)), ME));
+        assert!(
+            !safe_entry(tmp, Some(e(0, 0o40755)), ME),
+            "the next entry must be the user's"
+        );
+        assert!(!safe_entry(tmp, Some(e(ME, 0o40775)), ME));
+        assert!(!safe_entry(tmp, Some(e(ME, 0o40777)), ME));
+        // A sticky folder of another account is still another account's.
+        assert!(!safe_entry(e(OTHER, 0o41777), Some(e(ME, 0o40700)), ME));
+        // Root running the bridge: its own folders are fine.
+        assert!(safe_entry(e(0, 0o40755), None, 0));
+    }
+
+    /// Real folders: a temp dir (under `$TMPDIR` on macOS, sticky `/tmp` on Linux) and closed
+    /// folders inside it pass; opening the folder or a parent to others refuses it (#196).
+    #[cfg(unix)]
+    #[test]
+    fn exclusive_refuses_folders_others_can_write_and_allows_closed_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = canon(dir.path());
+        assert_eq!(exclusive(&base), Ok(()), "the temp dir itself");
+        // A project folder a few levels down, made like `~/Documents/x` (0755).
+        let project = base.join("Documents/x");
+        fs::create_dir_all(&project).unwrap();
+        chmod(&base.join("Documents"), 0o755);
+        chmod(&project, 0o755);
+        assert_eq!(exclusive(&project), Ok(()));
+        for mode in [0o777, 0o775, 0o757, 0o770] {
+            chmod(&project, mode);
+            assert_eq!(exclusive(&project), Err(FolderError::Shared), "{mode:o}");
+        }
+        chmod(&project, 0o755);
+        // An open parent: anyone could rename `x` away and put a symlink in its place.
+        chmod(&base.join("Documents"), 0o777);
+        assert_eq!(exclusive(&project), Err(FolderError::Shared));
+        // A sticky shared parent over the user's own closed folder is fine (`/tmp/x`) ...
+        chmod(&base.join("Documents"), 0o1777);
+        assert_eq!(exclusive(&project), Ok(()));
+        // ... but not when the folder itself is open, or is the shared one.
+        chmod(&project, 0o777);
+        assert_eq!(exclusive(&project), Err(FolderError::Shared));
+        chmod(&project, 0o755);
+        assert_eq!(exclusive(&base.join("Documents")), Err(FolderError::Shared));
+        chmod(&base.join("Documents"), 0o755);
+        // A missing folder cannot be checked.
+        assert_eq!(exclusive(&base.join("gone")), Err(FolderError::Unavailable));
+        // A symlink on the path (a canonical path has none) is refused.
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        assert_eq!(exclusive(&link), Err(FolderError::Shared));
+    }
+
+    /// A folder owned by another account is refused even when nobody else can write it.
+    #[cfg(unix)]
+    #[test]
+    fn exclusive_refuses_a_folder_another_account_owns() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = canon(dir.path()).join("p");
+        fs::create_dir(&project).unwrap();
+        chmod(&project, 0o755);
+        if me() == 0 {
+            // As root (the Linux container): hand the folder to `nobody`.
+            std::os::unix::fs::chown(&project, Some(65534), None).unwrap();
+            assert_eq!(exclusive(&project), Err(FolderError::Shared));
+        } else {
+            // Not root: the same folder, seen by another account, is not theirs alone.
+            assert_eq!(exclusive_for(&project, me()), Ok(()));
+            assert_eq!(exclusive_for(&project, me() + 1), Err(FolderError::Shared));
+        }
+    }
+
+    /// The user's own folders pass: the home folder itself (owned by the user, closed) and the
+    /// macOS temp folder `$TMPDIR` (`/var/folders/...`).
+    #[cfg(unix)]
+    #[test]
+    fn the_home_folder_and_the_temp_folder_pass_the_ownership_rule() {
+        if let Some(home) = home().and_then(|h| fs::canonicalize(h).ok()) {
+            assert_eq!(exclusive(&home), Ok(()), "{home:?}");
+        }
+        let temp = canon(&std::env::temp_dir());
+        // Linux `/tmp` is itself shared (sticky); only folders inside it qualify.
+        if !cfg!(target_os = "linux") {
+            assert_eq!(exclusive(&temp), Ok(()), "{temp:?}");
+        }
+    }
+
+    /// The re-check right before the spawn: a folder swapped for a symlink after it passed every
+    /// check no longer resolves to the checked path and is refused (#196).
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_symlink_after_the_check_fails_the_recheck() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        fs::create_dir(&project).unwrap();
+        let folder = resolve_in(project.to_str().unwrap(), None).unwrap();
+        assert_eq!(permit(folder.path(), WRITE), Ok(()));
+        assert!(recheck(folder.path()));
+        fs::rename(&project, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), &project).unwrap();
+        assert!(!recheck(folder.path()));
+        // Gone entirely: refused too.
+        fs::remove_file(&project).unwrap();
+        assert!(!recheck(folder.path()));
+    }
+
+    /// `permit` applies the ownership rule to every preset, read-only included.
+    #[cfg(unix)]
+    #[test]
+    fn permit_refuses_a_shared_folder_for_every_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = canon(dir.path()).join("p");
+        fs::create_dir(&project).unwrap();
+        chmod(&project, 0o777);
+        for sandbox in [WRITE, FULL, READ, None] {
+            assert_eq!(
+                permit(&project, sandbox),
+                Err(FolderError::Shared),
+                "{sandbox:?}"
+            );
+        }
+        chmod(&project, 0o755);
+        for sandbox in [WRITE, FULL, READ, None] {
+            assert_eq!(permit(&project, sandbox), Ok(()), "{sandbox:?}");
         }
     }
 

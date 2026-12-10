@@ -1589,7 +1589,7 @@ fn notice_code(text: &str, outcome: Option<&Teardown>) -> String {
 }
 
 /// Fixed error texts, matched whole (or followed by the bridge's own `"; "` teardown note).
-const EXACT_REASONS: [(&str, &str); 22] = [
+const EXACT_REASONS: [(&str, &str); 23] = [
     (NO_FILE, "settings_missing"),
     (NO_FILE_INSTALLED, "settings_missing"),
     (PARTIAL, "settings_partial"),
@@ -1601,6 +1601,7 @@ const EXACT_REASONS: [(&str, &str); 22] = [
         chela_bridge::folder::LAUNCH_FOLDER_REFUSED,
         "folder_refused",
     ),
+    (chela_bridge::folder::LAUNCH_FOLDER_SHARED, "folder_shared"),
     (
         chela_bridge::wire::APPROVAL_CHANNEL_REFUSED,
         "approval_refused",
@@ -2729,6 +2730,10 @@ exec sleep 60
             (
                 chela_bridge::folder::LAUNCH_FOLDER_REFUSED,
                 "failed:folder_refused",
+            ),
+            (
+                chela_bridge::folder::LAUNCH_FOLDER_SHARED,
+                "failed:folder_shared",
             ),
             (
                 "chela readiness timed out: provider_auth_secret_xyz",

@@ -205,9 +205,12 @@ fn chela_command(
     }
     // stderr is piped and drained, never inherited: chela's own text must not reach the
     // bridge's stderr or the app's logs (rule #21, #200). See [`drain_stderr`].
-    cmd.arg("--cwd")
-        .arg(cwd)
-        .stdin(Stdio::piped())
+    cmd.arg("--cwd").arg(cwd);
+    // chela also starts in that directory, so `--cwd` and its working directory are the same
+    // checked path (#196). Windows keeps the inherited working directory (existing behaviour).
+    #[cfg(unix)]
+    cmd.current_dir(cwd);
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
