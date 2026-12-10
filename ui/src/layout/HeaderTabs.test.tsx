@@ -26,7 +26,7 @@ function setup(tasks: object[] = [initial, other]) {
   const management = () => sockets.get("ws://127.0.0.1:44125/manage")!;
   act(() => management().frame({ type: "snapshot", tasks, sandbox_choice: true, recent_folders: ["~/shop"] }));
   const task = (id: string) => sockets.get(`ws://127.0.0.1:44125/task/${id}/ws`)!;
-  for (const t of tasks) act(() => task((t as { task: string }).task).onopen?.());
+  for (const t of tasks as { task: string; phase: string }[]) if (t.phase === "ready") act(() => task(t.task).onopen?.());
   return { task, management };
 }
 const header = () => within(screen.getByRole("banner"));
@@ -92,7 +92,7 @@ it("the rail's New task runs the same dialog as +, and is disabled when two task
 
 it("two open tasks: the rail's New task and + are both disabled", () => {
   setup();
-  expect(plusButton()).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(within(screen.getByRole("navigation")).getByRole("button", { name: "New task" })).toHaveAttribute("aria-disabled", "true");
 });
 
@@ -102,4 +102,59 @@ it("no capability that does not exist is offered: no Safety radio, model menu, p
   for (const text of ["Full access", "Compact", "Attach", "technical details"]) expect(body).not.toContain(text);
   expect(screen.queryByRole("radio")).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
+});
+
+it("drops a closed task's share of the badge when a snapshot no longer lists it", () => {
+  const { task, management } = setup();
+  act(() => task(first).frame({ type: "changed_files", files: ["a", "b"], more: 1, outside: 0, unshown: 0, unlisted: false }));
+  act(() => task(second).frame({ type: "changed_files", files: ["c"], more: 0, outside: 0, unshown: 0, unlisted: false }));
+  expect(document.querySelector("[data-badge]")).toHaveTextContent("4");
+  act(() => management().frame({ type: "snapshot", tasks: [other], sandbox_choice: true, recent_folders: ["~/shop"] }));
+  expect(document.querySelector("[data-badge]")).toHaveTextContent("1");
+  expect(screen.getByRole("button", { name: "Changes, 1 file" })).toBeInTheDocument();
+  act(() => management().frame({ type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/shop"] }));
+  expect(document.querySelector("[data-badge]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Changes" })).toBeInTheDocument();
+});
+
+it("says why New task cannot run: at the limit, in the rail and on +, to the eye and to a screen reader", () => {
+  setup();
+  const rail = within(screen.getByRole("navigation")).getByRole("button", { name: "New task" });
+  for (const button of [rail, plusButton()]) {
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription("Two tasks are open. Close one to start another.");
+    expect(button.querySelector("[data-tip]")).toHaveTextContent("Two tasks are open. Close one to start another.");
+  }
+});
+
+it("says why New task cannot run while the task controls are down", () => {
+  const { management } = setup([initial]);
+  act(() => management().onclose?.());
+  const rail = within(screen.getByRole("navigation")).getByRole("button", { name: "New task" });
+  expect(rail).toHaveAccessibleDescription("Task controls aren't connected.");
+  expect(plusButton()).toHaveAccessibleDescription("Task controls aren't connected.");
+});
+
+it("has a Thai reason for the same cases", async () => {
+  setup();
+  await act(() => i18n.changeLanguage("th"));
+  expect(plusButton()).toHaveAccessibleDescription("เปิดงานอยู่ 2 งานแล้ว ปิดงานหนึ่งก่อนเริ่มงานใหม่");
+});
+
+it("a task that is closing shows 'Closing', not 'Starting'", () => {
+  setup([{ ...initial, phase: "closing" }, other]);
+  expect(header().getByRole("tab", { name: /^Task 1.*, Closing$/ })).toBeInTheDocument();
+  expect(header().queryByRole("tab", { name: /Starting/ })).toBeNull();
+  expect(document.querySelector(`#tab-${first} [data-state]`)).toHaveAttribute("data-state", "closing");
+});
+
+it("the chela mark is the way back to Tasks from any screen, even with no task open", async () => {
+  setup([]);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await user.click(header().getByRole("button", { name: /^chela/ }));
+  expect(screen.queryByRole("heading", { level: 1, name: "Settings" })).toBeNull();
+  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeVisible();
+  expect(screen.getByText("No open tasks")).toBeVisible();
 });

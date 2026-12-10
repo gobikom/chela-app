@@ -111,7 +111,7 @@ it("Settings Safety: two radio cards, Recommended preselected, described, hint, 
   expect(radios).toHaveLength(2);
   const recommended = within(group).getByRole("radio", { name: "Edit inside the work folder Recommended" });
   expect(recommended).toBeChecked();
-  expect(recommended).toHaveAccessibleDescription("Can change files only in the folder you chose. The rest of your computer stays protected.");
+  expect(recommended).toHaveAccessibleDescription("Can change files only in the folder you chose.");
   expect(within(group).getByRole("radio", { name: "Read only" })).toHaveAccessibleDescription(
     "Can look at files in the work folder, but can't change, move or delete them.");
   expect(screen.getByText("Applies to new tasks. Tasks already open keep their setting.")).toHaveClass("text-muted");
@@ -328,7 +328,7 @@ it("Cancel and backdrop close when idle; focus lands on + and never on the page 
   await u.click(plusButton());
   // The control link drops while the dialog is open: "+" is disabled when Cancel closes it.
   act(() => management().onclose?.());
-  expect(plusButton()).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   await u.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).not.toBe(document.body);

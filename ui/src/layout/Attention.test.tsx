@@ -42,7 +42,7 @@ function setup() {
 const end = (socket: FixtureSocket, ...more: object[]) =>
   act(() => { for (const f of [{ type: "turn_started" }, ...more, { type: "turn_ended", stop_reason: "done" }]) socket.frame(f); });
 
-it("marks a task that asks for approval behind another tab, announces it once, and clears when answered", async () => {
+it("a task that needs approval behind another tab shows 'Needs your OK' on its tab, announces it once, and clears when answered", async () => {
   const user = userEvent.setup();
   const { b, updates, tab } = setup();
   expect(tab("Task 2")).toHaveAccessibleName(/^Task 2, (Ready|Done)$/);
@@ -65,7 +65,7 @@ it("marks a task that asks for approval behind another tab, announces it once, a
   expect(tab("Task 2")).toHaveAccessibleName(/^Task 2, (Ready|Done)$/);
 });
 
-it("works while Settings is shown, and the marker is gone state-wise untouched by the sockets", async () => {
+it("state words and announcements still work while Settings is shown, without opening or closing any socket", async () => {
   const user = userEvent.setup();
   const { b, updates, tab, sockets } = setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
@@ -78,7 +78,7 @@ it("works while Settings is shown, and the marker is gone state-wise untouched b
   expect(sockets.size).toBe(before);
 });
 
-it("a reply that finishes out of sight is 'New reply', and selecting the task clears it", async () => {
+it("a reply that finishes out of sight shows 'Done' and a 'new reply' announcement; selecting the task clears the announcement", async () => {
   const user = userEvent.setup();
   const { b, updates, tab } = setup();
   end(b);
@@ -89,7 +89,7 @@ it("a reply that finishes out of sight is 'New reply', and selecting the task cl
   expect(updates()).not.toHaveTextContent("new reply");
 });
 
-it("a failed turn out of sight is 'Needs a look'; the visible task gets no marker or announcement", () => {
+it("a failed turn out of sight shows 'Can't continue' and announces it; the visible task gets no announcement", () => {
   const { a, b, updates, tab } = setup();
   act(() => { b.frame({ type: "turn_started" }); b.frame({ type: "turn_failed", reason: "sign_in_required" }); b.frame({ type: "turn_ended", stop_reason: "error" }); });
   expect(tab(/^Task 2,\s*Can't continue$/)).toBeInTheDocument();
@@ -110,7 +110,7 @@ it("a task on Settings counts as out of sight even when selected", async () => {
   expect(tab("Task 1")).toHaveAccessibleName(/^Task 1, (Ready|Done)$/);
 });
 
-it("renders the chip and name in Thai", async () => {
+it("renders the state words and announcements in Thai", async () => {
   await i18n.changeLanguage("th");
   const { b, updates, tab } = setup();
   act(() => b.frame({ type: "approval_status", waiting: true }));
@@ -118,7 +118,7 @@ it("renders the chip and name in Thai", async () => {
   expect(updates()).toHaveTextContent("งาน 2 รอคุณอนุญาต");
 });
 
-it("draws a status icon plus words for every state, never colour alone", () => {
+it("draws a status icon plus words for each reachable state, never colour alone", () => {
   const { a, b, tab } = setup();
   expect(tab("Task 1").querySelector("[data-state=ready]")).toBeInTheDocument();
   act(() => b.frame({ type: "turn_started" }));

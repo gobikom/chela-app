@@ -45,7 +45,6 @@ export function Settings() {
             <p className="mb-3 text-[13px] text-muted">{t("settings.safety_intro")}</p>
             <SafetyChoiceSection />
             {preferences?.available && <p className={NOTE}>{t("settings.remembered")}</p>}
-            <p className="mt-3 rounded-xl bg-card px-3.5 py-2.5 text-[13px] text-text2">{t("settings.never_outside")}</p>
           </div>
         )}
         {settingsTab === "display" && (

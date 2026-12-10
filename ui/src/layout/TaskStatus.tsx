@@ -6,7 +6,7 @@ import { useOwner } from "../bridge/owner";
 import { basename } from "./NewTaskDialog";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
-export type TabState = "need" | "run" | "done" | "stopped" | "blocked" | "ready" | "starting";
+export type TabState = "need" | "run" | "done" | "blocked" | "ready" | "starting" | "closing";
 
 /** What each task reports up to the deck and the shell: attention, tab state, changed-file count, folder name. */
 export type TaskReport = { attention: Attention | null; state: TabState; changes: number; folder: string | null };
@@ -17,7 +17,7 @@ const META: Record<TabState, { glyph: string; tint: string }> = {
   run: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
   starting: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
   done: { glyph: "✓", tint: "bg-ok/[.12] text-ok" },
-  stopped: { glyph: "■", tint: "bg-ctl-h text-text2" },
+  closing: { glyph: "", tint: "bg-ctl-h text-text2" },
   blocked: { glyph: "⚠", tint: "bg-bad/[.14] text-bad" },
   ready: { glyph: "•", tint: "bg-ctl-h text-text2" },
 };
@@ -28,7 +28,8 @@ export function tabState(input: {
   lastEnd: "clean" | "interrupted" | "failed" | null;
 }): TabState {
   const { phase, stopped, attention, running, lastEnd } = input;
-  if (phase === "starting" || phase === "closing") return "starting";
+  if (phase === "closing") return "closing";
+  if (phase === "starting") return "starting";
   if (phase !== null && phase !== "ready") return "blocked";
   if (stopped) return "blocked";
   if (attention === "approval") return "need";
@@ -75,7 +76,7 @@ export function StatusIcon({ state }: { state: TabState }) {
   return (
     <span aria-hidden="true" data-state={state}
       className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] text-[11px] font-extrabold ${tint}`}>
-      {state === "run" || state === "starting"
+      {state === "run" || state === "starting" || state === "closing"
         ? <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
         : glyph}
     </span>

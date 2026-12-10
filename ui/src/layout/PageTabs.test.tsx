@@ -44,7 +44,7 @@ it("Settings: AI services, Safety, Language & display, About, each reachable and
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["AI services", "Safety", "Language & display", "About"]);
   expect(screen.getByRole("tabpanel", { name: "AI services" })).toHaveTextContent("See which AI model your tasks use and how to sign in.");
   await user.click(screen.getByRole("tab", { name: "Safety" }));
-  expect(screen.getByRole("tabpanel", { name: "Safety" })).toHaveTextContent(/Safety|unavailable|chela never works outside/i);
+  expect(screen.getByRole("tabpanel", { name: "Safety" })).toHaveTextContent(/Safety levels can't be chosen on this computer yet\./);
   await user.click(screen.getByRole("tab", { name: "Language & display" }));
   expect(screen.getByRole("radiogroup", { name: "Language" })).toBeInTheDocument();
   expect(screen.getByText("Dark")).toBeInTheDocument();
@@ -70,4 +70,17 @@ it("switching screens keeps each page's own tab", async () => {
   expect(screen.getByRole("tab", { name: "Connectors" })).toHaveAttribute("aria-selected", "true");
   await user.click(screen.getByRole("button", { name: "Settings" }));
   expect(screen.getByRole("tab", { name: "About" })).toHaveAttribute("aria-selected", "true");
+});
+
+it("only the selected tab points at a panel, and that panel exists (no aria-controls to missing ids)", async () => {
+  const user = await open("Settings");
+  for (const tab of screen.getAllByRole("tab")) {
+    const controls = tab.getAttribute("aria-controls");
+    if (tab.getAttribute("aria-selected") === "true") expect(document.getElementById(controls!)).toHaveAttribute("role", "tabpanel");
+    else expect(controls).toBeNull();
+  }
+  await user.click(screen.getByRole("tab", { name: "About" }));
+  const about = screen.getByRole("tab", { name: "About" });
+  expect(document.getElementById(about.getAttribute("aria-controls")!)).toHaveAccessibleName("About");
+  expect(screen.getByRole("tab", { name: "AI services" })).not.toHaveAttribute("aria-controls");
 });

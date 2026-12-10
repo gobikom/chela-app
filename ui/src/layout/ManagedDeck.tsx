@@ -8,6 +8,7 @@ import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type TaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
 import { Icon } from "../ui/icons";
+import { TipButton } from "../ui/Tooltip";
 import { TaskView, useChangesBadge, useNewTaskAction, useSection } from "./AppShell";
 import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
@@ -182,6 +183,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const exitUnconfirmed = current?.phase === "unconfirmed" || current?.phase === "failed_unconfirmed";
   const empty = useRef<HTMLDivElement>(null);
   const newTask = useRef<HTMLButtonElement>(null);
+  const usable = (button: HTMLElement | null) => button !== null && button.getAttribute("aria-disabled") !== "true";
   const lastFocus = useRef<HTMLElement | null>(null);
   const previousSnapshot = useRef<{ tasks: ManagedTask[]; failures: TaskId[] }>({ tasks: [], failures: [] });
   const [failedNotices, setFailedNotices] = useState<TaskId[]>([]);
@@ -197,7 +199,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   useEffect(() => { if (dialog) setModelRefusedClosed(false); }, [dialog]);
   function focusCurrent() {
     if (current) document.getElementById(`tab-${current.task}`)?.focus();
-    else if (newTask.current && !newTask.current.disabled) newTask.current.focus();
+    else if (usable(newTask.current)) newTask.current?.focus();
     else empty.current?.focus();
   }
   // After the dialog closes without starting: "+" when it is usable, else the nearest focusable spot. Never the page.
@@ -205,7 +207,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   useLayoutEffect(() => {
     if (dialog || !restoreFocus.current) return;
     restoreFocus.current = false;
-    if (newTask.current && !newTask.current.disabled) newTask.current.focus();
+    if (usable(newTask.current)) newTask.current?.focus();
     else focusCurrent();
   });
   useLayoutEffect(() => {
@@ -294,13 +296,14 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const unlistedFailures = failedNotices.filter((id) =>
     !tasks.some((task) => task.task === id && startupFailed(task.phase)));
 
-  const newTaskAvailable = connected && !busy && tasks.length < 2;
+  // Why "New task" cannot run right now (null when it can); shown to the person, never raw bridge text.
+  const newTaskReason = !connected ? t("tabs.reason.offline") : tasks.length >= 2 ? t("tabs.reason.limit") : busy ? t("tabs.reason.busy") : null;
   const openNewTask = () => {
     // Leave Settings first so the task view is what the dialog opens over.
     flushSync(() => show("tasks"));
     setDialog(true);
   };
-  useNewTaskAction({ available: newTaskAvailable, open: openNewTask });
+  useNewTaskAction({ reason: newTaskReason, open: openNewTask });
   const headerContent = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
@@ -345,12 +348,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           );
         })}
       </div>
-      <button ref={newTask} data-task-action="new" type="button" title={t("tabs.new")}
-        className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg disabled:opacity-50"
-        disabled={!newTaskAvailable} onClick={openNewTask}>
+      <TipButton ref={newTask} data-task-action="new" label={t("tabs.new")} reason={newTaskReason} side="below-start" onActivate={openNewTask}
+        className={`grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${newTaskReason ? "text-dim" : "text-muted"}`}>
         <Icon name="plus" size={16} />
         <span className="sr-only">{t("tabs.new")}</span>
-      </button>
+      </TipButton>
     </>
   );
 

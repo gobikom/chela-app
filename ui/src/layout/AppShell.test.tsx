@@ -1,6 +1,6 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { AppShell, TaskView, useChangesBadge, useNewTaskAction } from "./AppShell";
 
@@ -15,8 +15,8 @@ function Badge({ count }: { count: number }) {
   useChangesBadge(count);
   return null;
 }
-function Action({ available, open }: { available: boolean; open: () => void }) {
-  useNewTaskAction({ available, open });
+function Action({ reason, open }: { reason: string | null; open: () => void }) {
+  useNewTaskAction({ reason, open });
   return null;
 }
 
@@ -55,32 +55,68 @@ it("shows the Changes count in its name and a badge, only when files changed", (
   expect(screen.getByRole("button", { name: "Changes, 1 file" })).toBeInTheDocument();
 });
 
-it("gives every rail button a tooltip label that shows on focus and hover and is dismissed by Escape", async () => {
+it("gives every rail button a tooltip label, shown on hover and on keyboard focus", async () => {
   render(<AppShell><p>body</p></AppShell>);
   const user = userEvent.setup();
   const settings = screen.getByRole("button", { name: "Settings" });
   const tip = settings.querySelector<HTMLElement>("[data-tip]")!;
   expect(tip).toHaveTextContent("Settings");
   expect(tip).toHaveAttribute("aria-hidden", "true");
-  expect(tip.className).toContain("group-focus-visible:opacity-100");
-  expect(tip.className).toContain("group-hover:opacity-100");
-  settings.focus();
-  await user.keyboard("{Escape}");
-  expect(tip.className).not.toContain("group-focus-visible:opacity-100");
+  expect(tip).toHaveAttribute("data-shown", "false");
   await user.hover(settings);
-  expect(tip.className).toContain("group-focus-visible:opacity-100");
+  expect(tip).toHaveAttribute("data-shown", "true");
+  await user.unhover(settings);
+  expect(tip).toHaveAttribute("data-shown", "false");
+  screen.getByRole("button", { name: "New task" }).focus();
+  await user.keyboard("{ArrowUp}");
+  expect(settings).toHaveFocus();
+  expect(tip).toHaveAttribute("data-shown", "true");
+});
+
+it("WCAG 1.4.13: the tooltip stays while the pointer is over it, and Escape anywhere dismisses it until re-entry", async () => {
+  render(<AppShell><button type="button">elsewhere</button></AppShell>);
+  const user = userEvent.setup();
+  const changes = screen.getByRole("button", { name: "Changes" });
+  const tip = changes.querySelector<HTMLElement>("[data-tip]")!;
+  // Hoverable: it is a child of the control (the pointer moving onto it is still "over the control"), never pointer-events-none, and it bridges the gap.
+  expect(tip.className).not.toContain("pointer-events-none");
+  expect(tip.className).toContain("before:inset-y-0");
+  await user.hover(changes);
+  expect(tip).toHaveAttribute("data-shown", "true");
+  await user.hover(tip);
+  expect(tip).toHaveAttribute("data-shown", "true");
+  // Hidden labels are `invisible`, so they cannot catch the pointer; shown ones are `visible`.
+  expect(tip.className).toMatch(/(^|\s)visible(\s|$)/);
+  // Escape from a different focused element (the control itself is not focused): a document listener hears it.
+  screen.getByRole("button", { name: "elsewhere" }).focus();
+  await user.keyboard("{Escape}");
+  expect(tip).toHaveAttribute("data-shown", "false");
+  expect(tip.className).toMatch(/(^|\s)invisible(\s|$)/);
+  await user.unhover(tip);
+  await user.hover(changes);
+  expect(tip).toHaveAttribute("data-shown", "true");
+});
+
+it("Escape is only listened for while a tooltip is shown", async () => {
+  render(<AppShell><p>body</p></AppShell>);
+  const added = vi.spyOn(document, "addEventListener");
+  const user = userEvent.setup();
+  expect(added).not.toHaveBeenCalledWith("keydown", expect.anything());
+  await user.hover(screen.getByRole("button", { name: "Settings" }));
+  expect(added).toHaveBeenCalledWith("keydown", expect.anything());
+  added.mockRestore();
 });
 
 it("runs New task only while the deck says it can, and marks the rest as not current", async () => {
   const user = userEvent.setup();
   let opened = 0;
-  const view = render(<AppShell><Action available={false} open={() => { opened++; }} /></AppShell>);
+  const view = render(<AppShell><Action reason="Two tasks are open." open={() => { opened++; }} /></AppShell>);
   const item = screen.getByRole("button", { name: "New task" });
   expect(item).toHaveAttribute("aria-disabled", "true");
-  expect(item).not.toHaveAccessibleDescription("Coming soon");
+  expect(item).toHaveAccessibleDescription("Two tasks are open.");
   await user.click(item);
   expect(opened).toBe(0);
-  view.rerender(<AppShell><Action available open={() => { opened++; }} /></AppShell>);
+  view.rerender(<AppShell><Action reason={null} open={() => { opened++; }} /></AppShell>);
   expect(screen.getByRole("button", { name: "New task" })).not.toHaveAttribute("aria-disabled");
   await user.click(screen.getByRole("button", { name: "New task" }));
   expect(opened).toBe(1);
@@ -91,6 +127,8 @@ it("is one tab stop with vertical arrow, Home and End navigation", async () => {
   const user = userEvent.setup();
   const byName = (name: string) => screen.getByRole("button", { name });
   await user.tab();
+  expect(screen.getByRole("button", { name: /^chela/ })).toHaveFocus();
+  byName("New task").focus();
   expect(byName("New task")).toHaveFocus();
   for (const [key, name] of [
     ["{ArrowDown}", "Changes"], ["{End}", "Settings"], ["{ArrowDown}", "New task"],
@@ -122,7 +160,7 @@ it("names the rail once, on the navigation landmark only", () => {
 it("leaves modified arrow keys to the browser", async () => {
   render(<AppShell><p>body</p></AppShell>);
   const user = userEvent.setup();
-  await user.tab();
+  screen.getByRole("button", { name: "New task" }).focus();
   for (const modifier of ["Alt", "Control", "Meta"]) {
     await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
     expect(screen.getByRole("button", { name: "New task" })).toHaveFocus();
@@ -132,8 +170,10 @@ it("leaves modified arrow keys to the browser", async () => {
 it("shows a disabled Search in the header, honest about not working yet", () => {
   render(<AppShell><p>body</p></AppShell>);
   const search = within(screen.getByRole("banner")).getByRole("button", { name: /Search/ });
-  expect(search).toBeDisabled();
-  expect(search).toHaveAttribute("title", "Coming soon");
+  expect(search).toHaveAttribute("aria-disabled", "true");
+  expect(search).toHaveAccessibleDescription("Coming soon");
+  search.focus();
+  expect(search).toHaveFocus();
 });
 
 const current = () => rail().filter((b) => b.getAttribute("aria-current") === "page");

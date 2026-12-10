@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useChangesBadge, useSection } from "./AppShell";
 import { Icon } from "../ui/icons";
+import { TipButton } from "../ui/Tooltip";
 import { StatusIcon, useStateLabel, useTabTitle, useTaskReport } from "./TaskStatus";
 
 /** The CLI page has one task: its tab and the tabpanel (App.tsx) point at each other. */
@@ -32,11 +33,11 @@ export function TaskTabs() {
           <span className="sr-only">{`, ${words}`}</span>
         </button>
       </div>
-      <button type="button" disabled title={t("tabs.soon")}
-        className="grid h-[30px] w-[30px] shrink-0 cursor-not-allowed place-items-center rounded-lg text-muted opacity-60">
+      <TipButton data-task-action="new" label={t("tabs.new")} reason={t("tabs.reason.single")} side="below-start"
+        className="grid h-[30px] w-[30px] shrink-0 cursor-not-allowed place-items-center rounded-lg text-dim">
         <Icon name="plus" size={16} />
         <span className="sr-only">{t("tabs.new")}</span>
-      </button>
+      </TipButton>
     </>
   );
   return (

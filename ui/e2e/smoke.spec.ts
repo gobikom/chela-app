@@ -99,6 +99,53 @@ test("same flow at the 960x640 minimum window: no horizontal scroll on main or t
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
+test("960x640: a very long draft never pushes the page: no vertical overflow and the composer stays inside the window", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  const composer = page.getByRole("textbox", { name: "Message to chela" });
+  await composer.fill(Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n"));
+  const metrics = await page.evaluate(() => ({
+    docOverflow: document.documentElement.scrollHeight - window.innerHeight,
+    bodyOverflow: document.body.scrollHeight - window.innerHeight,
+    height: window.innerHeight,
+  }));
+  expect(metrics.docOverflow).toBeLessThanOrEqual(0);
+  expect(metrics.bodyOverflow).toBeLessThanOrEqual(0);
+  const box = await composer.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(metrics.height);
+  // The send button is inside the window too.
+  const send = await page.getByRole("button", { name: "Send" }).boundingBox();
+  expect(send!.y + send!.height).toBeLessThanOrEqual(metrics.height);
+  await expectAxeClean(page, "960x640 long draft");
+});
+
+test("tooltips: hover shows the reason on a disabled control, the pointer can move onto it, Escape dismisses it, and axe stays clean", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  const search = page.getByRole("button", { name: /Search/ });
+  await expect(search).toHaveAttribute("aria-disabled", "true");
+  await search.hover();
+  const tip = search.locator("[data-tip]");
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText("Coming soon");
+  await expectAxeClean(page, "disabled Search tooltip shown");
+  // Onto the label itself (hoverable): it stays.
+  await tip.hover();
+  await expect(tip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tip).toBeHidden();
+  // The rail's tooltip appears on keyboard focus too.
+  await page.locator('[data-rail="customize"]').focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator('[data-rail="settings"] [data-tip]')).toBeVisible();
+  await expectAxeClean(page, "rail tooltip on focus");
+});
+
 test.describe("reduced motion", () => {
   test.use({ reducedMotion: "reduce" });
   test("same flow with prefers-reduced-motion: reduce", async ({ page }) => {

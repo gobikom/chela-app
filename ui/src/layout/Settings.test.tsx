@@ -1,10 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
+import { TaskOwner } from "../bridge/owner";
+import { createTaskStore } from "../bridge/store";
 import { AppShell } from "./AppShell";
+import { SafetyModeProvider, type SafetyMode } from "./safety";
 import { Settings } from "./Settings";
 
 const { version } = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as { version: string };
@@ -86,4 +89,52 @@ it("outside managed mode (single-task page) promises nothing is remembered and s
   await tab("Safety");
   expect(document.body).not.toHaveTextContent("remembers these choices");
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+// The "only changes files inside the task folder" line must hold for every state it is shown in.
+function safetyPage(mode: SafetyMode, sandbox?: "read-only" | "workspace-write" | "danger-full-access" | null) {
+  const store = createTaskStore();
+  if (sandbox !== undefined) {
+    store.setState({ taskInfo: { folder: "~/shop", sandbox, model: null, provider: "chatgpt-codex", skills: [], connectors: [] } } as never);
+  }
+  render(
+    <SafetyModeProvider mode={mode}>
+      <TaskOwner store={store}><AppShell><Settings /></AppShell></TaskOwner>
+    </SafetyModeProvider>,
+  );
+}
+const BOUNDARY = "chela only changes files inside the folder you choose for a task.";
+
+it("Safety: the folder-boundary line shows where levels are chosen (both are sandboxed)", async () => {
+  safetyPage("choose");
+  await tab("Safety");
+  expect(screen.getByText(BOUNDARY)).toBeInTheDocument();
+});
+
+it("Safety: single-task page shows the line for a sandboxed task and never for Full access or an unknown level", async () => {
+  safetyPage("fixed", "workspace-write");
+  await tab("Safety");
+  expect(screen.getByText(BOUNDARY)).toBeInTheDocument();
+  cleanup();
+  safetyPage("fixed", "danger-full-access");
+  await tab("Safety");
+  expect(screen.getByText("Safety: Full access")).toBeInTheDocument();
+  expect(screen.queryByText(BOUNDARY)).toBeNull();
+  cleanup();
+  safetyPage("fixed", null);
+  await tab("Safety");
+  expect(screen.queryByText(BOUNDARY)).toBeNull();
+});
+
+it("Safety: levels the host cannot set make no boundary claim", async () => {
+  safetyPage("unavailable");
+  await tab("Safety");
+  expect(screen.getByText("Safety levels can't be chosen on this computer yet.")).toBeInTheDocument();
+  expect(screen.queryByText(BOUNDARY)).toBeNull();
+});
+
+it("Safety: nothing says the rest of the computer is protected or that chela never leaves the folder", async () => {
+  safetyPage("choose");
+  await tab("Safety");
+  expect(document.body.textContent).not.toMatch(/stays protected|never works outside/i);
 });

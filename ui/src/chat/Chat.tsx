@@ -148,8 +148,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const composerProps = {
     disabled: inputDisabled,
     rows: 1,
+    // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
+    maxRows: 6,
     placeholder: t("chat.placeholder"),
-    className: "min-h-[3rem] flex-1 resize-none bg-transparent p-1 text-sm placeholder:text-muted focus:outline-none",
+    className: "min-h-[3rem] max-h-[10rem] flex-1 resize-none overflow-y-auto bg-transparent p-1 text-sm placeholder:text-muted focus:outline-none",
   };
 
   return (
@@ -198,7 +200,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div aria-live="polite" className="sr-only">
           {announce}
         </div>
-        <ComposerPrimitive.Root className="m-3 flex items-end gap-2 rounded-md border border-control bg-raised p-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent">
+        <ComposerPrimitive.Root className="m-3 flex shrink-0 items-end gap-2 rounded-md border border-control bg-raised p-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent">
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>

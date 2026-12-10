@@ -112,19 +112,19 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   act(() => management.frame({ type: "result", operation: "close", id: second, disposition: "accepted" }));
   expect(screen.getByRole("tab", { name: /^Task 2/ })).toBeInTheDocument();
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "closing" }] }));
-  expect(plusButton()).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(b.closed).toBe(true);
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "unconfirmed" }] }));
   expect(closeBtn(1)).toBeEnabled();
   expect(closeBtn(2)).toBeDisabled();
-  expect(plusButton()).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(document.getElementById(`composer-${second}`)).toBeDisabled();
   expect(screen.getByText("Task 2: Task exit could not be confirmed")).toBeVisible();
   expect(screen.queryByText("A task closed")).toBeNull();
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
   expect(screen.queryByRole("tab", { name: /^Task 2/ })).toBeNull();
   expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveFocus();
-  expect(plusButton()).toBeEnabled();
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   expect(panel.getByRole("textbox")).toHaveValue("keep A");
   expect(panel.getByText("reply A")).toBeVisible();
   expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
@@ -535,7 +535,7 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
   expect(closeBtn(1)).toBeDisabled();
   expect(closeBtn(2)).toBeEnabled();
-  expect(plusButton()).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   try {
     await act(() => i18n.changeLanguage("th"));
     expect(within(updates).getByText("สลับไปงานอื่นหรือออกจาก Chela App")).toBeVisible();
@@ -771,11 +771,11 @@ it("never re-shows a dismissed model refusal when a preferences save or another 
   expect(screen.queryByText(refusal)).toBeNull();
   // A save keeps New task and Close disabled while it waits, and its result raises nothing.
   view.rerender(<ManagedDeck {...props} inFlight={false} saving outcome="model_not_offered" />);
-  expect(plusButton()).toBeDisabled();
+  expect(plusButton()).toHaveAttribute("aria-disabled", "true");
   expect(closeBtn(1)).toBeDisabled();
   view.rerender(<ManagedDeck {...props} inFlight={false} saving={false} outcome="model_not_offered" />);
   expect(screen.queryByText(refusal)).toBeNull();
-  expect(plusButton()).toBeEnabled();
+  expect(plusButton()).not.toHaveAttribute("aria-disabled");
   // Nor does any later command this deck did not send as a create.
   view.rerender(<ManagedDeck {...props} inFlight outcome="model_not_offered" />);
   view.rerender(<ManagedDeck {...props} inFlight={false} outcome="model_not_offered" />);
