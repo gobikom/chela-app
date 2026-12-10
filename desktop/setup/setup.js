@@ -177,7 +177,7 @@
   var ERRORS = ['model_invalid', 'save_failed', 'busy', 'not_allowed', 'picker_failed', 'not_offered', 'failed'];
 
   // The page is in exactly one view state; `render` derives every element from it.
-  //   form      the settings form, controls enabled (Save waits for pending checks)
+  //   form      the settings form, controls enabled unless a request is in flight
   //   saving    the form, every control disabled, one save request in flight
   //   starting  the app is starting chela
   //   failed    chela-app could not start: the app's failure (with "Check settings" when the
@@ -191,16 +191,12 @@
     langChosen: false,
     status: null,
     formReady: false,
-    // Incremented per save; a reply counts only for the latest save while the view is `saving`.
-    saveSeq: 0,
-    // Picker requests still waiting (each one checks what it returns): Save and the other
-    // pickers wait for them, so two checks never overlap.
-    pending: 0,
-    // Incremented per picker request; only the latest one's result is used.
-    pickSeq: 0,
+    // The one request the page may have in flight (discovery, a picker, a save): `{ id }` or
+    // null. While it is set, every control that would start another request is disabled and
+    // its handler returns early; a reply applies only if its id is still the busy one.
+    busy: null,
+    requestSeq: 0,
     chela: { searching: false, path: null, status: null },
-    // Set once the person chose chela themselves: a late discovery result never replaces it.
-    chelaPicked: false,
     folder: null,
     // Fixed keys only; the text is looked up at render time, so a language switch re-renders it.
     folderError: null,
@@ -281,9 +277,36 @@
     return !!S.status && S.status.mode === 'failed';
   }
 
-  /** Save is possible only in `form`, with no picker check still running. */
+  /** Save is possible only in `form`, with no request in flight. */
   function canSave() {
-    return S.view === 'form' && S.pending === 0 && !S.chela.searching;
+    return S.view === 'form' && !S.busy;
+  }
+
+  /**
+   * Starts `cmd` in the page's single request slot, or does nothing (returns false) when a
+   * request is already in flight. `done(ok, value)` runs only if this request still owns the
+   * slot when it replies; the slot is freed first, then the page re-renders.
+   */
+  function request(cmd, args, done) {
+    if (S.busy) return false;
+    var id = ++S.requestSeq;
+    S.busy = { id: id };
+    render();
+    function reply(ok, value) {
+      if (!S.busy || S.busy.id !== id) return;
+      S.busy = null;
+      done(ok, value);
+      render();
+    }
+    invoke(cmd, args).then(
+      function (value) {
+        reply(true, value);
+      },
+      function (e) {
+        reply(false, e);
+      },
+    );
+    return true;
   }
 
   // ---- transitions: each one sets S.view, then renders ----
@@ -329,19 +352,13 @@
 
   function findChela() {
     S.chela = { searching: true, path: null, status: null };
-    render();
-    invoke('setup_find_chela').then(
-      function (found) {
-        if (S.chelaPicked) return; // the person's own choice wins over a late discovery
-        S.chela = { searching: false, path: found.path || null, status: found.status };
-        render();
-      },
-      function () {
-        if (S.chelaPicked) return;
-        S.chela = { searching: false, path: null, status: 'not_found' };
-        render();
-      },
-    );
+    var started = request('setup_find_chela', undefined, function (ok, found) {
+      S.chela =
+        ok && found
+          ? { searching: false, path: found.path || null, status: found.status }
+          : { searching: false, path: null, status: 'not_found' };
+    });
+    if (!started) S.chela = { searching: false, path: null, status: null };
   }
 
   function initForm(st) {
@@ -353,29 +370,13 @@
     findChela();
   }
 
-  /** A picker request: counted while it runs, so Save cannot send what it is replacing. */
+  /** A picker request (it checks what it returns) in the page's single request slot. */
   function picking(cmd, done, failed) {
-    if (S.view !== 'form' || S.pending > 0) return;
-    var seq = ++S.pickSeq;
-    S.pending++;
-    render();
-    function settle(apply) {
-      S.pending--;
-      if (seq === S.pickSeq) apply();
-      render();
-    }
-    invoke(cmd).then(
-      function (value) {
-        settle(function () {
-          done(value);
-        });
-      },
-      function (e) {
-        settle(function () {
-          failed(errKey(e));
-        });
-      },
-    );
+    if (S.view !== 'form') return;
+    request(cmd, undefined, function (ok, value) {
+      if (ok) done(value);
+      else failed(errKey(value));
+    });
   }
 
   function pickChela() {
@@ -383,7 +384,6 @@
       'setup_pick_chela',
       function (found) {
         if (found) {
-          S.chelaPicked = true;
           S.chela = { searching: false, path: found.path || null, status: found.status };
         }
         S.chelaError = null;
@@ -411,7 +411,7 @@
 
   function useSuggested() {
     var sug = suggested();
-    if (!sug || S.view !== 'form' || S.pending > 0) return;
+    if (!sug || S.view !== 'form' || S.busy) return;
     S.folder = sug;
     S.folderError = null;
     S.saveError = null;
@@ -420,7 +420,7 @@
   }
 
   function checkSettings() {
-    if (S.view !== 'failed' || !fromFailure() || !S.status.editable) return;
+    if (S.view !== 'failed' || !fromFailure() || !S.status.editable || S.busy) return;
     if (!S.formReady) initForm(S.status);
     go('form');
     focusTitle();
@@ -439,34 +439,28 @@
     S.folderError = null;
     S.chelaError = null;
     S.saveError = null;
-    var seq = ++S.saveSeq;
-    go('saving');
-    var request = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
-    // Only the latest save, and only while still `saving`: anything the app pushed meanwhile
-    // (a newer status or a launch code) already moved the page on.
-    function current() {
-      return seq === S.saveSeq && S.view === 'saving';
-    }
-    invoke('setup_save', { request: request }).then(
-      function (next) {
-        if (!current()) return;
-        if (next === 'superseded') return refresh();
-        if (next === 'reopen') {
-          go('saved');
-        } else {
-          // The app starts now: the old launch code no longer applies.
-          var s = $('status');
-          if (s) s.removeAttribute('data-status');
-          S.status = Object.assign({}, S.status, { mode: 'starting' });
-          go('starting');
-        }
+    var req = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
+    S.view = 'saving';
+    request('setup_save', { request: req }, function (ok, value) {
+      // Still `saving` only if nothing the app pushed meanwhile (a newer status or a launch
+      // code) already moved the page on.
+      if (S.view !== 'saving') return;
+      var key = typeof value === 'string' ? value : 'failed';
+      if (key === 'superseded') {
+        S.view = 'starting';
+        refresh();
+      } else if (ok && key === 'reopen') {
+        S.view = 'saved';
         focusTitle();
-      },
-      function (e) {
-        if (!current()) return;
-        var key = typeof e === 'string' ? e : 'failed';
-        if (key === 'superseded') return refresh();
-        go('form');
+      } else if (ok) {
+        // The app starts now: the old launch code no longer applies.
+        var s = $('status');
+        if (s) s.removeAttribute('data-status');
+        S.status = Object.assign({}, S.status, { mode: 'starting' });
+        S.view = 'starting';
+        focusTitle();
+      } else {
+        S.view = 'form';
         if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
           S.folderError = key.slice('folder_'.length);
           render();
@@ -477,10 +471,9 @@
           $('chela-pick').focus();
         } else {
           S.saveError = 'err.' + errKey(key);
-          render();
         }
-      },
-    );
+      }
+    });
   }
 
   // ---- rendering: everything on screen comes from S.view and the data above ----
@@ -558,10 +551,10 @@
 
     setMsg('save-msg', S.saveError ? t(S.saveError) : '', 'bad');
     setText('save', saving ? t('save.busy') : fromFailure() ? t('save.only') : t('save.start'));
-    // Disabled controls: everything while saving; the pickers and Save also while a picker
-    // request (and its check) is pending, so requests never overlap.
+    // Disabled controls: anything that would start a request, while one is in flight (also
+    // the whole save); the model list only while saving.
     ['chela-pick', 'folder-pick', 'folder-suggest'].forEach(function (id) {
-      setDisabled(id, saving || S.pending > 0);
+      setDisabled(id, !!S.busy);
     });
     $('model').disabled = saving;
     setDisabled('save', !canSave());
@@ -600,6 +593,7 @@
       title = t('failed.title');
       setText('failed-text', t('failed.' + failure));
       $('failed-change').hidden = !S.status.editable;
+      setDisabled('failed-change', !!S.busy);
       setText('failed-change', t('failed.change'));
       setText('failed-reopen', t('failed.reopen'));
     } else if (view === 'failed') {

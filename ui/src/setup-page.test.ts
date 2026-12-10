@@ -279,22 +279,146 @@ describe("setup page: missing settings", () => {
 });
 
 describe("setup page: choices", () => {
-  it("a late discovery result never replaces chela the person chose", async () => {
-    let found: (v: unknown) => void = () => {};
-    mount(setupStatus({ working_directory: "/home/u/w" }), {
-      setup_find_chela: () => new Promise((r) => (found = r)),
-      setup_pick_chela: () => ({ path: "/opt/mine/chela", status: "ok" }),
-      setup_save: () => "starting",
-    });
+  /**
+   * Deferred IPC: every request except `setup_status` waits until the test releases it. Tracks
+   * how many are in flight at once (the page has one request slot).
+   */
+  function deferredIpc(replies: Record<string, unknown>) {
+    const queue: Array<{ cmd: string; release: () => void }> = [];
+    let inFlight = 0;
+    let most = 0;
+    const handlers: Record<string, Handler> = {};
+    for (const [cmd, value] of Object.entries(replies)) {
+      handlers[cmd] = () =>
+        new Promise((resolve) => {
+          inFlight += 1;
+          most = Math.max(most, inFlight);
+          queue.push({
+            cmd,
+            release: () => {
+              inFlight -= 1;
+              resolve(value);
+            },
+          });
+        });
+    }
+    const release = async (cmd: string) => {
+      const i = queue.findIndex((q) => q.cmd === cmd);
+      expect(i, `${cmd} in flight`).toBeGreaterThanOrEqual(0);
+      queue.splice(i, 1)[0]?.release();
+      await flush();
+    };
+    const calls = (cmd: string) => invoke.mock.calls.filter(([c]) => c === cmd).length;
+    return { handlers, release, calls, most: () => most, pending: () => queue.map((q) => q.cmd) };
+  }
+
+  const PICKED = { path: "/opt/mine/chela", status: "ok" };
+  const FOUND = { path: "/home/u/.local/bin/chela", status: "ok" };
+  const blocked = (...ids: string[]) => {
+    for (const id of ids) expect(byId(id).getAttribute("aria-disabled"), id).toBe("true");
+  };
+
+  it("discovery x picker and discovery x save: one request at a time, then the person's choice", async () => {
+    const ipc = deferredIpc({ setup_find_chela: FOUND, setup_pick_chela: PICKED, setup_save: "starting" });
+    mount(setupStatus({ working_directory: "/home/u/w" }), ipc.handlers);
     await flush();
-    expect(text("chela-name")).toBe("Looking for chela…");
+    expect(ipc.pending()).toEqual(["setup_find_chela"]);
+    blocked("chela-pick", "folder-pick", "save");
     await click("chela-pick");
-    expect(text("chela-path")).toBe("/opt/mine/chela");
-    found({ path: "/home/u/.local/bin/chela", status: "ok" });
-    await flush();
-    expect(text("chela-path")).toBe("/opt/mine/chela");
+    await click("folder-pick");
     await submit();
-    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: "/opt/mine/chela" } });
+    expect(ipc.calls("setup_pick_chela") + ipc.calls("setup_pick_folder") + ipc.calls("setup_save")).toBe(0);
+    await ipc.release("setup_find_chela");
+    expect(text("chela-path")).toBe(FOUND.path);
+    // The person then chooses another chela; Save waits for its check and sends it.
+    await click("chela-pick");
+    await submit();
+    expect(ipc.calls("setup_save")).toBe(0);
+    await ipc.release("setup_pick_chela");
+    expect(text("chela-path")).toBe(PICKED.path);
+    await submit();
+    expect(ipc.pending()).toEqual(["setup_save"]);
+    await ipc.release("setup_save");
+    expect(visible("view-starting")).toBe(true);
+    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: PICKED.path } });
+    expect(ipc.most()).toBe(1);
+  });
+
+  it("picker x save and save x picker: neither starts while the other runs", async () => {
+    const ipc = deferredIpc({ setup_find_chela: FOUND, setup_pick_chela: PICKED, setup_save: "starting" });
+    mount(setupStatus({ working_directory: "/home/u/w" }), ipc.handlers);
+    await flush();
+    await ipc.release("setup_find_chela");
+    await click("chela-pick");
+    await submit();
+    expect(ipc.pending()).toEqual(["setup_pick_chela"]);
+    await ipc.release("setup_pick_chela");
+    // Save in flight: no picker, no suggestion, no second save.
+    await submit();
+    expect(ipc.pending()).toEqual(["setup_save"]);
+    blocked("chela-pick", "folder-pick", "save");
+    await click("chela-pick");
+    await click("folder-pick");
+    await submit();
+    expect(ipc.pending()).toEqual(["setup_save"]);
+    await ipc.release("setup_save");
+    expect(saveCalls()).toHaveLength(1);
+    expect(saveCalls()[0]?.[1]).toMatchObject({ request: { executable: PICKED.path } });
+    expect(ipc.most()).toBe(1);
+  });
+
+  it("picker x folder: a folder choice waits for the chela check, then both are saved", async () => {
+    const ipc = deferredIpc({
+      setup_find_chela: FOUND,
+      setup_pick_chela: PICKED,
+      setup_pick_folder: "/home/u/project",
+      setup_save: "starting",
+    });
+    mount(setupStatus({ suggested_folder: "/home/u/chela" }), ipc.handlers);
+    await flush();
+    await ipc.release("setup_find_chela");
+    await click("chela-pick");
+    blocked("folder-pick", "folder-suggest");
+    await click("folder-pick");
+    await click("folder-suggest");
+    expect(ipc.pending()).toEqual(["setup_pick_chela"]);
+    expect(text("folder-path")).toBe("");
+    await ipc.release("setup_pick_chela");
+    await click("folder-pick");
+    blocked("chela-pick", "save");
+    await click("chela-pick");
+    expect(ipc.pending()).toEqual(["setup_pick_folder"]);
+    await ipc.release("setup_pick_folder");
+    expect(text("folder-path")).toBe("/home/u/project");
+    await submit();
+    await ipc.release("setup_save");
+    expect(saveCalls()[0]?.[1]).toMatchObject({
+      request: { executable: PICKED.path, working_directory: "/home/u/project" },
+    });
+    expect(ipc.most()).toBe(1);
+  });
+
+  it("a reply that no longer owns the request slot changes nothing", async () => {
+    // Save in flight, then the app pushes a newer failure: the late save reply is dropped,
+    // and "Check settings" waits until the slot is free.
+    const ipc = deferredIpc({ setup_find_chela: FOUND, setup_save: "starting" });
+    mount(setupStatus({ working_directory: "/home/u/w" }), ipc.handlers);
+    await flush();
+    await ipc.release("setup_find_chela");
+    await submit();
+    handlers.setup_status = () =>
+      setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" });
+    await window.chelaSetupRefresh?.();
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    blocked("failed-change");
+    await click("failed-change");
+    expect(visible("view-failed")).toBe(true);
+    await ipc.release("setup_save");
+    expect(visible("view-failed")).toBe(true);
+    expect(byId("failed-change").getAttribute("aria-disabled")).toBeNull();
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
   });
 
   it("offers ~/chela, made only on save, and only when the person picks it", async () => {
