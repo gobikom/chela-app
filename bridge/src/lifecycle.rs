@@ -470,7 +470,10 @@ async fn drive(
                     }
                 };
                 if event["type"] == "process_end" {
-                    // chela's own `reason` is upstream text: only the reader's fixed codes are kept (#200).
+                    // #200, load-bearing: chela's own `reason` is upstream text, and `Session` would read a
+                    // reader code in it (`StopReason::of_process_end`) as the reader's own. Stripping it here,
+                    // for every `process_end` the reader did not synthesize, is the one place that keeps a
+                    // chela end `chela_ended`. Tested by `a_chela_process_end_cannot_claim_a_reader_stop_code`.
                     if !reader_ended && let Some(end) = event.as_object_mut() {
                         end.remove("reason");
                     }

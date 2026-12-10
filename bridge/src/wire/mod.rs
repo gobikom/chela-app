@@ -109,6 +109,15 @@ impl Events {
     }
 }
 
+/// The chela stderr drain task (`start::drain_stderr`); aborted when dropped.
+pub(crate) struct Drain(pub(crate) tokio::task::JoinHandle<()>);
+
+impl Drop for Drain {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub struct Input {
     pub(crate) stdin: ChildStdin,
     pub(crate) signer: Signer,
@@ -117,6 +126,8 @@ pub struct Input {
     /// partial line in the pipe and the signer has already advanced `n`, so nothing more
     /// may follow on this stream.
     poisoned: bool,
+    /// Held for the driver's lifetime: the stderr drain ends when this `Input` drops (#200).
+    pub(crate) drain: Option<Drain>,
 }
 
 impl Input {
@@ -130,6 +141,7 @@ impl Input {
             signer,
             write_timeout,
             poisoned: false,
+            drain: None,
         }
     }
 

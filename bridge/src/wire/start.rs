@@ -204,16 +204,17 @@ fn chela_command(
 
 /// Reads chela's stderr to its end and discards it, so a chatty chela never blocks on a full
 /// pipe and never sees EPIPE. Only the byte count is logged, never a byte of the text. The
-/// task ends at EOF, when chela (and anything that inherited the pipe) has exited.
-fn drain_stderr(stderr: ChildStderr) {
-    tokio::spawn(async move {
+/// task ends at EOF, or when the returned guard drops: [`Input`] holds it, so the drain ends
+/// with the driver (or a failed start) even if a grandchild still holds the pipe's write end.
+fn drain_stderr(stderr: ChildStderr) -> super::Drain {
+    super::Drain(tokio::spawn(async move {
         let mut stderr = stderr;
         match tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await {
             Ok(0) => {}
             Ok(bytes) => tracing::debug!(bytes, "chela stderr discarded"),
             Err(e) => tracing::debug!(kind = ?e.kind(), "chela stderr drain ended"),
         }
-    });
+    }))
 }
 
 fn note_approval_channel(enabled: bool) {
@@ -278,7 +279,7 @@ impl Handshake {
 async fn handoff(
     rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
     executable: &Path,
-) -> Result<(ChildStdin, ChildStdout)> {
+) -> Result<(ChildStdin, ChildStdout, super::Drain)> {
     let handoff = loop {
         match rx.try_recv() {
             Ok(handoff) => break handoff,
@@ -295,8 +296,12 @@ async fn handoff(
     else {
         return Err(error("chela stdin, stdout or stderr is not piped").into());
     };
-    drain_stderr(ChildStderr::from_std(stderr)?);
-    Ok((ChildStdin::from_std(stdin)?, ChildStdout::from_std(stdout)?))
+    let drain = drain_stderr(ChildStderr::from_std(stderr)?);
+    Ok((
+        ChildStdin::from_std(stdin)?,
+        ChildStdout::from_std(stdout)?,
+        drain,
+    ))
 }
 
 async fn ready(
@@ -306,8 +311,9 @@ async fn ready(
     write_timeout: Duration,
     cause: &mut Option<&'static str>,
 ) -> Result<(Events, Value, Input)> {
-    let (stdin, stdout) = handoff(rx, executable).await?;
+    let (stdin, stdout, drain) = handoff(rx, executable).await?;
     let mut input = Input::new(stdin, signer, write_timeout);
+    input.drain = Some(drain); // dropped with the driver, or here if the start fails
     let mut lines = BufReader::new(stdout);
     let mut buffered = VecDeque::new();
     let start: Result<Value> = async {
@@ -520,6 +526,56 @@ mod tests {
                 None => assert_eq!(flag, None),
             }
         }
+    }
+
+    /// The stderr drain ends with its `Input` even while a grandchild still holds the pipe's
+    /// write end (so it would never see EOF on its own).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_stderr_drain_ends_with_the_driver_even_if_a_grandchild_holds_the_pipe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        let grandchild = dir.path().join("grandchild.pid");
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{{\"type\":\"process_start\",\"seq\":0,\"version\":\"1.49.1\"}}' '{{\"type\":\"input_ack\",\"input_id\":\"probe-0\",\"status\":\"rejected\",\"reason\":\"no_turn_running\"}}'\nexec cat > /dev/null\n",
+                grandchild.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let wire = start(&exe, &work, "m").await.unwrap();
+        let drain = wire.input.drain.as_ref().unwrap().0.abort_handle();
+        let observer = wire.owner.observer();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!drain.is_finished(), "the drain must run while chela lives");
+        drop(wire); // what the driver's end does: chela is stopped and `Input` drops
+        let _ = lifecycle::observe(&observer, Duration::from_secs(5)).await;
+        let mut finished = false;
+        for _ in 0..100 {
+            if drain.is_finished() {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Clean up the grandchild this test started (its own pid only, never a pattern).
+        if let Ok(pid) = std::fs::read_to_string(&grandchild) {
+            let pid = pid.trim();
+            let alive = std::process::Command::new("kill")
+                .args(["-0", pid])
+                .status()
+                .is_ok_and(|s| s.success());
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", pid])
+                .status();
+            assert!(alive, "positive control: the grandchild held the pipe");
+        }
+        assert!(finished, "the drain outlived its Input");
     }
 
     #[test]

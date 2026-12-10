@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -89,6 +89,38 @@ describe("protocol mirror", () => {
     for (const reason of [undefined, null, 4, "__proto__", "chela exited (exit status: 1)", "ac21_marker", { detail: "ac21_marker" }]) {
       const classified = classifyEvent(JSON.stringify({ type: "agent_stopped", reason }));
       expect(classified).toEqual({ kind: "known", event: { type: "agent_stopped", reason: "unknown" } });
+      expect(JSON.stringify(classified)).not.toContain("ac21_marker");
+    }
+  });
+
+  it("mirrors the bridge's chela error codes (bridge/src/codes.rs ERROR_CODES) plus `missing`", () => {
+    const codesRs = readFileSync(resolve(process.cwd(), "../bridge/src/codes.rs"), "utf8");
+    const list = codesRs.split("const ERROR_CODES: &[&str] = &[")[1]!.split("];")[0]!;
+    const rustCodes = [...list.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]!);
+    expect(rustCodes.length).toBeGreaterThan(10);
+    expect([...CHELA_ERROR_CODES].sort()).toEqual([...rustCodes, "missing"].sort());
+  });
+
+  it("lists every code the bridge itself sends in an error frame", () => {
+    const sources = ["server.rs", "server/task_routes.rs", "protocol.rs", "lifecycle.rs", "session.rs"]
+      .map((f) => readFileSync(resolve(process.cwd(), `../bridge/src/${f}`), "utf8")).join("\n");
+    const literal = [
+      /error_json\("([a-z_]+)"\)/g, /\bfail\("([a-z_]+)"\)/g, /\bErr\("([a-z_]+)"\)/g, /map_err\(\|_\| "([a-z_]+)"\)/g,
+      /UiEvent::Error \{\s*code: "([a-z_]+)"\.into\(\)/g, /ReplyError::\w+ => "([a-z_]+)"/g,
+    ].flatMap((re) => [...sources.matchAll(re)].map((m) => m[1]!));
+    expect(literal.length).toBeGreaterThan(5);
+    for (const code of literal) expect(ERROR_CODES, code).toContain(code);
+    for (const code of BRIDGE_ERROR_CODES) expect(sources, code).toContain(`"${code}"`);
+  });
+
+  it("keeps only a known error code: an older bridge's raw chela code reads as unknown (#200)", () => {
+    for (const code of ERROR_CODES) {
+      expect(classifyEvent(JSON.stringify({ type: "error", code, message: "ac21_marker" })))
+        .toEqual({ kind: "known", event: { type: "error", code } });
+    }
+    for (const code of ["ac21_marker", "Usage", "provider_auth\nforged", "__proto__", "", "unknown"]) {
+      const classified = classifyEvent(JSON.stringify({ type: "error", code }));
+      expect(classified, code).toEqual({ kind: "known", event: { type: "error", code: "unknown" } });
       expect(JSON.stringify(classified)).not.toContain("ac21_marker");
     }
   });

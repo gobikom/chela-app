@@ -16,6 +16,19 @@ export const STOP_REASONS = ["chela_ended", "stdout_closed", "line_too_long", "r
 /** A stop reason as this UI reads it: a missing, odd or newer reason is `unknown` (the bridge never sends it). */
 export type StopReason = (typeof STOP_REASONS)[number] | "unknown";
 
+/**
+ * Codes the bridge itself sends in `error` frames (bridge/src/server.rs, lifecycle.rs, session.rs). protocol.test.ts
+ * checks each literal code in those files is listed here.
+ */
+export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "events_lost", "input_rejected", "malformed_approval", "serialize_failed", "unknown_approval", "write_failed"] as const;
+/** chela's fatal `error.code` values as the bridge forwards them (bridge/src/codes.rs `ERROR_CODES`), plus its `missing`. */
+export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "token_expired", "turn_error", "turn_failed", "usage", "missing"] as const;
+/**
+ * The `error.code` values this UI keeps (#200). Anything else, such as an older bridge's raw chela code, reads as
+ * `unknown`, so no upstream text reaches `error.unknown`'s `{{code}}`.
+ */
+export const ERROR_CODES: readonly string[] = [...BRIDGE_ERROR_CODES, ...CHELA_ERROR_CODES];
+
 /** chela's `--sandbox` presets, in the wire spelling (bridge/src/wire/start.rs `SandboxPreset`). */
 export const SANDBOX_PRESETS = ["read-only", "workspace-write", "danger-full-access"] as const;
 export type SandboxPreset = (typeof SANDBOX_PRESETS)[number];
@@ -186,6 +199,11 @@ export function classifyEvent(raw: string): Classified {
   // The cause names a field from the static SHAPE table, never any part of the frame.
   const bad = Object.entries(shape).find(([key, field]) => !fieldOk(record[key], field));
   if (bad) return { kind: "malformed", cause: `${type}.${bad[0]}` };
+  // #200: only a known code is kept; an older bridge's raw chela code reads as "unknown".
+  if (type === "error") {
+    const code = ERROR_CODES.find((allowed) => allowed === record.code) ?? "unknown";
+    return { kind: "known", event: { type, code } };
+  }
   // Tools are not shown: project to the fixed fields, so an older bridge's `input` never rides along (#200).
   if (type === "tool_started") {
     const { id, name } = record as Extract<UiEvent, { type: "tool_started" }>;

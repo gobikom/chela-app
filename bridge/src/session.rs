@@ -36,10 +36,34 @@ pub struct Session {
     gone: bool,
     /// Item 5: files chela's file tools changed. Tracked beside `on_event`, never in its output.
     changes: ChangeSet,
+    /// How many approval requests the bridge denied itself: logged instead of any id (#200).
+    auto_denied: u64,
 }
 
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
 pub const AUTO_DENY_PREFIX: &str = "bridge-deny-";
+
+/// Shown to the UI in place of an approval id that is not a short token (#200). chela still gets
+/// its own id back in the denial; the UI and the logs never see it.
+pub const MALFORMED_APPROVAL_ID: &str = "bridge-malformed-approval";
+
+/// An approval id the bridge repeats to the UI: `^[A-Za-z0-9._:-]{1,128}$` (chela's own ids are
+/// `approval-N`). Anything else could carry chela text, newlines or terminal escapes.
+pub fn valid_approval_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// The id the UI may see for `id`: itself when it is a short token, else the fixed placeholder.
+fn shown_id(id: &str) -> String {
+    if valid_approval_id(id) {
+        id.to_owned()
+    } else {
+        MALFORMED_APPROVAL_ID.to_owned()
+    }
+}
 
 fn s(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
@@ -128,9 +152,11 @@ impl Session {
     }
 
     /// Remember which frame carried the answer so its `input_ack` can resolve it.
+    /// An id that is not a short token is remembered as [`MALFORMED_APPROVAL_ID`], so its
+    /// resolution never repeats it to the UI (#200).
     pub fn correlate(&mut self, frame: &str, id: &str, decision: &str) {
         self.answered
-            .insert(frame.into(), (id.into(), decision.into()));
+            .insert(frame.into(), (shown_id(id), decision.into()));
     }
 
     /// The turn is over: answers still awaiting an ack stop counting as waiting, but a late
@@ -326,7 +352,8 @@ impl Session {
             out.push(UiEvent::Error {
                 code: "malformed_approval".into(),
             });
-        } else if hash.trim().is_empty() {
+        } else if !valid_approval_id(&id) || hash.trim().is_empty() {
+            // #200: an id that is not a short token is never shown or logged; chela gets its denial.
             self.auto_deny(id, hash, "malformed_approval", out);
         } else if let Some(action) = shown(v, "action_display", "action") {
             let reason = shown(v, "reason_display", "reason").unwrap_or_default();
@@ -344,11 +371,18 @@ impl Session {
     }
 
     fn auto_deny(&mut self, id: String, hash: String, code: &str, out: &mut Vec<UiEvent>) {
-        tracing::warn!(approval = %id, code, "auto-denied an approval request");
+        // A bridge counter and the fixed code, never chela's id (#200).
+        self.auto_denied += 1;
+        tracing::warn!(
+            count = self.auto_denied,
+            code,
+            "auto-denied an approval request"
+        );
+        let shown = shown_id(&id);
         self.auto_denials
             .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
         out.push(UiEvent::ApprovalAutoDenied {
-            id,
+            id: shown,
             code: code.to_owned(),
         });
     }
@@ -419,6 +453,68 @@ mod tests {
                 reason: StopReason::ChelaEnded
             })
         );
+    }
+
+    #[test]
+    fn approval_ids_must_be_short_tokens() {
+        for good in ["approval-1", "a", "A.b_c:d-9", &"x".repeat(128)] {
+            assert!(valid_approval_id(good), "{good}");
+        }
+        for bad in [
+            "",
+            " ",
+            "a b",
+            "a\nWARN forged log line",
+            "\u{1b}[31m",
+            "a/b",
+            "ก",
+            &"x".repeat(129),
+        ] {
+            assert!(!valid_approval_id(bad), "{bad:?}");
+        }
+    }
+
+    /// #200: a crafted approval id is denied to chela with its own id, but the UI and the log see
+    /// only the fixed placeholder and a counter; its ack resolves under the placeholder too.
+    #[test]
+    fn a_malformed_approval_id_is_auto_denied_and_never_repeated() {
+        use crate::lifecycle::warnings;
+        let crafted = "x\nWARN chela_bridge: forged ac21_marker";
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let request = json!({"type":"approval_request","id":crafted,"action_hash":"h","tool":"bash","action":"ls"});
+        let (out, warned) = warnings::during(|| s.on_event(&request));
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalAutoDenied {
+                id: MALFORMED_APPROVAL_ID.into(),
+                code: "malformed_approval".into()
+            }]
+        );
+        assert_eq!(warned, ["auto-denied an approval request"]);
+        assert!(!s.waiting());
+        let denials = s.take_auto_denials();
+        assert_eq!(
+            denials,
+            [json!({"request_id":crafted,"action_hash":"h","decision":"deny"})]
+        );
+        // The driver correlates with chela's id; the ack still never repeats it.
+        s.correlate("bridge-deny-1", crafted, "reject");
+        let out = s.on_event(
+            &json!({"type":"input_ack","input_id":"bridge-deny-1","status":"rejected","reason":"unknown_request"}),
+        );
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalResolved {
+                id: MALFORMED_APPROVAL_ID.into(),
+                decision: "reject".into(),
+                error: Some("unknown_request".into()),
+            }]
+        );
+        assert!(!serde_json::to_string(&out).unwrap().contains("ac21_marker"));
+        // A valid id is unaffected.
+        let out = s.on_event(&json!({"type":"approval_request","id":"approval-7","action_hash":"h","tool":"bash","action":"ls"}));
+        assert!(matches!(&out[..], [UiEvent::ApprovalAsked { id, .. }] if id == "approval-7"));
     }
 
     #[test]

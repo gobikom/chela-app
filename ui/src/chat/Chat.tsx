@@ -134,7 +134,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   }, [lastEnd, failure, t]);
 
   const note =
-    !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { defaultValue: t("error.unknown", { code: error }) }) : null;
+    !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { code: error, defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
 
   // The approval wait is its own status line, independent of `note`: an error or a failed Stop never hides it,

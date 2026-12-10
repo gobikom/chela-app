@@ -255,15 +255,16 @@ async fn startup_errors_never_repeat_chela_text() {
 /// more than a pipe holds to stderr is not blocked by it, and its events still arrive.
 #[tokio::test]
 async fn a_chatty_stderr_is_drained_and_never_blocks_chela() {
-    // ~1 MiB of stderr, well over any pipe buffer, before and after the handshake.
+    // ~1 MiB of stderr each time, well over any pipe buffer: before readiness (between
+    // `process_start` and the probe ack, inside the startup bound) and again after it.
     let flood = "i=0; while [ $i -lt 2048 ]; do printf '%0512d\\n' 0 >&2; i=$((i+1)); done";
     let mut w = run(&format!(
-        "{}\n{ACK}\nEOT\n{flood}\ncat <<'EOT'\n{}",
+        "{}\nEOT\n{flood}\ncat <<'EOT'\n{ACK}\nEOT\n{flood}\ncat <<'EOT'\n{}",
         start(Some("1.49.1")),
         json!({"type":"message","text":"after the flood"})
     ))
     .await
-    .unwrap();
+    .expect("a stderr flood before readiness must not stall the handshake");
     let event = tokio::time::timeout(std::time::Duration::from_secs(10), w.events.next_event())
         .await
         .expect("chela was blocked on its stderr")

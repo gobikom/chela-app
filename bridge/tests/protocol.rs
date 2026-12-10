@@ -611,3 +611,56 @@ async fn a_process_end_reason_from_chela_never_reaches_the_ui() {
     let mut late = late_controller(&rig).await;
     assert_eq!(next(&mut late).await, stopped);
 }
+
+/// #200: an approval id that is not a short token (here with a newline, to forge a log line) is
+/// denied to chela with its own id, while the UI sees only the fixed placeholder.
+#[tokio::test]
+async fn a_crafted_approval_id_is_denied_and_never_reaches_the_ui() {
+    let rig = rig(
+        r#"read -r go; printf '%s\n' '{"type":"turn_start"}' '{"type":"approval_request","id":"x\nWARN forged ac21_marker","action_hash":"h1","tool":"bash","action":"ls"}'; cat >> "$REC""#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let denied = loop {
+        let event = next(&mut ws).await;
+        assert!(!event.to_string().contains("ac21_marker"), "{event}");
+        if event["type"] == "approval_auto_denied" {
+            break event;
+        }
+    };
+    assert_eq!(
+        denied,
+        json!({"type":"approval_auto_denied","id":"bridge-malformed-approval","code":"malformed_approval"})
+    );
+    let frames = rig.recorded_count(1).await;
+    assert_eq!(frames[0]["type"], "approval_answer");
+    assert_eq!(frames[0]["request_id"], "x\nWARN forged ac21_marker");
+    assert_eq!(frames[0]["decision"], "deny");
+}
+
+/// #200: the stop-reason guarantee rests on the driver stripping `reason` from every
+/// `process_end` chela sends. A chela that claims the reader's own `stdout_closed` code still
+/// reads as `chela_ended`, live and for a late controller.
+#[tokio::test]
+async fn a_chela_process_end_cannot_claim_a_reader_stop_code() {
+    let rig = rig(
+        r#"read -r go; printf '%s\n' '{"type":"process_end","reason":"stdout_closed"}'; exit 0"#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let stopped = loop {
+        let event = next(&mut ws).await;
+        if event["type"] == "agent_stopped" {
+            break event;
+        }
+    };
+    assert_eq!(
+        stopped,
+        json!({"type":"agent_stopped","reason":"chela_ended"})
+    );
+    drop(ws);
+    let mut late = late_controller(&rig).await;
+    assert_eq!(next(&mut late).await, stopped);
+}

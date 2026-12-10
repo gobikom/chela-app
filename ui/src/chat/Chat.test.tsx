@@ -6,6 +6,7 @@ import i18n from "../i18n";
 import { connect } from "../bridge/client";
 import { createTaskStore } from "../bridge/store";
 import { Chat } from "./Chat";
+import { parseEvent } from "../protocol";
 import { TaskOwner } from "../bridge/owner";
 
 const useStore = createTaskStore();
@@ -657,6 +658,17 @@ describe("a11y structure (item 6b)", () => {
     act(() => useStore.getState().setConnection("closed"));
     expect(region()).toBe(before);
     expect(before).not.toHaveTextContent("");
+  });
+
+  it("an older bridge's raw chela error code is never rendered (#200)", async () => {
+    render(<Chat client={client} />, { wrapper });
+    const frame = parseEvent('{"type":"error","code":"ac21_marker"}');
+    expect(frame).toEqual({ type: "error", code: "unknown" });
+    act(() => useStore.getState().apply(frame!));
+    expect(screen.getByText("Something went wrong (unknown).")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("ac21_marker");
+    act(() => useStore.getState().apply(parseEvent('{"type":"error","code":"provider_auth"}')!));
+    expect(screen.getByText("Something went wrong (provider_auth).")).toBeInTheDocument();
   });
 
   it("stopped shows fixed localised copy and never the bridge's raw reason (F9)", async () => {
