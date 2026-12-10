@@ -50,6 +50,9 @@
 #  no #status    negative control: #status removed before delivery. Waits for the page's "eval ran"
 #                marker (missing marker = FAIL), then asserts no rendered file exists and the reason
 #                appeared in the body fallback instead.
+#  #227 / rule #21: the page never gets the text. "Rendered" means the fixed code from run::reason_code
+#                (`failed:<reason>[+stop_unconfirmed]`) in #status's data-status (or the body fallback);
+#                the stderr checks keep the full scrubbed text.
 # Rule: every assertion of ABSENCE runs only after a positive readiness signal from the code path under
 # test, in the same run, and before the app is killed.
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
@@ -383,26 +386,26 @@ errcase() {
     echo "smoke $tag ok"
   fi
 }
-errcase badchela rendered "cannot start chela" "cannot start chela" 100 setup-close CHELA_APP_CHELA=/nonexistent
+errcase badchela rendered "cannot start chela" "failed:chela_cannot_start" 100 setup-close CHELA_APP_CHELA=/nonexistent
 # File-only, no file: an isolated empty config home. The distinct file-source diagnosis is rendered, no
 # chela, and the app creates neither config.json nor its directory.
 XEMPTY=$T/xdg-empty; rm -rf "$XEMPTY"; mkdir -p "$XEMPTY"
-errcase file-missing rendered "no settings: create config.json" "no settings: create config.json" 30 setup-close \
+errcase file-missing rendered "no settings: create config.json" "failed:settings_missing" 30 setup-close \
   -u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XEMPTY"
 [ ! -e "$XEMPTY/$CFGDIR" ] || fail "file-missing: the app created its config dir or config.json"
 # Present but empty model with valid executable, working directory and the real built UI.
 PARTIAL='set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them to use config.json (a partial or empty override is not combined with the file)'
-errcase empty-model rendered "$PARTIAL" "$PARTIAL" 30 setup-close CHELA_APP_MODEL=
-errcase noconfig rendered "set CHELA_APP_CHELA" "set CHELA_APP_CHELA" 30 nostart -u CHELA_APP_CHELA
+errcase empty-model rendered "$PARTIAL" "failed:settings_partial" 30 setup-close CHELA_APP_MODEL=
+errcase noconfig rendered "set CHELA_APP_CHELA" "failed:settings_partial" 30 nostart -u CHELA_APP_CHELA
 # chela exits before its handshake: the readiness failure ends the attempt and is RENDERED.
-errcase earlyexit rendered "stdout closed before process_start" "stdout closed before process_start" 50 none FAKE_EXIT_EARLY=1
+errcase earlyexit rendered "stdout closed before process_start" "failed:chela_ended" 50 none FAKE_EXIT_EARLY=1
 # Unusable UI bundle (#19 AC3): Setup shows the fixed diagnostic, nothing starts, the user can close it.
 # Positive control for the guard being the cause: every other arm runs with the real bundle (above).
-errcase noui-absent rendered "needs the built UI" "needs the built UI" 30 setup-close -u CHELA_APP_UI_DIR
+errcase noui-absent rendered "needs the built UI" "failed:ui_missing" 30 setup-close -u CHELA_APP_UI_DIR
 mkdir -p "$T/emptyui" "$T/dirindex/index.html"
-errcase noui-missing-index rendered "needs the built UI" "needs the built UI" 30 setup-close CHELA_APP_UI_DIR="$T/emptyui"
-errcase noui-dir-index rendered "needs the built UI" "needs the built UI" 30 setup-close CHELA_APP_UI_DIR="$T/dirindex"
-errcase nodiag rendered "diagnostics redaction could not be installed" "diagnostics redaction could not be installed" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
+errcase noui-missing-index rendered "needs the built UI" "failed:ui_missing" 30 setup-close CHELA_APP_UI_DIR="$T/emptyui"
+errcase noui-dir-index rendered "needs the built UI" "failed:ui_missing" 30 setup-close CHELA_APP_UI_DIR="$T/dirindex"
+errcase nodiag rendered "diagnostics redaction could not be installed" "failed:app_init" 50 nostart CHELA_APP_SMOKE_FAIL_DIAG=1
 
 # Negative control: no #status on the page. The page's "eval ran" marker is the readiness signal; only
 # then may "no rendered file" count. The reason must show up in the body fallback instead.
@@ -413,7 +416,7 @@ ns=$!; reg "$ns"
 waitfor "$D.ran" "" 60 || fail "nostatus: the page never reported that its eval ran, so the control proved nothing"
 alive "$ns" || fail "nostatus: app exited"
 [ ! -e "$D" ] || fail "nostatus: a rendered file exists although #status was removed (the assertion does not depend on rendering)"
-grep -qF "set CHELA_APP_CHELA" "$D.fallback" 2>/dev/null || fail "nostatus: the reason did not reach the body fallback"
+grep -qF "failed:settings_partial" "$D.fallback" 2>/dev/null || fail "nostatus: the reason code did not reach the body fallback"
 kill -TERM "$ns"; waitp "$ns" 2>/dev/null
 echo "smoke nostatus ok (eval ran; no #status -> no rendered record, reason in the body fallback)"
 # reload regression (last, so every earlier control has run): after the first round trip the app requests two

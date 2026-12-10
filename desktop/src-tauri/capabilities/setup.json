@@ -1,6 +1,14 @@
 {
   "identifier": "setup",
-  "description": "IPC for the bundled setup window only. The chat window gets one runtime capability (picker::capability) and nothing from here.",
+  "description": "IPC for the bundled setup window only. The chat window gets one runtime capability (picker::capability) and nothing from here. The setup_* commands are the in-app setup (#227); each also checks the window and origin itself.",
   "windows": ["setup"],
-  "permissions": ["core:default", "allow-smoke-rendered"]
+  "permissions": [
+    "core:default",
+    "allow-smoke-rendered",
+    "allow-setup-status",
+    "allow-setup-find-chela",
+    "allow-setup-pick-chela",
+    "allow-setup-pick-folder",
+    "allow-setup-save"
+  ]
 }

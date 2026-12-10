@@ -59,6 +59,8 @@ def smoke(binary, scratch, case, mounted):
     gate = scratch / "setup-gate"
     delivered = scratch / "delivered"
     expected_notice = 'unsupported chela version (found 0.0.0; need >=1.49.1, <2.0.0)'
+    # The page gets only the fixed code for it (run::reason_code, rule #21); the notice keeps the text.
+    expected_code = "failed:chela_version"
     child_gate = scratch / "child-gate"
     bridge_gate = scratch / "bridge-start"
     if fault == "server":
@@ -155,7 +157,7 @@ def smoke(binary, scratch, case, mounted):
                           and "failed reveal Setup ack elapsed" in marks(),
                           "failed reveal notice was not rendered, reported and reaped")
                     if (cutoffs("queued with zero ack") != expected
-                            or delivered.read_text() != "chela did not stop within 5 s; it may still be running; could not show the chat window"
+                            or delivered.read_text() != "failed:chat_failed+stop_unconfirmed"
                             or port.exists()):
                         raise RuntimeError(f"failed reveal lost its spent diagnostic cutoff or notice: {marks()}")
                     act("close-setup")
@@ -225,7 +227,7 @@ def smoke(binary, scratch, case, mounted):
                             if not delivered.exists():
                                 return False
                             text = delivered.read_text()
-                            return text == expected_notice if owned else "a partial or empty override" in text
+                            return text == expected_code if owned else text == "failed:settings_partial"
 
                         until(deadline, expected_render, "Setup notice was not rendered with saturated stderr")
                     if port.exists() or (scratch / "token").exists() or (pidfile.exists() and not owned):

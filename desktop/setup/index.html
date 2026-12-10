@@ -4,12 +4,111 @@
     <meta charset="utf-8" />
     <title>chela-app</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <style>
-      body { font: 16px system-ui, sans-serif; margin: 0; display: grid; place-items: center; height: 100vh; }
-    </style>
+    <link rel="stylesheet" href="setup.css" />
+    <script src="setup.js" defer></script>
   </head>
   <body>
-    <p>chela-app: starting…</p>
-    <p id="status" role="alert"></p>
+    <main class="onb">
+      <div class="onbin">
+        <div class="bar">
+          <button type="button" class="ghost" id="lang" lang="th">ไทย</button>
+        </div>
+        <header class="head">
+          <div class="mark lg" aria-hidden="true">❯</div>
+          <div class="col head-text">
+            <h1 class="h1" id="title">chela-app</h1>
+            <p class="muted sub" id="subtitle"></p>
+          </div>
+        </header>
+
+        <section id="view-starting" class="view" aria-live="polite">
+          <p class="vmsg center"><span class="ms" aria-hidden="true"></span><span id="starting-text">chela-app: starting…</span></p>
+        </section>
+
+        <!-- Shown in every view while the app's code carries +stop_unconfirmed. -->
+        <p id="stop-note" class="note warn" role="status" hidden></p>
+
+        <!-- Async changes the app caused (a failure, a reopened form), announced with fixed text. -->
+        <p id="announce" class="sr-only" role="alert" aria-atomic="true"></p>
+
+        <!-- The app puts a fixed code here (data-status), never text (rule #21). -->
+        <p id="status" hidden></p>
+
+        <section id="view-error" class="view" hidden>
+          <div class="note bad">
+            <svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2z M12 10v5 M12 18h.01" /></svg>
+            <p id="error-text"></p>
+          </div>
+        </section>
+
+        <form id="view-setup" class="view stack" hidden novalidate>
+          <p id="setup-invalid" class="note warn" hidden></p>
+
+          <div class="block">
+            <h2 class="lbl" id="chela-label"></h2>
+            <div class="group">
+              <div class="row">
+                <span class="ico" aria-hidden="true">
+                  <svg class="ic" width="16" height="16" viewBox="0 0 24 24"><path d="M4 5h16v14H4z M7 9l3 3-3 3 M12 15h5" /></svg>
+                </span>
+                <div class="col grow">
+                  <span class="strong" id="chela-name"></span>
+                  <span class="muted mono path" id="chela-path"></span>
+                </div>
+                <button type="button" class="btn" id="chela-pick" aria-describedby="chela-label"></button>
+              </div>
+            </div>
+            <p class="muted sm" id="chela-wait" hidden></p>
+            <p class="vmsg" id="chela-msg" aria-live="polite"></p>
+          </div>
+
+          <div class="block">
+            <h2 class="lbl" id="folder-label"></h2>
+            <div class="group">
+              <div class="row">
+                <span class="ico" aria-hidden="true">
+                  <svg class="ic" width="16" height="16" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+                </span>
+                <div class="col grow">
+                  <span class="strong" id="folder-name"></span>
+                  <span class="muted mono path" id="folder-path"></span>
+                </div>
+                <button type="button" class="btn" id="folder-pick" aria-describedby="folder-label"></button>
+              </div>
+            </div>
+            <button type="button" class="ghost link start" id="folder-suggest" hidden></button>
+            <p class="muted sm" id="folder-new" hidden></p>
+            <p class="muted sm" id="folder-help"></p>
+            <p class="muted sm" id="folder-wait" hidden></p>
+            <p class="vmsg" id="folder-msg" aria-live="polite"></p>
+          </div>
+
+          <div class="block">
+            <label class="lbl" id="model-label" for="model"></label>
+            <select class="field" id="model" aria-describedby="model-honest"></select>
+            <p class="muted sm" id="model-honest"></p>
+          </div>
+
+          <p class="vmsg bad" id="save-msg" role="alert"></p>
+          <button type="submit" class="btnp btnl wide" id="save"></button>
+        </form>
+
+        <section id="view-failed" class="view stack" hidden>
+          <div class="note bad">
+            <svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 18H2z M12 10v5 M12 18h.01" /></svg>
+            <p id="failed-text"></p>
+          </div>
+          <button type="button" class="btnp btnl wide" id="failed-change"></button>
+          <p class="muted center" id="failed-reopen"></p>
+        </section>
+
+        <section id="view-saved" class="view stack" hidden>
+          <div class="note ok">
+            <svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7" /></svg>
+            <p id="saved-text"></p>
+          </div>
+        </section>
+      </div>
+    </main>
   </body>
 </html>

@@ -11,11 +11,11 @@ use crate::{
     nav,
     preferences::PreferencesStore,
     settings::{SettingsError, SettingsStore},
-    stop_log,
+    setup_cmd, stop_log,
 };
 #[cfg(all(test, target_os = "linux"))]
 use chela_bridge::app::TaskStart;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use chela_bridge::app::{self, Running};
 use chela_bridge::{
     admission::{AdmissionError, TaskId},
@@ -95,13 +95,13 @@ impl Setup {
 pub struct Diag(pub Option<String>);
 
 const PARTIAL: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them to use config.json (a partial or empty override is not combined with the file)";
-const NO_FILE: &str = "no settings: create config.json in the app config directory (see the README), or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
+pub(crate) const NO_FILE: &str = "no settings: create config.json in the app config directory (see the README), or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 const NO_DIR: &str = "the app config directory could not be resolved; set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 /// Fixed text when the desktop UI bundle is unusable: no configured value or path is formatted.
 const NO_UI: &str = "the desktop app needs the built UI: reinstall the app, or set CHELA_APP_UI_DIR to the absolute path of ui/dist (a folder containing a readable index.html), then reopen the app";
 /// Installed-build forms of `NO_FILE`, `NO_DIR` and `NO_UI`: an installed build ignores the
 /// variables (#229), so its text does not suggest them.
-const NO_FILE_INSTALLED: &str =
+pub(crate) const NO_FILE_INSTALLED: &str =
     "no settings: create config.json in the app config directory (see the README)";
 const NO_DIR_INSTALLED: &str = "the app config directory could not be resolved";
 const NO_UI_INSTALLED: &str =
@@ -167,6 +167,15 @@ fn settings_env(
         }
     }
     move |k: &str| if bundled { None } else { get(k) }
+}
+
+/// The launch read `config.json`: a bundled build always does; a dev build only when none of the
+/// core variables is set (a set one, even empty, is never combined with the file).
+fn reads_config_file() -> bool {
+    bundled_build()
+        || ["CHELA_APP_CHELA", "CHELA_APP_CWD", "CHELA_APP_MODEL"]
+            .iter()
+            .all(|k| std::env::var_os(k).is_none())
 }
 
 /// A bundled build's launch errors do not suggest the variables it ignores.
@@ -339,10 +348,19 @@ pub fn start(handle: AppHandle) {
     start_bridge(handle);
 }
 
-fn start_bridge(handle: AppHandle) {
+/// Also the in-app setup's start after it saved `config.json` (`setup_cmd::setup_save`): the
+/// launch had stopped before `prepare`, so `Life` is still idle.
+pub(crate) fn start_bridge(handle: AppHandle) {
     let (cfg, models) = match launch_config(&handle) {
         Ok(launch) => launch,
-        Err(msg) => return show_error(&handle, &msg),
+        Err(msg) => {
+            show_error(&handle, &msg);
+            // The fixed text above stays in `#status` (and the log); the page shows the form.
+            if let Some(need) = setup_cmd::need_for(&msg) {
+                setup_cmd::needed(&handle, need);
+            }
+            return;
+        }
     };
     // Before `prepare`: an unusable UI bundle must not create a child, port or token.
     if let Err(msg) = check_ui(cfg.ui_dir.as_deref()) {
@@ -360,7 +378,15 @@ fn start_bridge(handle: AppHandle) {
         Ok(None) => return, // an end came first: nothing was spawned
         Err(AdmissionError::Prepare(e)) => {
             managed(&handle).close_listener();
-            return show_error(&handle, &e.to_string());
+            let msg = e.to_string();
+            show_error(&handle, &msg);
+            // The bridge refused the configured work folder: `Life` has ended, so the form
+            // saves a new folder and the person reopens the app (defence in depth: setup
+            // already applies the same policy before it saves).
+            if let Some(failure) = setup_cmd::refused_launch(&msg) {
+                setup_cmd::failed_with(&handle, failure, reads_config_file());
+            }
+            return;
         }
         Err(AdmissionError::Quitting) => return,
         Err(AdmissionError::AtCapacity | AdmissionError::GenerationExhausted) => {
@@ -435,6 +461,8 @@ fn on_ready(handle: &AppHandle, ready: Result<TaskReady, String>) {
                 {
                     smoke_notice_status("owned startup version rejected");
                 }
+                // Before the bounded stop wait: the page turns plain at once (#227).
+                setup_cmd::failed(handle, &why, reads_config_file());
                 return fail(handle, stop, &why);
             }
         },
@@ -895,6 +923,8 @@ fn fail_after_stop(
     why: &str,
     chat: Option<&WebviewWindow>,
 ) {
+    // The notice is stamped when the failure happens, not after the stop wait below.
+    let stamp = setup_cmd::stamp(handle);
     let bridge = handle.state::<Bridge>();
     let mut started = Instant::now();
     if chat.is_some() && smoke_failed_reveal() {
@@ -906,7 +936,7 @@ fn fail_after_stop(
     if let Some(chat) = chat {
         destroy_before_notice(chat);
     }
-    publish_notice(handle, why, end);
+    publish_notice(handle, why, reason_code(why), stamp, end);
 }
 
 fn failure_text(end: Option<&Teardown>, why: &str) -> String {
@@ -1377,10 +1407,13 @@ pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
     if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_HOLD_SETUP_ERROR").is_some() {
         let handle = handle.clone();
         let text = diag::scrub(raw);
+        // Classified before scrubbing: the code comes from the fixed text as written.
+        let reason = reason_code(raw);
+        let stamp = setup_cmd::stamp(&handle);
         post_held("CHELA_APP_SMOKE_HOLD_SETUP_ERROR", move || {
             let target = handle.clone();
             if handle
-                .run_on_main_thread(move || publish_notice(&target, &text, None))
+                .run_on_main_thread(move || publish_notice(&target, &text, reason, stamp, None))
                 .is_err()
             {
                 stop_log::warning(
@@ -1390,10 +1423,24 @@ pub(crate) fn show_error(handle: &AppHandle, raw: &str) {
         });
         return;
     }
-    publish_notice(handle, raw, None);
+    publish_notice(
+        handle,
+        raw,
+        reason_code(raw),
+        setup_cmd::stamp(handle),
+        None,
+    );
 }
 
-fn publish_notice(handle: &AppHandle, raw: &str, end: Option<Teardown>) {
+/// `reason`: the fixed code of `raw` ([`reason_code`]), the only thing the page gets.
+/// `stamp`: when it happened ([`setup_cmd::stamp`]); a save accepted since then drops it.
+fn publish_notice(
+    handle: &AppHandle,
+    raw: &str,
+    reason: &'static str,
+    stamp: setup_cmd::Stamp,
+    end: Option<Teardown>,
+) {
     let msg = failure_text(end.as_ref(), raw);
     let diagnostic = format!("chela-app: {msg}\n");
     if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_SYNC_SETUP_ERROR").is_some() {
@@ -1403,7 +1450,7 @@ fn publish_notice(handle: &AppHandle, raw: &str, end: Option<Teardown>) {
     }
     let setup = handle.state::<Setup>();
     let mut notice = setup.notice();
-    notice.set(msg, end);
+    notice.set(msg, reason, stamp, end);
     #[cfg(all(target_os = "linux", debug_assertions))]
     if smoke_failed_reveal() && notice.pending() {
         smoke_status("failed reveal Setup pending");
@@ -1424,7 +1471,12 @@ fn submit_notice(handle: &AppHandle, setup: &Setup) {
         let attempt = setup.notice().begin();
         let Some(attempt) = attempt else { return };
         smoke_notice_status("setup submission attempted");
-        let result = deliver(handle, &attempt.text);
+        let result = deliver(
+            handle,
+            attempt.reason,
+            attempt.stamp,
+            attempt.outcome.as_ref(),
+        );
         let mut notice = setup.notice();
         let (cleared, replaced) = notice.finish(&attempt, result.is_ok());
         let retry = result == Err(RETRYABLE_SETUP) && notice.reserve_retry(&attempt);
@@ -1518,11 +1570,97 @@ fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
     win.ok_or(NO_SETUP)
 }
 
-/// The script run on the setup page. The text goes into `#status`; if the page has no `#status`
-/// it goes into the body instead, so an error is never invisible. Debug builds with the smoke file
-/// set then report what was rendered where (`smoke_rendered`). `CHELA_APP_SMOKE_DROP_STATUS` (debug
-/// only) removes `#status` first, the smoke's negative control.
-fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
+/// What the setup page may know about a launch error (rule #21): one code from a fixed set,
+/// `failed:<reason>`, plus `+stop_unconfirmed` when chela's exit was not observed. The full
+/// (scrubbed) text stays in the log only; nothing derived from chela's output or a path reaches
+/// the page. The page shows fixed EN/TH text per code.
+fn page_code(reason: &str, outcome: Option<&Teardown>) -> String {
+    let stop = match outcome {
+        Some(Teardown::TimedOut | Teardown::Unconfirmed(_)) => setup_cmd::STOP_UNCONFIRMED,
+        _ => "",
+    };
+    format!("failed:{reason}{stop}")
+}
+
+/// [`page_code`] of the raw text's [`reason_code`] (tests).
+#[cfg(test)]
+fn notice_code(text: &str, outcome: Option<&Teardown>) -> String {
+    page_code(reason_code(text), outcome)
+}
+
+/// Fixed error texts, matched whole (or followed by the bridge's own `"; "` teardown note).
+const EXACT_REASONS: [(&str, &str); 22] = [
+    (NO_FILE, "settings_missing"),
+    (NO_FILE_INSTALLED, "settings_missing"),
+    (PARTIAL, "settings_partial"),
+    (NO_DIR, "config_dir"),
+    (NO_DIR_INSTALLED, "config_dir"),
+    (NO_UI, "ui_missing"),
+    (NO_UI_INSTALLED, "ui_missing"),
+    (
+        chela_bridge::folder::LAUNCH_FOLDER_REFUSED,
+        "folder_refused",
+    ),
+    (
+        chela_bridge::wire::APPROVAL_CHANNEL_REFUSED,
+        "approval_refused",
+    ),
+    (chela_bridge::wire::SANDBOX_REFUSED, "sandbox_refused"),
+    ("chela stdout closed before process_start", "chela_ended"),
+    ("chela closed stdout before readiness", "chela_ended"),
+    ("too many chela events before readiness", "chela_ended"),
+    ("could not show the chat window", "chat_failed"),
+    ("could not open the chat window", "chat_failed"),
+    (WORKER_FAILED, "chela_failed"),
+    (
+        "chela owner ended before handing off the child",
+        "chela_failed",
+    ),
+    ("chela stdin, stdout or stderr is not piped", "chela_failed"),
+    ("chela rejected the readiness probe", "chela_failed"),
+    ("chela startup line too long", "chela_failed"),
+    ("the bridge did not report its address", "app_failed"),
+    ("could not reserve the initial task", "app_failed"),
+];
+
+/// Fixed prefixes of the texts that carry a detail after them (`format!("<prefix>{detail}")`).
+/// Only the start is matched: a detail can never pick the code.
+const PREFIX_REASONS: [(&str, &str); 9] = [
+    ("config.json", "settings_invalid"),
+    ("chela readiness timed out: ", "readiness_timeout"),
+    ("unsupported chela version ", "chela_version"),
+    ("cannot start chela ", "chela_cannot_start"),
+    ("chela ended before readiness: ", "chela_ended"),
+    ("cannot start: ", "app_init"),
+    ("readiness probe rejected: ", "chela_failed"),
+    ("chela startup failed: ", "chela_failed"),
+    ("invalid chela startup JSON: ", "chela_failed"),
+];
+
+/// The fixed reason code of a raw launch error: a whole fixed text or a fixed prefix, never a
+/// fragment found somewhere inside the text. Anything else is `app_failed`.
+pub(crate) fn reason_code(text: &str) -> &'static str {
+    let exact = EXACT_REASONS.iter().find(|(fixed, _)| {
+        text.strip_prefix(fixed)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("; "))
+    });
+    exact
+        .or_else(|| {
+            PREFIX_REASONS
+                .iter()
+                .find(|(prefix, _)| text.starts_with(prefix))
+        })
+        .map_or("app_failed", |(_, code)| code)
+}
+
+/// The script run on the setup page. The fixed code (`page_code`) goes into `#status` as
+/// `data-status` (its text is cleared); if the page has no `#status` the code goes into the body
+/// text instead, so an error is never invisible. Debug builds with the smoke file set then report
+/// what was rendered where (`smoke_rendered`). `CHELA_APP_SMOKE_DROP_STATUS` (debug only) removes
+/// `#status` first, the smoke's negative control.
+/// `version`: the backend version of this code (`setup_cmd::delivered`), set before the code so
+/// the page reads both when the code changes.
+fn render_script(code_json: &str, version: u64, smoke: bool, drop_status: bool) -> String {
     let drop = if drop_status {
         "var d=document.getElementById('status');if(d){d.remove();}"
     } else {
@@ -1535,12 +1673,19 @@ fn render_script(text_json: &str, smoke: bool, drop_status: bool) -> String {
     };
     format!(
         "(function(){{{drop}var s=document.getElementById('status');var r=null,f=null;\
-if(s){{s.textContent={text_json};r=s.textContent;}}\
-else if(document.body){{document.body.textContent={text_json};f=document.body.textContent;}}{report}}})()"
+if(s){{s.textContent='';s.setAttribute('data-version','{version}');s.setAttribute('data-status',{code_json});r=s.getAttribute('data-status');}}\
+else if(document.body){{document.body.textContent={code_json};f=document.body.textContent;}}{report}}})()"
     )
 }
 
-fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
+/// `Ok` also when the notice is dropped: a save accepted after its `stamp` superseded it (it is
+/// consumed, not retried, and the page and the setup state do not change).
+fn deliver(
+    handle: &AppHandle,
+    reason: &'static str,
+    stamp: setup_cmd::Stamp,
+    outcome: Option<&Teardown>,
+) -> Result<(), &'static str> {
     let target =
         if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_MISSING_SETUP").is_some() {
             None
@@ -1558,12 +1703,19 @@ fn deliver(handle: &AppHandle, msg: &str) -> Result<(), &'static str> {
             return Err(RETRYABLE_SETUP);
         }
     }
-    let text =
-        serde_json::to_string(msg).map_err(|_| "could not encode the error for the setup page")?;
+    let code = page_code(reason, outcome);
+    let Some(version) = setup_cmd::delivered(handle, &code, stamp) else {
+        stop_log::warning(
+            "chela-app: a launch notice from before the saved settings was dropped\n".into(),
+        );
+        return Ok(());
+    };
+    let text = serde_json::to_string(&code)
+        .map_err(|_| "could not encode the error for the setup page")?;
     let smoke =
         cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DELIVERED_FILE").is_some();
     let drop = cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_DROP_STATUS").is_some();
-    w.eval(render_script(&text, smoke, drop))
+    w.eval(render_script(&text, version, smoke, drop))
         .map_err(|_| RETRYABLE_SETUP)
 }
 
@@ -2541,18 +2693,188 @@ exec sleep 60
 
     #[test]
     fn render_script_reads_back_only_when_armed() {
-        let plain = render_script("\"x\"", false, false);
-        assert!(plain.contains("s.textContent=\"x\""));
+        let plain = render_script("\"x\"", 7, false, false);
+        assert!(plain.contains(
+            "s.textContent='';s.setAttribute('data-version','7');s.setAttribute('data-status',\"x\")"
+        ));
         assert!(!plain.contains("smoke_rendered") && !plain.contains("remove()"));
-        let armed = render_script("\"x\"", true, true);
+        let armed = render_script("\"x\"", 7, true, true);
         assert!(armed.contains("smoke_rendered") && armed.contains("d.remove()"));
     }
 
     #[test]
     fn a_missing_status_falls_back_to_the_body() {
         for smoke in [false, true] {
-            let js = render_script("\"x\"", smoke, false);
+            let js = render_script("\"x\"", 1, smoke, false);
             assert!(js.contains("else if(document.body){document.body.textContent=\"x\""));
+        }
+    }
+
+    /// Rule #21: the page gets a fixed code, never the text (which can carry chela's cause codes,
+    /// a path or an OS message).
+    #[test]
+    fn the_setup_page_gets_only_fixed_codes() {
+        let cases = [
+            (NO_FILE, "failed:settings_missing"),
+            (NO_FILE_INSTALLED, "failed:settings_missing"),
+            (PARTIAL, "failed:settings_partial"),
+            (NO_DIR, "failed:config_dir"),
+            (NO_DIR_INSTALLED, "failed:config_dir"),
+            (
+                "config.json: executable is not a runnable file",
+                "failed:settings_invalid",
+            ),
+            (NO_UI, "failed:ui_missing"),
+            (NO_UI_INSTALLED, "failed:ui_missing"),
+            (
+                chela_bridge::folder::LAUNCH_FOLDER_REFUSED,
+                "failed:folder_refused",
+            ),
+            (
+                "chela readiness timed out: provider_auth_secret_xyz",
+                "failed:readiness_timeout",
+            ),
+            (
+                "unsupported chela version (found 0.0.0; need >=1.49.1, <2.0.0)",
+                "failed:chela_version",
+            ),
+            (
+                "unsupported chela version (found unreadable; need >=1.49.1, <2.0.0)",
+                "failed:chela_version",
+            ),
+            (
+                "unsupported chela version (found missing; need >=1.49.1, <2.0.0)",
+                "failed:chela_version",
+            ),
+            (
+                "cannot start chela /home/u/secret/chela: Permission denied",
+                "failed:chela_cannot_start",
+            ),
+            (
+                "chela stdout closed before process_start",
+                "failed:chela_ended",
+            ),
+            (
+                "chela ended before readiness: provider_auth",
+                "failed:chela_ended",
+            ),
+            (
+                "chela ended before readiness: no cause reported",
+                "failed:chela_ended",
+            ),
+            ("invalid chela startup JSON: syntax", "failed:chela_failed"),
+            ("invalid chela startup JSON: eof", "failed:chela_failed"),
+            (
+                "readiness probe rejected: queue_full",
+                "failed:chela_failed",
+            ),
+            ("chela startup failed: provider_auth", "failed:chela_failed"),
+            (
+                "chela stdin, stdout or stderr is not piped",
+                "failed:chela_failed",
+            ),
+            (
+                "cannot start: diagnostics redaction could not be installed",
+                "failed:app_init",
+            ),
+            ("could not show the chat window", "failed:chat_failed"),
+            ("could not reserve the initial task", "failed:app_failed"),
+            ("anything else /tmp/x", "failed:app_failed"),
+        ];
+        for (text, code) in cases {
+            assert_eq!(notice_code(text, None), code, "{text}");
+        }
+        // The reason is classified before any teardown warning is put in front of it.
+        assert_eq!(
+            page_code(
+                reason_code("could not show the chat window"),
+                Some(&Teardown::TimedOut)
+            ),
+            "failed:chat_failed+stop_unconfirmed"
+        );
+        assert_eq!(
+            notice_code(
+                "chela did not stop within 5 s; it may still be running; could not show the chat window",
+                Some(&Teardown::TimedOut)
+            ),
+            "failed:app_failed+stop_unconfirmed"
+        );
+        // The bridge's own teardown note after a fixed text keeps the code.
+        assert_eq!(
+            reason_code(&format!(
+                "{}; chela may still be running",
+                chela_bridge::wire::SANDBOX_REFUSED
+            )),
+            "sandbox_refused"
+        );
+        assert_eq!(
+            notice_code(NO_FILE, Some(&Teardown::NotSpawned)),
+            "failed:settings_missing"
+        );
+        // Every code is the fixed shape the page and the smoke rely on.
+        for (text, _) in cases {
+            let code = notice_code(text, Some(&Teardown::TimedOut));
+            assert!(
+                code.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b"_:+".contains(&b)),
+                "{code}"
+            );
+        }
+    }
+
+    /// The bridge's startup texts are the source of truth (#200 rewrote their tails): every fixed
+    /// text and prefix here that the bridge's startup produces must still be in its source, so a
+    /// renamed text fails this test instead of falling through to `app_failed`.
+    #[test]
+    fn the_bridge_still_produces_every_startup_text() {
+        let start = include_str!("../../../bridge/src/wire/start.rs");
+        let exact = EXACT_REASONS
+            .iter()
+            .map(|(text, _)| *text)
+            .filter(|text| text.starts_with("chela ") || text.starts_with("too many chela "));
+        for text in exact {
+            assert!(start.contains(&format!("\"{text}\"")), "{text}");
+        }
+        for (prefix, _) in PREFIX_REASONS {
+            if matches!(prefix, "config.json" | "cannot start: ") {
+                continue; // the desktop's own texts, not the bridge's
+            }
+            assert!(start.contains(&format!("\"{prefix}")), "{prefix}");
+        }
+    }
+
+    /// Only a whole fixed text or a fixed prefix picks a code: a detail that happens to contain
+    /// another code's text is the generic `app_failed`.
+    #[test]
+    fn a_detail_never_picks_the_code() {
+        let cases = [
+            "the bridge returned an invalid address: chela readiness timed out: x",
+            "could not check the setup window (unsupported chela version 9)",
+            "x cannot start chela /bin/chela",
+            "anything; could not show the chat window",
+            "detail: config.json is too large",
+            "readiness",
+            "chela",
+            "provider says: needs the built UI",
+        ];
+        for text in cases {
+            assert_eq!(reason_code(text), "app_failed", "{text}");
+        }
+        let refused = chela_bridge::folder::LAUNCH_FOLDER_REFUSED;
+        assert_eq!(reason_code(&format!("x {refused}")), "app_failed");
+        assert_eq!(reason_code(&format!("{refused}x")), "app_failed");
+        assert_eq!(reason_code(refused), "folder_refused");
+        // A detail after a fixed prefix does not change the prefix's code.
+        assert_eq!(
+            reason_code("cannot start chela /x: chela readiness timed out: y"),
+            "chela_cannot_start"
+        );
+        // Every code is one the page knows.
+        for (_, code) in EXACT_REASONS.iter().chain(&PREFIX_REASONS) {
+            assert!(
+                code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{code}"
+            );
         }
     }
 

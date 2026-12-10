@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PICKER_COOLDOWN_MS, resetPickerWait } from "../bridge/desktop";
 import i18n from "../i18n";
 import { plusButton } from "../test/header";
 import { App } from "../App";
@@ -318,7 +319,7 @@ it("is translated: Thai labels, step count and buttons", async () => {
 
 // Step 2's native folder picker (desktop only): it records the folder; Get started starts the task.
 const ipc = window as unknown as { __TAURI_INTERNALS__?: unknown };
-afterEach(() => { delete ipc.__TAURI_INTERNALS__; });
+afterEach(() => { delete ipc.__TAURI_INTERNALS__; resetPickerWait(); });
 const stubIpc = (invoke: () => Promise<unknown>) => { ipc.__TAURI_INTERNALS__ = { invoke }; };
 const second = "0000000000000002";
 const creates = (management: FixtureSocket) =>
@@ -426,7 +427,10 @@ it("step 2 picker: a failure shows the fixed text (no path, no system text) and 
   const alert = within(dialog()).getByRole("alert");
   expect(alert).toHaveTextContent(en["welcome.picker_failed"]);
   expect(alert.textContent).not.toMatch(/ACL|\/Users/);
-  expect(choose).toHaveAccessibleDescription(`${en["welcome.choose_hint"]} ${en["welcome.picker_failed"]}`);
+  // The cooldown reason follows while the button waits (#242).
+  expect(choose).toHaveAccessibleDescription(
+    `${en["welcome.choose_hint"]} ${en["welcome.picker_failed"]} ${en["newtask.picker_wait"]}`,
+  );
   await u.click(screen.getByRole("button", { name: "Continue" }));
   await u.click(screen.getByRole("button", { name: "Get started" }));
   expect(creates(management)).toEqual([]);
@@ -532,4 +536,27 @@ it.each(["en", "th"] as const)("step 1 with an API-key service in the catalog (%
   expect(within(dialog()).queryByText(text["ai.provider.openai"])).toBeNull();
   expect(within(dialog()).queryByRole("link")).toBeNull();
   expect(within(dialog()).queryByText(/github\.com/)).toBeNull();
+});
+
+// #242: after a pick the button waits out the picker's cooldown, disabled with the fixed reason,
+// then comes back on its own; a "not now" refusal from the desktop is shown the same way.
+it("step 2 picker: disabled with the fixed reason during the cooldown, then enabled again", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    stubIpc(() => Promise.reject("picker_cooling"));
+    setup();
+    const u = await toStep2();
+    const choose = within(dialog()).getByRole("button", { name: "Choose a folder…" });
+    await pickIn(u);
+    expect(choose).toBeDisabled();
+    expect(within(dialog()).getByText(en["newtask.picker_wait"])).toBeVisible();
+    expect(choose).toHaveAccessibleDescription(`${en["welcome.choose_hint"]} ${en["newtask.picker_wait"]}`);
+    // Not a failure: no alert.
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(PICKER_COOLDOWN_MS + 50); });
+    expect(choose).toBeEnabled();
+    expect(within(dialog()).queryByText(en["newtask.picker_wait"])).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

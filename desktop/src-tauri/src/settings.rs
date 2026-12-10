@@ -1,4 +1,5 @@
-//! Settings storage. Desktop startup reads it (`load` + `validate`); nothing saves yet.
+//! Settings storage. Desktop startup reads it (`load` + `validate`); the in-app setup
+//! (`setup_cmd`, #227) saves it.
 
 use chela_bridge::models::Catalog;
 use serde::{Deserialize, Serialize};

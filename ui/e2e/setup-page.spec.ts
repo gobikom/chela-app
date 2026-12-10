@@ -1,0 +1,161 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+// The bundled setup window (desktop/setup, #227) is plain files, not part of the Vite build: it
+// is served here from disk on its own origin, with a fake Tauri IPC in place of the app.
+const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
+const ORIGIN = "http://setup.test";
+const DIR = resolve(process.cwd(), "..", "desktop", "setup");
+const TYPES: Record<string, string> = {
+  "index.html": "text/html",
+  "setup.js": "text/javascript",
+  "setup.css": "text/css",
+};
+
+async function expectAxeClean(page: Page, step: string) {
+  const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
+  const report = violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`);
+  expect(report, `axe at: ${step}`).toEqual([]);
+}
+
+type Status = Record<string, unknown>;
+
+const base: Status = {
+  version: 1,
+  session: 1,
+  code: null,
+  mode: "setup",
+  need: "missing",
+  failure: null,
+  editable: true,
+  language: null,
+  models: ["chatgpt-codex/gpt-6.2-sol", "chatgpt-codex/gpt-6.2", "agent/claude-sonnet-5", "grok-sub/grok-4.7"],
+  model: null,
+  working_directory: "/home/u/project",
+  suggested_folder: "/home/u/chela",
+  suggested_folder_exists: false,
+  folder_confined: true,
+};
+
+async function open(page: Page, status: Status, lang: "en" | "th") {
+  await page.route(`${ORIGIN}/**`, (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    const type = TYPES[name];
+    if (!type) return route.fulfill({ status: 404, body: "" });
+    return route.fulfill({ status: 200, contentType: type, body: readFileSync(resolve(DIR, name)) });
+  });
+  await page.addInitScript((st) => {
+    const replies: Record<string, unknown> = {
+      setup_status: st,
+      setup_find_chela: { path: "/home/u/.local/bin/chela", status: "ok" },
+      // A recovery save: the state it leaves, with a newer version.
+      setup_save: { next: "reopen", status: { ...st, mode: "saved", version: 10 } },
+    };
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      invoke: (cmd: string) => (cmd in replies ? Promise.resolve(replies[cmd]) : Promise.reject("not_allowed")),
+    };
+  }, { ...status, language: lang });
+  await page.goto(`${ORIGIN}/index.html`);
+}
+
+/**
+ * Contrast of each enabled control's border against what is on both sides of it: the colour
+ * behind the control (its nearest painted ancestor) and the control's own fill (WCAG 1.4.11).
+ */
+async function borderContrasts(page: Page, ids: string[]) {
+  return page.evaluate((list) => {
+    const rgb = (c: string) => {
+      const m = /rgba?\(([^)]+)\)/.exec(c);
+      const [r = 0, g = 0, b = 0, a = 1] = (m?.[1] ?? "0,0,0,0").split(",").map((x) => Number(x.trim()));
+      return { r, g, b, a: m && m[0].startsWith("rgba") ? a : 1 };
+    };
+    const painted = (el: Element | null): string => {
+      for (let e = el; e; e = e.parentElement) {
+        const bg = getComputedStyle(e).backgroundColor;
+        if (rgb(bg).a > 0) return bg;
+      }
+      return getComputedStyle(document.documentElement).backgroundColor;
+    };
+    const lum = (c: string) => {
+      const { r, g, b } = rgb(c);
+      const f = (v: number) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const ratio = (a: string, b: string) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return ((x ?? 0) + 0.05) / ((y ?? 0) + 0.05);
+    };
+    return list.map((id) => {
+      const el = document.getElementById(id);
+      if (!el) return { id, border: "missing", outside: 0, inside: 0, opaque: false };
+      const style = getComputedStyle(el);
+      const border = style.borderTopColor;
+      return {
+        id,
+        border,
+        opaque: rgb(border).a === 1 && style.borderTopStyle !== "none" && style.borderTopWidth !== "0px",
+        outside: ratio(border, painted(el.parentElement)),
+        inside: ratio(border, painted(el)),
+      };
+    });
+  }, ids);
+}
+
+// AC2.7: the window's default size and its smaller supported size.
+const SIZES = [
+  { width: 1280, height: 800 },
+  { width: 960, height: 640 },
+];
+
+for (const size of SIZES) {
+  for (const lang of ["en", "th"] as const) {
+    test(`setup page (${lang}, ${size.width}x${size.height}): form, failed and saved views are axe-clean`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size);
+      await open(page, base, lang);
+      await expect(page.locator("#view-setup")).toBeVisible();
+      await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+      await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      await expectAxeClean(page, `form ${lang} ${size.width}`);
+
+      await page.unrouteAll();
+      await open(page, { ...base, mode: "failed", need: null, failure: "not_ready" }, lang);
+      await expect(page.locator("#view-failed")).toBeVisible();
+      await page.locator("#status").evaluate((s) => {
+      s.setAttribute("data-version", "5");
+      s.setAttribute("data-status", "failed:readiness_timeout+stop_unconfirmed");
+    });
+      await expect(page.locator("#stop-note")).toBeVisible();
+      await expectAxeClean(page, `failed ${lang} ${size.width}`);
+
+      await page.locator("#failed-change").click();
+      await expect(page.locator("#view-setup")).toBeVisible();
+      await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+      await page.locator("#save").click();
+      await expect(page.locator("#view-saved")).toBeVisible();
+      await expectAxeClean(page, `saved ${lang} ${size.width}`);
+    });
+  }
+}
+
+test("setup page: enabled control borders reach 3:1 against both sides", async ({ page }) => {
+  await open(page, base, "en");
+  await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+  for (const id of ["chela-pick", "folder-pick", "model"]) {
+    await expect(page.locator(`#${id}`), id).toBeEnabled();
+    await expect(page.locator(`#${id}`), id).not.toHaveAttribute("aria-disabled", "true");
+  }
+  const results = await borderContrasts(page, ["chela-pick", "folder-pick", "model"]);
+  for (const r of results) {
+    expect(r.opaque, `${r.id} has a solid border (${r.border})`).toBe(true);
+    expect(r.outside, `${r.id} border vs background behind it`).toBeGreaterThanOrEqual(3);
+    expect(r.inside, `${r.id} border vs its own fill`).toBeGreaterThanOrEqual(3);
+  }
+});

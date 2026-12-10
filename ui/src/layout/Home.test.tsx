@@ -1,7 +1,8 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PICKER_COOLDOWN_MS, resetPickerWait } from "../bridge/desktop";
 import i18n from "../i18n";
 import { plusButton, startFromHome } from "../test/header";
 import { ManagedApp } from "../ManagedApp";
@@ -41,7 +42,8 @@ const stubIpc = (invoke: () => Promise<unknown>) => {
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
-afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
+afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; resetPickerWait(); });
+const waitCooldown = () => act(async () => { await new Promise((r) => setTimeout(r, PICKER_COOLDOWN_MS + 50)); });
 
 it("is the page when no task is open, and + / the rail open it over a running task", async () => {
   managed({}, []);
@@ -287,9 +289,16 @@ it("with the native picker: Choose folder… sets the folder, a cancel changes n
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(folderChip()).toHaveFocus();
   await u.click(folderChip());
+  // Reopened inside the picker's cooldown (#242): Choose folder… waits, disabled with the fixed reason.
+  const choose = () => within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" });
+  expect(choose()).toBeDisabled();
+  expect(choose()).toHaveAccessibleDescription(en["newtask.picker_wait"]);
+  await waitCooldown();
+  expect(choose()).toBeEnabled();
   stubIpc(() => Promise.resolve(null));
-  await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
+  await u.click(choose());
   expect(folderChip()).toHaveAccessibleName("Folder for this task: /Users/a/shop2");
+  await waitCooldown();
   stubIpc(() => Promise.reject(new Error("Command pick_folder not allowed by ACL /Users/secret")));
   await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
   expect(folderChip()).toHaveFocus();
@@ -371,6 +380,41 @@ it("a running task with no known preset does not claim a confinement either", as
   const u = user();
   await u.click(screen.getByRole("button", { name: /Locked for this task/ }));
   expect(screen.getByRole("dialog").querySelector("[data-boundary]")).toBeNull();
+});
+
+// #242: the picker's cooldown is never a silent drop: Choose folder… is disabled with a fixed EN/TH reason until it
+// ends, a click meanwhile reaches nothing, and the desktop's "not now" codes show that reason, not an error.
+it("#242: during the picker's cooldown Choose folder… is disabled with the fixed EN and TH reason, never silently", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    for (const code of ["picker_cooling", "picker_busy"]) {
+      const invoke = vi.fn(() => Promise.reject(code));
+      stubIpc(invoke);
+      managed();
+      const u = user();
+      await u.click(plusButton());
+      await u.click(folderChip());
+      const choose = () => within(screen.getByRole("dialog")).getByRole("button", { name: en["ctx.choose"] });
+      await u.click(choose());
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(choose(), code).toBeDisabled();
+      expect(choose(), code).toHaveAccessibleDescription(en["newtask.picker_wait"]);
+      expect(within(screen.getByRole("dialog")).queryByRole("alert"), code).toBeNull();
+      await act(async () => { await i18n.changeLanguage("th"); });
+      expect(within(screen.getByRole("dialog")).getByText(th["newtask.picker_wait"])).toBeVisible();
+      // A click while it waits reaches nothing.
+      within(screen.getByRole("dialog")).getByRole("button", { name: th["ctx.choose"] }).click();
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(PICKER_COOLDOWN_MS + 50); });
+      expect(within(screen.getByRole("dialog")).getByRole("button", { name: th["ctx.choose"] })).toBeEnabled();
+      expect(within(screen.getByRole("dialog")).queryByText(th["newtask.picker_wait"])).toBeNull();
+      await act(async () => { await i18n.changeLanguage("en"); });
+      cleanup();
+      resetPickerWait();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("the native picker returns focus to the chip that opened the shared dialog (Safety, not always Folder)", async () => {

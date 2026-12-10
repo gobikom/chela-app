@@ -1,4 +1,5 @@
 //! Native folder picker (PR 7c). `pick_folder` is the only app command the `chat` window may call.
+//! The bundled setup window reuses the dialog runner (`open`) through its own commands (#227).
 //!
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
@@ -6,7 +7,6 @@
 //! the same thing again itself (`authorize`), so a mistake in either layer alone does not widen
 //! it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -17,35 +17,99 @@ use url::Url;
 const CHAT: &str = "chat";
 /// The fixed error the page sees when the picker could not run (never a path or a system message).
 pub const FAILED: &str = "picker_failed";
-/// Set while a picker is open: a second call returns `None` instead of stacking dialogs.
-static OPEN: AtomicBool = AtomicBool::new(false);
-/// When the last picker closed: a new one opens only after `COOLDOWN`, so a page cannot pop the
-/// system dialog back up in a loop (a call inside the window returns `None`, like a cancel).
-static LAST_CLOSED: Mutex<Option<Instant>> = Mutex::new(None);
-const COOLDOWN: Duration = Duration::from_millis(750);
+/// The fixed error when this picker closed under `COOLDOWN` ago (#242). The page keeps that
+/// button disabled, with a fixed reason, until the cooldown ends; it is never a silent cancel.
+pub const COOLING: &str = "picker_cooling";
+/// The fixed error when another picker's dialog is still open (one system dialog at a time).
+pub const BUSY: &str = "picker_busy";
+/// Each picker's wait after its own dialog closed, so a page cannot pop the same system dialog
+/// back up in a loop. Another picker is not held back by it (#242). The UIs mirror this value.
+pub const COOLDOWN: Duration = Duration::from_millis(750);
+/// The app's pickers: open state and cooldowns, one lock.
+static PICKERS: Mutex<Pickers> = Mutex::new(Pickers::new());
 /// The bridge port the capability was added for, once per process (`None`: adding it failed).
 static GRANTED: OnceLock<Option<u16>> = OnceLock::new();
 
-struct OpenGuard;
+/// Which picker asks: each has its own cooldown (#242).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Picker {
+    /// The chat window's folder picker (`pick_folder`).
+    ChatFolder,
+    /// The setup window's chela picker.
+    SetupChela,
+    /// The setup window's work folder picker.
+    SetupFolder,
+}
+
+impl Picker {
+    const COUNT: usize = 3;
+
+    fn slot(self) -> usize {
+        match self {
+            Picker::ChatFolder => 0,
+            Picker::SetupChela => 1,
+            Picker::SetupFolder => 2,
+        }
+    }
+}
+
+/// One dialog open at a time across the app; each picker's own last close time.
+struct Pickers {
+    open: bool,
+    closed: [Option<Instant>; Picker::COUNT],
+}
+
+impl Pickers {
+    const fn new() -> Self {
+        Pickers {
+            open: false,
+            closed: [None; Picker::COUNT],
+        }
+    }
+
+    /// Opens `which` or says why not, with a fixed code: [`COOLING`] (its own cooldown) or
+    /// [`BUSY`] (a dialog is open). Never a silent `None`.
+    fn begin(&mut self, which: Picker, now: Instant) -> Result<(), &'static str> {
+        if cooling(self.closed[which.slot()], now) {
+            return Err(COOLING);
+        }
+        if self.open {
+            return Err(BUSY);
+        }
+        self.open = true;
+        Ok(())
+    }
+
+    fn end(&mut self, which: Picker, now: Instant) {
+        self.closed[which.slot()] = Some(now);
+        self.open = false;
+    }
+}
+
+fn pickers() -> std::sync::MutexGuard<'static, Pickers> {
+    PICKERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Held while `which`'s dialog is open; closing it starts that picker's cooldown.
+struct OpenGuard(Picker);
 
 impl OpenGuard {
-    fn take() -> Option<Self> {
-        OPEN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| OpenGuard)
+    fn take(which: Picker) -> Result<Self, &'static str> {
+        pickers()
+            .begin(which, Instant::now())
+            .map(|()| OpenGuard(which))
     }
 }
 
 impl Drop for OpenGuard {
     fn drop(&mut self) {
-        if let Ok(mut last) = LAST_CLOSED.lock() {
-            *last = Some(Instant::now());
-        }
-        OPEN.store(false, Ordering::Release);
+        pickers().end(self.0, Instant::now());
     }
 }
 
-/// True while the previous picker closed less than `COOLDOWN` ago.
+/// True while the picker closed less than `COOLDOWN` ago.
 fn cooling(last: Option<Instant>, now: Instant) -> bool {
     last.is_some_and(|closed| now.saturating_duration_since(closed) < COOLDOWN)
 }
@@ -119,9 +183,9 @@ fn absolute_utf8(path: tauri_plugin_dialog::FilePath) -> Option<String> {
 }
 
 /// Opens the system folder dialog parented to the chat window. `Ok(Some(path))`: an absolute
-/// path. `Ok(None)`: cancelled, another picker is already open, or the last one closed under
-/// `COOLDOWN` ago. `Err(FAILED)`: refused or the picker failed; logged with fixed text only, so
-/// the page can tell the person instead of looking like a cancel.
+/// path. `Ok(None)`: cancelled. `Err(COOLING)` / `Err(BUSY)`: not opened, see [`open`].
+/// `Err(FAILED)`: refused or the picker failed; logged with fixed text only, so the page can tell
+/// the person instead of looking like a cancel.
 #[tauri::command]
 pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'static str> {
     let url = window.url().ok();
@@ -133,28 +197,46 @@ pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'stat
         crate::stop_log::warning(format!("chela-app: folder picker refused ({why:?})\n"));
         return Err(FAILED);
     }
-    let last = LAST_CLOSED.lock().ok().and_then(|last| *last);
-    if cooling(last, Instant::now()) {
-        return Ok(None);
-    }
-    let Some(guard) = OpenGuard::take() else {
-        return Ok(None);
-    };
+    open(window, Picker::ChatFolder, Dialog::Folder).await
+}
+
+/// What [`open`] asks the system for.
+pub(crate) enum Dialog {
+    Folder,
+    /// One file, starting in this folder when it is given.
+    File(Option<std::path::PathBuf>),
+}
+
+/// The shared dialog runner for an already authorized window (`pick_folder` above, and the setup
+/// window's pickers in `setup_cmd`): one dialog at a time across the app, each picker's own
+/// `COOLDOWN`, the dialog parented to `window`, and only an absolute UTF-8 path back. A call that
+/// cannot open says why (`Err(COOLING)` / `Err(BUSY)`), never a silent `None` (#242). Fixed log
+/// text only.
+pub(crate) async fn open(
+    window: WebviewWindow,
+    which: Picker,
+    what: Dialog,
+) -> Result<Option<String>, &'static str> {
+    let guard = OpenGuard::take(which)?;
     let app = window.app_handle().clone();
     // The blocking dialog must not run on the main thread (it needs the main loop to draw).
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard; // released when the dialog returns
-        app.dialog()
-            .file()
-            .set_parent(&window)
-            .blocking_pick_folder()
+        let dialog = app.dialog().file().set_parent(&window);
+        match what {
+            Dialog::Folder => dialog.blocking_pick_folder(),
+            Dialog::File(start) => match start {
+                Some(dir) => dialog.set_directory(dir).blocking_pick_file(),
+                None => dialog.blocking_pick_file(),
+            },
+        }
     })
     .await;
     let picked = match picked {
         Ok(Some(picked)) => picked,
         Ok(None) => return Ok(None), // cancelled
         Err(_) => {
-            crate::stop_log::warning("chela-app: the folder picker stopped unexpectedly\n".into());
+            crate::stop_log::warning("chela-app: the picker stopped unexpectedly\n".into());
             return Err(FAILED);
         }
     };
@@ -162,7 +244,7 @@ pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'stat
         Some(path) => Ok(Some(path)),
         None => {
             crate::stop_log::warning(
-                "chela-app: the chosen folder is not an absolute UTF-8 path\n".into(),
+                "chela-app: the chosen item is not an absolute UTF-8 path\n".into(),
             );
             Err(FAILED)
         }
@@ -247,11 +329,56 @@ mod tests {
     }
 
     #[test]
-    fn a_second_picker_is_refused_until_the_first_returns() {
-        let first = OpenGuard::take().expect("first");
-        assert!(OpenGuard::take().is_none());
-        drop(first);
-        assert!(OpenGuard::take().is_some());
+    fn a_second_picker_is_refused_with_busy_until_the_first_returns() {
+        let mut p = Pickers::new();
+        let now = Instant::now();
+        assert_eq!(p.begin(Picker::SetupChela, now), Ok(()));
+        // Reported, never a silent `None`.
+        assert_eq!(p.begin(Picker::SetupFolder, now), Err(BUSY));
+        assert_eq!(p.begin(Picker::ChatFolder, now), Err(BUSY));
+        p.end(Picker::SetupChela, now);
+        assert_eq!(p.begin(Picker::SetupFolder, now), Ok(()));
+    }
+
+    /// #242: the cooldown is per picker, so another picker right after the first one runs.
+    #[test]
+    fn two_different_pickers_back_to_back_both_run() {
+        let mut p = Pickers::new();
+        let now = Instant::now();
+        assert_eq!(p.begin(Picker::SetupChela, now), Ok(()));
+        p.end(Picker::SetupChela, now);
+        assert_eq!(p.begin(Picker::SetupFolder, now), Ok(()));
+        p.end(Picker::SetupFolder, now);
+        assert_eq!(p.begin(Picker::ChatFolder, now), Ok(()));
+        p.end(Picker::ChatFolder, now);
+    }
+
+    /// #242: the same picker inside its cooldown is reported with the fixed code, and runs again
+    /// once the cooldown has passed.
+    #[test]
+    fn the_same_picker_within_its_cooldown_is_reported_not_dropped() {
+        let mut p = Pickers::new();
+        let now = Instant::now();
+        assert_eq!(p.begin(Picker::SetupFolder, now), Ok(()));
+        p.end(Picker::SetupFolder, now);
+        let soon = now + COOLDOWN - Duration::from_millis(1);
+        assert_eq!(p.begin(Picker::SetupFolder, soon), Err(COOLING));
+        // Refusing it changed nothing: no dialog is held open, the cooldown did not restart.
+        assert_eq!(p.begin(Picker::SetupChela, soon), Ok(()));
+        p.end(Picker::SetupChela, soon);
+        assert_eq!(p.begin(Picker::SetupFolder, now + COOLDOWN), Ok(()));
+    }
+
+    /// The codes the pages know: fixed, never a path or a system message (rule #21).
+    #[test]
+    fn the_refusal_codes_are_fixed() {
+        for code in [COOLING, BUSY, FAILED] {
+            assert!(
+                code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{code}"
+            );
+        }
+        assert_eq!(COOLDOWN, Duration::from_millis(750));
     }
 
     #[test]

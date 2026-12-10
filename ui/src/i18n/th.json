@@ -60,6 +60,7 @@
   "newtask.type": "หรือพิมพ์ที่อยู่โฟลเดอร์",
   "newtask.choose": "เลือกโฟลเดอร์…",
   "newtask.picker_failed": "เปิดหน้าต่างเลือกโฟลเดอร์ไม่ได้ พิมพ์ที่อยู่โฟลเดอร์แทนได้",
+  "newtask.picker_wait": "กรุณารอสักครู่ แล้วเลือกอีกครั้ง",
   "newtask.safety": "ความปลอดภัย: {{level}}",
   "newtask.change_safety": "เปลี่ยนในการตั้งค่า",
   "newtask.start": "เริ่มงาน",

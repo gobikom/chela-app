@@ -13,6 +13,7 @@ import { plusButton } from "./test/header";
 import axe from "axe-core";
 import { a11yViolations, expectNoA11yViolations } from "./test/axe";
 import { TURN_FAILURE_REASONS } from "./protocol";
+import { PICKER_COOLDOWN_MS, resetPickerWait } from "./bridge/desktop";
 
 const first = "0000000000000001";
 const second = "0000000000000002";
@@ -70,7 +71,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
     localStorage.clear();
     await i18n.changeLanguage(lang);
   });
-  afterEach(() => { delete ipc.__TAURI_INTERNALS__; });
+  afterEach(() => { delete ipc.__TAURI_INTERNALS__; resetPickerWait(); });
 
   describe("page level", () => {
     it("<html> has a valid lang after changeLanguage (html-has-lang runs on documentElement, not body)", async () => {
@@ -288,8 +289,11 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await check();
       await u.click(choose);
       screen.getByRole("alert");
+      // Also the picker's cooldown (#242): disabled, with the wait reason.
+      screen.getByText(i18n.t("newtask.picker_wait"));
       await check();
       pick = () => Promise.resolve("/Users/a/shop2");
+      await act(async () => { await new Promise((r) => setTimeout(r, PICKER_COOLDOWN_MS + 50)); });
       await u.click(choose);
       screen.getByText(i18n.t("welcome.folder_chosen"));
       await check();
@@ -302,6 +306,8 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
       await u.click(screen.getByRole("button", { name: i18n.t("ctx.choose") }));
       screen.getByText(i18n.t("newtask.picker_failed"));
+      // Also the picker's cooldown (#242): Choose folder… disabled, with the wait reason.
+      screen.getByText(i18n.t("newtask.picker_wait"));
       await check();
     });
     it("AI services, legacy bridge without models", async () => {

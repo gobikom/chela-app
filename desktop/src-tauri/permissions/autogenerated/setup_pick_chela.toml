@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-pick-chela"
+description = "Enables the setup_pick_chela command without any pre-configured scope."
+commands.allow = ["setup_pick_chela"]
+
+[[permission]]
+identifier = "deny-setup-pick-chela"
+description = "Denies the setup_pick_chela command without any pre-configured scope."
+commands.deny = ["setup_pick_chela"]
