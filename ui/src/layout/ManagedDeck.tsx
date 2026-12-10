@@ -16,6 +16,7 @@ import { TaskContextChip } from "./FolderChip";
 import { MODEL_ERROR, createErrorKey } from "./folder";
 import { Home } from "./Home";
 import { TaskModelLabel } from "./ModelChip";
+import { usePaletteTasks } from "./Palette";
 import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport } from "./TaskStatus";
@@ -443,6 +444,16 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
     show("home");
     setHomeFocus((n) => n + 1);
   };
+  usePaletteTasks(tasks.map((task, index) => {
+    const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
+    return {
+      id: task.task,
+      title: tabTitle(index + 1, reports[task.task]?.folder ?? null),
+      state: stateLabel(state),
+      // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
+      select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
+    };
+  }));
   const headerContent = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">

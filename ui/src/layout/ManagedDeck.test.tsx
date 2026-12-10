@@ -849,3 +849,23 @@ it("keeps the model-refusal status region mounted before its text, so it is anno
   expect(before).toHaveTextContent("That model is no longer offered. Pick another one.");
 });
 
+it("lists the open tasks in the command palette by their tab titles, and selecting one shows its tab", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [initial, other] }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.keyboard("{Control>}k{/Control}");
+  const dialog = screen.getByRole("dialog", { name: "Command palette" });
+  const tasks = within(dialog).getAllByRole("option").filter((o) => o.getAttribute("data-group") === "tasks");
+  expect(tasks.map((o) => o.textContent)).toEqual(["Task 1Ready", "Task 2Ready"]);
+  await user.click(tasks[1]!);
+  expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
+  await vi.waitFor(() => expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveFocus());
+});
