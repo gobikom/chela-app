@@ -112,12 +112,20 @@ it("Send creates the task with the chosen folder, Safety and (non-default) model
   await u.click(plusButton());
   await u.click(safetyChip());
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
-  await u.click(screen.getByRole("radio", { name: "~/Documents/shop" }));
-  await u.keyboard("{Escape}");
+  // A pick closes the popover and focus goes back to the chip that opened it.
+  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(safetyChip()).toHaveFocus();
+  await u.click(folderChip());
+  await u.click(screen.getByRole("radio", { name: "~/Documents/shop" }));
+  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(folderChip()).toHaveFocus();
   await u.click(screen.getByRole("button", { name: /^Model:/ }));
   await u.click(screen.getByRole("radio", { name: /gpt-6.2/ }));
-  await u.keyboard("{Escape}");
+  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("button", { name: /^Model:/ })).toHaveFocus();
   await u.type(message(), "Tidy this folder{Enter}");
   const create = sentCreate(management);
   expect(create).toMatchObject({ type: "create", folder: "~/Documents/shop", sandbox: "read-only", model: gpt.id });
@@ -337,4 +345,28 @@ it("is localized in Thai, with matching keys", async () => {
   expect(screen.getByRole("dialog", { name: "โฟลเดอร์ของงานนี้" })).toBeVisible();
   const wanted = (catalogue: Record<string, string>) => Object.keys(catalogue).filter((key) => /^(home|ctx|model)\./.test(key)).sort();
   expect(wanted(th)).toEqual(wanted(en));
+});
+
+it("the confinement note shows only where a preset is really chosen", async () => {
+  managed({}, []);
+  const u = user();
+  await u.click(folderChip());
+  expect(screen.getByRole("dialog").querySelector("[data-boundary]")).not.toBeNull();
+});
+
+it("with no preset enforced (no Safety choice), the popover does not claim a confinement", async () => {
+  managed({ sandbox_choice: false }, []);
+  const u = user();
+  await u.click(folderChip());
+  expect(screen.queryByRole("button", { name: /^Safety for this task:/ })).toBeNull();
+  expect(screen.getByRole("dialog").querySelector("[data-boundary]")).toBeNull();
+  expect(document.body).not.toHaveTextContent(en["ctx.never_outside"]);
+});
+
+it("a running task with no known preset does not claim a confinement either", async () => {
+  const { task } = managed({ sandbox_choice: false });
+  act(() => task(first).frame({ type: "task_info", folder: "~/Downloads", sandbox: null, model: null, provider: "claude_code", skills: 0, connectors: 0 }));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: /Locked for this task/ }));
+  expect(screen.getByRole("dialog").querySelector("[data-boundary]")).toBeNull();
 });

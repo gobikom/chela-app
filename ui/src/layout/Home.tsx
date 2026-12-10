@@ -47,6 +47,8 @@ export function Home({ draft, onDraft, folder, recent, onFolder, full, connected
         : folder === null || folder === "" ? t("home.reason.no_folder")
           : draft.trim() === "" ? t("home.reason.empty")
             : null;
+  // While a message is being created or handed to its task, the cards cannot replace what is held.
+  const holding = pending || sending;
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-home>
       <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
@@ -56,13 +58,14 @@ export function Home({ draft, onDraft, folder, recent, onFolder, full, connected
           onFolder={onFolder} busy={sending || busy} focusKey={focusKey}
           folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined} />
         {/* Always mounted so a refusal or the wait is announced. */}
-        <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : sending ? "text-sm text-muted" : "sr-only"}>
-          {error ? t(error) : sending ? t("home.sending") : ""}
+        <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : holding ? "text-sm text-muted" : "sr-only"}>
+          {error ? t(error) : sending ? t("home.sending") : pending ? t("home.reason.pending") : ""}
         </p>
         <section aria-label={t("home.suggestions")} className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2.5">
           {SUGGESTIONS.map(({ key, icon }) => (
-            <button key={key} type="button" data-suggest={key} onClick={() => { onDraft(t(`home.suggest.${key}.prompt`)); document.getElementById("home-input")?.focus(); }}
-              className="flex flex-col gap-1 rounded-2xl border border-line bg-card p-3.5 text-start text-fg motion-safe:transition-colors hover:border-accent/45 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+            <button key={key} type="button" data-suggest={key} aria-disabled={holding || undefined} aria-describedby={holding ? "home-error" : undefined}
+              onClick={() => { if (holding) return; onDraft(t(`home.suggest.${key}.prompt`)); document.getElementById("home-input")?.focus(); }}
+              className="flex flex-col gap-1 rounded-2xl border border-line bg-card p-3.5 text-start text-fg motion-safe:transition-colors hover:border-accent/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
               <span className="text-accent"><Icon name={icon} size={18} /></span>
               <span className="text-[13.5px] font-semibold">{t(`home.suggest.${key}.title`)}</span>
               <span className="text-xs leading-[1.45] text-muted">{t(`home.suggest.${key}.desc`)}</span>

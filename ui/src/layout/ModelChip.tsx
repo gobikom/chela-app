@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { modelLabel, useModelChoice } from "./model-choice";
@@ -28,7 +28,17 @@ export function ModelChip({ disabled = false }: { disabled?: boolean }) {
   const id = useId();
   const selected = choice.selected;
   // A create is waiting: the choice is frozen, so an open popover must not stay editable.
-  useEffect(() => { if (disabled) setAnchor(null); }, [disabled]);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // Closing a popover that holds focus returns it to the chip; a close nobody asked for (a create froze the choice)
+  // moves focus only if it was inside the popover.
+  const closeToChip = (onlyIfInside = false) => {
+    const chip = anchor;
+    const inside = (document.activeElement && document.querySelector('[role="dialog"]')?.contains(document.activeElement)) === true;
+    setAnchor(null);
+    if (chip && (!onlyIfInside || inside)) setTimeout(() => { if (alive.current) chip.focus(); }, 0);
+  };
+  useEffect(() => { if (disabled) closeToChip(true); }, [disabled]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!choice.managed || selected === null) return null;
   const name = modelLabel(selected.id);
   const service = t(`ai.provider.${selected.provider}`);
@@ -61,7 +71,7 @@ export function ModelChip({ disabled = false }: { disabled?: boolean }) {
                 className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
                 <input type="radio" name={`${id}-model`} value={model.id} checked={model.id === selected.id}
                   aria-labelledby={`${id}-${model.id}-n`}
-                  onChange={() => { choice.select(model.id); preferences?.change({ model: model.id }); }}
+                  onChange={() => { choice.select(model.id); preferences?.change({ model: model.id }); closeToChip(); }}
                   className="peer sr-only" />
                 <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
                 <span id={`${id}-${model.id}-n`} className="min-w-0 leading-[1.35]">

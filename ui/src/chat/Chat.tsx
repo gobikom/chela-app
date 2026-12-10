@@ -85,7 +85,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptLost = false, onFirstPromptDone }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptLost = false, firstPromptSent = false, onFirstPromptSent, onFirstPromptDone }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
@@ -97,7 +97,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   firstPrompt?: string | null;
   /** The task cannot take it (it failed to start): show it back in this box with a notice. */
   firstPromptLost?: boolean;
-  onFirstPromptDone?: () => void;
+  /** The socket took the message (it is not yet receipted). */
+  firstPromptSent?: boolean;
+  onFirstPromptSent?: () => void;
+  /** The bridge's answer: "queued" (its `managed_prompt_queued` receipt, or the turn started) or "unknown" (no receipt). */
+  onFirstPromptDone?: (receipt: "queued" | "unknown") => void;
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
@@ -132,12 +136,26 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     },
   });
 
-  // The first prompt of a task started from Home goes out once, as soon as the connection is open. If it cannot
-  // be sent (or the connection is lost for good before that), it is not dropped: it comes back as the draft.
+  // The first prompt of a task started from Home goes out once, as soon as the connection is open. The deck keeps its
+  // own copy until the bridge receipts it (`managed_prompt_queued`, shown as promptStatus "queued", or the turn
+  // starting). If it cannot be sent, or the task gives up before the receipt, it comes back as the draft.
   const firstHandled = useRef(false);
   const [notSent, setNotSent] = useState(false);
   useEffect(() => {
-    if (firstPrompt === null || firstHandled.current) return;
+    if (firstPrompt === null) return;
+    if (firstPromptSent) {
+      // Already handed to the socket (this panel may have remounted): never send twice.
+      firstHandled.current = true;
+      if (firstPromptLost) {
+        // The task gave up before the receipt and Home has a newer draft: the copy comes back here.
+        owner.getState().fail("send_failed");
+        setTimeout(() => restoreDraft.current?.(firstPrompt), 0);
+        setNotSent(true);
+        onFirstPromptDone?.("queued");
+      }
+      return;
+    }
+    if (firstHandled.current) return;
     const lost = firstPromptLost || stopped !== null || connection === "terminal" || connection === "failed";
     if (!lost && !(interactive && connection === "open")) return;
     firstHandled.current = true;
@@ -145,11 +163,23 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (sent !== true) {
       owner.getState().fail(sent === "too_long" ? "prompt_too_long" : "send_failed");
       setTimeout(() => restoreDraft.current?.(firstPrompt), 0);
-      // A dead connection hides `error` behind its own status line, so the notice is its own line, always shown.
       setNotSent(true);
-    } else if (!client.sendPrompt) owner.getState().addUser(firstPrompt);
-    onFirstPromptDone?.();
-  }, [firstPrompt, firstPromptLost, interactive, connection, stopped, client, owner, onFirstPromptDone]);
+      onFirstPromptDone?.("queued");
+    } else if (client.sendPrompt) {
+      onFirstPromptSent?.();
+    } else {
+      owner.getState().addUser(firstPrompt);
+      onFirstPromptDone?.("queued");
+    }
+  }, [firstPrompt, firstPromptSent, firstPromptLost, interactive, connection, stopped, client, owner, onFirstPromptSent, onFirstPromptDone]);
+  // The receipt: the bridge's `managed_prompt_queued` for that prompt (or its turn starting) releases the deck's copy;
+  // no receipt in time ("unknown") keeps the copy but stops blocking Send.
+  const receipt = firstPrompt === null || !firstPromptSent ? null
+    : ((status): "queued" | "unknown" | null => (status === "queued" || status === "unknown" ? status : running ? "queued" : null))(
+      messages.find((m) => m.role === "user" && m.text === firstPrompt)?.promptStatus);
+  useEffect(() => {
+    if (receipt !== null && !firstPromptLost) onFirstPromptDone?.(receipt);
+  }, [receipt, firstPromptLost, onFirstPromptDone]);
 
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".

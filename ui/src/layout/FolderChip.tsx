@@ -60,7 +60,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     return () => { alive.current = false; };
   }, []);
   // A create froze the choice: the popover has nothing left to offer.
-  useEffect(() => { if (disabled) setAnchor(null); }, [disabled]);
+  useEffect(() => { if (disabled) closeToChip(true); }, [disabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (event: { currentTarget: HTMLElement }) => {
     const next = event.currentTarget;
@@ -68,6 +68,14 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     setAnchor((now) => (now === next ? null : next));
   };
   const open = anchor !== null;
+  // Closing a popover that holds focus must not strand it on the page: it goes back to the chip that opened it.
+  // `onlyIfInside`: when the close was not the person's (a create froze the choice), leave focus alone unless it was in the popover.
+  function closeToChip(onlyIfInside = false) {
+    const chip = anchor;
+    const inside = (document.activeElement && document.querySelector('[role="dialog"]')?.contains(document.activeElement)) === true;
+    setAnchor(null);
+    if (chip && (!onlyIfInside || inside)) setTimeout(() => { if (alive.current) chip.focus(); }, 0);
+  }
 
   async function choose() {
     setError(null);
@@ -93,6 +101,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     setError(null);
     onFolder(value);
     setTyped("");
+    closeToChip();
   }
 
   const folderName = folderText(folder, t("ctx.choose_short"));
@@ -133,7 +142,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                 {recent.map((path) => (
                   <label key={path} title={path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent`}>
                     <input type="radio" name={`${id}-folder`} value={path} aria-label={path} checked={path === folder}
-                      onChange={() => onFolder(path)} className="peer sr-only" />
+                      onChange={() => { onFolder(path); closeToChip(); }} className="peer sr-only" />
                     <span aria-hidden="true" className="text-accent"><Icon name="folder" size={16} /></span>
                     <span className="min-w-0 flex-1 leading-[1.35]">
                       <span className="block truncate">{basename(path)}</span>
@@ -177,7 +186,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                   <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-[13px] hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
                     <input type="radio" name={`${id}-safety-choice`} value={choice} checked={preset === choice}
                       aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
-                      onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); }}
+                      onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}
                       className="peer sr-only" />
                     <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
                     <span className="min-w-0 leading-[1.4]">
@@ -194,7 +203,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
               </div>
             </>
           )}
-          <span className={`${NOTE} flex items-center gap-1.5`}><Icon name="shield" size={12} />{t("ctx.never_outside")}</span>
+          {mode === "choose" && <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t("ctx.never_outside")}</span>}
         </PopoverPanel>
       )}
     </>
@@ -267,8 +276,8 @@ export function TaskContextChip(): ReactNode {
             {t("ctx.new_elsewhere")}
           </button>
           {unavailable !== null && <p id={reasonId} className={NOTE}>{unavailable}</p>}
-          {info.sandbox !== "danger-full-access" && (
-            <span className={`${NOTE} flex items-center gap-1.5`}><Icon name="shield" size={12} />{t("ctx.never_outside")}</span>
+          {info.sandbox !== null && info.sandbox !== "danger-full-access" && (
+            <span data-boundary className={`${NOTE} flex items-center gap-1.5`}><Icon name="shield" size={12} />{t("ctx.never_outside")}</span>
           )}
         </PopoverPanel>
       )}
