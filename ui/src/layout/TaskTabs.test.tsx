@@ -22,45 +22,42 @@ it("CLI: marks the task tab while Settings is shown, announces through a sibling
   const user = userEvent.setup();
   const store = setup();
   const tablist = screen.getByRole("tablist");
-  expect(screen.getByRole("tab", { name: "Task 1" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Task 1, Ready" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   apply(store, { type: "approval_status", waiting: true });
-  const tab = screen.getByRole("tab", { name: /^Task 1,\s*Needs your OK$/ });
-  expect(tab).toHaveTextContent("Needs your OK");
+  const tab = screen.getByRole("tab", { name: "Task 1, Needs your OK" });
+  expect(tab).toHaveAttribute("aria-selected", "false");
   const status = screen.getByText("Task 1 needs your OK.").closest('[role="status"]')!;
   expect(tablist.contains(status)).toBe(false);
-  expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
+  expect(within(tablist).getAllByRole("tab")).toHaveLength(1);
   await user.click(tab);
   expect(screen.queryByText("Task 1 needs your OK.")).toBeNull();
-  expect(screen.getByRole("tab", { name: /^Task 1,\s*Needs your OK$/ })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Task 1, Needs your OK" })).toHaveAttribute("aria-selected", "true");
 });
 
-it("CLI: a reply finished behind Settings is 'New reply' and clears on return", async () => {
+it("CLI: a reply finished behind Settings is announced and clears on return", async () => {
   const user = userEvent.setup();
   const store = setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   apply(store, { type: "turn_started" }, { type: "turn_ended", stop_reason: "done" });
-  expect(screen.getByRole("tab", { name: /^Task 1,\s*New reply$/ })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Task 1, Done" })).toBeInTheDocument();
   expect(screen.getByText("Task 1 has a new reply.")).toBeInTheDocument();
-  await user.click(screen.getByRole("tab", { name: /^Task 1,\s*New reply$/ }));
-  expect(screen.getByRole("tab", { name: "Task 1" })).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+  expect(screen.queryByText("Task 1 has a new reply.")).toBeNull();
 });
 
 it("CLI: one Tab stop, a named tablist, and the tab controls a labelled tabpanel (F6)", async () => {
   setup();
   const tablist = screen.getByRole("tablist", { name: "Tasks" });
-  const [task, soon] = within(tablist).getAllByRole("tab") as HTMLElement[];
-  expect(soon).toHaveAttribute("tabindex", "-1");
-  expect(soon).toHaveAttribute("aria-disabled", "true");
-  expect(soon).not.toHaveAttribute("aria-controls");
+  const [task] = within(tablist).getAllByRole("tab") as HTMLElement[];
   const panel = document.getElementById(task!.getAttribute("aria-controls")!)!;
   expect(panel).toHaveAttribute("role", "tabpanel");
   expect(panel).toHaveAttribute("aria-labelledby", task!.id);
-  expect(screen.getByRole("tabpanel", { name: "Task 1" })).toBe(panel);
-  // Only the task tab is reachable by Tab: roving index puts "New task" out of the sequence.
-  await userEvent.setup().tab();
-  const stops = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].filter((el) => el.tabIndex >= 0);
-  expect(stops).toEqual([task]);
+  expect(screen.getByRole("tabpanel", { name: /^Task 1/ })).toBe(panel);
+  // The disabled New task button is out of the tab order and says why.
+  const plus = within(screen.getByRole("banner")).getByRole("button", { name: "New task" });
+  expect(plus).toBeDisabled();
+  expect(plus).toHaveAttribute("title", "Coming soon");
 });
 
 it("has one h1 on the Tasks screen (F12)", () => {
@@ -68,24 +65,8 @@ it("has one h1 on the Tasks screen (F12)", () => {
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
 });
 
-it("CLI: arrows, Home and End rove focus between the task tab and the disabled New task tab (F6)", async () => {
-  const user = userEvent.setup();
-  setup();
-  const [task, soon] = screen.getAllByRole("tab");
-  task!.focus();
-  await user.keyboard("{ArrowRight}");
-  expect(soon).toHaveFocus();
-  await user.keyboard("{ArrowRight}");
-  expect(task).toHaveFocus();
-  await user.keyboard("{ArrowLeft}");
-  expect(soon).toHaveFocus();
-  await user.keyboard("{Home}");
-  expect(task).toHaveFocus();
-  await user.keyboard("{End}");
-  expect(soon).toHaveFocus();
-  // Activating the disabled tab does nothing: the task stays the selected tab.
-  await user.keyboard("{Enter}");
-  expect(task).toHaveAttribute("aria-selected", "true");
-  expect(soon).toHaveAttribute("aria-selected", "false");
-  expect(soon).toHaveAttribute("tabindex", "-1");
+it("CLI: the Changes badge counts the task's changed files", () => {
+  const store = setup();
+  apply(store, { type: "changed_files", files: ["a"], more: 2, outside: 0, unshown: 0, unlisted: false });
+  expect(screen.getByRole("button", { name: "Changes, 3 files" })).toBeInTheDocument();
 });

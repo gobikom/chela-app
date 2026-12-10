@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import { plusButton } from "../test/header";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
 
@@ -49,7 +50,7 @@ async function openScreen(extra: object = choice, taskInfo: object | null = info
   act(() => m.task(first).onopen?.());
   if (taskInfo) act(() => m.task(first).frame(taskInfo));
   const u = user();
-  await u.click(rail("AI services"));
+  await u.click(rail("Settings"));
   return { ...m, u, view };
 }
 
@@ -59,14 +60,14 @@ beforeEach(async () => {
 
 it("opens from the rail with aria-current, keeps the task view mounted, and has one h1 then three h2", async () => {
   const { task } = await openScreen();
-  expect(rail("AI services")).toHaveAttribute("aria-current", "page");
-  expect(rail("Tasks")).not.toHaveAttribute("aria-current");
+  expect(rail("Settings")).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getAllByRole("heading").map((h) => [h.tagName, h.textContent])).toEqual([
-    ["H1", "AI services"], ["H2", "This task"], ["H2", "Model for new tasks"], ["H2", "Services"],
+    ["H1", "Settings"], ["H2", "This task"], ["H2", "Model for new tasks"], ["H2", "Services"],
   ]);
   expect(document.getElementById("composer-input")).not.toBeVisible();
   expect(task(first)).toBeDefined();
-  await user().click(rail("Tasks"));
+  await user().click(screen.getByRole("tab", { name: /^Task 1/ }));
   expect(document.getElementById("composer-input")).toBeVisible();
 });
 
@@ -137,12 +138,12 @@ it("API-key services say the key is set up outside chela app", async () => {
 
 it("renders none of the mockup controls chela cannot back", async () => {
   await openScreen();
-  const body = screen.getByRole("heading", { level: 1 }).parentElement?.textContent ?? "";
-  expect(body).toContain("AI services");
+  const body = screen.getByRole("tabpanel")?.textContent ?? "";
+  expect(body).toContain("See which AI model your tasks use");
   for (const text of ["Connect", "Sign out", "used this week", "% used", "Spending cap", "switch to", "API key:", "Fallback"]) {
     expect(body, text).not.toContain(text);
   }
-  expect(screen.getByRole("heading", { level: 1 }).parentElement?.querySelectorAll('input:not([type="radio"]), textarea, select')).toHaveLength(0);
+  expect(screen.getByRole("tabpanel")?.querySelectorAll('input:not([type="radio"]), textarea, select')).toHaveLength(0);
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
 });
@@ -180,7 +181,8 @@ it("the failed-turn button opens AI services; the choice-mode hint replaces the 
   expect(screen.getByText("Start a new task with another model, then send your message there.")).toBeVisible();
   expect(screen.queryByText(/Restart chela/)).toBeNull();
   await user().click(screen.getByRole("button", { name: "Open AI services" }));
-  expect(rail("AI services")).toHaveAttribute("aria-current", "page");
+  expect(rail("Settings")).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText("This task: model not available")).toBeVisible();
 });
 
@@ -190,12 +192,13 @@ it("the single-task page shows the task and its service, no model radios, and th
   render(<App token="tok" open={open} />);
   act(() => sockets[0]!.onopen?.());
   act(() => sockets[0]!.frame(info({ model: "chatgpt-codex/gpt-6.2-sol" })));
-  await user().click(rail("AI services"));
+  await user().click(rail("Settings"));
   expect(screen.getByText("gpt-6.2-sol · ChatGPT")).toBeVisible();
   expect(screen.queryByText("Model for new tasks")).toBeNull();
   expect(screen.getByText("chela login codex")).toBeVisible();
   await act(() => i18n.changeLanguage("th"));
-  expect(screen.getByRole("heading", { level: 1, name: "บริการ AI" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "ตั้งค่า" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "บริการ AI" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText("เปิด Terminal แล้วพิมพ์:")).toBeVisible();
   expect(screen.getByText("chela app ยังตรวจสถานะการลงชื่อเข้าใช้หรือโควตาไม่ได้")).toBeVisible();
   expect(screen.getByRole("button", { name: "คัดลอก" })).toBeVisible();
@@ -233,7 +236,7 @@ it("CLI route: API-key services still link to the README section (F10)", async (
   render(<App token="tok" open={open} />);
   act(() => sockets[0]!.onopen?.());
   act(() => sockets[0]!.frame(info({ model: "deepseek-v4", provider: "deepseek" })));
-  await user().click(rail("AI services"));
+  await user().click(rail("Settings"));
   const link = screen.getByRole("link", { name: "How to set up an API key" });
   expect(link).toHaveAttribute("href", "https://github.com/gobikom/chela-app#ai-models");
   expect(link).toHaveAttribute("rel", "noopener noreferrer");
@@ -274,7 +277,7 @@ it("the Thai copy-failure text exists", () => {
   expect(i18n.getResource("th", "translation", "ai.copy_failed")).toBe("คัดลอกไม่ได้ เลือกคำสั่งแล้วคัดลอกเอง");
 });
 
-it("Open AI services (failed turn) moves focus to the AI services heading; the rail does not", async () => {
+it("Open AI services (failed turn) moves focus to the Settings heading, on the AI services tab; the rail does not", async () => {
   const m = managed();
   render(<ManagedApp token="fixture" open={m.open} />);
   act(() => m.management().frame(snapshot(choice)));
@@ -282,12 +285,13 @@ it("Open AI services (failed turn) moves focus to the AI services heading; the r
   act(() => m.task(first).frame(info()));
   act(() => { m.task(first).frame({ type: "turn_started" }); m.task(first).frame({ type: "turn_failed", reason: "model_unavailable" }); m.task(first).frame({ type: "turn_ended", stop_reason: "error" }); });
   await user().click(screen.getByRole("button", { name: "Open AI services" }));
-  expect(screen.getByRole("heading", { level: 1, name: "AI services" })).toHaveFocus();
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
 });
 
 it("the rail keeps focus on its own button", async () => {
   await openScreen();
-  expect(rail("AI services")).toHaveFocus();
+  expect(rail("Settings")).toHaveFocus();
 });
 
 it("Change in AI services (New task dialog) moves focus to the AI services heading", async () => {
@@ -295,9 +299,10 @@ it("Change in AI services (New task dialog) moves focus to the AI services headi
   render(<ManagedApp token="fixture" open={m.open} />);
   act(() => m.management().frame(snapshot(choice)));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Change in AI services" }));
-  expect(screen.getByRole("heading", { level: 1, name: "AI services" })).toHaveFocus();
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
 });
 
 it("Change in Settings moves focus to the Settings heading", async () => {
@@ -305,7 +310,7 @@ it("Change in Settings moves focus to the Settings heading", async () => {
   render(<ManagedApp token="fixture" open={m.open} />);
   act(() => m.management().frame(snapshot(choice)));
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Change in Settings" }));
   expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
 });

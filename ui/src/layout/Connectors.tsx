@@ -1,8 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { CopyCommand } from "../ui/CopyCommand";
-import { useHeadingFocus } from "./AppShell";
-import { BOX, NOTE, SECTION, Screen } from "./screen";
+import { BOX, NOTE, SECTION } from "./screen";
 
 /** Rule #21: connector names are user-written. No checked data path exists yet, so this stays off. */
 export const SHOW_CONNECTOR_NAMES = false;
@@ -12,11 +11,11 @@ const LIST_COMMAND = "chela mcp list";
 /** Read-only: how many connectors were connected for the visible task, and where they are set up. No names, no toggles. */
 export function Connectors() {
   const { t } = useTranslation();
-  const heading = useHeadingFocus();
   const { info } = useVisibleTask();
   const count = info?.connectors ?? null;
   return (
-    <Screen title={t("connectors.title")} intro={t("connectors.intro")} heading={heading}>
+    <div>
+      <p className="text-[13px] text-muted">{t("connectors.intro")}</p>
       <h2 className={SECTION}>{t("connectors.this_task")}</h2>
       <div className={BOX}>
         <p className="font-semibold">
@@ -29,6 +28,6 @@ export function Connectors() {
       <h2 className={SECTION}>{t("connectors.memory_title")}</h2>
       <p className="text-sm">{t("connectors.memory")}</p>
       <p className={NOTE}>{t("connectors.cant_manage")}</p>
-    </Screen>
+    </div>
   );
 }

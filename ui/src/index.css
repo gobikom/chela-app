@@ -2,28 +2,88 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Tokens mirror mockup v6 (hex in the comment). Solid tokens are `H S% L%` triplets so Tailwind can tint them. */
 :root {
   color-scheme: dark;
-  --bg: 0 0% 4.7%; /* #0C0C0C */
-  --panel: 0 0% 8.6%; /* #161616 */
-  --raised: 0 0% 11%; /* #1C1C1C bubble, composer, selected tab */
-  --fg: 0 0% 93%; /* #EDEDED */
-  --muted: 0 0% 62%; /* #9E9E9E */
-  --line: 0 0% 16.5%; /* #2A2A2A decorative borders only */
-  --control-border: 0 0% 44%; /* #707070 control boundaries, 3:1 */
-  --accent: 187.9 85.7% 53.3%; /* #22D3EE chela cyan */
-  --accent-fg: 191 87% 9%; /* #03242B text on cyan */
-  --warn: 38 91% 55%; /* amber */
+  --bg: 0 0% 4.71%; /* #0c0c0c */
+  --panel: 0 0% 7.06%; /* #121212 */
+  --card: 0 0% 9.41%; /* #181818 group / card surface */
+  --raised: 0 0% 12.55%; /* #202020 popover, modal, bubble */
+  --ctl: 0 0% 11.37%; /* #1d1d1d control fill */
+  --ctl-h: 0 0% 14.9%; /* #262626 control hover, selected tab */
+  --fg: 60 13.04% 95.49%; /* #f5f5f2 */
+  --text2: 60 6.25% 81.18%; /* #d2d2cc secondary text */
+  --muted: 60 3.87% 64.51%; /* #a8a8a1 */
+  --dim: 60 3.41% 59.8%; /* #9c9c95 placeholders, quiet glyphs */
+  --line: 0 0% 100% / 0.08; /* decorative borders only (v6 --line) */
+  --line2: 0 0% 100% / 0.14; /* v6 --line2: control outlines that also carry a text label */
+  --control-border: 0 0% 43.92%; /* #707070 boundary of a bare control, 3:1 */
+  --accent: 187.94 85.71% 53.33%; /* #22d3ee chela cyan */
+  --accent-fg: 190.5 86.96% 9.02%; /* #03242b text on cyan */
+  --accent-t: 186.99 92.41% 69.02%; /* #67e8f9 cyan text on a dark or tinted surface */
+  --warn: 38.74 100% 56.27%; /* #ffb020 */
+  --bad: 357.74 100% 73.92%; /* #ff7a7f */
+  --ok: 127.35 61.25% 68.63%; /* #7ee08a */
   --radius: 10px;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
 }
 
 body {
   @apply bg-bg font-sans text-fg antialiased;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
-/* Letter-spacing pulls Thai vowels and tone marks away from their consonants (and uppercase does nothing in Thai). */
+/* Below the 960x640 design minimum the page scrolls instead of clipping the shell. */
+@media (max-width: 959px), (max-height: 639px) {
+  body {
+    overflow: auto;
+  }
+}
+
+/* Every control shows a focus ring even when its own classes forget to. Components with a tighter box override the offset. */
+:focus-visible {
+  outline: 2px solid hsl(var(--accent));
+  outline-offset: 2px;
+}
+
+[role="tab"]:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Thai: v6 stack (IBM Plex Sans Thai first) and looser leading; letter-spacing pulls vowels and tone marks away from their consonants. */
+:lang(th) body,
+body:lang(th) {
+  font-family: "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  line-height: 1.6;
+}
+
 :lang(th) .tracking-wide {
   letter-spacing: normal;
+}
+
+@layer components {
+  /* v6 type roles: page title and the small uppercase section label. */
+  .h1 {
+    @apply m-0 text-[22px] font-bold leading-[1.3] tracking-[-0.02em];
+  }
+  .lbl {
+    @apply text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted;
+  }
+  :lang(th) .h1 {
+    letter-spacing: 0;
+    line-height: 1.45;
+  }
+  :lang(th) .lbl {
+    letter-spacing: 0.01em;
+    font-size: 12.5px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

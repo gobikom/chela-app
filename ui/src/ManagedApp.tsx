@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
-import { AppShell, STRIP, TaskView } from "./layout/AppShell";
+import { AppShell, TaskView } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
 import { ModelCatalogProvider } from "./layout/model-choice";
 import { PreferencesProvider } from "./layout/preferences";
@@ -21,7 +21,6 @@ export function ManagedApp({ token, open }: Props) {
     <AppShell>
       {token ? <ManagedSession key={token} token={token} open={open} />
         : <>
-          <div className={STRIP} />
           <TaskView><p className="p-4 text-sm text-warn">{t("status.no_token")}</p></TaskView>
         </>}
     </AppShell>
@@ -42,9 +41,11 @@ function ManagedSession({ token, open }: Props & { token: string }) {
 
   const alarm = state.status === "failed" || state.fault !== null
     || (state.outcome !== null && state.outcome !== "accepted" && !inline(state.outcome));
+  // Connected and nothing wrong: the line stays for screen readers only, so the page matches v6 (no status strip).
+  const quiet = state.status === "ready" && state.fault === null && !alarm;
   const notice = (
     <>
-      <p ref={status} role="status" tabIndex={-1} className={`px-3 py-1 text-sm ${alarm ? "text-warn" : "text-muted"}`}>
+      <p ref={status} role="status" tabIndex={-1} className={quiet ? "sr-only" : `shrink-0 px-5 py-1.5 text-[13px] ${alarm ? "text-warn" : "text-muted"}`}>
         {[
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),
@@ -53,7 +54,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         ].filter(Boolean).join(" ")}
       </p>
       {state.status === "failed" && (
-        <div className="px-3 pb-1">
+        <div className="shrink-0 px-5 pb-1">
           <Button variant="ghost" onClick={() => {
             status.current?.focus();
             manager?.retry();

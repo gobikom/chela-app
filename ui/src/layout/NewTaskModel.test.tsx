@@ -3,6 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
+import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
 
@@ -45,7 +46,7 @@ beforeEach(async () => {
 
 it("shows the Model line with the default and a Change link when two or more models are offered", async () => {
   setup();
-  await user().click(screen.getByRole("button", { name: "New task" }));
+  await user().click(plusButton());
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText("Model: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "Change in AI services" })).toBeVisible();
@@ -53,7 +54,7 @@ it("shows the Model line with the default and a Change link when two or more mod
 
 it("has no Model line with one model or none", async () => {
   setup([CLAUDE]);
-  await user().click(screen.getByRole("button", { name: "New task" }));
+  await user().click(plusButton());
   expect(screen.queryByText(/^Model:/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Change in AI services" })).toBeNull();
 });
@@ -61,12 +62,13 @@ it("has no Model line with one model or none", async () => {
 it("Change in AI services closes the dialog and shows the screen; the choice then shows in the dialog and is sent", async () => {
   const management = setup();
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Change in AI services" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.getByRole("heading", { level: 1, name: "AI services" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
   await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   expect(screen.getByText("Model: gpt-6.2 · ChatGPT")).toBeVisible();
   await u.click(screen.getByRole("button", { name: "Start task" }));
   expect(sent(management)).toMatchObject({ type: "create", folder: "~/shop", sandbox: "workspace-write", model: GPT.id });
@@ -75,7 +77,7 @@ it("Change in AI services closes the dialog and shows the screen; the choice the
 it("omits model while the choice is the default, so old creates stay byte-identical", async () => {
   const management = setup();
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Start task" }));
   expect(Object.keys(sent(management)).sort()).toEqual(["folder", "request", "sandbox", "type"]);
 });
@@ -83,10 +85,10 @@ it("omits model while the choice is the default, so old creates stay byte-identi
 it("model_not_offered: inline message, dialog stays open, choice resets to the default, focus on Change", async () => {
   const management = setup();
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Change in AI services" }));
   await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Start task" }));
   expect(sent(management).model).toBe(GPT.id);
   act(() => management.frame({ type: "rejected", reason: "model_not_offered" }));
@@ -102,7 +104,7 @@ it("model_not_offered: inline message, dialog stays open, choice resets to the d
 it("is localized in Thai", async () => {
   await i18n.changeLanguage("th");
   setup();
-  await user().click(screen.getByRole("button", { name: "งานใหม่" }));
+  await user().click(plusButton());
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText("โมเดล: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
   expect(within(dialog).getByRole("button", { name: "เปลี่ยนในบริการ AI" })).toBeVisible();
@@ -111,10 +113,10 @@ it("is localized in Thai", async () => {
 it("model_not_offered with one model left: the alert still shows and focus falls back to Start", async () => {
   const management = setup();
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Change in AI services" }));
   await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Start task" }));
   act(() => management.frame({
     type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models: [CLAUDE], default_model: CLAUDE.id,
@@ -129,12 +131,12 @@ it("model_not_offered with one model left: the alert still shows and focus falls
 it("a stale model choice is dropped when the catalog no longer lists it", async () => {
   const management = setup();
   const u = user();
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   await u.click(screen.getByRole("button", { name: "Change in AI services" }));
   await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
   const snap = (models: object[]) => ({ type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models, default_model: CLAUDE.id });
   act(() => management.frame(snap([CLAUDE])));
   act(() => management.frame(snap([CLAUDE, GPT])));
-  await u.click(screen.getByRole("button", { name: "New task" }));
+  await u.click(plusButton());
   expect(within(screen.getByRole("dialog")).getByText("Model: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
 });

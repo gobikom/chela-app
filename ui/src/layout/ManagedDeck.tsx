@@ -4,27 +4,21 @@ import { useTranslation } from "react-i18next";
 import { connect, type Client } from "../bridge/client";
 import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
-import { type Attention, useTaskAttention } from "../bridge/attention";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type TaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
-import { STRIP, TaskView, useSection } from "./AppShell";
-import { TabLabel, dotClass } from "./AttentionChip";
+import { Icon } from "../ui/icons";
+import { TaskView, useChangesBadge, useNewTaskAction, useSection } from "./AppShell";
 import { FolderBar } from "./FolderBar";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport } from "./TaskStatus";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
-
-// Tab dot colour only; the same phase is announced as text in "Task updates".
-const PHASE_DOT: Record<TaskPhase, string> = {
-  ready: "bg-accent", starting: "bg-muted", closing: "bg-muted",
-  stopped: "bg-warn", unconfirmed: "bg-warn", failed: "bg-warn", failed_unconfirmed: "bg-warn",
-};
 
 /** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
 function VisibleTask({ store, children }: { store: TaskStore | null; children: ReactNode }) {
@@ -36,33 +30,20 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-/**
- * Reports one task's attention up to the deck (which draws the tab and the announcement outside the task view).
- * The selected-store reporter (`onVisible`) cannot serve: tabs need every task, not only the selected one.
- * Lives inside the task's owner and renders nothing.
- */
-function AttentionReporter({ id, visible, interactive, onAttention }: {
-  id: TaskId; visible: boolean; interactive: boolean;
-  onAttention: (id: TaskId, attention: Attention | null) => void;
-}) {
-  const attention = useTaskAttention(visible, interactive);
-  useEffect(() => { onAttention(id, attention); }, [id, attention, onAttention]);
-  useEffect(() => () => onAttention(id, null), [id, onAttention]);
-  return null;
-}
-
-function Panel({ task, token, open, selected, initial, barSlot, onVisible, onAttention }: {
+function Panel({ task, number, token, open, selected, initial, closeDisabled, onClose, onVisible, onReport }: {
   task: ManagedTask;
-  /** The strip's right-hand slot: the selected task's folder bar is drawn there, whatever section is showing. */
-  barSlot: HTMLElement | null;
+  /** The task's 1-based position, for the close button's name. */
+  number: number;
   token: string;
   open?: Open;
   selected: boolean;
   initial: boolean;
+  closeDisabled: boolean;
+  onClose: () => void;
   /** Reports this task's store while it is the selected one, so AI services can read the visible task. */
   onVisible: (update: (current: TaskStore | null) => TaskStore | null) => void;
-  /** Reports this task's attention (null when none, and on unmount). Must be a stable callback. */
-  onAttention: (id: TaskId, attention: Attention | null) => void;
+  /** Reports this task (null on unmount). Must be a stable callback. */
+  onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const { t } = useTranslation();
   const { section } = useSection();
@@ -108,9 +89,17 @@ function Panel({ task, token, open, selected, initial, barSlot, onVisible, onAtt
       className={selected ? "flex min-h-0 flex-1 flex-col" : undefined}
     >
       <TaskOwner store={store}>
-        <AttentionReporter id={task.task} visible={selected && section === "tasks"}
-          interactive={ready && client !== null} onAttention={onAttention} />
-        {selected && barSlot && createPortal(<FolderBar />, barSlot)}
+        <TaskReporter id={task.task} visible={selected && section === "tasks"} phase={task.phase}
+          interactive={ready && client !== null} onReport={onReport} />
+        {/* The task's own header row: where it works and how much it may change, plus Close. */}
+        <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
+          <FolderBar />
+          <button data-task-action="close" type="button" aria-label={t("tabs.close", { number })} title={t("tabs.close", { number })}
+            disabled={closeDisabled} onClick={onClose}
+            className="ms-auto grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg disabled:opacity-50">
+            <Icon name="x" size={14} />
+          </button>
+        </div>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
           <section className="min-h-0">
@@ -168,18 +157,26 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const busy = inFlight || saving;
   const dialogOpen = useRef(false);
   dialogOpen.current = dialog;
-  // Per-task attention, reported by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
-  const [attention, setAttention] = useState<Record<TaskId, Attention>>({});
-  const onAttention = useCallback((id: TaskId, next: Attention | null) => {
-    setAttention((all) => {
-      if ((all[id] ?? null) === next) return all;
-      const copy = { ...all };
-      if (next === null) delete copy[id];
-      else copy[id] = next;
-      return copy;
+  // Per-task report (attention, tab state, changed files, folder), sent by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
+  const [reports, setReports] = useState<Record<TaskId, TaskReport>>({});
+  const onReport = useCallback((id: TaskId, next: TaskReport | null) => {
+    setReports((all) => {
+      const now = all[id];
+      if (next === null) {
+        if (!now) return all;
+        const copy = { ...all };
+        delete copy[id];
+        return copy;
+      }
+      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder) return all;
+      return { ...all, [id]: next };
     });
   }, []);
-  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
+  const attentionOf = (id: TaskId) => reports[id]?.attention ?? null;
+  const stateLabel = useStateLabel();
+  const tabTitle = useTabTitle();
+  const { headerSlot } = useSection();
+  useChangesBadge(tasks.reduce((sum, task) => sum + (reports[task.task]?.changes ?? 0), 0));
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];
   const exitUnconfirmed = current?.phase === "unconfirmed" || current?.phase === "failed_unconfirmed";
@@ -297,73 +294,73 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const unlistedFailures = failedNotices.filter((id) =>
     !tasks.some((task) => task.task === id && startupFailed(task.phase)));
 
+  const newTaskAvailable = connected && !busy && tasks.length < 2;
+  const openNewTask = () => {
+    // Leave Settings first so the task view is what the dialog opens over.
+    flushSync(() => show("tasks"));
+    setDialog(true);
+  };
+  useNewTaskAction({ available: newTaskAvailable, open: openNewTask });
+  const headerContent = (
+    <>
+      <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
+        {tasks.map((task, index) => {
+          const selected = current?.task === task.task;
+          const report = reports[task.task];
+          const state = report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
+          const title = tabTitle(index + 1, report?.folder ?? null);
+          const words = stateLabel(state);
+          const on = selected && section === "tasks";
+          return (
+            <button
+              key={task.task}
+              id={`tab-${task.task}`}
+              type="button"
+              role="tab"
+              aria-controls={`panel-${task.task}`}
+              aria-selected={on}
+              title={`${title} — ${words}`}
+              className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-[13px] font-medium motion-safe:transition-colors hover:bg-ctl hover:text-fg ${on ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => { setRequested(task.task); show("tasks"); }}
+              onKeyDown={(event) => {
+                const { key } = event;
+                if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+                event.preventDefault();
+                const direction = key === "ArrowLeft" ? -1 : 1;
+                const nextIndex = key === "Home" ? 0
+                  : key === "End" ? tasks.length - 1
+                    : (index + direction + tasks.length) % tasks.length;
+                const next = tasks[nextIndex];
+                if (!next) return;
+                setRequested(next.task);
+                show("tasks");
+                document.getElementById(`tab-${next.task}`)?.focus();
+              }}
+            >
+              <StatusIcon state={state} />
+              <span className="min-w-0 truncate">{title}</span>
+              <span className="sr-only">{`, ${words}`}</span>
+            </button>
+          );
+        })}
+      </div>
+      <button ref={newTask} data-task-action="new" type="button" title={t("tabs.new")}
+        className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg disabled:opacity-50"
+        disabled={!newTaskAvailable} onClick={openNewTask}>
+        <Icon name="plus" size={16} />
+        <span className="sr-only">{t("tabs.new")}</span>
+      </button>
+    </>
+  );
+
   return (
     <div className="flex flex-1 min-h-0 flex-col"
       onFocusCapture={(event) => { if (event.target instanceof HTMLElement) lastFocus.current = event.target; }}
       onBlurCapture={(event) => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) lastFocus.current = null;
       }}>
-      <div className={STRIP}>
-        <div role="tablist" aria-label={t("tabs.label")} className="flex gap-1">
-          {tasks.map((task, index) => {
-            const selected = current?.task === task.task;
-            const marked = attention[task.task] ?? null;
-            return (
-              <button
-                key={task.task}
-                id={`tab-${task.task}`}
-                type="button"
-                role="tab"
-                aria-controls={`panel-${task.task}`}
-                aria-selected={selected}
-                className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm motion-safe:transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-raised font-semibold text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted hover:text-fg"}`}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => { setRequested(task.task); show("tasks"); }}
-                onKeyDown={(event) => {
-                  const { key } = event;
-                  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
-                  event.preventDefault();
-                  const direction = key === "ArrowLeft" ? -1 : 1;
-                  const nextIndex = key === "Home" ? 0
-                    : key === "End" ? tasks.length - 1
-                      : (index + direction + tasks.length) % tasks.length;
-                  const next = tasks[nextIndex];
-                  if (!next) return;
-                  setRequested(next.task);
-                  show("tasks");
-                  document.getElementById(`tab-${next.task}`)?.focus();
-                }}
-              >
-                <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${dotClass(marked, PHASE_DOT[task.phase])}`} />
-                <TabLabel text={t("tabs.named", { number: index + 1 })} attention={marked} />
-              </button>
-            );
-          })}
-        </div>
-        <button ref={newTask} data-task-action="new" type="button" title={t("tabs.new")}
-          className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-raised hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-          disabled={!connected || busy || tasks.length >= 2} onClick={() => {
-            // Leave Settings first so the task view is what the dialog opens over.
-            flushSync(() => show("tasks"));
-            setDialog(true);
-          }}>
-          <span aria-hidden="true">+</span>
-          <span className="sr-only">{t("tabs.new")}</span>
-        </button>
-        {tasks.map((task, index) => (
-          <button
-            key={task.task}
-            data-task-action="close"
-            type="button"
-            className="rounded-md px-2 py-1 text-xs text-muted hover:text-fg disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-            disabled={!connected || busy || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
-            onClick={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
-          >
-            {t("tabs.close", { number: index + 1 })}
-          </button>
-        ))}
-        <div ref={setBarSlot} className="ms-auto flex min-w-0 max-[720px]:min-w-[8rem] flex-1 justify-end" />
-      </div>
+      {headerSlot ? createPortal(headerContent, headerSlot) : <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-3 py-2">{headerContent}</div>}
       {/* Notice and live status stay outside TaskView so they remain visible and announced on Settings. */}
       {notice}
       {/* Always mounted: a region that appears already filled is often not announced. */}
@@ -378,7 +375,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
         ))}
         {/* Only for a task the user is not looking at; the visible one announces through Chat. Keyed by kind: a change re-announces, no change does not. */}
         {tasks.map((task, index) => {
-          const kind = attention[task.task];
+          const kind = attentionOf(task.task);
           return kind && !(section === "tasks" && current?.task === task.task)
             ? <p key={`attention-${task.task}-${kind}`} className="sr-only">{t(`attention.announce.${kind}`, { number: index + 1 })}</p>
             : null;
@@ -408,7 +405,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
         tabIndex={-1} className="px-3 text-sm text-muted">
         {connected && !current && t("tabs.empty")}
       </div>
-      {tasks.map((task) => (
+      {tasks.map((task, index) => (
         <Panel
           key={task.task}
           task={task}
@@ -416,9 +413,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           open={open}
           selected={current?.task === task.task}
           initial={task.request === null}
-          barSlot={barSlot}
+          number={index + 1}
+          closeDisabled={!connected || busy || (task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped")}
+          onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
-          onAttention={onAttention}
+          onReport={onReport}
         />
       ))}
       </TaskView>
@@ -431,7 +430,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           inFlight={inFlight}
           outcome={outcome}
           start={(folder) => startIn(folder)}
-          openSettings={() => { setDialog(false); show("settings", { focusHeading: true }); }}
+          openSettings={() => { setDialog(false); show("safety_settings", { focusHeading: true }); }}
           openAiServices={() => { setDialog(false); show("ai_services", { focusHeading: true }); }}
           close={(accepted) => {
             // After a cancel the "+" button gets focus back (once the dialog's inert backdrop is gone);

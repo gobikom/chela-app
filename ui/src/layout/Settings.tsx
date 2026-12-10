@@ -2,52 +2,73 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
-import { useHeadingFocus } from "./AppShell";
+import { PageTabs } from "../ui/PageTabs";
+import { AiServices } from "./AiServices";
+import { useHeadingFocus, useSection } from "./AppShell";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
+import { CARD, NOTE, Page } from "./screen";
 
-const SECTION = "mb-2 mt-8 text-xs font-semibold uppercase tracking-wide text-muted";
-const CARD = "divide-y divide-line rounded-md border border-line bg-panel";
+export type SettingsTab = "ai" | "safety" | "display" | "about";
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-[52px] items-center justify-between gap-4 px-4 py-2 text-sm">
-      <span>{label}</span>
+    <div data-row className="flex min-h-[58px] flex-wrap items-center gap-3 px-4 py-3 text-sm">
+      <div className="flex min-w-0 grow flex-col">
+        <span>{label}</span>
+        {hint && <span className="text-[13px] text-muted">{hint}</span>}
+      </div>
       {children}
     </div>
   );
 }
 
-/** Only settings that work today; rows without a backend are left out (issue #185). */
+/** Only settings that work today; rows without a backend are left out (issue #185). Grouped into v6's four tabs. */
 export function Settings() {
   const { t } = useTranslation();
   const heading = useHeadingFocus();
   const preferences = usePreferences();
+  const { settingsTab, setSettingsTab } = useSection();
+  const tabs = [
+    { id: "ai", label: t("settings.tab.ai") },
+    { id: "safety", label: t("settings.tab.safety") },
+    { id: "display", label: t("settings.tab.display") },
+    { id: "about", label: t("settings.tab.about") },
+  ] as const;
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-[780px] px-6 py-8">
-        <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold outline-none">{t("settings.title")}</h1>
-        <h2 className={SECTION}>{t("settings.safety")}</h2>
-        <SafetyChoiceSection />
-        {preferences?.available && <p className="mt-2 text-sm text-muted">{t("settings.remembered")}</p>}
-        <h2 className={SECTION}>{t("settings.display")}</h2>
-        <div className={CARD}>
-          <Row label={t("lang.label")}><LanguageSwitch /></Row>
-          <Row label={t("settings.theme")}><span className="text-muted">{t("settings.theme_dark")}</span></Row>
-        </div>
-        {preferences?.available && (
-          // Always in the page once saving exists, so a screen reader announces the text when it appears.
-          <p role="status" className="mt-2 text-sm text-warn">{preferences.notSavedSettings ? t("settings.not_saved") : ""}</p>
+    <Page title={t("settings.title")} heading={heading}>
+      <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={settingsTab} onChange={setSettingsTab}>
+        {settingsTab === "ai" && <AiServices />}
+        {settingsTab === "safety" && (
+          <div>
+            <p className="mb-3 text-[13px] text-muted">{t("settings.safety_intro")}</p>
+            <SafetyChoiceSection />
+            {preferences?.available && <p className={NOTE}>{t("settings.remembered")}</p>}
+            <p className="mt-3 rounded-xl bg-card px-3.5 py-2.5 text-[13px] text-text2">{t("settings.never_outside")}</p>
+          </div>
         )}
-        <h2 className={SECTION}>{t("settings.about")}</h2>
-        <div className={CARD}>
-          <Row label={t("settings.version")}>
-            <span className="font-mono text-muted">{t("settings.version_value", { version })}</span>
-          </Row>
-        </div>
-        <p className="mt-6 text-sm text-muted">{t("settings.more_soon")}</p>
-      </div>
-    </div>
+        {settingsTab === "display" && (
+          <div className={CARD}>
+            <Row label={t("lang.label")} hint={t("settings.lang_hint")}><LanguageSwitch /></Row>
+            <Row label={t("settings.theme")}><span className="text-[13px] text-muted">{t("settings.theme_dark")}</span></Row>
+          </div>
+        )}
+        {settingsTab === "about" && (
+          <>
+            <div className={CARD}>
+              <Row label={t("settings.version")}>
+                <span className="font-mono text-xs text-muted">{t("settings.version_value", { version })}</span>
+              </Row>
+            </div>
+            <p className="text-sm text-muted">{t("settings.more_soon")}</p>
+          </>
+        )}
+      </PageTabs>
+      {preferences?.available && (
+        // Always in the page once saving exists, so a screen reader announces the text when it appears.
+        <p role="status" className="text-sm text-warn">{preferences.notSavedSettings ? t("settings.not_saved") : ""}</p>
+      )}
+    </Page>
   );
 }

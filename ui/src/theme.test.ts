@@ -38,6 +38,23 @@ const over = (fg: string, alpha: number, bg: string): Rgb => {
 const SURFACES = ["bg", "panel", "raised"];
 
 describe("theme contrast", () => {
+  it("uses the v6 text tokens: muted #a8a8a1 and dim #9c9c95 (P0-13)", () => {
+    const hex = (name: string) => rgb(token(name)).map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+    expect(hex("muted")).toBe("a8a8a1");
+    expect(hex("dim")).toBe("9c9c95");
+    expect(hex("accent-t")).toBe("67e8f9");
+    expect(hex("bg")).toBe("0c0c0c");
+  });
+  it("meets 4.5:1 for the v6 secondary tokens on every surface, tab states and chips included", () => {
+    for (const text of ["text2", "dim", "accent-t", "ok", "bad"]) {
+      for (const surface of [...SURFACES, "card", "ctl", "ctl-h"]) expect(ratio(text, surface), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(ratio("muted", "ctl-h")).toBeGreaterThanOrEqual(4.5);
+    // Status icon tints (tab): text over its own 12-14% tint on the selected-tab surface.
+    for (const [text, alpha] of [["warn", 0.12], ["accent-t", 0.12], ["ok", 0.12], ["bad", 0.14]] as const) {
+      expect(contrast(rgb(token(text)), over(text, alpha, "ctl-h")), `${text} icon on tint`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
   it("meets WCAG text contrast for muted text", () => {
     expect(ratio("muted", "panel")).toBeGreaterThanOrEqual(4.5);
     expect(ratio("muted", "bg")).toBeGreaterThanOrEqual(4.5);

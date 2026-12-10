@@ -4,7 +4,7 @@ import { connect, type Client } from "./bridge/client";
 import { TaskOwner } from "./bridge/owner";
 import { createTaskStore, type TaskStore } from "./bridge/store";
 import { Chat } from "./chat/Chat";
-import { AppShell, STRIP, TaskView, useSection } from "./layout/AppShell";
+import { AppShell, TaskView } from "./layout/AppShell";
 import { FolderBar } from "./layout/FolderBar";
 import { SafetyModeProvider } from "./layout/safety";
 import { CLI_PANEL, CLI_TAB, TaskTabs } from "./layout/TaskTabs";
@@ -32,30 +32,17 @@ export function App({ store: given, token, open }: Props) {
     <TaskOwner store={store}>
       <AppShell>
         <SafetyModeProvider mode="fixed">
-        <div className={STRIP}>
-          <BackToTask />
-          <FolderBar />
-        </div>
-        <TaskView panel={{ id: CLI_PANEL, labelledBy: CLI_TAB }}
-          className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
-          <section className="min-h-0">{client && <Chat client={client} />}
-            {missing && <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}</section>
-          <Workspace />
+        <TaskTabs />
+        <TaskView panel={{ id: CLI_PANEL, labelledBy: CLI_TAB }} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5"><FolderBar /></div>
+          <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
+            <section className="min-h-0">{client && <Chat client={client} />}
+              {missing && <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}</section>
+            <Workspace />
+          </div>
         </TaskView>
         </SafetyModeProvider>
       </AppShell>
     </TaskOwner>
-  );
-}
-
-/** The task tabs; activating the task tab (not the disabled "New task" one) returns from Settings to the task. */
-function BackToTask() {
-  const { show } = useSection();
-  return (
-    <div className="flex-1" onClick={(event) => {
-      if (event.target instanceof Element && !event.target.closest('[aria-disabled="true"]')) show("tasks");
-    }}>
-      <TaskTabs />
-    </div>
   );
 }

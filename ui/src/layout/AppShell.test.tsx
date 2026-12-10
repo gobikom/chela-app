@@ -2,14 +2,23 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
-import { AppShell, TaskView } from "./AppShell";
+import { AppShell, TaskView, useChangesBadge, useNewTaskAction } from "./AppShell";
 
-const NAMES = ["Tasks", "Skills", "Instructions", "AI services", "Connectors", "Changed files", "Settings"];
+const NAMES = ["New task", "Changes", "Customize", "Settings"];
 const rail = () => within(screen.getByRole("navigation", { name: "App sections" })).getAllByRole("button");
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
+
+function Badge({ count }: { count: number }) {
+  useChangesBadge(count);
+  return null;
+}
+function Action({ available, open }: { available: boolean; open: () => void }) {
+  useNewTaskAction({ available, open });
+  return null;
+}
 
 it("shows the chela brand in the banner and the body inside main", () => {
   render(<AppShell><p>body</p></AppShell>);
@@ -20,50 +29,61 @@ it("shows the chela brand in the banner and the body inside main", () => {
   expect(banner.parentElement).toBe(main.parentElement);
 });
 
-it("lists the 7 app sections in order with Tasks current and AI services and Settings available", () => {
+it("lists exactly 4 icon-only rail buttons in order, each with an accessible name and no visible text", () => {
   render(<AppShell><p>body</p></AppShell>);
   const buttons = rail();
-  expect(buttons.map((b) => b.textContent)).toEqual(NAMES);
-  buttons.forEach((button, i) => expect(button).toHaveAccessibleName(NAMES[i]));
-  expect(buttons[0]).toHaveAttribute("aria-current", "page");
-  expect(buttons[0]).not.toHaveAttribute("aria-disabled");
-  const settings = buttons[6]!;
-  expect(settings).not.toHaveAttribute("aria-current");
-  expect(settings).not.toHaveAttribute("aria-disabled");
-  expect(settings).not.toHaveAttribute("aria-describedby");
-  expect(settings).not.toHaveAccessibleDescription("Coming soon");
-  expect(settings).toHaveAttribute("title", "Settings");
-  const ai = buttons[3]!;
-  expect(ai).not.toHaveAttribute("aria-disabled");
-  expect(ai).not.toHaveAttribute("aria-current");
-  expect(ai).toHaveAttribute("title", "AI services");
-  for (const button of [buttons[1]!, buttons[2]!, buttons[4]!]) {
-    expect(button).not.toHaveAttribute("aria-disabled");
+  expect(buttons).toHaveLength(4);
+  buttons.forEach((button, i) => {
+    expect(button).toHaveAccessibleName(NAMES[i]);
+    expect(button.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
     expect(button).not.toHaveAttribute("aria-current");
-  }
-  expect(buttons[5]).toHaveAttribute("aria-disabled", "true");
-  expect(buttons[5]).toHaveAccessibleDescription("Coming soon");
+  });
+  // No task owner on this page: New task does nothing yet and says so.
+  expect(buttons[0]).toHaveAttribute("aria-disabled", "true");
+  expect(buttons[0]).toHaveAccessibleDescription("Coming soon");
+  for (const button of buttons.slice(1)) expect(button).not.toHaveAttribute("aria-disabled");
 });
 
-it.each([["Skills", "Skills"], ["Instructions", "Instructions"], ["Connectors", "Connectors"]])("%s opens its screen from the rail", async (name, heading) => {
-  render(<AppShell><TaskView><p>body</p></TaskView></AppShell>);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name }));
-  expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("heading", { name: heading, level: 1 })).toBeInTheDocument();
+it("shows the Changes count in its name and a badge, only when files changed", () => {
+  const view = render(<AppShell><Badge count={0} /></AppShell>);
+  expect(screen.getByRole("button", { name: "Changes" })).toBeInTheDocument();
+  expect(document.querySelector("[data-badge]")).toBeNull();
+  view.rerender(<AppShell><Badge count={14} /></AppShell>);
+  const changes = screen.getByRole("button", { name: "Changes, 14 files" });
+  expect(changes.querySelector("[data-badge]")).toHaveTextContent("14");
+  view.rerender(<AppShell><Badge count={1} /></AppShell>);
+  expect(screen.getByRole("button", { name: "Changes, 1 file" })).toBeInTheDocument();
 });
 
-it("Changed files does nothing when activated", async () => {
+it("gives every rail button a tooltip label that shows on focus and hover and is dismissed by Escape", async () => {
   render(<AppShell><p>body</p></AppShell>);
   const user = userEvent.setup();
-  const main = screen.getByRole("main");
-  const item = screen.getByRole("button", { name: "Changed files" });
+  const settings = screen.getByRole("button", { name: "Settings" });
+  const tip = settings.querySelector<HTMLElement>("[data-tip]")!;
+  expect(tip).toHaveTextContent("Settings");
+  expect(tip).toHaveAttribute("aria-hidden", "true");
+  expect(tip.className).toContain("group-focus-visible:opacity-100");
+  expect(tip.className).toContain("group-hover:opacity-100");
+  settings.focus();
+  await user.keyboard("{Escape}");
+  expect(tip.className).not.toContain("group-focus-visible:opacity-100");
+  await user.hover(settings);
+  expect(tip.className).toContain("group-focus-visible:opacity-100");
+});
+
+it("runs New task only while the deck says it can, and marks the rest as not current", async () => {
+  const user = userEvent.setup();
+  let opened = 0;
+  const view = render(<AppShell><Action available={false} open={() => { opened++; }} /></AppShell>);
+  const item = screen.getByRole("button", { name: "New task" });
+  expect(item).toHaveAttribute("aria-disabled", "true");
+  expect(item).not.toHaveAccessibleDescription("Coming soon");
   await user.click(item);
-  await user.keyboard("{Enter}");
-  expect(item).toHaveFocus();
-  expect(screen.getByRole("button", { name: "Tasks" })).toHaveAttribute("aria-current", "page");
-  expect(item).not.toHaveAttribute("aria-current");
-  expect(main).toHaveTextContent(/^body$/);
+  expect(opened).toBe(0);
+  view.rerender(<AppShell><Action available open={() => { opened++; }} /></AppShell>);
+  expect(screen.getByRole("button", { name: "New task" })).not.toHaveAttribute("aria-disabled");
+  await user.click(screen.getByRole("button", { name: "New task" }));
+  expect(opened).toBe(1);
 });
 
 it("is one tab stop with vertical arrow, Home and End navigation", async () => {
@@ -71,10 +91,10 @@ it("is one tab stop with vertical arrow, Home and End navigation", async () => {
   const user = userEvent.setup();
   const byName = (name: string) => screen.getByRole("button", { name });
   await user.tab();
-  expect(byName("Tasks")).toHaveFocus();
+  expect(byName("New task")).toHaveFocus();
   for (const [key, name] of [
-    ["{ArrowDown}", "Skills"], ["{End}", "Settings"], ["{ArrowDown}", "Tasks"],
-    ["{Home}", "Tasks"], ["{ArrowUp}", "Settings"],
+    ["{ArrowDown}", "Changes"], ["{End}", "Settings"], ["{ArrowDown}", "New task"],
+    ["{Home}", "New task"], ["{ArrowUp}", "Settings"],
   ] as const) {
     await user.keyboard(key);
     expect(byName(name)).toHaveFocus();
@@ -85,11 +105,12 @@ it("is one tab stop with vertical arrow, Home and End navigation", async () => {
 });
 
 it("is localized in Thai", async () => {
-  render(<AppShell><p>body</p></AppShell>);
+  render(<AppShell><Badge count={3} /></AppShell>);
   await act(() => i18n.changeLanguage("th"));
   const nav = screen.getByRole("navigation", { name: "เมนูของแอป" });
-  expect(within(nav).getAllByRole("button")[0]).toHaveAccessibleName("งาน");
-  expect(within(nav).getAllByRole("button")[5]).toHaveAccessibleDescription("เร็ว ๆ นี้");
+  const buttons = within(nav).getAllByRole("button");
+  expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["งานใหม่", "การเปลี่ยนแปลง 3 ไฟล์", "ปรับแต่ง", "ตั้งค่า"]);
+  expect(buttons[0]).toHaveAccessibleDescription("เร็ว ๆ นี้");
 });
 
 it("names the rail once, on the navigation landmark only", () => {
@@ -104,37 +125,46 @@ it("leaves modified arrow keys to the browser", async () => {
   await user.tab();
   for (const modifier of ["Alt", "Control", "Meta"]) {
     await user.keyboard(`{${modifier}>}{ArrowDown}{/${modifier}}`);
-    expect(screen.getByRole("button", { name: "Tasks" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "New task" })).toHaveFocus();
   }
+});
+
+it("shows a disabled Search in the header, honest about not working yet", () => {
+  render(<AppShell><p>body</p></AppShell>);
+  const search = within(screen.getByRole("banner")).getByRole("button", { name: /Search/ });
+  expect(search).toBeDisabled();
+  expect(search).toHaveAttribute("title", "Coming soon");
 });
 
 const current = () => rail().filter((b) => b.getAttribute("aria-current") === "page");
 
-it.each(["click", "{Enter}", "{ }"])("opens Settings with %s and returns to Tasks without unmounting them", async (how) => {
+it.each(["click", "{Enter}", "{ }"])("opens Settings with %s and the task view returns without unmounting", async (how) => {
   render(<AppShell><TaskView><input aria-label="draft" /></TaskView></AppShell>);
   const user = userEvent.setup();
-  const tasks = screen.getByRole("button", { name: "Tasks" });
   const settings = screen.getByRole("button", { name: "Settings" });
   const draft = screen.getByRole("textbox", { name: "draft" });
   await user.type(draft, "kept");
-  const activate = async (button: HTMLElement) => {
-    if (how === "click") await user.click(button);
-    else { button.focus(); await user.keyboard(how); }
-  };
-  await activate(settings);
+  if (how === "click") await user.click(settings);
+  else { settings.focus(); await user.keyboard(how); }
   expect(current()).toEqual([settings]);
   expect(settings).toHaveFocus();
   expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   expect(draft).toBeInTheDocument();
   expect(draft).not.toBeVisible();
-  expect(screen.queryByRole("textbox", { name: "draft" })).toBeNull();
-  await activate(tasks);
-  expect(current()).toEqual([tasks]);
-  expect(tasks).toHaveFocus();
-  expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeInTheDocument();
-  expect(screen.getByRole("textbox", { name: "draft" })).toBe(draft);
-  expect(draft).toBeVisible();
+  // Toggling the current screen is not a way back; the header tab is. Here, Customize replaces Settings.
+  await user.click(screen.getByRole("button", { name: "Customize" }));
+  expect(current()).toEqual([screen.getByRole("button", { name: "Customize" })]);
+  expect(screen.getByRole("heading", { level: 1, name: "Customize" })).toBeVisible();
   expect(draft).toHaveValue("kept");
+});
+
+it("Changes opens its page with the count and an honest coming-soon line", async () => {
+  render(<AppShell><TaskView><p>body</p></TaskView><Badge count={14} /></AppShell>);
+  await userEvent.click(screen.getByRole("button", { name: "Changes, 14 files" }));
+  expect(screen.getByRole("heading", { level: 1, name: "Changes" })).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("14 files changed in your open tasks.");
+  expect(screen.getByText(/arrives in an app update/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
 });
 
 it("navigates without touching the URL, history or storage", async () => {
@@ -144,18 +174,15 @@ it("navigates without touching the URL, history or storage", async () => {
   expect({ href: location.href, length: history.length, storage: localStorage.length }).toEqual(before);
 });
 
-it("one Tab from the rail on Settings reaches the checked Language radio", async () => {
+it("one Tab from the rail on Settings reaches the selected page tab, and Language & display holds the Language radio", async () => {
   render(<AppShell><TaskView><button type="button">hidden task control</button></TaskView></AppShell>);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   await user.tab();
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveFocus();
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Language & display" })).toHaveAttribute("aria-selected", "true");
+  await user.tab();
   expect(screen.getByRole("radio", { name: "English" })).toHaveFocus();
   expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
-});
-
-it("keeps the Changed files rail item disabled while the panel section lives in the task pane", () => {
-  render(<AppShell><p>body</p></AppShell>);
-  const item = screen.getByRole("button", { name: "Changed files" });
-  expect(item).toHaveAttribute("aria-disabled", "true");
-  expect(item).toHaveAccessibleDescription("Coming soon");
 });

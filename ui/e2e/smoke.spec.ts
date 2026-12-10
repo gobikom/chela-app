@@ -21,7 +21,7 @@ async function expectNoHorizontalScroll(page: Page, step: string) {
 
 /** "+" then Start with the keyboard only: Tab until the Start button has focus, press Enter. */
 async function startTaskWithKeyboard(page: Page) {
-  await page.getByRole("button", { name: "New task" }).focus();
+  await page.locator('[data-task-action="new"]').focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
@@ -46,7 +46,7 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   await startTaskWithKeyboard(page);
   const composer = page.getByRole("textbox", { name: "Message to chela" });
   await expect(composer).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Task 1" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
   await expect(page.getByText("14 files changed in this task")).toBeVisible();
   await expectAxeClean(page, `${label}: task started`);
   if (narrow) await expectNoHorizontalScroll(page, `${label}: task started`);
@@ -66,16 +66,21 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   await expectAxeClean(page, `${label}: settings EN`);
   if (narrow) await expectNoHorizontalScroll(page, `${label}: settings`);
   if (screenshots) await page.screenshot({ path: "e2e/out/settings-en.png" });
+  for (const tab of ["Safety", "Language & display", "About", "AI services"]) {
+    await page.getByRole("tab", { name: tab }).click();
+    await expectAxeClean(page, `${label}: settings tab ${tab}`);
+  }
+  await page.getByRole("tab", { name: "Language & display" }).click();
 
   // The radio is visually hidden; a user clicks its label.
   await page.getByText("ไทย", { exact: true }).click();
   await expect(page.getByRole("radio", { name: "ไทย" })).toBeChecked();
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
-  await expect(page.getByRole("heading", { name: "การตั้งค่า", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "ตั้งค่า", level: 1 })).toBeVisible();
   await expectAxeClean(page, `${label}: settings TH`);
   if (screenshots) await page.screenshot({ path: "e2e/out/settings-th.png" });
 
-  await page.getByRole("button", { name: "งาน", exact: true }).click();
+  await page.getByRole("tab", { name: /^งาน 1/ }).click();
   await expect(page.getByRole("textbox", { name: "ข้อความถึง chela" })).toHaveValue("a draft that must survive");
   await expectAxeClean(page, `${label}: task TH`);
   if (narrow) await expectNoHorizontalScroll(page, `${label}: task TH`);
@@ -87,9 +92,11 @@ test("managed flow: new task, reply, settings, language, back (1280x800)", async
   await runFlow(page, "1280x800", { screenshots: true });
 });
 
-test("same flow at 640x400 (200% zoom of a 1280x800 window): no horizontal scroll on main", async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 400 });
-  await runFlow(page, "640x400", { narrow: true });
+test("same flow at the 960x640 minimum window: no horizontal scroll on main or the page", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await runFlow(page, "960x640", { narrow: true });
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
 });
 
 test.describe("reduced motion", () => {
@@ -129,9 +136,11 @@ test("Skills, Instructions and Connectors screens are read-only and axe-clean", 
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTaskWithKeyboard(page);
+  await page.getByRole("button", { name: "Customize", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Customize", level: 1 })).toBeVisible();
   for (const name of ["Skills", "Instructions", "Connectors"]) {
-    await page.getByRole("button", { name, exact: true }).click();
-    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+    await page.getByRole("tab", { name, exact: true }).click();
+    await expect(page.getByRole("tabpanel", { name })).toBeVisible();
     await expect(page.locator('[role="switch"], textarea:visible')).toHaveCount(0);
     await expectAxeClean(page, `${name} screen`);
   }

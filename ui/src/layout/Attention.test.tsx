@@ -36,7 +36,7 @@ function setup() {
   const b = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
   act(() => { a.onopen?.(); b.onopen?.(); });
   const updates = () => screen.getByRole("status", { name: i18n.t("tabs.updates") });
-  const tab = (name: string | RegExp) => screen.getByRole("tab", { name });
+  const tab = (name: string | RegExp) => screen.getByRole("tab", { name: typeof name === "string" ? new RegExp(`^${name},`) : name });
   return { a, b, updates, tab, sockets };
 }
 const end = (socket: FixtureSocket, ...more: object[]) =>
@@ -45,11 +45,12 @@ const end = (socket: FixtureSocket, ...more: object[]) =>
 it("marks a task that asks for approval behind another tab, announces it once, and clears when answered", async () => {
   const user = userEvent.setup();
   const { b, updates, tab } = setup();
-  expect(tab("Task 2").textContent).toBe("Task 2");
+  expect(tab("Task 2")).toHaveAccessibleName(/^Task 2, (Ready|Done)$/);
   act(() => b.frame({ type: "approval_status", waiting: true }));
   const marked = tab(/^Task 2,\s*Needs your OK$/);
-  expect(marked).toHaveTextContent("Needs your OK");
-  expect(tab("Task 1")).not.toHaveAttribute("aria-label");
+  expect(marked).toHaveAttribute("title", "Task 2 — Needs your OK");
+  expect(marked.querySelector("[data-state=need]")).toHaveTextContent("!");
+  expect(tab("Task 1")).toHaveAccessibleName("Task 1, Ready");
   expect(updates()).toHaveTextContent("Task 2 needs your OK.");
   // The announcement node is not re-created while the kind is unchanged.
   const node = within(updates()).getByText("Task 2 needs your OK.");
@@ -59,9 +60,9 @@ it("marks a task that asks for approval behind another tab, announces it once, a
   expect(document.getElementById(`panel-${second}`)).toHaveAttribute("aria-labelledby", marked.id);
   await user.click(marked);
   expect(updates()).not.toHaveTextContent("needs your OK");
-  expect(tab(/^Task 2/)).toHaveTextContent("Needs your OK");
+  expect(tab(/^Task 2/)).toHaveAccessibleName("Task 2, Needs your OK");
   act(() => b.frame({ type: "approval_status", waiting: false }));
-  expect(tab("Task 2").textContent).toBe("Task 2");
+  expect(tab("Task 2")).toHaveAccessibleName(/^Task 2, (Ready|Done)$/);
 });
 
 it("works while Settings is shown, and the marker is gone state-wise untouched by the sockets", async () => {
@@ -81,20 +82,20 @@ it("a reply that finishes out of sight is 'New reply', and selecting the task cl
   const user = userEvent.setup();
   const { b, updates, tab } = setup();
   end(b);
-  expect(tab(/^Task 2,\s*New reply$/)).toHaveTextContent("New reply");
+  expect(tab(/^Task 2,\s*Done$/)).toHaveAttribute("aria-selected", "false");
   expect(updates()).toHaveTextContent("Task 2 has a new reply.");
   await user.click(tab(/^Task 2/));
-  expect(tab("Task 2").textContent).toBe("Task 2");
+  expect(tab("Task 2")).toHaveAccessibleName(/^Task 2, (Ready|Done)$/);
   expect(updates()).not.toHaveTextContent("new reply");
 });
 
 it("a failed turn out of sight is 'Needs a look'; the visible task gets no marker or announcement", () => {
   const { a, b, updates, tab } = setup();
   act(() => { b.frame({ type: "turn_started" }); b.frame({ type: "turn_failed", reason: "sign_in_required" }); b.frame({ type: "turn_ended", stop_reason: "error" }); });
-  expect(tab(/^Task 2,\s*Needs a look$/)).toBeInTheDocument();
+  expect(tab(/^Task 2,\s*Can't continue$/)).toBeInTheDocument();
   expect(updates()).toHaveTextContent("Task 2 stopped before it finished. Open it to see why.");
   end(a);
-  expect(tab("Task 1").textContent).toBe("Task 1");
+  expect(tab("Task 1")).toHaveAccessibleName(/^Task 1, (Ready|Done)$/);
   expect(updates()).not.toHaveTextContent("Task 1 has");
 });
 
@@ -103,23 +104,32 @@ it("a task on Settings counts as out of sight even when selected", async () => {
   const { a, updates, tab } = setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   end(a);
-  expect(tab(/^Task 1,\s*New reply$/)).toBeInTheDocument();
+  expect(tab(/^Task 1,\s*Done$/)).toBeInTheDocument();
   expect(updates()).toHaveTextContent("Task 1 has a new reply.");
-  await user.click(screen.getByRole("button", { name: "Tasks" }));
-  expect(tab("Task 1").textContent).toBe("Task 1");
+  await user.click(tab("Task 1"));
+  expect(tab("Task 1")).toHaveAccessibleName(/^Task 1, (Ready|Done)$/);
 });
 
 it("renders the chip and name in Thai", async () => {
   await i18n.changeLanguage("th");
   const { b, updates, tab } = setup();
   act(() => b.frame({ type: "approval_status", waiting: true }));
-  expect(tab(/^งาน 2,\s*รอคุณอนุญาต$/)).toHaveTextContent("รอคุณอนุญาต");
+  expect(tab(/^งาน 2,\s*รอคุณอนุญาต$/)).toHaveAttribute("title", "งาน 2 — รอคุณอนุญาต");
   expect(updates()).toHaveTextContent("งาน 2 รอคุณอนุญาต");
 });
 
-it("gives the attention chip a roomy line height so Thai marks are not clipped (F13)", () => {
-  const { b, tab } = setup();
-  act(() => b.frame({ type: "approval_status", waiting: true }));
-  const chip = within(tab(/Needs your OK/)).getByText("Needs your OK");
-  expect(chip).toHaveClass("text-xs", "leading-5");
+it("draws a status icon plus words for every state, never colour alone", () => {
+  const { a, b, tab } = setup();
+  expect(tab("Task 1").querySelector("[data-state=ready]")).toBeInTheDocument();
+  act(() => b.frame({ type: "turn_started" }));
+  expect(tab("Task 2").querySelector("[data-state=run]")).toBeInTheDocument();
+  expect(tab("Task 2")).toHaveAccessibleName("Task 2, Working");
+  act(() => b.frame({ type: "turn_ended", stop_reason: "interrupted" }));
+  expect(tab("Task 2")).toHaveAccessibleName("Task 2, Can't continue");
+  end(a);
+  expect(tab("Task 1")).toHaveAccessibleName("Task 1, Done");
+  act(() => a.frame({ type: "approval_status", waiting: true }));
+  expect(tab("Task 1")).toHaveAccessibleName("Task 1, Needs your OK");
+  // The accessible name contains the visible label (WCAG 2.5.3).
+  expect(tab("Task 1")).toHaveTextContent("Task 1");
 });

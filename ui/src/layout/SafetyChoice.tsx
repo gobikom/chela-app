@@ -40,7 +40,7 @@ export function SafetyChoiceSection() {
           return (
             <label
               key={choice}
-              className="flex cursor-pointer items-start gap-3 rounded-md border border-line bg-panel px-4 py-3 text-sm motion-safe:transition-colors hover:bg-raised has-[:checked]:border-accent has-[:checked]:bg-accent/5 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+              className="flex cursor-pointer items-start gap-3 min-h-[62px] rounded-[14px] border border-line bg-card px-3.5 py-3 text-sm motion-safe:transition-colors hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_rgba(34,211,238,.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
             >
               <input
                 type="radio"
@@ -61,7 +61,7 @@ export function SafetyChoiceSection() {
                   {t(KEYS[choice].title)}
                   {choice === "workspace-write" && " "}
                   {choice === "workspace-write" && (
-                    <span className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">{t("safety.recommended")}</span>
+                    <span className="rounded-full bg-accent/[.12] px-[9px] py-0.5 text-xs font-semibold text-accent-t">{t("safety.recommended")}</span>
                   )}
                 </span>
                 <span id={ids.desc} className="block text-muted">{t(KEYS[choice].desc)}</span>

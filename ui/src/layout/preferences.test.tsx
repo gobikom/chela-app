@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
+import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { ManagedApp } from "../ManagedApp";
@@ -43,6 +44,8 @@ const answer = (management: FixtureSocket, disposition: string) => act(() => man
   type: "result", operation: "preferences", id: saves(management).at(-1)!.request, disposition,
 }));
 const go = (name: string) => userEvent.setup().click(screen.getByRole("button", { name }));
+/** A Settings page tab: Safety radios, Language radios and AI services each live in their own. */
+const tab = (name: string) => userEvent.setup().click(screen.getByRole("tab", { name }));
 
 beforeEach(async () => {
   localStorage.clear();
@@ -54,15 +57,17 @@ it("fills language, Safety and model from the first snapshot", async () => {
   await act(async () => {});
   expect(i18n.language).toBe("th");
   expect(localStorage.getItem("lang")).toBe("th");
-  await go("การตั้งค่า");
+  await go("ตั้งค่า");
+  await tab("ความปลอดภัย");
   expect(screen.getByRole("radio", { name: /อ่านอย่างเดียว/ })).toBeChecked();
-  await go("บริการ AI");
+  await tab("บริการ AI");
   expect(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" })).toBeChecked();
 });
 
 it("does not override a control the user changed; later snapshots still fill the untouched ones", async () => {
   const { snapshot } = setup();
   await go("Settings");
+  await tab("Safety");
   const u = userEvent.setup();
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   snapshot({ language: "th", sandbox: "workspace-write", model: null, model_reset: false });
@@ -73,7 +78,8 @@ it("does not override a control the user changed; later snapshots still fill the
 
 it("saves the full set on each change, with untouched fields taken from the snapshot", async () => {
   const { management } = setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false });
-  await go("การตั้งค่า");
+  await go("ตั้งค่า");
+  await tab("ความปลอดภัย");
   await userEvent.setup().click(screen.getByRole("radio", { name: /แก้ไขได้เฉพาะในโฟลเดอร์งาน/ }));
   const [save] = saves(management);
   expect(Object.keys(save!).sort()).toEqual(["language", "model", "request", "sandbox", "type"]);
@@ -82,7 +88,8 @@ it("saves the full set on each change, with untouched fields taken from the snap
 
 it("sends the default model as null and a language change as its code", async () => {
   const { management } = setup();
-  await go("AI services");
+  await go("Settings");
+  await tab("AI services");
   const u = userEvent.setup();
   await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
   expect(saves(management).at(-1)).toMatchObject({ model: GPT.id, language: null, sandbox: null });
@@ -95,8 +102,10 @@ it("queues changes behind one in flight and sends only the latest", async () => 
   const { management } = setup();
   await go("Settings");
   const u = userEvent.setup();
+  await tab("Language & display");
   await u.click(screen.getByRole("radio", { name: "ไทย" }));
   await u.click(screen.getByRole("radio", { name: "English" }));
+  await tab("Safety");
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   expect(saves(management)).toHaveLength(1);
   answer(management, "accepted");
@@ -107,7 +116,9 @@ it("queues changes behind one in flight and sends only the latest", async () => 
 it("ignores Safety when the host does not let a task choose it", async () => {
   const { management } = setup({ language: null, sandbox: "read-only", model: null, model_reset: false }, false);
   await go("Settings");
+  await tab("Safety");
   expect(screen.queryByRole("radio", { name: /Read only/ })).toBeNull();
+  await tab("Language & display");
   await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
   expect(saves(management)[0]).toMatchObject({ language: "th", sandbox: null });
 });
@@ -115,7 +126,9 @@ it("ignores Safety when the host does not let a task choose it", async () => {
 it("shows settings.remembered only when the host can save, and never sends without preferences", async () => {
   const { management } = setup(null);
   await go("Settings");
+  await tab("Safety");
   expect(screen.queryByText(en["settings.remembered"])).toBeNull();
+  await tab("Language & display");
   await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
   expect(saves(management)).toHaveLength(0);
 });
@@ -123,12 +136,14 @@ it("shows settings.remembered only when the host can save, and never sends witho
 it("shows settings.remembered with preferences", async () => {
   setup();
   await go("Settings");
+  await tab("Safety");
   expect(screen.getByText(en["settings.remembered"])).toBeInTheDocument();
 });
 
 it("shows not_saved after a denied save (polite status, no task status line) and clears it when a later save is accepted", async () => {
   const { management } = setup();
   await go("Settings");
+  await tab("Safety");
   const u = userEvent.setup();
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   answer(management, "denied");
@@ -142,25 +157,27 @@ it("shows not_saved after a denied save (polite status, no task status line) and
 
 it("shows not_saved in AI services when the model was the change", async () => {
   const { management } = setup();
-  await go("AI services");
+  await go("Settings");
+  await tab("AI services");
   await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
   answer(management, "denied");
   expect(screen.getByText(en["settings.not_saved"])).toBeInTheDocument();
-  await go("Settings");
+  await tab("Safety");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
 it("shows the model-gone note until the user picks a model, and the New task dialog shows the default", async () => {
   const { snapshot } = setup({ language: null, sandbox: null, model: GPT.id, model_reset: false });
   await act(async () => {});
-  await go("New task");
+  await userEvent.setup().click(plusButton());
   expect(screen.getByText("Model: gpt-6.2 · ChatGPT")).toBeVisible();
   await userEvent.setup().keyboard("{Escape}");
   snapshot({ language: null, sandbox: null, model: null, model_reset: true });
-  await go("New task");
+  await userEvent.setup().click(plusButton());
   expect(screen.getByText("Model: claude-sonnet-5 · Claude (Claude Code)")).toBeVisible();
   await userEvent.setup().keyboard("{Escape}");
-  await go("AI services");
+  await go("Settings");
+  await tab("AI services");
   expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
   await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
   expect(screen.queryByText(en["ai.saved_model_gone"])).toBeNull();
@@ -168,7 +185,8 @@ it("shows the model-gone note until the user picks a model, and the New task dia
 
 it("keeps a model the user picked when a later snapshot says otherwise", async () => {
   const { snapshot } = setup();
-  await go("AI services");
+  await go("Settings");
+  await tab("AI services");
   await userEvent.setup().click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
   snapshot({ language: null, sandbox: null, model: null, model_reset: false });
   await act(async () => {});
@@ -178,11 +196,12 @@ it("keeps a model the user picked when a later snapshot says otherwise", async (
 it("holds a save behind a create in flight and sends exactly one after it ends", async () => {
   const { management } = setup();
   const u = userEvent.setup();
-  await go("New task");
+  await userEvent.setup().click(plusButton());
   await u.click(screen.getByRole("button", { name: "Start task" }));
   const create = JSON.parse(management.sent.at(-1)!) as { type: string; request: string };
   expect(create.type).toBe("create");
   await go("Settings");
+  await tab("Safety");
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   expect(saves(management)).toHaveLength(0);
   act(() => management.frame({ type: "result", operation: "create", id: create.request, disposition: "accepted" }));
@@ -193,7 +212,8 @@ it("holds a save behind a create in flight and sends exactly one after it ends",
 it("does not send a model the catalog dropped with a later language save", async () => {
   const { management, snapshot } = setup();
   const u = userEvent.setup();
-  await go("AI services");
+  await go("Settings");
+  await tab("AI services");
   await u.click(screen.getByRole("radio", { name: "gpt-6.2 · ChatGPT" }));
   answer(management, "accepted");
   act(() => management.frame({
@@ -201,7 +221,7 @@ it("does not send a model the catalog dropped with a later language save", async
     models: [CLAUDE], default_model: CLAUDE.id, preferences: wire(NONE),
   }));
   snapshot(NONE);
-  await go("Settings");
+  await tab("Language & display");
   await u.click(screen.getByRole("radio", { name: "ไทย" }));
   expect(saves(management).at(-1)).toMatchObject({ language: "th", model: null });
 });
@@ -209,6 +229,7 @@ it("does not send a model the catalog dropped with a later language save", async
 it("keeps a language chosen before the first preferences arrive and sends one save once they do", async () => {
   const { management, snapshot } = setup(null);
   await go("Settings");
+  await tab("Language & display");
   await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
   expect(i18n.language).toBe("th");
   expect(saves(management)).toHaveLength(0);
@@ -222,11 +243,12 @@ it("keeps a language chosen before the first preferences arrive and sends one sa
 it("renders the three new strings in Thai", async () => {
   await i18n.changeLanguage("th");
   const { management } = setup({ language: null, sandbox: null, model: null, model_reset: true });
-  await go("การตั้งค่า");
+  await go("ตั้งค่า");
+  await tab("ความปลอดภัย");
   expect(screen.getByText(th["settings.remembered"])).toBeInTheDocument();
   await userEvent.setup().click(screen.getByRole("radio", { name: /อ่านอย่างเดียว/ }));
   answer(management, "denied");
   expect(screen.getByText(th["settings.not_saved"])).toBeInTheDocument();
-  await go("บริการ AI");
+  await tab("บริการ AI");
   expect(screen.getByText(th["ai.saved_model_gone"])).toBeInTheDocument();
 });

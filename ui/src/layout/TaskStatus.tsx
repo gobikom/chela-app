@@ -1,0 +1,96 @@
+import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
+import { useTaskAttention, type Attention } from "../bridge/attention";
+import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
+import { useOwner } from "../bridge/owner";
+import { basename } from "./NewTaskDialog";
+
+/** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
+export type TabState = "need" | "run" | "done" | "stopped" | "blocked" | "ready" | "starting";
+
+/** What each task reports up to the deck and the shell: attention, tab state, changed-file count, folder name. */
+export type TaskReport = { attention: Attention | null; state: TabState; changes: number; folder: string | null };
+
+// Glyphs and tints follow v6 `stMeta` / `.tsi`. `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
+const META: Record<TabState, { glyph: string; tint: string }> = {
+  need: { glyph: "!", tint: "bg-warn/[.12] text-warn" },
+  run: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
+  starting: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
+  done: { glyph: "✓", tint: "bg-ok/[.12] text-ok" },
+  stopped: { glyph: "■", tint: "bg-ctl-h text-text2" },
+  blocked: { glyph: "⚠", tint: "bg-bad/[.14] text-bad" },
+  ready: { glyph: "•", tint: "bg-ctl-h text-text2" },
+};
+
+/** Tab state from the task's own store and its process phase. Approval outranks everything but a dead agent. */
+export function tabState(input: {
+  phase: TaskPhase | null; stopped: boolean; attention: Attention | null; running: boolean;
+  lastEnd: "clean" | "interrupted" | "failed" | null;
+}): TabState {
+  const { phase, stopped, attention, running, lastEnd } = input;
+  if (phase === "starting" || phase === "closing") return "starting";
+  if (phase !== null && phase !== "ready") return "blocked";
+  if (stopped) return "blocked";
+  if (attention === "approval") return "need";
+  if (running) return "run";
+  // The store's "interrupted" is any turn that did not end cleanly, not only the user's Stop, so it cannot be worded
+  // "Stopped by you" yet (that arrives with the approval batch, which records why a turn stopped).
+  if (attention === "problem" || lastEnd === "failed" || lastEnd === "interrupted") return "blocked";
+  if (lastEnd === "clean") return "done";
+  return "ready";
+}
+
+/** One task's report for the mounted owner. `phase` is null on the single-task page (no process phase there). */
+export function useTaskReport(visible: boolean, interactive: boolean, phase: TaskPhase | null): TaskReport {
+  const attention = useTaskAttention(visible, interactive);
+  const running = useOwner((s) => s.running);
+  const lastEnd = useOwner((s) => s.lastEnd);
+  const stopped = useOwner((s) => s.stopped !== null);
+  const folder = useOwner((s) => s.taskInfo?.folder ?? null);
+  const changes = useOwner((s) => (s.changes ? s.changes.files.length + s.changes.more : 0));
+  return {
+    attention,
+    state: tabState({ phase, stopped, attention, running, lastEnd }),
+    changes,
+    // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
+    folder: folder === null || spoofable(folder) ? null : basename(folder),
+  };
+}
+
+/** Reports a task up to its owner (the deck). Renders nothing; must sit inside the task's owner. */
+export function TaskReporter({ id, visible, interactive, phase, onReport }: {
+  id: TaskId; visible: boolean; interactive: boolean; phase: TaskPhase;
+  onReport: (id: TaskId, report: TaskReport | null) => void;
+}) {
+  const report = useTaskReport(visible, interactive, phase);
+  const { attention, state, changes, folder } = report;
+  useEffect(() => { onReport(id, { attention, state, changes, folder }); }, [id, attention, state, changes, folder, onReport]);
+  useEffect(() => () => onReport(id, null), [id, onReport]);
+  return null;
+}
+
+/** The tab's status icon (v6 `.tsi`, 18px); its words travel in the tab's accessible name and title. */
+export function StatusIcon({ state }: { state: TabState }) {
+  const { glyph, tint } = META[state];
+  return (
+    <span aria-hidden="true" data-state={state}
+      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] text-[11px] font-extrabold ${tint}`}>
+      {state === "run" || state === "starting"
+        ? <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+        : glyph}
+    </span>
+  );
+}
+
+/** The state's words ("Needs your OK", "Working", …). */
+export function useStateLabel() {
+  const { t } = useTranslation();
+  return (state: TabState) => t(`tabs.state.${state}`);
+}
+
+/** "Task 2 · Shop", or "Task 2" when the folder is unknown or not safe to draw. */
+export function useTabTitle() {
+  const { t } = useTranslation();
+  return (number: number, folder: string | null) =>
+    folder ? t("tabs.titled", { number, folder }) : t("tabs.named", { number });
+}
