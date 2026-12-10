@@ -90,6 +90,19 @@ if (mode === "lookalikes") {
   console.error(`${json.symbols.length} symbols, ${json.letters.length} letters, confusables ${version}`);
 } else if (mode === "table") {
   const text = readFileSync(input, "utf8");
+  // Check every input is Unicode 15.1.0. Scripts.txt and ScriptExtensions.txt name their version
+  // in the first line; UnicodeData.txt has no header, so check it holds the last 15.1 addition
+  // (CJK Extension I) and no 16.0 one (U+1C89).
+  for (const [file, name] of [
+    [scriptsFile, "Scripts"],
+    [scxFile, "ScriptExtensions"],
+  ]) {
+    const head = readFileSync(file, "utf8").split("\n", 1)[0];
+    if (head !== `# ${name}-${PIN}.txt`) throw new Error(`${file}: expected ${name}-${PIN}.txt, found ${head}`);
+  }
+  if (!/^2EBF0;<CJK Ideograph Extension I, First>/m.test(text) || /^1C89;/m.test(text)) {
+    throw new Error(`${input}: not UnicodeData.txt ${PIN}`);
+  }
   // UnicodeData.txt lists big blocks as a <..., First> / <..., Last> pair.
   const gc = new Map();
   let first = null;

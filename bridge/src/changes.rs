@@ -531,6 +531,9 @@ mod tests {
             (r"\\?\C:", None),
             (r"\\?\C:work", None),
             (r"\\?\Volume{1234}\work", None),
+            // Other verbatim forms are left unchanged: GLOBALROOT and a lowercase `unc`.
+            (r"\\?\GLOBALROOT\Device\HarddiskVolume1\work", None),
+            (r"\\?\unc\srv\share\work", None),
             (r"\\?\", None),
             (r"C:\work", None),
             (r"\\srv\share", None),
@@ -696,7 +699,13 @@ mod tests {
 
     #[test]
     fn without_a_root_absolute_is_outside_and_relative_is_kept() {
-        assert_eq!(classify(None, &input("/work/a.txt")), Classified::Outside);
+        // Windows reads `/work/a.txt` as drive-relative, not absolute: use a drive there.
+        let absolute = if cfg!(windows) {
+            r"C:\work\a.txt"
+        } else {
+            "/work/a.txt"
+        };
+        assert_eq!(classify(None, &input(absolute)), Classified::Outside);
         assert_eq!(classify(None, &input("a/./b.txt")), shown("a/b.txt"));
         assert_eq!(classify(None, &input("../a.txt")), Classified::Unshown);
     }
