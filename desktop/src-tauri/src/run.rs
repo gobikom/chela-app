@@ -111,6 +111,8 @@ const CHAT_MIN: (f64, f64) = (960., 640.);
 /// macOS: keeps the content view (and the webview) below the title bar; see `build_chat`.
 #[cfg(target_os = "macos")]
 const CHAT_TITLE_BAR: tauri::TitleBarStyle = tauri::TitleBarStyle::Transparent;
+/// The UI is dark-only: the native title bar stays dark even when the system is in light mode.
+const CHAT_THEME: Option<tauri::Theme> = Some(tauri::Theme::Dark);
 
 /// One complete source per launch: the three core environment values, else `config.json`.
 /// The list is `config.json`'s extra `models` (always empty from the environment).
@@ -641,6 +643,7 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     let builder = builder.title_bar_style(CHAT_TITLE_BAR);
     let built = builder
         .title("chela-app")
+        .theme(CHAT_THEME)
         .inner_size(CHAT_SIZE.0, CHAT_SIZE.1)
         .min_inner_size(CHAT_MIN.0, CHAT_MIN.1)
         .visible(false)
@@ -1623,6 +1626,11 @@ mod tests {
         assert_eq!(CHAT_SIZE, (1280., 800.));
         assert_eq!(CHAT_MIN, (960., 640.));
         assert!(CHAT_MIN.0 <= CHAT_SIZE.0 && CHAT_MIN.1 <= CHAT_SIZE.1);
+    }
+
+    #[test]
+    fn chat_window_title_bar_is_always_dark() {
+        assert!(matches!(CHAT_THEME, Some(tauri::Theme::Dark)));
     }
 
     /// The sizes count the web viewport only when the title bar sits outside the content view
