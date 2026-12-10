@@ -5,7 +5,7 @@ import { unsafeName } from "./changes-data";
 
 // The same cases the bridge reads (bridge/src/changes.rs): the UI and the bridge must agree on every one.
 describe("name rule v2 shared cases", () => {
-  it("has the 118 shared cases", () => expect(cases.cases).toHaveLength(118));
+  it("has the 123 shared cases", () => expect(cases.cases).toHaveLength(123));
   it.each(cases.cases.map((c) => [c.rule, c.note, c.name, c.shown] as const))("%s: %s", (_rule, _note, name, shown) => {
     expect(!unsafeName(name), JSON.stringify(name)).toBe(shown);
   });
