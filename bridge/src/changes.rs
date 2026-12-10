@@ -140,7 +140,8 @@ pub fn classify(root: Option<&Path>, input: &str) -> Classified {
     if path.components().any(|c| c == Component::ParentDir) {
         return Classified::Unshown; // text alone cannot tell where `..` leads past a symlink
     }
-    let base = root.unwrap_or(Path::new("/"));
+    let plain = root.map(strip_verbatim);
+    let base = plain.as_deref().unwrap_or(Path::new("/"));
     let joined = if path.is_absolute() {
         if root.is_none() {
             return Classified::Outside;
@@ -160,14 +161,57 @@ pub fn classify(root: Option<&Path>, input: &str) -> Classified {
     if parts.is_empty() {
         return Classified::Unshown; // the work folder itself is not a file
     }
+    // On Windows a `:` past the drive names an alternate data stream (`a.txt:stream`): the file
+    // that changed is `a.txt`, not the name the text reads as.
+    if cfg!(windows) && parts.iter().any(|part| part.contains(':')) {
+        return Classified::Unshown;
+    }
     let shown = parts.join("/");
-    if crate::folder::spoofable(&shown)
-        || shown.contains(SLASH_LOOKALIKES)
-        || shown.chars().count() > MAX_SHOWN_CHARS
-    {
+    if unsafe_name(&parts) || shown.chars().count() > MAX_SHOWN_CHARS {
         return Classified::Unshown;
     }
     Classified::Shown(shown)
+}
+
+/// Whether a name cannot be drawn so that it reads as exactly itself (#247, the UI's
+/// `unsafeName()`): a character outside the allowlist ([`crate::name_chars::drawable`]), a slash
+/// look-alike, or a path part that starts or ends with a space (it would look like another name)
+/// or is only spaces (it would look like nothing). Spaces inside a part are fine.
+fn unsafe_name<S: AsRef<str>>(parts: &[S]) -> bool {
+    parts.iter().map(AsRef::as_ref).any(|part| {
+        part.starts_with(' ')
+            || part.ends_with(' ')
+            || part.contains(SLASH_LOOKALIKES)
+            || !part.chars().all(crate::name_chars::drawable)
+    })
+}
+
+/// The work folder without a Windows verbatim prefix: `\\?\C:\work` reads as `C:\work`, and
+/// `\\?\UNC\srv\share` as `\\srv\share` (#211). The folder check's canonical root is verbatim on
+/// Windows, but chela names files in the plain form, and a verbatim base only works by an
+/// undocumented quirk of `PathBuf::push`. Any other root (every macOS and Linux root starts with
+/// `/`) is returned unchanged. Text only, so it is tested on every platform.
+fn strip_verbatim(root: &Path) -> Cow<'_, Path> {
+    let Some(text) = root.to_str() else {
+        return Cow::Borrowed(root);
+    };
+    match verbatim_plain(text) {
+        Some(plain) => Cow::Owned(PathBuf::from(plain)),
+        None => Cow::Borrowed(root),
+    }
+}
+
+/// The plain form of a verbatim disk (`\\?\C:\...`) or UNC (`\\?\UNC\...`) path; `None` for any
+/// other text, including other verbatim forms (`\\?\Volume{...}`), which are kept as they are.
+fn verbatim_plain(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(r"\\?\")?;
+    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        return (!unc.is_empty()).then(|| format!(r"\\{unc}"));
+    }
+    let bytes = rest.as_bytes();
+    let disk = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let rooted = bytes.get(2) == Some(&b'\\');
+    (disk && rooted).then(|| rest.to_owned())
 }
 
 /// Lexical normalization: drops `.` components. `..` never reaches here ([`classify`] refuses
@@ -362,6 +406,137 @@ mod tests {
         for (path, want) in cases {
             assert_eq!(at_root(path), want, "{path:?}");
         }
+    }
+
+    /// #247: the allowlist, one case per code point class the UI's `unsafeName()` refuses.
+    #[test]
+    fn names_that_do_not_draw_as_themselves_are_unshown() {
+        let cases: [(&str, &str); 28] = [
+            // Default_Ignorable outside Cc/Cf (the #247 gap).
+            ("combining grapheme joiner U+034F", "a\u{034F}b.txt"),
+            ("Khmer inherent vowel U+17B4", "a\u{17B4}b.txt"),
+            ("Hangul filler U+3164", "a\u{3164}b.txt"),
+            ("Hangul choseong filler U+115F", "a\u{115F}b.txt"),
+            ("Hangul jungseong filler U+1160", "a\u{1160}b.txt"),
+            ("halfwidth Hangul filler U+FFA0", "a\u{FFA0}b.txt"),
+            ("unassigned default ignorable U+FFF0", "a\u{FFF0}b.txt"),
+            ("Default_Ignorable format U+2060", "a\u{2060}b.txt"),
+            // Variation selectors.
+            ("VS15 U+FE0E", "a\u{FE0E}b.txt"),
+            ("VS16 after an emoji U+FE0F", "\u{2764}\u{FE0F}.txt"),
+            ("VS17 U+E0100", "a\u{E0100}b.txt"),
+            ("Mongolian FVS1 U+180B", "a\u{180B}b.txt"),
+            // Blank-glyph letters and symbols.
+            ("braille blank U+2800", "a\u{2800}b.txt"),
+            ("Mongolian vowel separator U+180E", "a\u{180E}b.txt"),
+            ("invisible times U+2062", "a\u{2062}b.txt"),
+            ("invisible separator U+2063", "a\u{2063}b.txt"),
+            ("invisible plus U+2064", "a\u{2064}b.txt"),
+            // Outside L/M/N/P/S and U+0020.
+            ("no-break space Zs", "a\u{00A0}b.txt"),
+            ("ideographic space Zs", "a\u{3000}b.txt"),
+            ("line separator Zl", "a\u{2028}b.txt"),
+            ("paragraph separator Zp", "a\u{2029}b.txt"),
+            ("tab Cc", "a\tb.txt"),
+            ("private use Co", "a\u{E000}b.txt"),
+            ("unassigned Cn", "a\u{0378}b.txt"),
+            // Spaces at the edges of a part, or a part of only spaces.
+            ("leading space", " a.txt"),
+            ("trailing space", "dir/a.txt "),
+            ("space before a slash", "dir /a.txt"),
+            ("only spaces", "dir/   /a.txt"),
+        ];
+        for (what, path) in cases {
+            assert_eq!(at_root(path), Classified::Unshown, "{what}");
+        }
+    }
+
+    #[test]
+    fn ordinary_names_stay_shown() {
+        for path in [
+            "รายงาน ประจำเดือน.md",
+            "ไฟล์ทดสอบ/สรุปผล.txt",
+            "報告書/会議メモ.docx",
+            "보고서.pdf",
+            "🐱 notes.md",
+            "🚀/launch plan v2.txt",
+            "my file (final) [2].txt",
+            "a  b.txt",
+            "café-ñ_ü.md",
+            "€100 + £5 = ¥.csv",
+        ] {
+            assert_eq!(at_root(path), shown(path), "{path:?}");
+        }
+    }
+
+    /// #211: the verbatim strip is text only, so it runs on every platform.
+    #[test]
+    fn verbatim_prefix_is_stripped_from_the_root_only() {
+        for (root, want) in [
+            (r"\\?\C:\work", Some(r"C:\work")),
+            (r"\\?\c:\", Some(r"c:\")),
+            (r"\\?\D:\a b\ไฟล์", Some(r"D:\a b\ไฟล์")),
+            (r"\\?\UNC\srv\share\work", Some(r"\\srv\share\work")),
+            (r"\\?\UNC\", None),
+            (r"\\?\C:", None),
+            (r"\\?\C:work", None),
+            (r"\\?\Volume{1234}\work", None),
+            (r"\\?\", None),
+            (r"C:\work", None),
+            (r"\\srv\share", None),
+            (r"\\.\C:\work", None),
+            ("/work", None),
+            ("/Users/me/\\\\?\\C:\\x", None),
+        ] {
+            assert_eq!(verbatim_plain(root).as_deref(), want, "{root:?}");
+            let path = Path::new(root);
+            let stripped = strip_verbatim(path);
+            assert_eq!(stripped.as_ref(), want.map_or(path, Path::new), "{root:?}");
+        }
+    }
+
+    /// #211: a canonical Windows root is verbatim. Every input from the issue, against both the
+    /// verbatim root and the plain one: none may read as a wrong Shown.
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_root_table() {
+        let cases: Vec<(&str, Classified)> = vec![
+            (r"../x", Classified::Unshown),
+            (r"a/../../x", Classified::Unshown),
+            (r"..\x", Classified::Unshown),
+            (r"\Users\x", Classified::Outside),
+            (r"/Users/x", Classified::Outside),
+            (r"C:foo", Classified::Outside),
+            (r"C:/work/a", shown("a")),
+            (r"C:\work\a", shown("a")),
+            (r"C:\work-other\a", Classified::Outside),
+            (r"D:\work\a", Classified::Outside),
+            (r"C:\work", Classified::Unshown),
+            (r"\\srv\share\x", Classified::Outside),
+            (r"\\?\C:\work\a", Classified::Outside),
+            (r"\\?\UNC\srv\share\x", Classified::Outside),
+            (r"a.txt:stream", Classified::Unshown),
+            (r"dir\a.txt:stream:$DATA", Classified::Unshown),
+            (r"sub/dir\file.txt", shown("sub/dir/file.txt")),
+            (r"C:\work/sub\a.txt", shown("sub/a.txt")),
+            (r".\sub\\a.txt", shown("sub/a.txt")),
+            (r"a.txt", shown("a.txt")),
+        ];
+        for root in [r"\\?\C:\work", r"C:\work"] {
+            for (path, want) in &cases {
+                assert_eq!(
+                    classify(Some(Path::new(root)), &input(path)),
+                    *want,
+                    "{root:?} {path:?}"
+                );
+            }
+        }
+        // A verbatim UNC root reads as its plain `\\srv\share` form.
+        let unc = Some(Path::new(r"\\?\UNC\srv\share\work"));
+        assert_eq!(classify(unc, &input(r"\\srv\share\work\a")), shown("a"));
+        assert_eq!(classify(unc, &input("a")), shown("a"));
+        assert_eq!(classify(unc, &input(r"\\srv\other\a")), Classified::Outside);
+        assert_eq!(classify(unc, &input("../a")), Classified::Unshown);
     }
 
     #[test]
