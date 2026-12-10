@@ -1,5 +1,5 @@
 {"type":"turn_started"}
-{"type":"tool_started","id":"call_18553f636250481d9274d3d027fc8f60","name":"bash","input":"{\"command\":\"date\",\"dangerouslyDisableSandbox\":false,\"description\":\"Print the current date and time\",\"run_in_background\":false,\"timeout\":1000}"}
+{"type":"tool_started","id":"call_18553f636250481d9274d3d027fc8f60","name":"bash"}
 {"type":"diagnostic","message":"unhandled chela event: \"policy_evaluated\""}
 {"type":"tool_finished","id":"call_18553f636250481d9274d3d027fc8f60","ok":false,"output":"blocked by policy"}
 {"type":"turn_failed","reason":"commands_blocked"}

@@ -98,7 +98,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
     it("agent stopped", async () => {
       const { socket } = cli();
       act(() => socket()!.onopen?.());
-      act(() => socket()!.frame({ type: "agent_stopped", reason: "chela exited" }));
+      act(() => socket()!.frame({ type: "agent_stopped", reason: "chela_ended" }));
       screen.getByRole("alert");
       await check();
     });

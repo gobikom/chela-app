@@ -58,7 +58,7 @@ def smoke(binary, scratch, case, mounted):
     server_done = scratch / "server-done"
     gate = scratch / "setup-gate"
     delivered = scratch / "delivered"
-    expected_notice = 'unsupported chela version "0.0.0" (need >=1.49.1, <2.0.0)'
+    expected_notice = 'unsupported chela version (found 0.0.0; need >=1.49.1, <2.0.0)'
     child_gate = scratch / "child-gate"
     bridge_gate = scratch / "bridge-start"
     if fault == "server":

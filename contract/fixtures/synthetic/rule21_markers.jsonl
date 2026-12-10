@@ -1,0 +1,7 @@
+{"type":"turn_start"}
+{"type":"tool_call","id":"t1","name":"read_file","input":"{\"path\":\"ac21_marker\"}"}
+{"type":"tool_result","id":"t1","output":"data","is_error":false}
+{"type":"input_ack","input_id":"x1","status":"rejected","reason":"ac21_marker"}
+{"type":"ac21_marker","message":"ac21_marker"}
+{"type":"error","code":"ac21_marker","fatal":true,"message":"ac21_marker"}
+{"type":"process_end","reason":"ac21_marker"}

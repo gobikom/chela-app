@@ -53,6 +53,57 @@ pub enum TurnFailureReason {
     Unknown,
 }
 
+/// Why the agent stopped, from a closed set. Never carries chela's own `process_end` text (#21, #200);
+/// how the exit was observed (status, or a stop requested after the exit deadline) is logged only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// chela announced its own end (`process_end`).
+    ChelaEnded,
+    /// chela closed its stdout without announcing an end.
+    StdoutClosed,
+    /// A chela stdout line was longer than the bridge accepts (B15).
+    LineTooLong,
+    /// Reading chela's stdout failed.
+    ReadFailed,
+    /// The bridge's chela event reader ended without an end event.
+    ReaderStopped,
+    /// A write to chela's stdin failed or timed out.
+    WriteFailed,
+    /// The bridge's driver task failed.
+    DriverFailed,
+}
+
+impl StopReason {
+    /// The `reason` of a `process_end` the bridge's reader synthesizes (`wire::Events`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChelaEnded => "chela_ended",
+            Self::StdoutClosed => "stdout_closed",
+            Self::LineTooLong => "line_too_long",
+            Self::ReadFailed => "read_failed",
+            Self::ReaderStopped => "reader_stopped",
+            Self::WriteFailed => "write_failed",
+            Self::DriverFailed => "driver_failed",
+        }
+    }
+
+    /// A `process_end`'s reason. Only the reader's own end codes are recognised; anything else,
+    /// including every reason chela itself sends, is `ChelaEnded`. chela can at most pick one of
+    /// these fixed codes, never put its text on the wire.
+    pub fn of_process_end(reason: Option<&str>) -> Self {
+        [
+            Self::StdoutClosed,
+            Self::LineTooLong,
+            Self::ReadFailed,
+            Self::ReaderStopped,
+        ]
+        .into_iter()
+        .find(|known| Some(known.as_str()) == reason)
+        .unwrap_or(Self::ChelaEnded)
+    }
+}
+
 /// bridge -> UI events. Closed set.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -64,10 +115,10 @@ pub enum UiEvent {
     Thinking {
         text: String,
     },
+    /// The tool's name only: chela's `input` (arguments, paths, commands) never crosses (#200).
     ToolStarted {
         id: String,
         name: String,
-        input: String,
     },
     ToolFinished {
         id: String,
@@ -94,8 +145,9 @@ pub enum UiEvent {
     TurnEnded {
         stop_reason: String,
     },
+    /// The one terminal event. Only the fixed reason crosses, never chela's text (#200).
     AgentStopped {
-        reason: String,
+        reason: StopReason,
     },
     Activity {
         category: ActivityCategory,

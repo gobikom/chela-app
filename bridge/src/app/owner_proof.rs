@@ -316,7 +316,7 @@ async fn driver_cleanup_after_stream_end_is_distinct_from_requested_stop() {
     driver_cleanup(
         "fixture-eof",
         ChildStopCause::EventStreamEnded,
-        "chela stdout closed",
+        crate::protocol::StopReason::StdoutClosed,
     )
     .await;
 }
@@ -326,12 +326,13 @@ async fn driver_cleanup_after_announced_end_is_distinct_from_stream_loss() {
     driver_cleanup(
         "fixture-announce",
         ChildStopCause::ProcessEndDeadline,
-        "fixture announced end",
+        // The fixture's own reason text never crosses (#200).
+        crate::protocol::StopReason::ChelaEnded,
     )
     .await;
 }
 
-async fn driver_cleanup(mode: &str, expected: ChildStopCause, reason: &str) {
+async fn driver_cleanup(mode: &str, expected: ChildStopCause, reason: crate::protocol::StopReason) {
     let dir = private_dir();
     let mut cleanup = Reaps::default();
     let (startup, pending) = prepare(fixture(dir.path(), mode)).unwrap();
@@ -342,15 +343,12 @@ async fn driver_cleanup(mode: &str, expected: ChildStopCause, reason: &str) {
         .unwrap();
     let running = startup.activate(ready).unwrap();
     let mut stopped = running.driver.0.as_ref().unwrap().stopped.subscribe();
-    let reported = tokio::time::timeout(FIXTURE_LIMIT, stopped.wait_for(Option::is_some))
+    let reported = *tokio::time::timeout(FIXTURE_LIMIT, stopped.wait_for(Option::is_some))
         .await
         .expect("driver publishes a stopped reason")
-        .unwrap()
-        .clone();
-    assert_eq!(
-        reported,
-        Some(format!("{reason} (stop requested after exit deadline)"))
-    );
+        .unwrap();
+    // The requested stop after the exit deadline is logged; the state holds the fixed reason.
+    assert_eq!(reported, Some(reason));
     assert!(matches!(
         lifecycle::observe(&observation.0, FIXTURE_LIMIT).await,
         Teardown::Exited(_)

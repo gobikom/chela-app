@@ -104,7 +104,7 @@ fn every_terminal_boundary_clears_the_status() {
     assert!(!s.waiting());
     let mut s = Session::default();
     ask(&mut s, "a");
-    s.stop("could not write to chela");
+    s.stop(chela_bridge::protocol::StopReason::WriteFailed);
     assert!(!s.waiting());
 }
 

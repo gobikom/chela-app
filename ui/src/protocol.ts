@@ -11,6 +11,24 @@ export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 
+/** Why the agent stopped (bridge/src/protocol.rs `StopReason`): fixed codes, never chela's text (#200). */
+export const STOP_REASONS = ["chela_ended", "stdout_closed", "line_too_long", "read_failed", "reader_stopped", "write_failed", "driver_failed"] as const;
+/** A stop reason as this UI reads it: a missing, odd or newer reason is `unknown` (the bridge never sends it). */
+export type StopReason = (typeof STOP_REASONS)[number] | "unknown";
+
+/**
+ * Codes the bridge itself sends in `error` frames (bridge/src/server.rs, lifecycle.rs, session.rs). protocol.test.ts
+ * checks each literal code in those files is listed here.
+ */
+export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "events_lost", "input_rejected", "malformed_approval", "serialize_failed", "unknown_approval", "write_failed"] as const;
+/** chela's fatal `error.code` values as the bridge forwards them (bridge/src/codes.rs `ERROR_CODES`), plus its `missing`. */
+export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "token_expired", "turn_error", "turn_failed", "usage", "missing"] as const;
+/**
+ * The `error.code` values this UI keeps (#200). Anything else, such as an older bridge's raw chela code, reads as
+ * `unknown`, so no upstream text reaches `error.unknown`'s `{{code}}`.
+ */
+export const ERROR_CODES: readonly string[] = [...BRIDGE_ERROR_CODES, ...CHELA_ERROR_CODES];
+
 /** chela's `--sandbox` presets, in the wire spelling (bridge/src/wire/start.rs `SandboxPreset`). */
 export const SANDBOX_PRESETS = ["read-only", "workspace-write", "danger-full-access"] as const;
 export type SandboxPreset = (typeof SANDBOX_PRESETS)[number];
@@ -37,13 +55,13 @@ export type UiEvent =
   | { type: "turn_started" }
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
-  | { type: "tool_started"; id: string; name: string; input: string }
+  | { type: "tool_started"; id: string; name: string }
   | { type: "tool_finished"; id: string; ok: boolean; output: string }
   | { type: "approval_asked"; id: string; tool: string; action: string; reason: string }
   | { type: "approval_resolved"; id: string; decision: string; error: string | null }
   | { type: "approval_auto_denied"; id: string; code: string }
   | { type: "turn_ended"; stop_reason: string }
-  | { type: "agent_stopped"; reason: string }
+  | { type: "agent_stopped"; reason: StopReason }
   | { type: "activity"; category: ActivityCategory }
   | { type: "turn_failed"; reason: TurnFailureReason }
   | { type: "diagnostic"; message: string }
@@ -78,20 +96,20 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "sandbox-preset|null" | "provider-id";
+type Field = "string" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_started: {},
   text: { text: "string" },
   thinking: { text: "string" },
-  tool_started: { id: "string", name: "string", input: "string" },
+  tool_started: { id: "string", name: "string" },
   tool_finished: { id: "string", ok: "boolean", output: "string" },
   approval_asked: { id: "string", tool: "string", action: "string", reason: "string" },
   approval_resolved: { id: "string", decision: "string", error: "string|null" },
   approval_auto_denied: { id: "string", code: "string" },
   turn_ended: { stop_reason: "string" },
-  agent_stopped: { reason: "string" },
+  agent_stopped: { reason: "stop-reason" },
   activity: { category: "activity-category" },
   turn_failed: { reason: "turn-failure-reason" },
   diagnostic: { message: "string" },
@@ -159,6 +177,12 @@ export function classifyEvent(raw: string): Classified {
     const reason = TURN_FAILURE_REASONS.find((allowed) => allowed === record.reason) ?? "unknown";
     return { kind: "known", event: { type, reason } };
   }
+  // The agent must still read as stopped: a missing, odd or newer reason reads as "unknown", and only the fixed
+  // code is kept (#200).
+  if (type === "agent_stopped") {
+    const reason = STOP_REASONS.find((allowed) => allowed === record.reason) ?? "unknown";
+    return { kind: "known", event: { type, reason } };
+  }
   // Read-only task state: the folder must be text; a missing, odd or newer preset reads as none (null), a missing
   // or odd provider as "other", a model that fails the bridge's id rule as none (null): an unchecked string
   // is never rendered. A missing or odd skill or connector count reads as null (an older bridge, item 7).
@@ -175,6 +199,16 @@ export function classifyEvent(raw: string): Classified {
   // The cause names a field from the static SHAPE table, never any part of the frame.
   const bad = Object.entries(shape).find(([key, field]) => !fieldOk(record[key], field));
   if (bad) return { kind: "malformed", cause: `${type}.${bad[0]}` };
+  // #200: only a known code is kept; an older bridge's raw chela code reads as "unknown".
+  if (type === "error") {
+    const code = ERROR_CODES.find((allowed) => allowed === record.code) ?? "unknown";
+    return { kind: "known", event: { type, code } };
+  }
+  // Tools are not shown: project to the fixed fields, so an older bridge's `input` never rides along (#200).
+  if (type === "tool_started") {
+    const { id, name } = record as Extract<UiEvent, { type: "tool_started" }>;
+    return { kind: "known", event: { type, id, name } };
+  }
   // Read-only task state (item 5): project to the fixed fields, so nothing else rides along.
   if (type === "changed_files") {
     const { files, more, outside, unshown, unlisted } = record as Extract<UiEvent, { type: "changed_files" }>;

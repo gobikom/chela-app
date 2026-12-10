@@ -54,7 +54,8 @@ async fn passive_activity_frames_leave_the_running_chat_and_terminal_events_inta
         json!({"type":"text","text":"first "}),
         json!({"type":"activity","category":"input_not_accepted"}),
         json!({"type":"activity","category":"upstream_warning"}),
-        json!({"type":"diagnostic","message":"unhandled chela event: \"alien_event\""}),
+        // An unknown chela event name is never repeated (#200).
+        json!({"type":"diagnostic","message":"unhandled chela event: \"other\""}),
         json!({"type":"text","text":"second"}),
         json!({"type":"turn_ended","stop_reason":"done"}),
     ] {
@@ -200,7 +201,7 @@ async fn a_failed_write_is_terminal() {
     assert_eq!(resolved["id"], "p");
     let stopped = next(&mut ws).await;
     assert_eq!(stopped["type"], "agent_stopped");
-    assert_eq!(stopped["reason"], "could not write to chela");
+    assert_eq!(stopped["reason"], "write_failed");
     // Later commands are refused as stopped, not retried into a poisoned stream.
     assert_eq!(ask(&mut ws, ONCE).await, err("agent_stopped"));
     // The refusal does not repeat the stop to the active controller.
@@ -247,7 +248,7 @@ async fn a_write_that_times_out_is_terminal_and_never_poisons_later_frames() {
     let mut late = late_controller(&rig).await;
     let told = next(&mut late).await;
     assert_eq!(told["type"], "agent_stopped");
-    assert_eq!(told["reason"], "could not write to chela");
+    assert_eq!(told["reason"], "write_failed");
 }
 
 #[tokio::test]
@@ -331,8 +332,9 @@ async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_wri
     assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
 }
 
+/// The exit status is logged only; the terminal event carries the fixed reason (#200).
 #[tokio::test]
-async fn stop_reason_carries_the_exit_status() {
+async fn stop_reason_is_a_fixed_code_without_the_exit_status() {
     let rig = rig("read -r go; exit 3").await;
     let mut ws = rig.connect().await;
     send(&mut ws, r#"{"type":"interrupt"}"#).await;
@@ -342,8 +344,10 @@ async fn stop_reason_carries_the_exit_status() {
             break event;
         }
     };
-    let reason = stopped["reason"].as_str().unwrap();
-    assert!(reason.contains("exit status: 3"), "{reason}");
+    assert_eq!(
+        stopped,
+        json!({"type":"agent_stopped","reason":"stdout_closed"})
+    );
 }
 
 /// The fake ends at once and then idles: a command that arrives after the stop is refused.
@@ -375,8 +379,11 @@ async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event()
     assert!(alive(pid), "the fake {pid} was not running before the stop");
     let stopped = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
     assert_eq!(stopped["type"], "agent_stopped");
-    // The original reason is kept; the fixed suffix says the bridge asked it to stop (not that it exited).
-    assert_eq!(stopped["reason"], "x (stop requested after exit deadline)");
+    // chela's own reason ("x") never crosses: the fixed code does (#200). The requested stop is logged.
+    assert_eq!(
+        stopped,
+        json!({"type":"agent_stopped","reason":"chela_ended"})
+    );
     assert_eq!(
         ask(&mut ws, r#"{"type":"prompt","text":"late"}"#).await,
         err("agent_stopped")
@@ -401,21 +408,20 @@ async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event()
     panic!("the child {pid} is still alive: stop() was not requested");
 }
 
-/// Control: a child that really exits keeps its status and never gets the request suffix.
+/// Control: a child that really exits stops with the same fixed reason; its exit status and how
+/// the exit was observed are logged only (#200).
 #[tokio::test]
-async fn a_child_that_exits_in_time_has_its_status_and_no_request_suffix() {
+async fn a_child_that_exits_in_time_stops_with_the_fixed_reason() {
     let rig =
         rig("read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; exit 3")
             .await;
     let mut ws = rig.connect().await;
     let stopped = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
     assert_eq!(stopped["type"], "agent_stopped");
-    let reason = stopped["reason"].as_str().unwrap();
-    assert!(
-        reason.starts_with("x (") && reason.contains("exit status: 3"),
-        "{reason}"
+    assert_eq!(
+        stopped,
+        json!({"type":"agent_stopped","reason":"chela_ended"})
     );
-    assert!(!reason.contains("stop requested"), "{reason}");
 }
 
 /// Each attach gets `approval_status`, then `task_info`, then `changed_files`. Off Linux the fixed
@@ -578,4 +584,83 @@ fn preferences_frames_match_their_contract_fixtures() {
         result,
         json!({"type":"result","operation":"preferences","id":"00112233aabbccdd","disposition":"accepted"})
     );
+}
+
+/// #200 step 4: chela's `process_end.reason`, sent after `/ws` attached, reaches neither the live
+/// `agent_stopped` nor the one a late controller reads from state; both carry the fixed code.
+#[tokio::test]
+async fn a_process_end_reason_from_chela_never_reaches_the_ui() {
+    let rig = rig(
+        "read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"ac21_marker\"}'; exit 0",
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let stopped = loop {
+        let event = next(&mut ws).await;
+        if event["type"] == "agent_stopped" {
+            break event;
+        }
+        assert!(!event.to_string().contains("ac21_marker"), "{event}");
+    };
+    assert_eq!(
+        stopped,
+        json!({"type":"agent_stopped","reason":"chela_ended"})
+    );
+    drop(ws);
+    let mut late = late_controller(&rig).await;
+    assert_eq!(next(&mut late).await, stopped);
+}
+
+/// #200: an approval id that is not a short token (here with a newline, to forge a log line) is
+/// denied to chela with its own id, while the UI sees only the fixed placeholder.
+#[tokio::test]
+async fn a_crafted_approval_id_is_denied_and_never_reaches_the_ui() {
+    let rig = rig(
+        r#"read -r go; printf '%s\n' '{"type":"turn_start"}' '{"type":"approval_request","id":"x\nWARN forged ac21_marker","action_hash":"h1","tool":"bash","action":"ls"}'; cat >> "$REC""#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let denied = loop {
+        let event = next(&mut ws).await;
+        assert!(!event.to_string().contains("ac21_marker"), "{event}");
+        if event["type"] == "approval_auto_denied" {
+            break event;
+        }
+    };
+    assert_eq!(
+        denied,
+        json!({"type":"approval_auto_denied","id":"bridge-malformed-approval","code":"malformed_approval"})
+    );
+    let frames = rig.recorded_count(1).await;
+    assert_eq!(frames[0]["type"], "approval_answer");
+    assert_eq!(frames[0]["request_id"], "x\nWARN forged ac21_marker");
+    assert_eq!(frames[0]["decision"], "deny");
+}
+
+/// #200: the stop-reason guarantee rests on the driver stripping `reason` from every
+/// `process_end` chela sends. A chela that claims the reader's own `stdout_closed` code still
+/// reads as `chela_ended`, live and for a late controller.
+#[tokio::test]
+async fn a_chela_process_end_cannot_claim_a_reader_stop_code() {
+    let rig = rig(
+        r#"read -r go; printf '%s\n' '{"type":"process_end","reason":"stdout_closed"}'; exit 0"#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let stopped = loop {
+        let event = next(&mut ws).await;
+        if event["type"] == "agent_stopped" {
+            break event;
+        }
+    };
+    assert_eq!(
+        stopped,
+        json!({"type":"agent_stopped","reason":"chela_ended"})
+    );
+    drop(ws);
+    let mut late = late_controller(&rig).await;
+    assert_eq!(next(&mut late).await, stopped);
 }

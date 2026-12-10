@@ -3,6 +3,7 @@ mod start;
 
 use crate::{
     child_owner::{CommandClaim, Owner},
+    protocol::StopReason,
     wire::frame::Signer,
 };
 use serde_json::{Value, json};
@@ -64,6 +65,11 @@ pub(crate) async fn read_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+/// A `process_end` the reader synthesizes; its reason is a fixed [`StopReason`] code.
+pub(crate) fn end(reason: StopReason) -> Value {
+    json!({"type":"process_end","reason":reason.as_str()})
+}
+
 impl Events {
     pub async fn next_event(&mut self) -> Option<Value> {
         self.next_event_with_origin().await.map(|(event, _)| event)
@@ -85,21 +91,30 @@ impl Events {
                 }),
                 Ok(Some(Err(()))) => {
                     reader_ended = true;
-                    json!({"type":"process_end","reason":"chela line too long"})
+                    end(StopReason::LineTooLong)
                 }
                 Ok(None) => {
                     reader_ended = true;
-                    json!({"type":"process_end","reason":"chela stdout closed"})
+                    end(StopReason::StdoutClosed)
                 }
                 Err(e) => {
                     reader_ended = true;
-                    tracing::warn!("reading chela stdout failed: {e}");
-                    json!({"type":"process_end","reason":"chela stdout read failed"})
+                    tracing::warn!(kind = ?e.kind(), "reading chela stdout failed");
+                    end(StopReason::ReadFailed)
                 }
             }
         };
         self.ended = event["type"] == "process_end";
         Some((event, reader_ended))
+    }
+}
+
+/// The chela stderr drain task (`start::drain_stderr`); aborted when dropped.
+pub(crate) struct Drain(pub(crate) tokio::task::JoinHandle<()>);
+
+impl Drop for Drain {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -111,6 +126,8 @@ pub struct Input {
     /// partial line in the pipe and the signer has already advanced `n`, so nothing more
     /// may follow on this stream.
     poisoned: bool,
+    /// Held for the driver's lifetime: the stderr drain ends when this `Input` drops (#200).
+    pub(crate) drain: Option<Drain>,
 }
 
 impl Input {
@@ -124,6 +141,7 @@ impl Input {
             signer,
             write_timeout,
             poisoned: false,
+            drain: None,
         }
     }
 

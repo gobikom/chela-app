@@ -118,10 +118,10 @@ describe("connect", () => {
     sockets[1]!.onopen!();
     expect(useStore.getState().connection).toBe("open");
     // The bridge replays a terminal stop to a late controller.
-    sockets[1]!.onmessage!({ data: '{"type":"agent_stopped","reason":"chela exited"}' });
+    sockets[1]!.onmessage!({ data: '{"type":"agent_stopped","reason":"chela_ended"}' });
     const s = useStore.getState();
     expect(s.messages.map((m) => m.text)).toEqual(["hello", "hi"]);
-    expect(s.stopped).toBe("chela exited");
+    expect(s.stopped).toBe("chela_ended");
     expect(client.send({ type: "interrupt" })).toBe(true);
     expect(sockets[1]!.sent).toEqual(['{"type":"interrupt"}']);
   });
@@ -395,7 +395,7 @@ describe("connect hardening", () => {
         JSON.stringify(
           {
             thinking: { type: "thinking", text: `secret-${n}` },
-            tool_started: { type: "tool_started", id: `i${n}`, name: `secret-${n}`, input: `secret-${n}` },
+            tool_started: { type: "tool_started", id: `i${n}`, name: `secret-${n}` },
             tool_finished: { type: "tool_finished", id: `i${n}`, ok: true, output: `secret-${n}` },
             diagnostic: { type: "diagnostic", message: `secret-${n}` },
           }[kind],

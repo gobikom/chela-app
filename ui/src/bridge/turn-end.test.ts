@@ -26,7 +26,7 @@ const causes: { id: string; exit: Exit; clean: boolean }[] = [
   { id: "E4 turn_ended error", exit: ev({ type: "turn_ended", stop_reason: "error" }), clean: false },
   { id: "E5 turn_ended max_tokens", exit: ev({ type: "turn_ended", stop_reason: "max_tokens" }), clean: false },
   { id: "E5 turn_ended exhausted", exit: ev({ type: "turn_ended", stop_reason: "exhausted" }), clean: false },
-  { id: "E6 agent_stopped", exit: ev({ type: "agent_stopped", reason: "x" }), clean: false },
+  { id: "E6 agent_stopped", exit: ev({ type: "agent_stopped", reason: "chela_ended" }), clean: false },
   { id: "E7 events_lost", exit: ev({ type: "error", code: "events_lost" }), clean: false },
   { id: "E8 socket closed", exit: (s) => s.setConnection("closed"), clean: false },
   { id: "E8 socket failed", exit: (s) => s.setConnection("failed"), clean: false },
@@ -90,7 +90,7 @@ describe("one turn-end path", () => {
     const before = useStore.getState();
     s.apply({ type: "diagnostic", message: "provider_usage" });
     s.apply({ type: "thinking", text: "hm" });
-    s.apply({ type: "tool_started", id: "t", name: "n", input: "i" });
+    s.apply({ type: "tool_started", id: "t", name: "n" });
     s.apply({ type: "tool_finished", id: "t", ok: true, output: "o" });
     const now = useStore.getState();
     expect(now.running).toBe(true);

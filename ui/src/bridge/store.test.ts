@@ -148,7 +148,7 @@ describe("changed files", () => {
     const s = useStore.getState();
     s.setConnection("open");
     s.apply(snap(["a.txt"]));
-    s.apply({ type: "agent_stopped", reason: "exited" });
+    s.apply({ type: "agent_stopped", reason: "chela_ended" });
     s.apply({ type: "error", code: "input_rejected" });
     s.apply({ type: "activity", category: "upstream_warning" });
     expect(useStore.getState().changes?.files).toEqual(["a.txt"]);

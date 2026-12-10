@@ -58,7 +58,7 @@ describe("useTaskAttention", () => {
     const { hook, apply } = setup(false);
     apply({ type: "turn_started" }, { type: "turn_ended", stop_reason: "done" });
     expect(hook.result.current).toBe("reply");
-    apply({ type: "agent_stopped", reason: "exited" });
+    apply({ type: "agent_stopped", reason: "chela_ended" });
     expect(hook.result.current).toBe("problem");
   });
 

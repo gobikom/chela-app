@@ -90,7 +90,7 @@ async fn b15_bad_json_is_dropped_and_an_oversized_line_ends_the_stream() {
     let end = w.events.next_event().await.unwrap();
     assert_eq!(
         (end["type"].clone(), end["reason"].clone()),
-        (json!("process_end"), json!("chela line too long"))
+        (json!("process_end"), json!("line_too_long"))
     );
     assert!(w.events.next_event().await.is_none());
 }
@@ -178,4 +178,96 @@ async fn sandbox_downgrade_warning_does_not_fail_readiness() {
     let event = w.events.next_event().await.unwrap();
     assert_eq!(event["code"], "sandbox_confinement_downgraded");
     assert_eq!(event["fatal"], false);
+}
+
+/// #200 step 2/3: chela's text in `process_start.version`, a rejected probe ack's `reason`, a
+/// fatal error's `code`, a `process_end` reason or an unexpected first frame never reaches a
+/// startup error; the fixed prefixes the desktop app matches (`reason_code`) stay.
+#[tokio::test]
+async fn startup_errors_never_repeat_chela_text() {
+    const MARKER: &str = "ac21_marker";
+    let fatal = format!(r#"{{"type":"error","code":"{MARKER}","message":"{MARKER}"}}"#);
+    let cases = [
+        (
+            format!("{}\n{ACK}", start(Some(MARKER))),
+            "unsupported chela version (found unreadable; need ",
+        ),
+        (
+            format!("{}\n{ACK}", start(Some("1.0.0-acmarker21"))),
+            "unsupported chela version (found 1.0.0; need ",
+        ),
+        (
+            format!("{}\n{ACK}", start(Some("9.0.0+acmarker21"))),
+            "unsupported chela version (found 9.0.0; need ",
+        ),
+        (
+            format!(
+                "{}\n{}",
+                start(Some("1.49.1")),
+                json!({"type":"input_ack","input_id":"probe-0","status":"rejected","reason":MARKER})
+            ),
+            "readiness probe rejected: other",
+        ),
+        (
+            format!("{}\n{fatal}\n{ACK}", start(Some("1.49.1"))),
+            "chela startup failed: other",
+        ),
+        (
+            format!(
+                "{}\n{fatal}\n{}",
+                start(Some("1.49.1")),
+                json!({"type":"process_end","reason":MARKER})
+            ),
+            "chela ended before readiness: other",
+        ),
+        (
+            format!(
+                "{}\n{}",
+                start(Some("1.49.1")),
+                json!({"type":"process_end","reason":MARKER})
+            ),
+            "chela ended before readiness: no cause reported",
+        ),
+        (
+            json!({"type":MARKER,"seq":0}).to_string(),
+            "expected process_start at seq 0; got other",
+        ),
+        (
+            fatal.clone(),
+            "expected process_start at seq 0; got error (code=other)",
+        ),
+        (format!("{{\"{MARKER}\""), "invalid chela startup JSON: eof"),
+        (MARKER.to_owned(), "invalid chela startup JSON: syntax"),
+    ];
+    for (output, expected) in cases {
+        let err = run(&output).await.err().unwrap().to_string();
+        assert!(err.starts_with(expected), "{output}\n=> {err}");
+        let lower = err.to_lowercase();
+        // `acmarker21`: semver allows no `_` in a pre-release or build tag.
+        assert!(
+            !lower.contains(MARKER) && !lower.contains("acmarker21"),
+            "{output}\n=> {err}"
+        );
+    }
+}
+
+/// #200 step 1: chela's stderr is piped and drained, never inherited. A chela that writes far
+/// more than a pipe holds to stderr is not blocked by it, and its events still arrive.
+#[tokio::test]
+async fn a_chatty_stderr_is_drained_and_never_blocks_chela() {
+    // ~1 MiB of stderr each time, well over any pipe buffer: before readiness (between
+    // `process_start` and the probe ack, inside the startup bound) and again after it.
+    let flood = "i=0; while [ $i -lt 2048 ]; do printf '%0512d\\n' 0 >&2; i=$((i+1)); done";
+    let mut w = run(&format!(
+        "{}\nEOT\n{flood}\ncat <<'EOT'\n{ACK}\nEOT\n{flood}\ncat <<'EOT'\n{}",
+        start(Some("1.49.1")),
+        json!({"type":"message","text":"after the flood"})
+    ))
+    .await
+    .expect("a stderr flood before readiness must not stall the handshake");
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), w.events.next_event())
+        .await
+        .expect("chela was blocked on its stderr")
+        .unwrap();
+    assert_eq!(event["text"], "after the flood");
 }

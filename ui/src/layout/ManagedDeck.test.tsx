@@ -421,7 +421,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
     child.frame({ type: "turn_started" });
     child.frame({ type: "text", text: "reply after stopped snapshot" });
     child.frame({ type: "turn_ended", stop_reason: "done" });
-    child.frame({ type: "agent_stopped", reason: "chela exited" });
+    child.frame({ type: "agent_stopped", reason: "chela_ended" });
     child.onclose?.({ code: 4001 });
   });
   expect(screen.getByText("reply after stopped snapshot")).toBeVisible();
@@ -467,7 +467,7 @@ it("does not redial a naturally stopped task while management delivery is pendin
     const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
     act(() => {
       child.onopen?.();
-      child.frame({ type: "agent_stopped", reason: "child exited" });
+      child.frame({ type: "agent_stopped", reason: "chela_ended" });
       child.onclose?.();
       vi.advanceTimersByTime(1_000);
     });
@@ -517,7 +517,7 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   act(() => {
     child.onopen?.();
-    child.frame({ type: "agent_stopped", reason: "exit status unavailable" });
+    child.frame({ type: "agent_stopped", reason: "chela_ended" });
   });
   act(() => management.frame({
     type: "snapshot",

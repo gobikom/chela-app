@@ -43,7 +43,7 @@ pub(crate) struct Controller {
     busy: AtomicBool,
     commands: mpsc::Sender<UiCommand>,
     events: broadcast::Sender<UiEvent>,
-    stopped: watch::Sender<Option<String>>,
+    stopped: watch::Sender<Option<crate::protocol::StopReason>>,
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
@@ -329,7 +329,7 @@ fn controller_upgrade(
 
 /// The stop frame for a controller that missed the live `agent_stopped` event.
 fn stop_frame(app: &Controller) -> Option<String> {
-    let reason = app.stopped.borrow().clone()?;
+    let reason = (*app.stopped.borrow())?;
     Some(to_json(&UiEvent::AgentStopped { reason }))
 }
 

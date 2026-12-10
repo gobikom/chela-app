@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ActivityCategory, Provider, SandboxPreset, TurnFailureReason, UiEvent } from "../protocol";
+import type { ActivityCategory, Provider, SandboxPreset, StopReason, TurnFailureReason, UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -44,8 +44,8 @@ export type State = {
   taskInfo: { folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider;
     /** chela's own counts for this task (folder skills, connected MCP servers); null: not reported. */
     skills: number | null; connectors: number | null } | null;
-  /** Plain reason once the agent has stopped; null while it is alive. */
-  stopped: string | null;
+  /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
+  stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;

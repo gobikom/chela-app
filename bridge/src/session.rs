@@ -1,7 +1,8 @@
 //! chela event -> UiEvent + session state. Approval rules: B7-B11, B16.
 use crate::{
     changes::{ChangeSet, ChangedFiles},
-    protocol::{ActivityCategory, UiEvent},
+    codes,
+    protocol::{ActivityCategory, StopReason, UiEvent},
 };
 use serde_json::{Value, json};
 use std::{
@@ -35,10 +36,34 @@ pub struct Session {
     gone: bool,
     /// Item 5: files chela's file tools changed. Tracked beside `on_event`, never in its output.
     changes: ChangeSet,
+    /// How many approval requests the bridge denied itself: logged instead of any id (#200).
+    auto_denied: u64,
 }
 
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
 pub const AUTO_DENY_PREFIX: &str = "bridge-deny-";
+
+/// Shown to the UI in place of an approval id that is not a short token (#200). chela still gets
+/// its own id back in the denial; the UI and the logs never see it.
+pub const MALFORMED_APPROVAL_ID: &str = "bridge-malformed-approval";
+
+/// An approval id the bridge repeats to the UI: `^[A-Za-z0-9._:-]{1,128}$` (chela's own ids are
+/// `approval-N`). Anything else could carry chela text, newlines or terminal escapes.
+pub fn valid_approval_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// The id the UI may see for `id`: itself when it is a short token, else the fixed placeholder.
+fn shown_id(id: &str) -> String {
+    if valid_approval_id(id) {
+        id.to_owned()
+    } else {
+        MALFORMED_APPROVAL_ID.to_owned()
+    }
+}
 
 fn s(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_owned()
@@ -127,9 +152,11 @@ impl Session {
     }
 
     /// Remember which frame carried the answer so its `input_ack` can resolve it.
+    /// An id that is not a short token is remembered as [`MALFORMED_APPROVAL_ID`], so its
+    /// resolution never repeats it to the UI (#200).
     pub fn correlate(&mut self, frame: &str, id: &str, decision: &str) {
         self.answered
-            .insert(frame.into(), (id.into(), decision.into()));
+            .insert(frame.into(), (shown_id(id), decision.into()));
     }
 
     /// The turn is over: answers still awaiting an ack stop counting as waiting, but a late
@@ -152,7 +179,7 @@ impl Session {
 
     /// The one terminal transition: resolve pending approvals, drop queued work, and emit
     /// exactly one `AgentStopped` (I-L). Empty once the agent is already gone.
-    pub fn stop(&mut self, reason: &str) -> Vec<UiEvent> {
+    pub fn stop(&mut self, reason: StopReason) -> Vec<UiEvent> {
         let mut out = Vec::new();
         if self.gone {
             return out;
@@ -165,9 +192,7 @@ impl Session {
         self.active = false;
         self.commands_blocked = false;
         self.gone = true;
-        out.push(UiEvent::AgentStopped {
-            reason: reason.to_owned(),
-        });
+        out.push(UiEvent::AgentStopped { reason });
         out
     }
 
@@ -188,9 +213,11 @@ impl Session {
             "message" => out.push(UiEvent::Text { text: s(v, "text") }),
             "tool_call" => {
                 self.last_tool = s(v, "id");
-                let (id, name, input) = (s(v, "id"), s(v, "name"), s(v, "input"));
-                self.changes.on_call(&id, &name, &input);
-                out.push(UiEvent::ToolStarted { id, name, input });
+                let (id, name) = (s(v, "id"), s(v, "name"));
+                // The input is read for change tracking only; it never reaches the UI (#200).
+                self.changes
+                    .on_call(&id, &name, v["input"].as_str().unwrap_or_default());
+                out.push(UiEvent::ToolStarted { id, name });
             }
             "tool_result" => {
                 let (id, ok, output) = (s(v, "id"), v["is_error"] != true, s(v, "output"));
@@ -222,7 +249,9 @@ impl Session {
                 self.ended.remove(&input_id);
                 if let Some((id, decision)) = self.answered.remove(&input_id) {
                     let rejected = v["status"] != "accepted";
-                    let error = rejected.then(|| s(v, "reason"));
+                    // chela's reason, as a fixed code (#200).
+                    let error =
+                        rejected.then(|| codes::ack_reason(v["reason"].as_str()).to_owned());
                     let decision = if rejected { "reject".into() } else { decision };
                     out.push(UiEvent::ApprovalResolved {
                         id,
@@ -289,18 +318,27 @@ impl Session {
                 self.changes.end_turn();
                 self.active = false;
                 self.commands_blocked = false;
-                out.push(UiEvent::Error { code: s(v, "code") });
+                // A fixed code only: the UI may show it (#200).
+                out.push(UiEvent::Error {
+                    code: codes::error_code(v["code"].as_str()).to_owned(),
+                });
                 if was_active {
                     out.push(UiEvent::TurnEnded {
                         stop_reason: "error".into(),
                     });
                 }
             }
-            "process_end" if !self.gone => out.extend(self.stop(&s(v, "reason"))),
+            "process_end" if !self.gone => {
+                out.extend(self.stop(StopReason::of_process_end(v["reason"].as_str())));
+            }
             "process_end" => {} // idempotent after the first stop (I-L: exactly one agent_stopped)
             "provider_usage" => {} // per-turn usage telemetry; not shown in the UI
             other => out.push(UiEvent::Diagnostic {
-                message: format!("unhandled chela event: {other:?}"),
+                // A known chela event name or a fixed word, never chela's own text (#200).
+                message: format!(
+                    "unhandled chela event: {:?}",
+                    codes::event_type(Some(other))
+                ),
             }), // B16
         }
         out
@@ -314,7 +352,8 @@ impl Session {
             out.push(UiEvent::Error {
                 code: "malformed_approval".into(),
             });
-        } else if hash.trim().is_empty() {
+        } else if !valid_approval_id(&id) || hash.trim().is_empty() {
+            // #200: an id that is not a short token is never shown or logged; chela gets its denial.
             self.auto_deny(id, hash, "malformed_approval", out);
         } else if let Some(action) = shown(v, "action_display", "action") {
             let reason = shown(v, "reason_display", "reason").unwrap_or_default();
@@ -332,11 +371,18 @@ impl Session {
     }
 
     fn auto_deny(&mut self, id: String, hash: String, code: &str, out: &mut Vec<UiEvent>) {
-        tracing::warn!(approval = %id, code, "auto-denied an approval request");
+        // A bridge counter and the fixed code, never chela's id (#200).
+        self.auto_denied += 1;
+        tracing::warn!(
+            count = self.auto_denied,
+            code,
+            "auto-denied an approval request"
+        );
+        let shown = shown_id(&id);
         self.auto_denials
             .push(json!({"request_id":id,"action_hash":hash,"decision":"deny"}));
         out.push(UiEvent::ApprovalAutoDenied {
-            id,
+            id: shown,
             code: code.to_owned(),
         });
     }
@@ -357,6 +403,160 @@ mod tests {
 
     fn feed(s: &mut Session, events: &[Value]) -> Vec<UiEvent> {
         events.iter().flat_map(|e| s.on_event(e)).collect()
+    }
+
+    /// #200: chela's text in an approval ack reason, a fatal error code, an unknown event type or a
+    /// `process_end` reason reaches no UI event; only fixed codes do.
+    #[test]
+    fn chela_text_never_reaches_a_ui_event() {
+        const MARKER: &str = "ac21_marker";
+        let mut s = Session::with_root("/work".into());
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&json!({"type":"approval_request","id":"p","action_hash":"h","tool":"bash","action":"ls"}));
+        s.reply("p", "once").unwrap();
+        s.correlate("f1", "p", "once");
+        let mut out = s.on_event(
+            &json!({"type":"input_ack","input_id":"f1","status":"rejected","reason":MARKER}),
+        );
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalResolved {
+                id: "p".into(),
+                decision: "reject".into(),
+                error: Some("other".into()),
+            }]
+        );
+        out.extend(feed(
+            &mut s,
+            &[
+                call("t", "write_file", MARKER),
+                json!({"type":MARKER}),
+                json!({"type":"error","code":MARKER,"fatal":true,"message":MARKER}),
+                json!({"type":"process_end","reason":MARKER}),
+            ],
+        ));
+        let frames = serde_json::to_string(&out).unwrap();
+        assert!(!frames.contains(MARKER), "{frames}");
+        assert!(
+            out.contains(&UiEvent::ToolStarted {
+                id: "t".into(),
+                name: "write_file".into()
+            }),
+            "{out:?}"
+        );
+        assert!(out.contains(&UiEvent::Error {
+            code: "other".into()
+        }));
+        assert_eq!(
+            out.last(),
+            Some(&UiEvent::AgentStopped {
+                reason: StopReason::ChelaEnded
+            })
+        );
+    }
+
+    #[test]
+    fn approval_ids_must_be_short_tokens() {
+        for good in ["approval-1", "a", "A.b_c:d-9", &"x".repeat(128)] {
+            assert!(valid_approval_id(good), "{good}");
+        }
+        for bad in [
+            "",
+            " ",
+            "a b",
+            "a\nWARN forged log line",
+            "\u{1b}[31m",
+            "a/b",
+            "ก",
+            &"x".repeat(129),
+        ] {
+            assert!(!valid_approval_id(bad), "{bad:?}");
+        }
+    }
+
+    /// #200: a crafted approval id is denied to chela with its own id, but the UI and the log see
+    /// only the fixed placeholder and a counter; its ack resolves under the placeholder too.
+    #[test]
+    fn a_malformed_approval_id_is_auto_denied_and_never_repeated() {
+        use crate::lifecycle::warnings;
+        let crafted = "x\nWARN chela_bridge: forged ac21_marker";
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let request = json!({"type":"approval_request","id":crafted,"action_hash":"h","tool":"bash","action":"ls"});
+        let (out, warned) = warnings::during(|| s.on_event(&request));
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalAutoDenied {
+                id: MALFORMED_APPROVAL_ID.into(),
+                code: "malformed_approval".into()
+            }]
+        );
+        assert_eq!(warned, ["auto-denied an approval request"]);
+        assert!(!s.waiting());
+        let denials = s.take_auto_denials();
+        assert_eq!(
+            denials,
+            [json!({"request_id":crafted,"action_hash":"h","decision":"deny"})]
+        );
+        // The driver correlates with chela's id; the ack still never repeats it.
+        s.correlate("bridge-deny-1", crafted, "reject");
+        let out = s.on_event(
+            &json!({"type":"input_ack","input_id":"bridge-deny-1","status":"rejected","reason":"unknown_request"}),
+        );
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalResolved {
+                id: MALFORMED_APPROVAL_ID.into(),
+                decision: "reject".into(),
+                error: Some("unknown_request".into()),
+            }]
+        );
+        assert!(!serde_json::to_string(&out).unwrap().contains("ac21_marker"));
+        // A valid id is unaffected.
+        let out = s.on_event(&json!({"type":"approval_request","id":"approval-7","action_hash":"h","tool":"bash","action":"ls"}));
+        assert!(matches!(&out[..], [UiEvent::ApprovalAsked { id, .. }] if id == "approval-7"));
+    }
+
+    #[test]
+    fn only_the_readers_own_end_codes_name_a_stop() {
+        for (reason, expected) in [
+            (Some("stdout_closed"), StopReason::StdoutClosed),
+            (Some("line_too_long"), StopReason::LineTooLong),
+            (Some("read_failed"), StopReason::ReadFailed),
+            (Some("reader_stopped"), StopReason::ReaderStopped),
+            // Bridge-only causes and anything chela sends read as chela's own end.
+            (Some("write_failed"), StopReason::ChelaEnded),
+            (Some("driver_failed"), StopReason::ChelaEnded),
+            (Some("killed by signal"), StopReason::ChelaEnded),
+            (Some(""), StopReason::ChelaEnded),
+            (None, StopReason::ChelaEnded),
+        ] {
+            assert_eq!(StopReason::of_process_end(reason), expected, "{reason:?}");
+            let mut s = Session::default();
+            let mut end = json!({"type":"process_end"});
+            if let Some(reason) = reason {
+                end["reason"] = json!(reason);
+            }
+            assert_eq!(
+                s.on_event(&end),
+                [UiEvent::AgentStopped { reason: expected }]
+            );
+        }
+        for reason in [
+            StopReason::ChelaEnded,
+            StopReason::StdoutClosed,
+            StopReason::LineTooLong,
+            StopReason::ReadFailed,
+            StopReason::ReaderStopped,
+            StopReason::WriteFailed,
+            StopReason::DriverFailed,
+        ] {
+            // The serialized code is `as_str`, the spelling the reader writes.
+            assert_eq!(
+                serde_json::to_value(reason).unwrap(),
+                json!(reason.as_str())
+            );
+        }
     }
 
     #[test]
@@ -380,7 +580,7 @@ mod tests {
         // Same after chela stops.
         let mut s = Session::with_root("/work".into());
         feed(&mut s, &[call("1", "edit_file", "a.txt")]);
-        s.stop("could not write to chela");
+        s.stop(StopReason::WriteFailed);
         assert!(s.changes().files.is_empty());
         assert!(s.changes().unlisted, "dropped at stop");
     }

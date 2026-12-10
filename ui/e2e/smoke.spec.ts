@@ -118,6 +118,9 @@ test("a stopped task shows the fixed copy and never the bridge's reason", async 
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTaskWithKeyboard(page);
+  // `push` is a no-op until the task socket is open: wait for a frame it sends on connect.
+  await expect(page.getByRole("region", { name: "Changed files" }).getByText("14 files changed in this task")).toBeVisible();
+  // An older bridge's free-text reason: the UI keeps only a fixed code ("unknown") and still shows the stop (#200).
   bridge.push({ type: "agent_stopped", reason: "chela exited (exit status: 1)" });
   const alert = page.getByRole("alert").filter({ hasText: "chela stopped." });
   await expect(alert).toBeVisible();
