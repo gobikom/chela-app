@@ -307,10 +307,15 @@
   "model.chip_label": "โมเดล",
   "home.reason.pending": "ข้อความล่าสุดกำลังส่งให้งานนั้นอยู่",
   "home.not_started": "งานไม่ได้เริ่ม ข้อความของคุณยังอยู่ที่นี่",
-  "notsent.title": "ข้อความยังไม่ได้ส่ง",
+  "notsent.title": "ยังไม่ได้ส่งข้อความนี้",
   "notsent.body": "งานนี้รับข้อความของคุณไม่ได้ ข้อความอยู่ตรงนี้ ไม่มีการเปลี่ยนแปลง",
   "notsent.copy": "คัดลอก",
   "notsent.copied": "คัดลอกแล้ว",
   "notsent.put": "ใส่ในช่องพิมพ์",
-  "notsent.put_reason": "ล้างช่องพิมพ์ก่อน"
+  "notsent.put_reason": "ล้างช่องพิมพ์ก่อน",
+  "notsent.maybe_title": "chela อาจยังไม่ได้รับข้อความนี้",
+  "notsent.maybe_body": "งานจบก่อนที่ chela จะยืนยันการรับ ข้อความนี้อาจถูกทำไปแล้ว ตรวจสอบงานก่อนส่งซ้ำ",
+  "notsent.maybe_caution": "ใส่กลับเฉพาะเมื่อแน่ใจว่ายังไม่ได้ทำ",
+  "notsent.dismiss": "ปิด",
+  "notsent.dismiss_label": "ปิดการแจ้งเตือนข้อความนี้"
 }

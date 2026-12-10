@@ -86,7 +86,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptFailed = false, boxEmpty = true, onPutFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
@@ -103,13 +103,16 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   /** The box "Put in message box" fills is Home's (a failed task cannot take messages): empty, and the action. */
   boxEmpty?: boolean;
   onPutFirstPrompt?: () => void;
+  onDismissFirstPrompt?: () => void;
+  /** The socket write happened: the card says "may not have received", never "not sent". */
+  firstPromptWritten?: boolean;
   /** The socket took the message (it is not yet receipted). */
   firstPromptSent?: boolean;
   /** The store id of the user message this prompt became, so its receipt is read by id, never by text. */
   firstPromptMessage?: string | null;
   onFirstPromptSent?: (message: string | null) => void;
   /** The bridge's answer: "queued" (its `managed_prompt_queued` receipt, or the turn started) or "unknown" (no receipt). */
-  onFirstPromptDone?: (receipt: "queued" | "unknown") => void;
+  onFirstPromptDone?: (receipt: "queued") => void;
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
@@ -170,13 +173,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   }, [firstPrompt, firstPromptSent, firstPromptFailed, interactive, connection, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
   // The receipt is the exact-id `managed_prompt_queued`: the client marks that prompt's message "queued" (even after its
   // own timeout), and the message is found by its store id, never by text. A late receipt clears the copy and any card.
-  // "unknown" (no receipt yet) shows nothing and only stops the copy from blocking Send.
+  // No receipt yet ("unknown") shows nothing.
   const status = firstPrompt === null || !firstPromptSent || firstPromptMessage === null ? null
     : messages.find((m) => m.id === firstPromptMessage)?.promptStatus ?? null;
   useEffect(() => {
     if (firstPrompt === null) return;
     if (status === "queued") onFirstPromptDone?.("queued");
-    else if (status === "unknown") onFirstPromptDone?.("unknown");
   }, [status, firstPrompt, onFirstPromptDone]);
 
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
@@ -238,7 +240,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           </p>
         )}
         {firstPrompt !== null && firstPromptFailed && (
-          <NotSentCard id={`${composerId}-notsent`} text={firstPrompt} boxEmpty={boxEmpty} onPut={() => onPutFirstPrompt?.()} />
+          <NotSentCard id={`${composerId}-notsent`} text={firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
+            onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
         )}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
         {/* Always mounted: a region that appears already filled is often not announced. */}

@@ -60,8 +60,13 @@ it.each(["failed", "failed_unconfirmed", "closing"])("a task that goes to %s bef
   snapshot([row(management, phase)]);
   await tick();
   expect(cards()).toHaveLength(1);
-  expect(cards()[0]).toHaveTextContent(en["notsent.title"]);
+  // It was written but never receipted: never claimed as "not sent".
+  expect(cards()[0]).toHaveAttribute("data-not-sent", "maybe");
+  expect(cards()[0]).toHaveTextContent(en["notsent.maybe_title"]);
+  expect(cards()[0]).toHaveTextContent(en["notsent.maybe_body"]);
+  expect(cards()[0]).not.toHaveTextContent(en["notsent.title"]);
   expect(cards()[0]!.querySelector("[data-held-text]")).toHaveTextContent("Tidy this folder");
+  expect(screen.getByRole("button", { name: en["notsent.put"] })).toHaveAccessibleDescription(expect.stringContaining(en["notsent.maybe_caution"]));
   expect(composerOf(first)).toHaveValue("");
   await user().click(plusButton());
   expect(message()).toHaveValue("");
@@ -162,7 +167,7 @@ it("Put in message box (task view): fills Home's box only when it is empty, neve
   await u.type(message(), "typing");
   await u.click(screen.getByRole("tab", { name: /^Task 1/ }));
   expect(putButton()).toHaveAttribute("aria-disabled", "true");
-  expect(putButton()).toHaveAccessibleDescription(en["notsent.put_reason"]);
+  expect(putButton()).toHaveAccessibleDescription(expect.stringContaining(en["notsent.put_reason"]));
   await u.click(putButton());
   expect(cards()).toHaveLength(1);
   await u.click(plusButton());
@@ -219,19 +224,62 @@ it("an accepted create whose task is gone from the next list releases Home: mess
   expect(send()).not.toHaveAttribute("aria-disabled");
 });
 
-it("a second create cannot replace a first prompt that is still pending: Send says why", async () => {
+it("Home Send is blocked only while a create is in flight, and says why; a held copy never blocks it", async () => {
+  const { management, snapshot } = setup();
+  const u = await sendFromHome("one");
+  expect(send()).toHaveAttribute("aria-disabled", "true");
+  expect(send()).toHaveAccessibleDescription(expect.stringMatching(/\S/));
+  accept(management);
+  snapshot([row(management, "starting")]); // the copy is held and unreceipted
+  await u.click(plusButton());
+  await u.type(message(), "two");
+  expect(send()).not.toHaveAttribute("aria-disabled");
+  await u.click(send());
+  expect(management.sent.filter((l) => l.includes('"create"'))).toHaveLength(2);
+});
+
+it("a task first seen as unconfirmed (never written) releases the copy to a not-sent card and unblocks Send", async () => {
+  const { management, snapshot, task } = setup();
+  await sendFromHome("one");
+  accept(management);
+  snapshot([row(management, "unconfirmed")]);
+  open(task(first));
+  await tick();
+  expect(cards()).toHaveLength(1);
+  expect(cards()[0]).toHaveAttribute("data-not-sent", "not-sent");
+  expect(cards()[0]).toHaveTextContent(en["notsent.title"]);
+  expect(cards()[0]).not.toHaveTextContent(en["notsent.maybe_title"]);
+  expect(prompts(task(first))).toHaveLength(0);
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "two");
+  expect(send()).not.toHaveAttribute("aria-disabled");
+});
+
+it("never written and the task is gone: the not-sent card is on Home", async () => {
   const { management, snapshot } = setup();
   await sendFromHome("one");
   accept(management);
   snapshot([row(management, "starting")]);
-  const u = user();
-  await u.click(plusButton());
-  await u.type(message(), "two");
-  expect(send()).toHaveAttribute("aria-disabled", "true");
-  expect(send()).toHaveAccessibleDescription(en["home.reason.pending"]);
-  await u.click(send());
-  await u.keyboard("{Enter}");
-  expect(management.sent.filter((l) => l.includes('"create"'))).toHaveLength(1);
+  snapshot([]);
+  await tick();
+  await user().click(plusButton());
+  expect(cards()).toHaveLength(1);
+  expect(cards()[0]).toHaveAttribute("data-not-sent", "not-sent");
+});
+
+it("Dismiss (×) removes the card and the held copy; Copy was available before", async () => {
+  const { management, snapshot } = setup();
+  await sendFromHome("one");
+  accept(management);
+  snapshot([row(management, "failed")]);
+  await tick();
+  expect(screen.getByRole("button", { name: en["notsent.copy"] })).toBeVisible();
+  await user().click(screen.getByRole("button", { name: en["notsent.dismiss_label"] }));
+  expect(cards()).toHaveLength(0);
+  await user().click(plusButton());
+  expect(cards()).toHaveLength(0);
+  expect(message()).toHaveValue("");
 });
 
 it("the handoff goes to the task that carries this create's request id, not to another new task", async () => {
@@ -257,16 +305,12 @@ it("when both are listed, only the row with this create's request gets the messa
   expect(prompts(task(first))).toHaveLength(0);
 });
 
-it("while a message is held, the suggestion cards cannot replace it and say why", async () => {
-  const { management, snapshot } = setup();
+it("while a create is in flight, the suggestion cards cannot replace the message and say why", async () => {
+  setup();
   await sendFromHome("one");
-  accept(management);
-  snapshot([row(management, "starting")]);
-  const u = user();
-  await u.click(plusButton());
   const card = document.querySelector<HTMLButtonElement>("[data-suggest=sort]")!;
   expect(card).toHaveAttribute("aria-disabled", "true");
-  expect(card).toHaveAccessibleDescription(en["home.reason.pending"]);
-  await u.click(card);
-  expect(message()).toHaveValue("");
+  expect(card).toHaveAccessibleDescription(en["home.sending"]);
+  await user().click(card);
+  expect(message()).toHaveValue("one");
 });

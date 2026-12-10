@@ -312,5 +312,10 @@
   "notsent.copy": "Copy",
   "notsent.copied": "Copied",
   "notsent.put": "Put in message box",
-  "notsent.put_reason": "Clear the message box first"
+  "notsent.put_reason": "Clear the message box first",
+  "notsent.maybe_title": "chela may not have received this message",
+  "notsent.maybe_body": "The task ended before chela confirmed it. It may already have run, so check the task before you send it again.",
+  "notsent.maybe_caution": "Put it back only if you are sure it did not run.",
+  "notsent.dismiss": "Dismiss",
+  "notsent.dismiss_label": "Dismiss this message notice"
 }
