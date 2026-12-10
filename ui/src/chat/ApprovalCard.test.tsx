@@ -408,8 +408,14 @@ describe("ApprovalCard", () => {
       show();
       const deny = screen.getByRole("button", { name: "Deny" });
       deny.focus();
+      // Both signals, for both shortcuts: Chromium sets isComposing; WebKit (WKWebView) ends the composition first and
+      // leaves only keyCode 229 (F20).
       fireEvent.keyDown(deny, { key: "Escape", isComposing: true });
+      fireEvent.keyDown(deny, { key: "Escape", keyCode: 229 });
+      fireEvent.keyDown(deny, { key: "Enter", ctrlKey: true, isComposing: true });
+      fireEvent.keyDown(deny, { key: "Enter", metaKey: true, isComposing: true });
       fireEvent.keyDown(deny, { key: "Enter", ctrlKey: true, keyCode: 229 });
+      fireEvent.keyDown(deny, { key: "Enter", metaKey: true, keyCode: 229 });
       expect(send).not.toHaveBeenCalled();
     });
 

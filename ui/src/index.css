@@ -64,6 +64,13 @@ body:lang(th) {
   line-height: 1.6;
 }
 
+/* Tailwind's text-xs / text-sm / text-base carry their own fixed leading (16 / 20 / 24px), which beats the inherited 1.6.
+   Thai body text needs that room for stacked vowels and tone marks. A component's explicit leading-* choice (headings,
+   one-line chips, badges), and monospace, keep their values. English is unchanged. */
+:lang(th) :is(.text-xs, .text-sm, .text-base):not([class*="leading-"]):not(.font-mono) {
+  line-height: 1.6;
+}
+
 :lang(th) .tracking-wide {
   letter-spacing: normal;
 }
@@ -80,9 +87,11 @@ body:lang(th) {
     letter-spacing: 0;
     line-height: 1.45;
   }
+  /* Thai has no capitals: uppercase would only shout the Latin words in a Thai label ("chela" must stay lowercase). */
   :lang(th) .lbl {
     letter-spacing: 0.01em;
     font-size: 12.5px;
+    text-transform: none;
   }
 }
 

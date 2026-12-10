@@ -183,7 +183,12 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                   placeholder="~/Documents/my-project" dir="ltr"
                   aria-invalid={error !== null} aria-describedby={error ? errorId : undefined}
                   onChange={(event) => { setTyped(event.target.value); setError(null); }}
-                  onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); applyTyped(); } }}
+                  onKeyDown={(event) => {
+                    // An Enter that confirms an input-method choice (a Thai folder name) is not "use this folder".
+                    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    event.preventDefault();
+                    applyTyped();
+                  }}
                   className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-control bg-bg px-2.5 text-[13px] text-fg placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" />
                 <button type="button" onClick={applyTyped}
                   className="min-h-[32px] shrink-0 rounded-lg border border-control bg-ctl px-2.5 text-[13px] font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">

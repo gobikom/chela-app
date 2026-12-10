@@ -27,7 +27,7 @@ it("shows only localized, noninteractive activity labels and restores the empty 
     }
   });
   const labels = () => pane.getAllByRole("listitem").map((row) => row.textContent);
-  expect(labels()).toEqual(["Input was not accepted", "Chela reported a nonfatal error"]);
+  expect(labels()).toEqual(["Input was not accepted", "chela reported a nonfatal error"]);
   expect(pane.queryByText("What chela does will show up here.")).not.toBeInTheDocument();
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
   expect(pane.queryByRole("button")).not.toBeInTheDocument();
@@ -35,7 +35,7 @@ it("shows only localized, noninteractive activity labels and restores the empty 
 
   await act(async () => { await i18n.changeLanguage("th"); });
   expect(screen.getByRole("complementary", { name: "รายละเอียดงาน" })).toBeInTheDocument();
-  expect(labels()).toEqual(["ไม่ได้รับข้อมูลที่ส่งเข้าไป", "Chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน"]);
+  expect(labels()).toEqual(["ไม่ได้รับข้อมูลที่ส่งเข้าไป", "chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน"]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
 
   act(() => useStore.getState().setConnection("closed"));
@@ -66,7 +66,7 @@ it("keeps a focusable additions-only feed and preserves duplicate item nodes thr
   const afterEviction = rows();
   await act(async () => { await i18n.changeLanguage("th"); });
   afterEviction.forEach((row, index) => expect(rows()[index]).toBe(row));
-  expect(rows()[0]).toHaveTextContent("Chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน");
+  expect(rows()[0]).toHaveTextContent("chela รายงานข้อผิดพลาดที่ไม่ทำให้หยุดทำงาน");
   expect(aside).toHaveFocus();
 
   act(() => useStore.getState().setConnection("closed"));
@@ -113,7 +113,7 @@ it("shows the fixed approval-channel notice in English and Thai", async () => {
   expect(pane.queryByRole("link")).not.toBeInTheDocument();
 
   await act(async () => { await i18n.changeLanguage("th"); });
-  expect(labels()).toEqual(["chela ขออนุมัติจากคุณบนเครื่องนี้ไม่ได้ จึงจะไม่ทำงานที่ต้องได้รับอนุมัติ"]);
+  expect(labels()).toEqual(["chela ขออนุญาตจากคุณบนเครื่องนี้ไม่ได้ จึงจะไม่ทำงานที่ต้องขออนุญาตก่อน"]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
 });
 
@@ -201,7 +201,7 @@ it("shows the fixed line for a Read only task, winning over everything, in Engli
   expect(changes().queryByRole("status")).not.toBeInTheDocument();
   expect(changes().queryByText(/ran commands/)).not.toBeInTheDocument();
   await act(async () => { await i18n.changeLanguage("th"); });
-  expect(within(screen.getByRole("region", { name: "ไฟล์ที่เปลี่ยน" })).getByText("งานนี้ตั้งเป็นอ่านอย่างเดียว chela จึงเปลี่ยนไฟล์ไม่ได้")).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "ไฟล์ที่เปลี่ยน" })).getByText("งานนี้ตั้งเป็นดูได้อย่างเดียว chela จึงเปลี่ยนไฟล์ไม่ได้")).toBeInTheDocument();
 });
 
 it("says nothing changed only when nothing is known or possible; unlisted alone drops the empty line", () => {
