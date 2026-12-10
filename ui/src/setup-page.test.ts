@@ -667,7 +667,7 @@ describe("setup page: chela did not start", () => {
     expect(text("failed-text")).not.toMatch(/check the settings|Check settings/i);
     expect(visible("failed-change")).toBe(false);
     await click("lang");
-    expect(text("failed-text")).toMatch(/^chela ขออนุมัติจากคุณในเครื่องนี้ไม่ได้/);
+    expect(text("failed-text")).toMatch(/^chela ขออนุญาตจากคุณในเครื่องนี้ไม่ได้/);
   });
 
   it("shows its own text for every failure the app can send (setup_cmd::Failure)", async () => {

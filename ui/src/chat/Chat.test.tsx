@@ -136,6 +136,19 @@ describe("Chat", () => {
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["list files"]);
   });
 
+  it("Thai IME (F20): the Enter that commits a composition does not send; a plain Enter does", async () => {
+    render(<Chat client={client} />, { wrapper });
+    const box = screen.getByRole("textbox");
+    await userEvent.type(box, "สรุปไฟล์");
+    // Chromium marks the commit Enter isComposing; WebKit (WKWebView) has already ended the composition: keyCode 229 only.
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    expect(client.send).not.toHaveBeenCalled();
+    expect(box).toHaveValue("สรุปไฟล์");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(client.send).toHaveBeenCalledWith({ type: "prompt", text: "สรุปไฟล์" }));
+  });
+
   it("keeps the default Send disabled when unavailable and retains a draft on disconnect", async () => {
     render(<Chat client={client} />, { wrapper });
     const input = screen.getByRole("textbox");

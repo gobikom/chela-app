@@ -102,7 +102,7 @@ it("keeps the surviving task and its draft while management confirms Close", asy
     a.frame({ type: "activity", category: "upstream_warning" });
   });
   expect(await panel.findByText("reply A")).toBeVisible();
-  expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
+  expect(panel.getByText("chela reported a nonfatal error")).toBeVisible();
   await user.type(panel.getByRole("textbox"), "keep A");
   await user.click(closeBtn(2));
   expect(management.sent.map((value) => JSON.parse(value))).toEqual([{ type: "close", task: second }]);
@@ -131,7 +131,7 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(plusButton()).not.toHaveAttribute("aria-disabled");
   expect(panel.getByRole("textbox")).toHaveValue("keep A");
   expect(panel.getByText("reply A")).toBeVisible();
-  expect(panel.getByText("Chela reported a nonfatal error")).toBeVisible();
+  expect(panel.getByText("chela reported a nonfatal error")).toBeVisible();
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
   await user.click(panel.getByRole("button", { name: "Send" }));
   expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "keep A" }]);
@@ -390,7 +390,7 @@ it("retains a failed startup with unresolved exit and attributes its eventual re
   const updates = screen.getByRole("status", { name: "Task updates" });
   act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "failed_unconfirmed" }] }));
   expect(within(updates).getByText("Task 1: Task could not start. Its exit could not be confirmed")).toBeVisible();
-  expect(within(updates).getByText("Quit Chela App.")).toBeVisible();
+  expect(within(updates).getByText("Quit chela app.")).toBeVisible();
   expect(within(updates).queryByText(/switch to another task/i)).toBeNull();
   expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
   act(() => management.frame({ type: "snapshot", tasks: [] }));
@@ -440,7 +440,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(peer.closed).toBe(false);
   expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
   expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");
-  expect(within(screen.getByRole("status", { name: "Task updates" })).queryByText(/quit Chela App/i)).toBeNull();
+  expect(within(screen.getByRole("status", { name: "Task updates" })).queryByText(/quit chela app/i)).toBeNull();
   expect(screen.getByText("last reply")).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveValue("unsent draft");
   expect(screen.getByRole("textbox")).toBeDisabled();
@@ -535,7 +535,7 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
     tasks: [{ ...initial, phase: "unconfirmed" }, other],
   }));
   const updates = screen.getByRole("status", { name: "Task updates" });
-  expect(within(updates).getByText("Switch to another task or quit Chela App.")).toBeVisible();
+  expect(within(updates).getByText("Switch to another task or quit chela app.")).toBeVisible();
   expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
   expect(screen.queryByText("Close this task or switch to another tab.")).toBeNull();
   expect(closeBtn(1)).toHaveAttribute("aria-disabled", "true");
@@ -543,7 +543,7 @@ it("guides recovery without suggesting a disabled Close for an unconfirmed exit"
   expect(plusButton()).not.toHaveAttribute("aria-disabled");
   try {
     await act(() => i18n.changeLanguage("th"));
-    expect(within(updates).getByText("สลับไปงานอื่นหรือออกจาก Chela App")).toBeVisible();
+    expect(within(updates).getByText("สลับไปงานอื่นหรือออกจาก chela app")).toBeVisible();
   } finally {
     await act(() => i18n.changeLanguage("en"));
   }

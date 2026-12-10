@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PICKER_COOLDOWN_MS, resetPickerWait } from "../bridge/desktop";
@@ -93,6 +93,32 @@ it("Send is disabled with a reason while the draft is empty, and no folder is a 
   expect(send()).not.toHaveAttribute("aria-disabled");
   await u.clear(message());
   expect(send()).toHaveAccessibleDescription("Type what you need first.");
+});
+
+it("Thai IME (F20): the Enter that commits a composition sends nothing and applies no typed folder; a plain Enter does", async () => {
+  const { management } = managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "สรุปไฟล์");
+  // Chromium marks the commit Enter isComposing; WebKit (WKWebView) has already ended the composition, so only keyCode 229 says so.
+  fireEvent.keyDown(message(), { key: "Enter", isComposing: true });
+  fireEvent.keyDown(message(), { key: "Enter", keyCode: 229 });
+  expect(management.sent.filter((line) => line.includes('"create"'))).toHaveLength(0);
+  expect(message()).toHaveValue("สรุปไฟล์");
+
+  await u.click(folderChip());
+  const field = screen.getByRole("textbox", { name: "Or type a folder path" });
+  await u.type(field, "~/เอกสาร");
+  fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: ~/Downloads");
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: ~/เอกสาร");
+  await u.keyboard("{Escape}");
+
+  fireEvent.keyDown(message(), { key: "Enter" });
+  expect(sentCreate(management)).toMatchObject({ type: "create", folder: "~/เอกสาร" });
 });
 
 it("two open tasks: Home says so in words and Send is refused", async () => {

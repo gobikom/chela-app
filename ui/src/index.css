@@ -64,6 +64,25 @@ body:lang(th) {
   line-height: 1.6;
 }
 
+/* Tailwind's text-xs / text-sm / text-base carry their own fixed leading (16 / 20 / 24px), which beats the inherited 1.6.
+   Thai body text needs that room for stacked vowels and tone marks. A component's explicit leading-* choice (headings,
+   one-line chips, badges), and monospace, keep their values. English is unchanged. */
+:lang(th) :is(.text-xs, .text-sm, .text-base):not([class*="leading-"]):not(.font-mono) {
+  line-height: 1.6;
+}
+
+/* A one-line ellipsis box (Tailwind .truncate: overflow hidden) clips to its line box on both axes. Thai fonts paint
+   above and below a tight line box (stacked tone marks over upper vowels, lower vowels), so in Thai it clips only
+   sideways: overflow-x: clip keeps the ellipsis, overflow-y stays visible. No box moves or grows. */
+:lang(th) .truncate {
+  overflow-x: clip;
+  overflow-y: visible;
+  /* A clip box is not a scroll container, so as a flex or grid item it would get a content-sized automatic minimum;
+     zero is what overflow: hidden gives it, so it still shrinks and truncates exactly as before. */
+  min-width: 0;
+  min-height: 0;
+}
+
 :lang(th) .tracking-wide {
   letter-spacing: normal;
 }
@@ -80,9 +99,11 @@ body:lang(th) {
     letter-spacing: 0;
     line-height: 1.45;
   }
+  /* Thai has no capitals: uppercase would only shout the Latin words in a Thai label ("chela" must stay lowercase). */
   :lang(th) .lbl {
     letter-spacing: 0.01em;
     font-size: 12.5px;
+    text-transform: none;
   }
 }
 

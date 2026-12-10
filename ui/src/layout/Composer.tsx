@@ -74,7 +74,9 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   }, [value]);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter sends; Shift+Enter is a new line; Enter that confirms an input-method choice (Thai, Japanese…) is not a send.
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    // WebKit (the macOS app's WKWebView) ends the composition before that Enter's keydown, so `isComposing` is already
+    // false there; its keyCode is still 229.
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (reason === null) onSend();
   };

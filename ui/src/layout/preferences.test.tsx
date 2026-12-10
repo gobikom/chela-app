@@ -59,7 +59,7 @@ it("fills language, Safety and model from the first snapshot", async () => {
   expect(localStorage.getItem("lang")).toBe("th");
   await go("ตั้งค่า");
   await tab("ความปลอดภัย");
-  expect(screen.getByRole("radio", { name: /อ่านอย่างเดียว/ })).toBeChecked();
+  expect(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ })).toBeChecked();
   await tab("บริการ AI");
   expect(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ })).toHaveValue(GPT.id);
 });
@@ -72,7 +72,7 @@ it("does not override a control the user changed; later snapshots still fill the
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   snapshot({ language: "th", sandbox: "workspace-write", model: null, model_reset: false });
   await act(async () => {});
-  expect(screen.getByRole("radio", { name: /อ่านอย่างเดียว/ })).toBeChecked();
+  expect(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ })).toBeChecked();
   expect(i18n.language).toBe("th");
 });
 
@@ -244,7 +244,7 @@ it("renders the three new strings in Thai", async () => {
   await go("ตั้งค่า");
   await tab("ความปลอดภัย");
   expect(screen.getByText(th["settings.remembered"])).toBeInTheDocument();
-  await userEvent.setup().click(screen.getByRole("radio", { name: /อ่านอย่างเดียว/ }));
+  await userEvent.setup().click(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ }));
   answer(management, "denied");
   expect(screen.getByText(th["settings.not_saved"])).toBeInTheDocument();
   await tab("บริการ AI");

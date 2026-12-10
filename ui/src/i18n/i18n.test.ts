@@ -15,6 +15,31 @@ describe("i18n", () => {
       expect(holes(thai), key).toEqual(holes(value));
     }
   });
+  it("writes the product name in lowercase: chela, never Chela or CHELA", () => {
+    for (const [key, value] of [...Object.entries(en), ...Object.entries(th)]) expect(value, key).not.toMatch(/Chela|CHELA/);
+  });
+  it("uses the Thai glossary (v6 P0-9, plan Q13) and plain words, never the older or technical terms", () => {
+    // Connectors → การเชื่อมต่อ; Read only → ดูได้อย่างเดียว; Skills → สกิล; Instructions → คำสั่งประจำ; sign in → เข้าสู่ระบบ;
+    // approval → อนุญาต; the bridge is never named to the user.
+    const old = [/ตัวเชื่อมต่อ/, /อ่านอย่างเดียว/, /ทักษะ/, /ลงชื่อเข้าใช้/, /อนุมัติ/, /เทอร์มินัล/, /Bridge/, /chela-app/];
+    for (const [key, value] of Object.entries(th)) for (const word of old) expect(value, key).not.toMatch(word);
+    expect(th["connectors.title"]).toBe("การเชื่อมต่อ");
+    expect(th["safety.read_only"]).toBe("ดูได้อย่างเดียว");
+    expect(th["skills.title"]).toBe("สกิล");
+    expect(th["instructions.title"]).toBe("คำสั่งประจำ");
+  });
+  it("the desktop setup window uses the same Thai words and never capitalises chela", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const script = readFileSync(resolve(process.cwd(), "../desktop/setup/setup.js"), "utf8");
+    const css = readFileSync(resolve(process.cwd(), "../desktop/setup/setup.css"), "utf8");
+    const start = script.indexOf("th: {");
+    const thai = script.slice(start, script.indexOf("\n    }", start));
+    expect(thai.length).toBeLessThan(script.length);
+    for (const word of [/ตัวเชื่อมต่อ/, /อ่านอย่างเดียว/, /ลงชื่อเข้าใช้/, /อนุมัติ/, /เทอร์มินัล/, /Chela|CHELA/]) expect(thai).not.toMatch(word);
+    // The uppercase label style would print "โปรแกรม CHELA" in Thai.
+    expect(css).toMatch(/html\[lang=th\] \.lbl \{[^}]*text-transform: none/);
+  });
   it("self-hosts the Thai font (no CDN)", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
