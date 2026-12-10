@@ -16,7 +16,7 @@ import { approvalWaiting } from "../bridge/attention";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
 import { useModelChoice } from "../layout/model-choice";
-import type { Message } from "../bridge/store";
+import { answerable, type Message } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
 import { ApprovalCard } from "./ApprovalCard";
@@ -94,7 +94,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, stoppedByYou } = useOwner((s) => s);
   const last = messages[messages.length - 1];
   // A card means chela waits on the user, not that it is thinking; it needs a live, open, interactive task.
   const cards = interactive && stopped === null && connection === "open" ? asks : [];
@@ -123,7 +123,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       if (!client.sendPrompt) owner.getState().addUser(text);
     },
     onCancel: async () => {
-      if (!client.send({ type: "interrupt" })) owner.getState().fail("interrupt_failed");
+      if (client.send({ type: "interrupt" })) owner.getState().noteStop();
+      else owner.getState().fail("interrupt_failed");
     },
   });
 
@@ -181,18 +182,28 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             </div>
           </ThreadPrimitive.Empty>
           <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
-          {cards.map((ask) => <ApprovalCard key={ask.id} ask={ask} client={client} />)}
+          {cards.map((ask) => (
+            <ApprovalCard key={ask.id} ask={ask} client={client} onFocusLost={() => document.getElementById(composerId)?.focus()} />
+          ))}
           {silent && <Thinking since={turnStartedAt} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
         {waiting && cards.length === 0 && (
           <p role="status" className="px-4 pb-1 text-sm text-muted">
-            {t("approval.lost")}
+            {/* No card: either a reconnect lost the ask, or its id is one the app must never answer (#200). */}
+            {t(pendingApprovals.some((id) => !answerable(id)) ? "approval.unanswerable" : "approval.lost")}
           </p>
         )}
         {interactive && approvalOutcome !== null && cards.length === 0 && (
           <p role="status" className="px-4 pb-1 text-sm text-muted">
+            {approvalOutcome === "denied" && <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>}
             {t(`approval.outcome.${approvalOutcome}`)}
+          </p>
+        )}
+        {interactive && stoppedByYou && !running && (
+          <p role="status" className="px-4 pb-1 text-sm text-muted">
+            {/* v6: a Stop is ■, never ✓. */}
+            <span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}
           </p>
         )}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}

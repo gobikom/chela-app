@@ -1,15 +1,14 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { spoofable } from "../bridge/management";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import type { ApprovalAsk } from "../bridge/store";
-import { Button } from "../ui/Button";
 
 /**
- * Whether the card offers chela's masked `action` behind "Show details" (rule #21 reading: that text is the thing
- * being consented to, chela's own display copy, not diagnostics). `false` is fallback F1: no details block at all,
- * the card keeps its fixed title and the two buttons. `reason` is never shown either way.
+ * Whether the card offers chela's masked `action` behind "Show the actual command" (Q1 = B: that text is the thing
+ * being consented to, chela's own display copy with secrets masked, not diagnostics). `false` is fallback F1: no
+ * disclosure at all, the card keeps its fixed title, caution line and the two buttons. `reason` is never shown either way.
  */
 export const SHOW_APPROVAL_DETAILS = true;
 
@@ -19,14 +18,37 @@ export const ACTION_LIMIT = 2000;
 /** Errors the bridge sends when it refuses an `approval_reply`: the answer did not land, so the buttons come back. */
 const REFUSED = new Set(["unknown_approval", "bad_decision"]);
 
+/** The Allow shortcut as this platform's keyboard writes it (approvals happen on Linux, where there is no ⌘). */
+function allowKeys(): string {
+  const platform = typeof navigator === "undefined" ? "" : navigator.platform;
+  return /Mac|iPhone|iPad/.test(platform) ? "⌘⏎" : "Ctrl ⏎";
+}
+
+/** v6 `kbd`: the shortcut hint inside a button. Full colour (no opacity) so it keeps the button's contrast. */
+function Kbd({ children }: { children: string }) {
+  return (
+    <kbd aria-hidden="true" className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] font-normal leading-[1.3]">
+      {children}
+    </kbd>
+  );
+}
+
+const button =
+  "inline-flex min-h-[34px] items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-[13.5px] " +
+  "motion-safe:transition-colors aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+
 /**
- * One open ask. Never logs or renders `reason`, the tool string or any raw ack text. Native buttons, no autofocus and
- * no shortcut: the user may be typing in the composer, so the card announces itself (Chat) and never takes focus.
+ * One open ask (v6 `.apv.r-low` for every kind: D6 has no risk levels, so no red or medium variant). Never logs or
+ * renders `reason`, the tool string or any raw ack text. No autofocus: the user may be typing in the composer, so the
+ * card announces itself (Chat) and never takes focus. ⌘⏎ / Ctrl+⏎ allows and Esc denies only while focus is inside
+ * the card (Q9), so they can never fire from the composer, the palette or a dialog.
  */
-export function ApprovalCard({ ask, client, showDetails = SHOW_APPROVAL_DETAILS }: {
+export function ApprovalCard({ ask, client, showDetails = SHOW_APPROVAL_DETAILS, onFocusLost }: {
   ask: ApprovalAsk;
   client: Pick<Client, "send">;
   showDetails?: boolean;
+  /** Called when the card goes away while it held focus, so focus is not dropped on the page body. */
+  onFocusLost?: () => void;
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
@@ -35,12 +57,21 @@ export function ApprovalCard({ ask, client, showDetails = SHOW_APPROVAL_DETAILS 
   const details = useId();
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  const focused = useRef(false);
+  const lost = useRef(onFocusLost);
+  lost.current = onFocusLost;
 
   useEffect(() => {
     if (sending && error !== null && REFUSED.has(error)) setSending(false);
   }, [sending, error]);
 
+  // The card unmounts when its ask resolves; if it held focus, hand focus back instead of leaving it on <body>.
+  useEffect(() => () => {
+    if (focused.current && (document.activeElement === null || document.activeElement === document.body)) lost.current?.();
+  }, []);
+
   const answer = (decision: "once" | "reject") => {
+    if (sending) return;
     setSending(true);
     // Clear a stale refusal so a repeat of the same code is seen as a new one.
     owner.setState({ error: null });
@@ -48,6 +79,17 @@ export function ApprovalCard({ ask, client, showDetails = SHOW_APPROVAL_DETAILS 
       owner.getState().fail("approval_not_sent");
       setSending(false);
     }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    // Never act mid-composition (Thai and other IMEs use Enter and Esc to finish a word).
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
+    const deny = event.key === "Escape" && !event.metaKey && !event.ctrlKey;
+    const allow = event.key === "Enter" && (event.metaKey || event.ctrlKey);
+    if (!deny && !allow) return;
+    event.preventDefault();
+    event.stopPropagation();
+    answer(allow ? "once" : "reject");
   };
 
   const text = ask.action;
@@ -58,38 +100,54 @@ export function ApprovalCard({ ask, client, showDetails = SHOW_APPROVAL_DETAILS 
   const hasDetails = showDetails && text.trim() !== "";
 
   return (
-    <section role="group" aria-labelledby={title}
-      className="mb-4 flex flex-col gap-3 rounded-md border border-warn/35 bg-gradient-to-b from-warn/5 to-transparent p-4">
-      <span className="self-start rounded-full border border-warn/40 bg-warn/10 px-1.5 text-xs text-warn">
-        {t("attention.approval")}
-      </span>
-      <h3 id={title} className="text-sm font-semibold">{t(`approval.title.${ask.kind}`)}</h3>
-      <p className="text-sm text-muted">{t("approval.body")}</p>
+    // The group only listens for its two shortcuts while focus is already on one of its own controls.
+    <section role="group" aria-labelledby={title} data-approval-card="" onKeyDown={onKeyDown}
+      onFocus={() => { focused.current = true; }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && !event.currentTarget.contains(next)) focused.current = false;
+      }}
+      className="mb-4 flex min-w-0 flex-col gap-[10px] rounded-[16px] border border-warn/35 bg-gradient-to-b from-warn/[.06] to-transparent p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-warn/[.12] px-[9px] py-0.5 text-xs font-semibold leading-normal text-warn">
+          <span aria-hidden="true" className="w-3 text-center text-[11px] leading-none">!</span>
+          {t("approval.chip")}
+        </span>
+      </div>
+      <h2 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h2>
+      <p className="m-0 text-[13.5px] text-text2">{t(`approval.caution.${ask.kind}`)}</p>
       {hasDetails && (
-        <div className="flex flex-col gap-2">
-          <Button variant="ghost" className="self-start px-3 py-1 text-xs" aria-expanded={open} aria-controls={details}
-            onClick={() => setOpen((v) => !v)}>
+        <>
+          <button type="button" aria-expanded={open} aria-controls={details} onClick={() => setOpen((v) => !v)}
+            className="inline-flex min-h-[28px] items-center self-start whitespace-nowrap rounded-[8px] border border-control bg-transparent px-2 text-[13px] text-muted hover:bg-ctl-h hover:text-fg">
             {t(open ? "approval.hide" : "approval.show")}
-          </Button>
+          </button>
           {open && (
-            <div id={details} className="flex flex-col gap-1">
-              <p className="text-xs text-muted">{t("approval.details_label")}</p>
-              {unsafe ? <p className="text-sm text-warn">{t("approval.unsafe_details")}</p> : (
+            <div id={details} className="flex min-w-0 flex-col gap-1">
+              {unsafe ? <p className="m-0 text-[13.5px] text-warn">{t("approval.unsafe_details")}</p> : (
                 <>
-                  <pre className="whitespace-pre-wrap break-all rounded-md border border-line bg-raised p-3 font-mono text-xs">
+                  <pre className="m-0 whitespace-pre-wrap rounded-[12px] border border-line bg-bg px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]">
                     <bdi dir="ltr">{shown}</bdi>
                   </pre>
-                  {cut && <p className="text-xs text-muted">{t("approval.shortened")}</p>}
+                  {cut && <p className="m-0 text-xs text-muted">{t("approval.shortened")}</p>}
                 </>
               )}
             </div>
           )}
-        </div>
+        </>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button disabled={sending} onClick={() => answer("once")}>{t("approval.allow")}</Button>
-        <Button variant="ghost" disabled={sending} onClick={() => answer("reject")}>{t("approval.deny")}</Button>
-        {sending && <span role="status" className="text-sm text-muted">{t("approval.sending")}</span>}
+        <button type="button" aria-disabled={sending || undefined} aria-keyshortcuts="Meta+Enter Control+Enter"
+          onClick={() => answer("once")}
+          className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
+          {t("approval.allow")} <Kbd>{allowKeys()}</Kbd>
+        </button>
+        {sending && <span role="status" className="text-[13px] text-muted">{t("approval.sending")}</span>}
+        <span className="grow" />
+        <button type="button" aria-disabled={sending || undefined} aria-keyshortcuts="Escape" onClick={() => answer("reject")}
+          className={`${button} border border-control bg-ctl px-3.5 font-medium text-bad hover:bg-ctl-h`}>
+          {t("approval.deny")} <Kbd>Esc</Kbd>
+        </button>
       </div>
     </section>
   );

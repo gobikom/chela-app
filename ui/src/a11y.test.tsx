@@ -184,6 +184,70 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       act(() => task(second).frame({ type: "approval_status", waiting: false }));
       await check();
     });
+    describe("approval card (AC3.7)", () => {
+      const ask = (id = "ap1", tool = "bash", action = "mkdir -p 2026-01 && mv IMG_4012.jpg 2026-01/") =>
+        ({ type: "approval_asked", id, tool, action, reason: "r" });
+      const waiting = () => {
+        const { task } = managed(choice, [initial, other]);
+        act(() => task(first).frame(info));
+        act(() => task(first).frame({ type: "turn_started" }));
+        act(() => task(first).frame(ask()));
+        return task(first);
+      };
+      it.each(["command", "file", "web", "connector", "other"])("collapsed, %s", async (kind) => {
+        const tool = { command: "bash", file: "edit_file", web: "web_fetch", connector: "mcp__a__b", other: "x" }[kind]!;
+        const { task } = managed(choice, [initial]);
+        act(() => task(first).frame({ type: "turn_started" }));
+        act(() => task(first).frame(ask("ap1", tool)));
+        screen.getByRole("group");
+        await check();
+      });
+      it("expanded, then sending", async () => {
+        waiting();
+        await press(i18n.t("approval.show"));
+        screen.getByText(/mkdir -p/);
+        await check();
+        await press(i18n.t("approval.allow"));
+        screen.getByText(i18n.t("approval.sending"));
+        await check();
+      });
+      it("expanded with unsafe characters, and with a cut action", async () => {
+        const { task } = managed(choice, [initial]);
+        act(() => task(first).frame({ type: "turn_started" }));
+        act(() => task(first).frame(ask("ap1", "bash", "rm\u202ex")));
+        await press(i18n.t("approval.show"));
+        await check();
+        cleanup();
+        const again = managed(choice, [initial]);
+        act(() => again.task(first).frame({ type: "turn_started" }));
+        act(() => again.task(first).frame(ask("ap2", "bash", "x".repeat(2100))));
+        await press(i18n.t("approval.show"));
+        screen.getByText(i18n.t("approval.shortened"));
+        await check();
+      });
+      it.each([["allowed", "once", null], ["denied", "reject", null], ["closed", "once", "ack"]] as const)("outcome %s", async (_o, decision, error) => {
+        const task = waiting();
+        act(() => task.frame({ type: "approval_resolved", id: "ap1", decision, error }));
+        act(() => task.frame({ type: "turn_ended", stop_reason: "done" }));
+        await check();
+      });
+      it("outcome: Stopped by you", async () => {
+        const task = waiting();
+        await press(i18n.t("chat.interrupt"));
+        act(() => task.frame({ type: "turn_ended", stop_reason: "interrupted" }));
+        screen.getByText(i18n.t("chat.stopped_by_you"), { selector: "p" });
+        await check();
+      });
+      it("auto-denied and the unanswerable malformed id (#200)", async () => {
+        const task = waiting();
+        act(() => task.frame({ type: "approval_auto_denied", id: "bridge-malformed-approval", code: "malformed_approval" }));
+        await check();
+        act(() => task.frame({ type: "approval_resolved", id: "ap1", decision: "once", error: null }));
+        act(() => task.frame(ask("bridge-malformed-approval")));
+        screen.getByText(i18n.t("approval.unanswerable"));
+        await check();
+      });
+    });
     it("AI services with models and copy commands", async () => {
       const { task } = managed();
       act(() => task(first).frame(info));

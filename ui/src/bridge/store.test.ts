@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_LIMIT, createTaskStore, kindOf } from "./store";
+import { ACTIVITY_LIMIT, MALFORMED_APPROVAL_ID, answerable, createTaskStore, kindOf } from "./store";
 
 const useStore = createTaskStore();
 
@@ -180,7 +180,7 @@ describe("approval asks", () => {
     expect(JSON.stringify(s.asks)).not.toMatch(/secret|srv__do/);
   });
 
-  it("removes an ask on resolved and records the outcome; auto-denied removes without one", () => {
+  it("removes an ask on resolved and records the outcome; auto-denied removes and says the app declined it", () => {
     running();
     for (const id of ["a", "b", "c"]) useStore.getState().apply(ask(id));
     useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "once", error: null });
@@ -191,7 +191,37 @@ describe("approval asks", () => {
     const s = useStore.getState();
     expect(s.asks).toEqual([]);
     expect(s.pendingApprovals).toEqual([]);
-    expect(s.approvalOutcome).toBe("denied");
+    expect(s.approvalOutcome).toBe("auto_denied");
+  });
+
+  it("never makes a card for the bridge's malformed placeholder id or an id that is not a short token (#200)", () => {
+    expect([MALFORMED_APPROVAL_ID, "", "a b", "x".repeat(129), "a\u202eb", "a/b", "ok-1.2:3_4", "x".repeat(128)].map(answerable))
+      .toEqual([false, false, false, false, false, false, true, true]);
+    running();
+    useStore.getState().apply(ask(MALFORMED_APPROVAL_ID));
+    useStore.getState().apply(ask("a b"));
+    const s = useStore.getState();
+    // Still a wait (the status line says so), never an ask with Allow.
+    expect(s.asks).toEqual([]);
+    expect(s.pendingApprovals).toEqual([MALFORMED_APPROVAL_ID, "a b"]);
+  });
+
+  it("an auto-denial under the malformed placeholder clears no ask, even one that shares its id, and names no outcome for it", () => {
+    running();
+    useStore.getState().apply(ask("real"));
+    useStore.getState().apply({ type: "approval_auto_denied", id: MALFORMED_APPROVAL_ID, code: "malformed_approval" });
+    expect(useStore.getState().asks.map((a) => a.id)).toEqual(["real"]);
+    expect(useStore.getState().pendingApprovals).toEqual(["real"]);
+    expect(useStore.getState().approvalOutcome).toBe("auto_denied");
+    // A new ask hides the earlier line; the open ask keeps its card.
+    useStore.getState().apply(ask("next"));
+    expect(useStore.getState().approvalOutcome).toBeNull();
+  });
+
+  it("an auto-denial with no running turn records nothing", () => {
+    useStore.getState().setConnection("open");
+    useStore.getState().apply({ type: "approval_auto_denied", id: MALFORMED_APPROVAL_ID, code: "malformed_approval" });
+    expect(useStore.getState().approvalOutcome).toBeNull();
   });
 
   it("an error on the resolution is 'closed', whatever the decision; its text is not kept", () => {
@@ -235,5 +265,45 @@ describe("approval asks", () => {
     end();
     expect(useStore.getState().asks).toEqual([]);
     expect(useStore.getState().pendingApprovals).toEqual([]);
+  });
+});
+
+describe("Stopped by you", () => {
+  const start = () => { useStore.getState().setConnection("open"); useStore.getState().apply({ type: "turn_started" }); };
+
+  it("is the user's Stop followed by chela's own interrupted end, and nothing else", () => {
+    start();
+    useStore.getState().noteStop();
+    expect(useStore.getState().stopSent).toBe(true);
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(useStore.getState()).toMatchObject({ lastEnd: "interrupted", stoppedByYou: true, stopSent: false });
+    useStore.getState().apply({ type: "turn_started" });
+    expect(useStore.getState().stoppedByYou).toBe(false);
+  });
+
+  it.each([
+    ["no Stop was sent", false, (s: typeof useStore) => s.getState().apply({ type: "turn_ended", stop_reason: "interrupted" })],
+    ["the turn ended cleanly anyway", true, (s: typeof useStore) => s.getState().apply({ type: "turn_ended", stop_reason: "done" })],
+    ["another unclean reason", true, (s: typeof useStore) => s.getState().apply({ type: "turn_ended", stop_reason: "error" })],
+    ["the connection dropped", true, (s: typeof useStore) => s.getState().setConnection("closed")],
+    ["the agent stopped", true, (s: typeof useStore) => s.getState().apply({ type: "agent_stopped", reason: "unknown" })],
+  ] as const)("is not claimed when %s", (_, stop, end) => {
+    start();
+    if (stop) useStore.getState().noteStop();
+    end(useStore);
+    expect(useStore.getState().stoppedByYou).toBe(false);
+  });
+
+  it("is not claimed when the turn had failed", () => {
+    start();
+    useStore.getState().apply({ type: "turn_failed", reason: "unknown" });
+    useStore.getState().noteStop();
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(useStore.getState()).toMatchObject({ lastEnd: "failed", stoppedByYou: false });
+  });
+
+  it("noteStop with no running turn records nothing", () => {
+    useStore.getState().noteStop();
+    expect(useStore.getState().stopSent).toBe(false);
   });
 });

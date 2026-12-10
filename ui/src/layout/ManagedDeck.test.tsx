@@ -867,19 +867,54 @@ it("answers an approval end to end: Settings, ask on a task, marker, card, Allow
   const card = screen.getByRole("group", { name: "chela wants to run a command" });
   expect(card).toBeVisible();
   expect(document.body.textContent).not.toMatch(/secret-reason|mkdir/);
-  await user.click(within(card).getByRole("button", { name: "Show details" }));
+  await user.click(within(card).getByRole("button", { name: "Show the actual command" }));
   expect(within(card).getByText("mkdir -p 2026-01")).toBeVisible();
   await user.click(within(card).getByRole("button", { name: "Allow" }));
   expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "approval_reply", id: "ap1", decision: "once" }]);
-  expect(within(card).getByRole("button", { name: "Allow" })).toBeDisabled();
+  expect(within(card).getByRole("button", { name: "Allow" })).toHaveAttribute("aria-disabled", "true");
   act(() => {
     a.frame({ type: "approval_resolved", id: "ap1", decision: "once", error: null });
     a.frame({ type: "approval_status", waiting: false });
   });
   expect(screen.queryByRole("group", { name: "chela wants to run a command" })).toBeNull();
   expect(screen.getByText("You allowed it. chela is continuing.")).toBeVisible();
-  expect(screen.getByRole("tab", { name: "Task 1" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Task 1, Working" })).toBeInTheDocument();
   expect(sockets.size).toBe(count);
   expect([...sockets.values()].every((socket) => !socket.closed)).toBe(true);
+});
+
+it("tab status after an approval: Deny then a clean end is 'Not done' ✕, Stop is 'Stopped by you' ■, neither ✓", async () => {
+  const user = userEvent.setup();
+  const { sockets, open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+  for (const socket of sockets.values()) act(() => socket.onopen?.());
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => {
+    a.frame({ type: "turn_started" });
+    a.frame({ type: "approval_asked", id: "ap1", tool: "edit_file", action: "edit_file menu.txt", reason: "r" });
+  });
+  const tab = () => screen.getAllByRole("tab")[0]!;
+  expect(tab()).toHaveAccessibleName("Task 1, Needs your OK");
+  expect(tab().querySelector("[data-state]")).toHaveTextContent("!");
+  await user.click(within(screen.getByRole("group")).getByRole("button", { name: "Deny" }));
+  expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "approval_reply", id: "ap1", decision: "reject" }]);
+  act(() => {
+    a.frame({ type: "approval_resolved", id: "ap1", decision: "reject", error: null });
+    a.frame({ type: "turn_ended", stop_reason: "done" });
+  });
+  expect(tab()).toHaveAccessibleName("Task 1, Not done");
+  expect(tab().querySelector("[data-state]")).toHaveTextContent("✕");
+  expect(screen.getByText("Not done — you said no")).toBeVisible();
+
+  act(() => {
+    a.frame({ type: "turn_started" });
+    a.frame({ type: "approval_asked", id: "ap2", tool: "bash", action: "ls", reason: "r" });
+  });
+  await user.click(screen.getByRole("button", { name: "Stop" }));
+  act(() => a.frame({ type: "turn_ended", stop_reason: "interrupted" }));
+  expect(tab()).toHaveAccessibleName("Task 1, Stopped by you");
+  expect(tab().querySelector("[data-state]")).toHaveTextContent("■");
+  expect(document.body.textContent).not.toMatch(/✓\s*Stopped|✓\s*Not done/);
 });
 

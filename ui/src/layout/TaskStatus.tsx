@@ -6,7 +6,7 @@ import { useOwner } from "../bridge/owner";
 import { basename } from "./NewTaskDialog";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
-export type TabState = "need" | "run" | "done" | "blocked" | "ready" | "starting" | "closing";
+export type TabState = "need" | "run" | "done" | "stopped" | "denied" | "blocked" | "ready" | "starting" | "closing";
 
 /** What each task reports up to the deck and the shell: attention, tab state, changed-file count, folder name. */
 export type TaskReport = { attention: Attention | null; state: TabState; changes: number; folder: string | null };
@@ -17,6 +17,8 @@ const META: Record<TabState, { glyph: string; tint: string }> = {
   run: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
   starting: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
   done: { glyph: "✓", tint: "bg-ok/[.12] text-ok" },
+  stopped: { glyph: "■", tint: "bg-ctl-h text-text2" },
+  denied: { glyph: "✕", tint: "bg-bad/[.14] text-bad" },
   closing: { glyph: "", tint: "bg-ctl-h text-text2" },
   blocked: { glyph: "⚠", tint: "bg-bad/[.14] text-bad" },
   ready: { glyph: "•", tint: "bg-ctl-h text-text2" },
@@ -26,18 +28,23 @@ const META: Record<TabState, { glyph: string; tint: string }> = {
 export function tabState(input: {
   phase: TaskPhase | null; stopped: boolean; attention: Attention | null; running: boolean;
   lastEnd: "clean" | "interrupted" | "failed" | null;
+  /** The last turn ended on the user's own Stop (store `stoppedByYou`). */
+  stoppedByYou?: boolean;
+  /** The last turn's approval ended with the user's Deny (store `approvalOutcome === "denied"`). */
+  denied?: boolean;
 }): TabState {
-  const { phase, stopped, attention, running, lastEnd } = input;
+  const { phase, stopped, attention, running, lastEnd, stoppedByYou = false, denied = false } = input;
   if (phase === "closing") return "closing";
   if (phase === "starting") return "starting";
   if (phase !== null && phase !== "ready") return "blocked";
   if (stopped) return "blocked";
   if (attention === "approval") return "need";
   if (running) return "run";
-  // The store's "interrupted" is any turn that did not end cleanly, not only the user's Stop, so it cannot be worded
-  // "Stopped by you" yet (that arrives with the approval batch, which records why a turn stopped).
+  // "interrupted" is any unclean end; only one the store recorded as the user's own Stop reads "Stopped by you" (■).
+  if (lastEnd === "interrupted" && stoppedByYou) return "stopped";
   if (attention === "problem" || lastEnd === "failed" || lastEnd === "interrupted") return "blocked";
-  if (lastEnd === "clean") return "done";
+  // After a Deny the turn may still end cleanly, but what was asked was not done: never a ✓ (AC3.5).
+  if (lastEnd === "clean") return denied ? "denied" : "done";
   return "ready";
 }
 
@@ -47,11 +54,13 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const running = useOwner((s) => s.running);
   const lastEnd = useOwner((s) => s.lastEnd);
   const stopped = useOwner((s) => s.stopped !== null);
+  const stoppedByYou = useOwner((s) => s.stoppedByYou);
+  const denied = useOwner((s) => s.approvalOutcome === "denied");
   const folder = useOwner((s) => s.taskInfo?.folder ?? null);
   const changes = useOwner((s) => (s.changes ? s.changes.files.length + s.changes.more : 0));
   return {
     attention,
-    state: tabState({ phase, stopped, attention, running, lastEnd }),
+    state: tabState({ phase, stopped, attention, running, lastEnd, stoppedByYou, denied }),
     changes,
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
     folder: folder === null || spoofable(folder) ? null : basename(folder),

@@ -12,7 +12,23 @@ export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "ty
 /** What kind of thing chela asks to do. A closed set derived from the tool id; the tool string itself is never kept. */
 export type ApprovalKind = "command" | "file" | "web" | "connector" | "other";
 export type ApprovalAsk = { id: string; kind: ApprovalKind; action: string };
-export type ApprovalOutcome = "allowed" | "denied" | "closed";
+/**
+ * How the last ask ended. `closed`: chela's ack came back with an error, so the answer never landed. `auto_denied`:
+ * the bridge declined a request it could not show (#200), so the user was never asked.
+ */
+export type ApprovalOutcome = "allowed" | "denied" | "closed" | "auto_denied";
+
+/**
+ * The bridge's fixed id for a request whose own id was not a short token (#200, `MALFORMED_APPROVAL_ID` in
+ * bridge/src/session.rs). It names no request chela can be answered for, so it never gets a card.
+ */
+export const MALFORMED_APPROVAL_ID = "bridge-malformed-approval";
+/** The id shape the bridge forwards (`valid_approval_id`); anything else is never answered from the UI. */
+const APPROVAL_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+/** Whether the UI may offer Allow / Deny for this id. */
+export function answerable(id: string): boolean {
+  return id !== MALFORMED_APPROVAL_ID && APPROVAL_ID.test(id);
+}
 
 const KINDS: Record<string, ApprovalKind> = {
   bash: "command", monitor_start: "command",
@@ -43,8 +59,18 @@ export type State = {
    * are never kept. Only a live ask carries an id, so a reconnect's status-only wait has no entry here.
    */
   asks: ApprovalAsk[];
-  /** How the last SHOWN ask ended (`error !== null` is "closed", the raw text is never read); cleared by `turn_started` and the next ask. */
+  /**
+   * How the last SHOWN ask ended (`error !== null` is "closed", the raw text is never read), or `auto_denied` when
+   * the bridge declined one during this turn without asking; cleared by `turn_started` and the next ask.
+   */
   approvalOutcome: ApprovalOutcome | null;
+  /** The user's Stop reached the bridge during the running turn; cleared when a turn starts or ends. */
+  stopSent: boolean;
+  /**
+   * The last turn ended because the user pressed Stop: Stop was sent in that turn and chela ended it as
+   * `interrupted`. Any other unclean end (a drop, a dead agent, a failure) is not the user's doing. Reset by `turn_started`.
+   */
+  stoppedByYou: boolean;
   /**
    * The bridge's last observed approval wait, from its `approval_status` frame on THIS socket; null until that
    * frame arrives (an older bridge never sends it) and again whenever the socket changes. Once set it is the
@@ -75,6 +101,8 @@ export type State = {
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
+  /** The user's Stop was sent for the running turn (no-op when none runs). */
+  noteStop: () => void;
   /** A frame was unreadable: show it and end any running turn (its end may be the lost frame). The reason is for the client's log. */
   drop: (reason: string) => void;
   apply: (event: UiEvent, now?: number) => void;
@@ -100,7 +128,7 @@ const CLEAN = new Set(["done", "assistant_stopped", "end_turn"]);
  * The ONLY code that clears `running`. Marking the reply and the announcement both follow `lastEnd`,
  * so a new way for a turn to end cannot forget either. No-op when no turn is running.
  */
-function endTurn(s: State, clean: boolean): Partial<State> {
+function endTurn(s: State, clean: boolean, stopReason?: string): Partial<State> {
   if (!s.running) return {};
   // A recorded failure overrides a clean stop reason (fail closed) and any later "interrupted" cause.
   const failed = s.failure !== null;
@@ -109,6 +137,8 @@ function endTurn(s: State, clean: boolean): Partial<State> {
     turnStartedAt: null,
     pendingApprovals: [],
     asks: [],
+    stopSent: false,
+    stoppedByYou: !failed && !clean && s.stopSent && stopReason === "interrupted",
     lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
     messages: clean && !failed ? s.messages : markLastAssistant(s.messages, s.failure ?? undefined),
   };
@@ -136,6 +166,8 @@ export function createTaskStore(): TaskStore {
     pendingApprovals: [],
     asks: [],
     approvalOutcome: null,
+    stopSent: false,
+    stoppedByYou: false,
     approvalStatus: null,
     changes: null,
     taskInfo: null,
@@ -165,6 +197,7 @@ export function createTaskStore(): TaskStore {
         : message),
     })),
     fail: (code) => set({ error: code }),
+    noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
     apply: (event, now = Date.now()) =>
       set((s) => {
@@ -180,6 +213,8 @@ export function createTaskStore(): TaskStore {
               pendingApprovals: [],
               asks: [],
               approvalOutcome: null,
+              stopSent: false,
+              stoppedByYou: false,
               error: null,
               messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
             };
@@ -192,7 +227,7 @@ export function createTaskStore(): TaskStore {
             return { messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }] };
           }
           case "turn_ended":
-            return endTurn(s, CLEAN.has(event.stop_reason));
+            return endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason);
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running
@@ -214,11 +249,13 @@ export function createTaskStore(): TaskStore {
           case "task_info":
             return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors } };
           case "approval_asked":
-            // Only a running turn can wait on an approval; the id is kept to match its resolution.
+            // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
+            // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,
+            // so the status line tells the user, but it never gets a card: no Allow for a request that cannot be named.
             return s.running && !s.pendingApprovals.includes(event.id)
               ? {
                 pendingApprovals: [...s.pendingApprovals, event.id],
-                asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action }],
+                ...(answerable(event.id) && { asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action }] }),
                 approvalOutcome: null,
               }
               : {};
@@ -232,10 +269,18 @@ export function createTaskStore(): TaskStore {
               ...(shown && { approvalOutcome: event.error !== null ? "closed" as const : event.decision === "reject" ? "denied" as const : "allowed" as const }),
             };
           }
-          case "approval_auto_denied":
-            return s.pendingApprovals.includes(event.id)
-              ? { pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id), asks: s.asks.filter((ask) => ask.id !== event.id) }
-              : {};
+          case "approval_auto_denied": {
+            // The bridge declined a request it could not show; the user was never asked. The malformed placeholder
+            // names no real request, so it never clears one that happens to share its id.
+            const named = event.id !== MALFORMED_APPROVAL_ID && s.pendingApprovals.includes(event.id);
+            return {
+              ...(named && {
+                pendingApprovals: s.pendingApprovals.filter((id) => id !== event.id),
+                asks: s.asks.filter((ask) => ask.id !== event.id),
+              }),
+              ...(s.running && { approvalOutcome: "auto_denied" as const }),
+            };
+          }
           default:
             return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
         }
