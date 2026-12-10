@@ -104,10 +104,13 @@ const EXIT_WAIT: Duration = Duration::from_secs(5);
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 /// Debug smoke holds release on their own after this, so a dead smoke never pins the app.
 const HOLD_MAX: Duration = Duration::from_secs(60);
-/// Chat window logical size (width, height) when it opens.
+/// Chat web viewport (logical width, height) when the window opens; the title bar is outside it.
 const CHAT_SIZE: (f64, f64) = (1280., 800.);
-/// The smallest logical size the Chat window can be resized to; the UI shell lays out from here.
+/// The smallest web viewport the Chat window can be resized to; the UI shell lays out from here.
 const CHAT_MIN: (f64, f64) = (960., 640.);
+/// macOS: keeps the content view (and the webview) below the title bar; see `build_chat`.
+#[cfg(target_os = "macos")]
+const CHAT_TITLE_BAR: tauri::TitleBarStyle = tauri::TitleBarStyle::Transparent;
 
 /// One complete source per launch: the three core environment values, else `config.json`.
 /// The list is `config.json`'s extra `models` (always empty from the environment).
@@ -629,7 +632,14 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     let doc = Mutex::new(nav::Doc::None);
     // The one IPC grant the chat page gets (native folder picker), once, before its window exists.
     crate::picker::grant(handle, port);
-    let built = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch))
+    let builder = WebviewWindowBuilder::new(handle, "chat", WebviewUrl::External(launch));
+    // Tauri's macOS default (`TitleBarStyle::Visible`) turns on the full-size content view, so the
+    // title bar overlaps the webview and the page gets the inner size minus the title bar. The
+    // Transparent style keeps the content view below the title bar: the sizes below are then the
+    // web page's own viewport (`window.innerWidth/innerHeight`).
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(CHAT_TITLE_BAR);
+    let built = builder
         .title("chela-app")
         .inner_size(CHAT_SIZE.0, CHAT_SIZE.1)
         .min_inner_size(CHAT_MIN.0, CHAT_MIN.1)
@@ -1613,6 +1623,14 @@ mod tests {
         assert_eq!(CHAT_SIZE, (1280., 800.));
         assert_eq!(CHAT_MIN, (960., 640.));
         assert!(CHAT_MIN.0 <= CHAT_SIZE.0 && CHAT_MIN.1 <= CHAT_SIZE.1);
+    }
+
+    /// The sizes count the web viewport only when the title bar sits outside the content view
+    /// (Tauri's default macOS style overlaps it and the page loses the title bar's height).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn chat_title_bar_sits_outside_the_web_viewport() {
+        assert!(matches!(CHAT_TITLE_BAR, tauri::TitleBarStyle::Transparent));
     }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
