@@ -155,3 +155,16 @@ it("a stale model choice is dropped when the catalog no longer lists it", async 
   act(() => management.frame(snap([CLAUDE, GPT])));
   expect(chip()).toHaveAccessibleName("Model: claude-sonnet-5, Claude (Claude Code)");
 });
+
+it("closes the popover when a create starts, so it cannot be edited while one is in flight", async () => {
+  const management = setup();
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "hello");
+  await u.click(chip());
+  expect(screen.getByRole("dialog", { name: "Model for this new task" })).toBeVisible();
+  // Send with the keyboard from the box would close it by blur; send through the form to keep the popover open.
+  await act(async () => { (screen.getByRole("button", { name: "Send" }).closest("form") as HTMLFormElement).requestSubmit(); });
+  expect(management.sent.some((line) => line.includes('"create"'))).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

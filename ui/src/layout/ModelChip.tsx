@@ -1,8 +1,9 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { PopoverPanel } from "./PopoverPanel";
+import { TipButton } from "../ui/Tooltip";
 import { usePreferences } from "./preferences";
 
 const CHIP = "inline-flex min-h-[30px] max-w-[220px] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-[12.5px] font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
@@ -26,6 +27,8 @@ export function ModelChip({ disabled = false }: { disabled?: boolean }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const id = useId();
   const selected = choice.selected;
+  // A create is waiting: the choice is frozen, so an open popover must not stay editable.
+  useEffect(() => { if (disabled) setAnchor(null); }, [disabled]);
   if (!choice.managed || selected === null) return null;
   const name = modelLabel(selected.id);
   const service = t(`ai.provider.${selected.provider}`);
@@ -75,17 +78,21 @@ export function ModelChip({ disabled = false }: { disabled?: boolean }) {
   );
 }
 
-/** A running task's model (v6 P0-2, deviation D4): a label, no picker. The full id is the title. */
+/**
+ * A running task's model (v6 P0-2, deviation D4): a disabled picker with its reason, the same pattern as the rest of the
+ * app (focusable, `aria-disabled`, reason shown on hover and focus and described). The full id is in the title.
+ */
 export function TaskModelLabel() {
   const { t } = useTranslation();
   const info = useOwner((s) => s.taskInfo);
   if (!info || info.model === null) return null;
   const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
   return (
-    <span data-chip="task-model" title={`${info.model}\n${t("model.fixed")}`} className="inline-flex min-h-[30px] items-center gap-1.5 px-2.5 text-[12.5px] text-text2">
+    <TipButton data-chip="task-model" title={info.model} reason={t("model.fixed")} side="above-start"
+      className="inline-flex min-h-[30px] cursor-not-allowed items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] text-text2">
       {service !== null && <Mark letter={service.charAt(0)} />}
       <span className="sr-only">{`${t("model.chip_label")}: `}</span>
       <span className="truncate">{modelLabel(info.model)}</span>
-    </span>
+    </TipButton>
   );
 }

@@ -304,5 +304,8 @@
   "ctx.never_outside": "chela never works outside this folder.",
   "model.for_new": "Model for this new task",
   "model.fixed": "A task keeps its model. Start a new task to use another one.",
-  "model.chip_label": "Model"
+  "model.chip_label": "Model",
+  "home.reason.pending": "Your last message is still being handed to its task.",
+  "home.not_sent": "Your message wasn't sent. It's back in the message box.",
+  "home.not_started": "The task didn't start. Your message is still here."
 }

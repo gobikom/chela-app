@@ -34,12 +34,14 @@ function folderText(folder: string | null, choose: string): string {
  * Choose folder… (the native picker, when this window has one) or a typed path (when it has not), and the Safety radios.
  * Full access is never offered. The bridge validates the folder when the task is created.
  */
-export function ContextChips({ folder, recent, onFolder, disabled = false }: {
+export function ContextChips({ folder, recent, onFolder, disabled = false, describedBy }: {
   folder: string | null;
   recent: string[];
   onFolder: (folder: string) => void;
   /** A create is waiting: the choice is frozen until its answer. */
   disabled?: boolean;
+  /** The id of the Home error that is about the folder, so the chip points at it. */
+  describedBy?: string;
 }) {
   const { t } = useTranslation();
   const mode = useSafetyMode();
@@ -73,8 +75,13 @@ export function ContextChips({ folder, recent, onFolder, disabled = false }: {
     const picked = await pickFolder();
     if (!alive.current) return;
     setPicking(false);
-    if (picked.kind === "picked") onFolder(picked.path);
-    else if (picked.kind === "failed") setError(PICKER_FAILED);
+    if (picked.kind === "picked") {
+      onFolder(picked.path);
+      setAnchor(null);
+    } else if (picked.kind === "failed") setError(PICKER_FAILED);
+    // The system dialog took focus away: it comes back to the folder chip, whatever the dialog did.
+    const chip = document.querySelector<HTMLElement>('[data-chips="home"] [data-chip="folder"]');
+    chip?.focus();
   }
   function applyTyped() {
     const value = typed.trim();
@@ -96,7 +103,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false }: {
       <span className={CHIP_GROUP} data-chips="home">
         <button type="button" data-chip="folder" aria-haspopup="dialog" aria-expanded={open && anchor?.dataset.chip === "folder"}
           aria-disabled={disabled || undefined} onClick={disabled ? undefined : toggle}
-          title={folder ?? undefined}
+          title={folder ?? undefined} aria-describedby={describedBy}
           aria-label={`${t("ctx.folder_label")}: ${folder === null || folder === "" ? t("ctx.choose_short") : folder}`}
           className={CHIP_BUTTON}>
           <Icon name="folder" size={14} />

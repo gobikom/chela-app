@@ -148,6 +148,8 @@ it("a refused create keeps the draft, shows the fixed error beside the composer,
   act(() => management.frame({ type: "rejected", reason: "folder_missing" }));
   expect(screen.getByRole("alert")).toHaveTextContent("This folder doesn't exist. Check the path and try again.");
   expect(message()).toHaveValue("Tidy this folder");
+  expect(folderChip()).toHaveFocus();
+  expect(folderChip()).toHaveAccessibleDescription("This folder doesn't exist. Check the path and try again.");
   expect(document.body).not.toHaveTextContent("The task action was invalid");
   expect(send()).not.toHaveAttribute("aria-disabled");
   // Choosing another folder clears the error.
@@ -271,11 +273,16 @@ it("with the native picker: Choose folder… sets the folder, a cancel changes n
   expect(within(popover).queryByRole("textbox")).toBeNull();
   await u.click(within(popover).getByRole("button", { name: "Choose folder…" }));
   expect(folderChip()).toHaveAccessibleName("Folder for this task: /Users/a/shop2");
+  // A picked folder closes the popover, and focus goes back to the chip the system dialog took it from.
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(folderChip()).toHaveFocus();
+  await u.click(folderChip());
   stubIpc(() => Promise.resolve(null));
   await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
   expect(folderChip()).toHaveAccessibleName("Folder for this task: /Users/a/shop2");
   stubIpc(() => Promise.reject(new Error("Command pick_folder not allowed by ACL /Users/secret")));
   await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
+  expect(folderChip()).toHaveFocus();
   const alert = within(screen.getByRole("dialog")).getByRole("alert");
   expect(alert).toHaveTextContent(en["newtask.picker_failed"]);
   expect(alert.textContent).not.toMatch(/ACL|\/Users/);
@@ -290,9 +297,14 @@ it("a running task has a locked chip and a static model: no radio, no picker, no
   expect(chip).toHaveAccessibleName("Downloads Edits in folder, Locked for this task");
   expect(chip).toHaveAttribute("title", "~/Downloads");
   expect(panel.queryByRole("radio")).toBeNull();
-  expect(panel.queryByRole("button", { name: /^Model:/ })).toBeNull();
-  expect(document.querySelector('[data-chip="task-model"]')).toHaveTextContent("claude-sonnet-5");
-  expect(document.querySelector('[data-chip="task-model"]')).toHaveAttribute("title", expect.stringContaining(CLAUDE.id));
+  const model = document.querySelector('[data-chip="task-model"]') as HTMLElement;
+  expect(model).toHaveTextContent("claude-sonnet-5");
+  expect(model).toHaveAttribute("title", CLAUDE.id);
+  // Focusable, aria-disabled, with its reason described and shown (not hover-only `title`).
+  expect(model).toHaveAttribute("aria-disabled", "true");
+  expect(model).not.toHaveAttribute("aria-haspopup");
+  expect(model).toHaveAccessibleDescription(en["model.fixed"]);
+  expect(model.querySelector("[data-tip]")).toHaveAttribute("data-reason", en["model.fixed"]);
   const u = user();
   await u.click(chip);
   const popover = screen.getByRole("dialog", { name: "Locked for this task" });

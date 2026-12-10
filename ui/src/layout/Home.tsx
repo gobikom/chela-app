@@ -23,6 +23,8 @@ export type HomeProps = {
   busy: boolean;
   /** This Home's own create is waiting. */
   sending: boolean;
+  /** The last message is still being handed to its new task: one at a time. */
+  pending: boolean;
   /** The i18n key of why the last create was refused; the draft is still here. */
   error: string | null;
   onSend: () => void;
@@ -35,24 +37,26 @@ export type HomeProps = {
  * suggestion cards. Send creates the task; the message is delivered as its first prompt by the deck. The open-tasks
  * list is a later batch (5d).
  */
-export function Home({ draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey }: HomeProps) {
+export function Home({ draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, pending, error, onSend, focusKey }: HomeProps) {
   const { t } = useTranslation();
   // Priority: what the person cannot fix here first, then what they can.
   const reason = !connected ? t("tabs.reason.offline")
     : full ? t("tabs.reason.limit")
       : busy ? t("tabs.reason.busy")
+        : pending || sending ? t("home.reason.pending")
         : folder === null || folder === "" ? t("home.reason.no_folder")
           : draft.trim() === "" ? t("home.reason.empty")
             : null;
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-home>
-      <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col justify-center gap-5 px-8 pb-16 pt-10">
+      <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
         <h1 className="text-center text-[28px] font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
         {full && <p role="status" className="rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px] text-warn" data-home-full>{t("home.full")}</p>}
         <HomeComposer value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
-          onFolder={onFolder} busy={sending || busy} focusKey={focusKey} />
+          onFolder={onFolder} busy={sending || busy} focusKey={focusKey}
+          folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined} />
         {/* Always mounted so a refusal or the wait is announced. */}
-        <p role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : sending ? "text-sm text-muted" : "sr-only"}>
+        <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : sending ? "text-sm text-muted" : "sr-only"}>
           {error ? t(error) : sending ? t("home.sending") : ""}
         </p>
         <section aria-label={t("home.suggestions")} className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2.5">

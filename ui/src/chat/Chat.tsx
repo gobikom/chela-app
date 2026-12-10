@@ -85,7 +85,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, onFirstPromptDone }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptLost = false, onFirstPromptDone }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
@@ -95,6 +95,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   bar?: ReactNode;
   /** The message Home started this task with: sent once when the connection opens, or put back as a draft. */
   firstPrompt?: string | null;
+  /** The task cannot take it (it failed to start): show it back in this box with a notice. */
+  firstPromptLost?: boolean;
   onFirstPromptDone?: () => void;
 }) {
   const { t } = useTranslation();
@@ -133,18 +135,21 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // The first prompt of a task started from Home goes out once, as soon as the connection is open. If it cannot
   // be sent (or the connection is lost for good before that), it is not dropped: it comes back as the draft.
   const firstHandled = useRef(false);
+  const [notSent, setNotSent] = useState(false);
   useEffect(() => {
     if (firstPrompt === null || firstHandled.current) return;
-    const lost = stopped !== null || connection === "terminal" || connection === "failed";
+    const lost = firstPromptLost || stopped !== null || connection === "terminal" || connection === "failed";
     if (!lost && !(interactive && connection === "open")) return;
     firstHandled.current = true;
     const sent = lost ? false : client.sendPrompt ? client.sendPrompt(firstPrompt) : client.send({ type: "prompt", text: firstPrompt });
     if (sent !== true) {
       owner.getState().fail(sent === "too_long" ? "prompt_too_long" : "send_failed");
       setTimeout(() => restoreDraft.current?.(firstPrompt), 0);
+      // A dead connection hides `error` behind its own status line, so the notice is its own line, always shown.
+      setNotSent(true);
     } else if (!client.sendPrompt) owner.getState().addUser(firstPrompt);
     onFirstPromptDone?.();
-  }, [firstPrompt, interactive, connection, stopped, client, owner, onFirstPromptDone]);
+  }, [firstPrompt, firstPromptLost, interactive, connection, stopped, client, owner, onFirstPromptDone]);
 
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
@@ -204,6 +209,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             {t("status.approval_pending")}
           </p>
         )}
+        {notSent && <p role="alert" data-not-sent className="px-4 pb-1 text-sm text-warn">{t("home.not_sent")}</p>}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>

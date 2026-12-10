@@ -44,6 +44,8 @@ type Props = {
   folder: string | null;
   recent: string[];
   onFolder: (folder: string) => void;
+  /** The id of the error line that is about the folder (the chip points at it). */
+  folderErrorId?: string;
   /** A create is waiting for the bridge: the choices are frozen. */
   busy: boolean;
   /** Raised each time the person opens Home (rail, "+", palette): the message box takes focus. 0 = never asked. */
@@ -51,7 +53,7 @@ type Props = {
 };
 
 /** Home's composer (v6 `05-home`): the message box, then folder + Safety, Skills, the model picker and Send. */
-export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, focusKey = 0 }: Props) {
+export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0 }: Props) {
   const { t } = useTranslation();
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -79,7 +81,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
         className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40`} />
       <div className="flex items-end gap-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={busy} />
+          <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={busy} describedBy={folderErrorId} />
           <SkillsChip />
           <ModelChip disabled={busy} />
         </div>
