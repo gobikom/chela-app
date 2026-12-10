@@ -9,6 +9,7 @@ import { SHOW_APPROVAL_DETAILS } from "./ApprovalCard";
 import { Chat } from "./Chat";
 import { parseEvent } from "../protocol";
 import { TaskOwner } from "../bridge/owner";
+import en from "../i18n/en.json";
 
 const useStore = createTaskStore();
 const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={useStore}>{children}</TaskOwner>;
@@ -331,6 +332,38 @@ describe("Chat", () => {
       expect(screen.queryByRole("group")).toBeNull();
     });
 
+    it("chela withdrawing the request (approval_cancelled) settles the card with its own line and hides the recovered Stop", () => {
+      render(<Chat client={client} />, { wrapper });
+      act(() => {
+        useStore.getState().apply({ type: "turn_started" });
+        useStore.getState().apply({ type: "approval_asked", id: "a", nonce: "n1", tool: "t", action: "x", action_masked: true, reason: "r" });
+      });
+      status(true);
+      expect(screen.getByRole("group", { name: "chela wants to take an action" })).toBeInTheDocument();
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: "approval_cancelled" }));
+      status(false);
+      expect(screen.queryByRole("group")).toBeNull();
+      expect(screen.queryByRole("button", { name: /allow|deny/i })).toBeNull();
+      expect(screen.getByText(en["approval.outcome.cancelled"])).toBeInTheDocument();
+      expect(useStore.getState().denied).toBe(false);
+      // The turn then ends: no card, no wait, no Stop.
+      act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "end_turn" }));
+      expect(screen.queryByText(WAIT)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    });
+
+    it("a recovered wait that chela withdraws clears the lost-request line and its Stop", () => {
+      render(<Chat client={client} />, { wrapper });
+      status(true);
+      expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+      // A reconnected socket has no card for the id: the resolution changes nothing, the cleared status hides Stop.
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: "approval_cancelled" }));
+      status(false);
+      expect(screen.queryByText(WAIT)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    });
+
     it("never shows for a stopped agent or a closed connection, and is Thai in Thai", async () => {
       render(<Chat client={client} />, { wrapper });
       status(true);
@@ -498,6 +531,19 @@ describe("Chat", () => {
       expect(region).toHaveTextContent(`Next request, 1 of 1: ${TITLE}.`);
       act(() => useStore.getState().apply({ type: "approval_resolved", id: "b", decision: "once", error: null }));
       expect(region).toHaveTextContent("");
+    });
+
+    it("announces the next card moving up even when a new ask arrives in the same update", () => {
+      render(<Chat client={client} />, { wrapper });
+      startAndAsk();
+      act(() => useStore.getState().apply({ type: "approval_asked", id: "b", nonce: "n-b", tool: "secret-tool", action: "x", action_masked: true, reason: "r" }));
+      const region = screen.getByText(`Request 2: ${TITLE}. chela needs your OK.`);
+      act(() => {
+        const s = useStore.getState();
+        s.apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null });
+        s.apply({ type: "approval_asked", id: "c", nonce: "n-c", tool: "bash", action: "y", action_masked: true, reason: "r" });
+      });
+      expect(region).toHaveTextContent(`Next request, 1 of 2: ${TITLE}. Request 3: chela wants to run a command. chela needs your OK.`);
     });
 
     it("never shows a card on a task that only got the channel-unavailable notice", () => {

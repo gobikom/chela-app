@@ -151,6 +151,9 @@ pub enum UiEvent {
     ApprovalResolved {
         id: String,
         decision: String,
+        /// A fixed code, never chela's text: an ack reason from `codes::ack_reason`, the bridge's
+        /// own `turn ended` / `chela error`, or `approval_cancelled` when chela withdrew the
+        /// request itself (chela#1192).
         error: Option<String>,
     },
     /// The bridge denied an approval itself; `code` is stable (`no_readable_action`,

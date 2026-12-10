@@ -424,6 +424,7 @@
   "approval.outcome.allowed": "You allowed it. chela is continuing.",
   "approval.outcome.denied": "Not done — you said no",
   "approval.outcome.closed": "This request ended before your answer reached chela, so chela didn't do it.",
+  "approval.outcome.cancelled": "chela withdrew this request before you answered, so it didn't do it.",
   "approval.lost": "chela is waiting for your OK, but this app lost the request when the connection dropped. Press Stop to cancel this reply.",
   "error.approval_not_sent": "Your answer wasn't sent. Check the connection and try again.",
   "error.unknown_approval": "That request is no longer waiting.",

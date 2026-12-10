@@ -30,6 +30,11 @@ pub enum ReplyError {
 /// `approval_auto_denied.code` that cancels the open card and the `error.code` of a refused reply.
 pub const DUPLICATE_APPROVAL: &str = "duplicate_approval";
 
+/// chela#1192: the fixed `approval_resolved.error` for a request chela withdrew itself
+/// (`approval_cancelled`: interrupted, timed out or no human). chela's own reason is never
+/// forwarded (#21); this one code covers every cause.
+pub const APPROVAL_CANCELLED: &str = "approval_cancelled";
+
 /// #251: how many distinct approval ids one session remembers. Every id stays burned for the
 /// whole session (none is ever evicted); once this many are known the session fails closed and
 /// denies every new approval with `approval_limit`. chela's ids are `approval-N` from a
@@ -322,6 +327,7 @@ impl Session {
                 });
             }
             "approval_request" => self.on_approval(v, &mut out),
+            "approval_cancelled" => self.on_cancelled(v, &mut out),
             "input_ack" => {
                 let input_id = s(v, "input_id");
                 self.ended.remove(&input_id);
@@ -469,6 +475,31 @@ impl Session {
             // B9: never show a blank card; deny with the hash chela sent.
             self.auto_deny(id, hash, "no_readable_action", out);
         }
+    }
+
+    /// chela#1192: chela withdrew an open request (it was interrupted, timed out or had no
+    /// human) and will act on no answer to it. The pending entry is dropped, so the bridge stops
+    /// reporting a wait and any later reply is refused (`unknown_approval`); the id stays in
+    /// `seen`, so it is burned for the session like every other. The UI gets one
+    /// `approval_resolved` with the fixed [`APPROVAL_CANCELLED`] code, never chela's reason
+    /// (#21). Nothing is sent to chela. An id that is not pending (unknown, already answered or
+    /// already settled) is ignored: an in-flight answer is still resolved by its ack.
+    fn on_cancelled(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
+        let Some(id) = v["id"].as_str() else {
+            tracing::debug!("approval_cancelled without an id ignored");
+            return;
+        };
+        if self.pending.remove(id).is_none() {
+            // A fixed message only, never chela's id (#200).
+            tracing::debug!("approval_cancelled for no open request ignored");
+            return;
+        }
+        tracing::info!(code = APPROVAL_CANCELLED, "chela withdrew an open approval");
+        out.push(UiEvent::ApprovalResolved {
+            id: id.to_owned(),
+            decision: "reject".into(),
+            error: Some(APPROVAL_CANCELLED.to_owned()),
+        });
     }
 
     /// #251: chela used an approval id it had used before in this session. Recording the new

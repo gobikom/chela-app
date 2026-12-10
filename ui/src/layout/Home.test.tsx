@@ -355,6 +355,23 @@ it("a running task has a locked chip and a static model: no radio, no picker, no
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("a running task's locked chip shows a fixed label, never the text, for a folder name that could spoof", async () => {
+  const { task } = managed();
+  act(() => task(first).onopen?.());
+  act(() => task(first).frame({ type: "task_info", folder: "~/evil\u202Efdp.exe", sandbox: "workspace-write", model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null }));
+  const panel = within(document.getElementById(`panel-${first}`) as HTMLElement);
+  const chip = panel.getByRole("button", { name: /Locked for this task$/ });
+  expect(chip).toHaveTextContent(en["ctx.folder_unshown"]);
+  expect(chip.textContent).not.toMatch(/evil|exe/);
+  expect(chip).not.toHaveAttribute("title");
+  expect(chip.querySelector("bdi")).toBeNull();
+  await user().click(chip);
+  const popover = screen.getByRole("dialog", { name: "Locked for this task" });
+  expect(within(popover).getByText(en["ctx.folder_unshown"])).toBeVisible();
+  expect(popover.textContent).not.toMatch(/evil|exe/);
+  expect(popover.querySelector("[title]")).toBeNull();
+});
+
 it("a running task's Skills chip opens Customize › Skills", async () => {
   managed();
   const u = user();

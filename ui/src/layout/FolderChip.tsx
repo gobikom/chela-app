@@ -237,7 +237,9 @@ export function TaskContextChip(): ReactNode {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const id = useId();
   if (!info) return null;
-  const folder = spoofable(info.folder) ? null : info.folder;
+  const folder = info.folder;
+  // A name that could spoof (rule #21) shows a fixed label, never the text.
+  const hidden = spoofable(folder);
   const level = info.sandbox === null ? null : t(`safety.short.${info.sandbox}`);
   const reasonId = `${id}-reason`;
   const unavailable = newTask === null ? t("tabs.soon") : newTask.reason;
@@ -246,15 +248,11 @@ export function TaskContextChip(): ReactNode {
       <span className={CHIP_GROUP} data-chips="task">
         <button type="button" aria-haspopup="dialog" aria-expanded={anchor !== null}
           onClick={(event) => { const next = event.currentTarget; setAnchor((now) => (now === next ? null : next)); }}
-          title={folder ?? undefined} className={CHIP_BUTTON.replace("max-w-[190px]", "max-w-[320px]")}>
-          {folder !== null && (
-            <>
-              <Icon name="folder" size={14} />
-              <span className="min-w-0 truncate"><bdi dir="ltr">{basename(folder)}</bdi></span>
-            </>
-          )}
-          {folder !== null && level !== null && <span aria-hidden="true" className="text-xs text-dim">·</span>}
-          {folder !== null && level !== null && " "}
+          title={hidden ? undefined : folder} data-unshown={hidden || undefined} className={CHIP_BUTTON.replace("max-w-[190px]", "max-w-[320px]")}>
+          <Icon name="folder" size={14} />
+          <span className="min-w-0 truncate">{hidden ? t("ctx.folder_unshown") : <bdi dir="ltr">{basename(folder)}</bdi>}</span>
+          {level !== null && <span aria-hidden="true" className="text-xs text-dim">·</span>}
+          {level !== null && " "}
           {level !== null && (
             <>
               <Icon name="shield" size={14} />
@@ -269,15 +267,17 @@ export function TaskContextChip(): ReactNode {
       {anchor !== null && (
         <PopoverPanel anchor={anchor} label={t("ctx.locked_chip")} onClose={() => setAnchor(null)} width={340}>
           <span className={HEADING}>{t("ctx.folder_label")}</span>
-          {folder !== null && (
-            <span className="flex items-center gap-2 px-2.5 py-1.5 text-[13px]" title={folder}>
-              <span className="text-accent"><Icon name="folder" size={16} /></span>
+          <span className="flex items-center gap-2 px-2.5 py-1.5 text-[13px]" title={hidden ? undefined : folder}>
+            <span className="text-accent"><Icon name="folder" size={16} /></span>
+            {hidden ? (
+              <span className="min-w-0 leading-[1.35]">{t("ctx.folder_unshown")}</span>
+            ) : (
               <span className="min-w-0 leading-[1.35]">
                 <span className="block truncate">{basename(folder)}</span>
                 <span className="block truncate font-mono text-xs text-muted"><bdi dir="ltr">{midTrunc(folder)}</bdi></span>
               </span>
-            </span>
-          )}
+            )}
+          </span>
           {level !== null && <span className={`${HEADING} pt-1`}>{t("ctx.safety_label")}</span>}
           {level !== null && <span className="px-2.5 py-1 text-[13px]">{level}</span>}
           <p className={NOTE}>{t("ctx.locked")}</p>

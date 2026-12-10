@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ActivityCategory, Provider, SandboxPreset, StopReason, TurnFailureReason, UiCommand, UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type Provider, type SandboxPreset, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -20,7 +20,7 @@ export type ApprovalAsk = { id: string; kind: ApprovalKind; action: string; mask
  * How the last ask ended. `closed`: chela's ack came back with an error, so the answer never landed. `auto_denied`:
  * the bridge declined a request it could not show (#200), so the user was never asked.
  */
-export type ApprovalOutcome = "allowed" | "denied" | "closed" | "auto_denied";
+export type ApprovalOutcome = "allowed" | "denied" | "closed" | "cancelled" | "auto_denied";
 
 /**
  * The bridge's fixed id for a request whose own id was not a short token (#200, `MALFORMED_APPROVAL_ID` in
@@ -336,9 +336,11 @@ export function createTaskStore(): TaskStore {
           case "approval_resolved": {
             if (!s.pendingApprovals.includes(event.id)) return {};
             const shown = s.asks.some((ask) => ask.id === event.id);
-            // `error` is chela's raw ack text: only whether it is there is read. A decision this UI never sends reads as
-            // no outcome at all rather than "allowed".
-            const outcome = event.error !== null ? "closed" as const
+            // `error` is a fixed code from the bridge: only whether it is there is read, except chela#1192's
+            // `approval_cancelled` (chela withdrew the request itself). A decision this UI never sends reads as no
+            // outcome at all rather than "allowed".
+            const outcome = event.error === APPROVAL_CANCELLED ? "cancelled" as const
+              : event.error !== null ? "closed" as const
               : event.decision === "reject" ? "denied" as const
                 : ALLOWING.has(event.decision) ? "allowed" as const : null;
             return {

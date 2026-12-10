@@ -232,19 +232,21 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     const fresh = cards.filter((ask) => !seen.ids.has(ask.id));
     for (const ask of fresh) seen.ids.add(ask.id);
     const latest = fresh.at(-1);
+    // The shown card moved on to an ask announced earlier: said even when a new ask arrives in the same update.
+    const promoted = card !== undefined && card.id !== seen.shown && !fresh.includes(card);
+    const parts: string[] = [];
+    if (promoted) parts.push(t("approval.announce_next", { index: 1, total: cards.length, title: t(`approval.title.${card.kind}`) }));
     if (fresh.length > 1) {
       // Several asks in one update: one announcement that names how many, never just the last one.
-      setAskAnnounce(t("approval.announce_many", {
+      parts.push(t("approval.announce_many", {
         first: seen.ids.size - fresh.length + 1, last: seen.ids.size, count: fresh.length,
         title: t(`approval.title.${(card ?? latest!).kind}`),
       }));
     } else if (latest !== undefined) {
-      setAskAnnounce(t("approval.announce", { n: seen.ids.size, title: t(`approval.title.${latest.kind}`) }));
-    } else if (card !== undefined && card.id !== seen.shown) {
-      setAskAnnounce(t("approval.announce_next", { index: 1, total: cards.length, title: t(`approval.title.${card.kind}`) }));
-    } else if (card === undefined) {
-      setAskAnnounce("");
+      parts.push(t("approval.announce", { n: seen.ids.size, title: t(`approval.title.${latest.kind}`) }));
     }
+    if (parts.length > 0) setAskAnnounce(parts.join(" "));
+    else if (card === undefined) setAskAnnounce("");
     seen.shown = card?.id ?? null;
   }, [cards, card, running, t]);
   const inputDisabled = !interactive || connection === "terminal";

@@ -29,6 +29,11 @@ export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision
  * has seen too many approval ids and denies every new one (fail closed). `approval_unavailable`: no card nonce could
  * be made, so nothing was shown. protocol.test.ts checks these against session.rs both ways.
  */
+/**
+ * chela#1192: the fixed `approval_resolved.error` when chela withdrew an open request itself (interrupted, timed out or
+ * no human). chela's own reason never reaches the UI (`APPROVAL_CANCELLED` in bridge/src/session.rs).
+ */
+export const APPROVAL_CANCELLED = "approval_cancelled";
 export const APPROVAL_AUTO_DENY_CODES = ["no_readable_action", "malformed_approval", "duplicate_approval", "approval_limit", "approval_unavailable"] as const;
 export type ApprovalAutoDenyCode = (typeof APPROVAL_AUTO_DENY_CODES)[number];
 /** chela's fatal `error.code` values as the bridge forwards them (bridge/src/codes.rs `ERROR_CODES`), plus its `missing`. */

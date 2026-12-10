@@ -732,3 +732,60 @@ fn restoring_a_failed_answer_never_reopens_a_repeated_id() {
         Err(ReplyError::DuplicateApproval)
     );
 }
+
+fn cancelled(id: &str, reason: &str) -> serde_json::Value {
+    json!({"type":"approval_cancelled","id":id,"reason":reason})
+}
+
+/// chela#1192: a withdrawn request settles its card with the fixed code (never chela's reason),
+/// stops counting as waiting, sends nothing to chela, and a late reply to it is refused.
+#[test]
+fn approval_cancelled_settles_the_card_with_a_fixed_code_and_refuses_a_late_reply() {
+    let mut s = Session::default();
+    ask(&mut s, "approval-1", "h");
+    let nonce = s.nonce_of("approval-1").unwrap().to_owned();
+    assert!(s.waiting());
+    let out = s.on_event(&cancelled("approval-1", "ac21_marker_reason"));
+    assert_eq!(
+        out,
+        [UiEvent::ApprovalResolved {
+            id: "approval-1".into(),
+            decision: "reject".into(),
+            error: Some(chela_bridge::session::APPROVAL_CANCELLED.into()),
+        }]
+    );
+    assert!(!format!("{out:?}").contains("ac21_marker"));
+    assert!(!s.waiting(), "a withdrawn request is no longer waiting");
+    assert!(s.take_auto_denials().is_empty(), "nothing is sent to chela");
+    assert_eq!(
+        s.reply("approval-1", &nonce, "once"),
+        Err(ReplyError::UnknownApproval),
+        "a late reply with the card's own nonce is refused"
+    );
+    // The id stays burned: chela reusing it is refused, never shown.
+    let again = s.on_event(
+        &json!({"type":"approval_request","id":"approval-1","action_hash":"h2","tool":"bash","action":"ls"}),
+    );
+    assert!(
+        !again
+            .iter()
+            .any(|e| matches!(e, UiEvent::ApprovalAsked { .. }))
+    );
+}
+
+/// chela#1192: a cancel for an id that is not open (unknown, never shown, already answered or
+/// settled) is ignored: no event, no change to what is waiting.
+#[test]
+fn approval_cancelled_for_an_unknown_or_settled_id_is_ignored() {
+    let mut s = Session::default();
+    assert!(s.on_event(&cancelled("approval-9", "timeout")).is_empty());
+    assert!(s.on_event(&json!({"type":"approval_cancelled"})).is_empty());
+    ask(&mut s, "approval-1", "h");
+    assert!(s.on_event(&cancelled("approval-2", "timeout")).is_empty());
+    assert!(s.waiting(), "another id's cancel leaves this card open");
+    // An answer in flight: its ack resolves it, the cancel does not.
+    answer(&mut s, "approval-1", "once").unwrap();
+    s.correlate("bridge-answer-1", "approval-1", "once");
+    assert!(s.on_event(&cancelled("approval-1", "timeout")).is_empty());
+    assert!(s.waiting(), "the answer still awaits its ack");
+}

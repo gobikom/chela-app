@@ -424,6 +424,7 @@
   "approval.outcome.allowed": "คุณอนุญาตแล้ว chela กำลังทำต่อ",
   "approval.outcome.denied": "ไม่ได้ทำ — คุณไม่อนุญาต",
   "approval.outcome.closed": "คำขอนี้สิ้นสุดก่อนที่ chela จะได้รับคำตอบ chela จึงไม่ได้ทำ",
+  "approval.outcome.cancelled": "chela ถอนคำขอนี้ก่อนที่คุณจะตอบ จึงไม่ได้ทำ",
   "approval.lost": "chela กำลังรอให้คุณอนุญาต แต่แอปนี้ไม่ได้รับคำขอเพราะการเชื่อมต่อหลุด กดหยุดเพื่อยกเลิกคำตอบนี้",
   "error.approval_not_sent": "ยังไม่ได้ส่งคำตอบ ตรวจการเชื่อมต่อแล้วลองอีกครั้ง",
   "error.unknown_approval": "คำขอนั้นไม่ได้รอคำตอบแล้ว",

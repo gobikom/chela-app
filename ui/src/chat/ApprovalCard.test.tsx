@@ -321,16 +321,18 @@ describe("ApprovalCard", () => {
     };
     afterEach(() => { document.body.querySelectorAll("textarea").forEach((n) => n.remove()); });
 
+    // ⌘⏎ / Ctrl+⏎ allow only when the action is shown whole, which needs details on (approval-details.ts); with
+    // details off, the same keys send nothing and Esc still denies.
     it.each([
-      ["{Control>}{Enter}{/Control}", "once"],
-      ["{Meta>}{Enter}{/Meta}", "once"],
+      ["{Control>}{Enter}{/Control}", SHOW_APPROVAL_DETAILS ? "once" : null],
+      ["{Meta>}{Enter}{/Meta}", SHOW_APPROVAL_DETAILS ? "once" : null],
       ["{Escape}", "reject"],
     ] as const)("%s on a focused card control sends %s once", async (keys, decision) => {
       show();
       screen.getByRole("button", { name: "Deny" }).focus();
       await userEvent.keyboard(keys);
       await userEvent.keyboard(keys);
-      expect(send.mock.calls).toEqual([[reply(decision)]]);
+      expect(send.mock.calls).toEqual(decision === null ? [] : [[reply(decision)]]);
     });
 
     it("Tab reaches every control in order, and Enter / Space on a focused button answer", async () => {

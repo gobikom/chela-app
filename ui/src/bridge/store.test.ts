@@ -241,6 +241,19 @@ describe("approval asks", () => {
     expect(JSON.stringify(useStore.getState())).not.toContain("raw ack text");
   });
 
+  it("chela withdrawing the request (approval_cancelled) settles the card as 'cancelled', not denied (chela#1192)", () => {
+    running();
+    useStore.getState().apply(ask("a"));
+    useStore.getState().apply(ask("b"));
+    useStore.getState().apply({ type: "approval_resolved", id: "a", decision: "reject", error: "approval_cancelled" });
+    const s = useStore.getState();
+    expect(s.approvalOutcome).toBe("cancelled");
+    expect(s.denied).toBe(false);
+    expect(s.asks.map((x) => x.id)).toEqual(["b"]);
+    expect(s.pendingApprovals).toEqual(["b"]);
+    expect(s.approvalNonces.has("a")).toBe(false);
+  });
+
   it("an unknown or already resolved id changes nothing", () => {
     running();
     useStore.getState().apply(ask("a"));

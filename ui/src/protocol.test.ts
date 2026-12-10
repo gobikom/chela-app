@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -127,6 +127,11 @@ describe("protocol mirror", () => {
     for (const code of sent) expect(APPROVAL_AUTO_DENY_CODES, code).toContain(code);
     for (const code of APPROVAL_AUTO_DENY_CODES) expect(session, code).toContain(`"${code}"`);
     expect(session).toMatch(/pub const DUPLICATE_APPROVAL: &str = "duplicate_approval";/);
+  });
+
+  it("mirrors the bridge's fixed approval_cancelled resolution code (chela#1192)", () => {
+    const session = readFileSync(resolve(process.cwd(), "../bridge/src/session.rs"), "utf8");
+    expect(session).toContain(`pub const APPROVAL_CANCELLED: &str = "${APPROVAL_CANCELLED}";`);
   });
 
   it("keeps only a known error code: an older bridge's raw chela code reads as unknown (#200)", () => {

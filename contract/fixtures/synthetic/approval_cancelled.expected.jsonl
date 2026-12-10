@@ -1,0 +1,4 @@
+{"type":"turn_started"}
+{"type":"approval_asked","id":"a1","nonce":"<card-nonce>","tool":"bash","action":"ls","action_masked":true,"reason":"list"}
+{"type":"approval_resolved","id":"a1","decision":"reject","error":"approval_cancelled"}
+{"type":"turn_ended","stop_reason":"end_turn"}
