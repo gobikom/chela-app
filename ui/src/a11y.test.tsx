@@ -4,6 +4,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
 import i18n from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
@@ -225,17 +226,19 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       });
       /** The card ignores clicks until it is armed (#251). */
       const armed = () => vi.waitFor(() => expect(document.querySelector("[data-approval-card][data-armed]")).not.toBeNull(), { timeout: 3000 });
-      it("expanded, then sending", async () => {
+      it("expanded (when details are on), then sending", async () => {
         waiting();
-        await press(i18n.t("approval.show"));
-        screen.getByText(/mkdir -p/);
-        await check();
+        if (SHOW_APPROVAL_DETAILS) {
+          await press(i18n.t("approval.show"));
+          screen.getByText(/mkdir -p/);
+          await check();
+        }
         await armed();
         await press(i18n.t("approval.allow"));
         screen.getByText(i18n.t("approval.sending"));
         await check();
       });
-      it("expanded with unsafe characters, and with a cut action", async () => {
+      it.runIf(SHOW_APPROVAL_DETAILS)("expanded with unsafe characters, and with a cut action", async () => {
         const { task } = managed(choice, [initial]);
         act(() => task(first).frame({ type: "turn_started" }));
         act(() => task(first).frame(ask("ap1", "bash", "rm\u202ex")));

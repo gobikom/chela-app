@@ -9,6 +9,7 @@ import { ManagedDeck } from "./ManagedDeck";
 import { AppShell } from "./AppShell";
 import { SafetyModeProvider } from "./safety";
 import { ManagedApp } from "../ManagedApp";
+import { SHOW_APPROVAL_DETAILS } from "../chat/approval-details";
 import { FixtureSocket } from "../test/fixture-socket";
 
 /** "+" opens Home; pick a folder (no recents in these snapshots), type a message and press Send. */
@@ -950,8 +951,10 @@ it("answers an approval end to end: Settings, ask on a task, marker, card, Allow
   const card = screen.getByRole("group", { name: "chela wants to run a command" });
   expect(card).toBeVisible();
   expect(document.body.textContent).not.toMatch(/secret-reason|mkdir/);
-  await user.click(within(card).getByRole("button", { name: "Show the actual command" }));
-  expect(within(card).getByText("mkdir -p 2026-01")).toBeVisible();
+  if (SHOW_APPROVAL_DETAILS) {
+    await user.click(within(card).getByRole("button", { name: "Show the actual command" }));
+    expect(within(card).getByText("mkdir -p 2026-01")).toBeVisible();
+  }
   await vi.waitFor(() => expect(card).toHaveAttribute("data-armed"), { timeout: 3000 });
   await user.click(within(card).getByRole("button", { name: "Allow" }));
   expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "once" }]);
@@ -1002,4 +1005,3 @@ it("tab status after an approval: Deny then a clean end is 'Not done' ✕, Stop 
   expect(tab().querySelector("[data-state]")).toHaveTextContent("■");
   expect(document.body.textContent).not.toMatch(/✓\s*Stopped|✓\s*Not done/);
 });
-

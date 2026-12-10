@@ -168,6 +168,9 @@ describe("approval asks", () => {
     // #251: chela's own fetch and agent tools have kinds too.
     expect(["http_fetch", "web_search", "agent_send", "agent_list", "agent_status", "await_reply", "ping_reply", "read_file", "toString"].map(kindOf))
       .toEqual(["web", "web", "agent", "agent", "agent", "agent", "agent", "other", "other"]);
+    // chela's own built-in MCP tools are not a user connector.
+    expect(["mcp__chela__skill", "mcp__chela__report_phase", "mcp__chela__", "mcp__chelax__y"].map(kindOf))
+      .toEqual(["other", "other", "other", "connector"]);
   });
 
   it("adds an ask only while a turn runs, keeping the kind and action but never the tool or reason", () => {
@@ -177,9 +180,11 @@ describe("approval asks", () => {
     running();
     useStore.getState().apply(ask("a", "mcp__srv__do", "do it"));
     useStore.getState().apply(ask("a"));
-    useStore.getState().apply(ask("b", "secret-tool", "ls", false));
+    useStore.getState().apply(ask("b", "secret-tool", "raw-unmasked-text", false));
     const s = useStore.getState();
-    expect(s.asks).toEqual([{ id: "a", kind: "connector", action: "do it", masked: true }, { id: "b", kind: "other", action: "ls", masked: false }]);
+    expect(s.asks).toEqual([{ id: "a", kind: "connector", action: "do it", masked: true }, { id: "b", kind: "other", action: "", masked: false }]);
+    // An unmasked action may be chela's raw text: never kept, not even unrendered.
+    expect(JSON.stringify(s)).not.toContain("raw-unmasked-text");
     expect(s.pendingApprovals).toEqual(["a", "b"]);
     expect(JSON.stringify(s.asks)).not.toMatch(/secret|srv__do/);
   });

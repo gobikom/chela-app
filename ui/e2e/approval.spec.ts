@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE, REPLY, type FakeBridge } from "./fake-bridge";
+import { SHOW_APPROVAL_DETAILS } from "../src/chat/approval-details";
 
 // B3 approval card (v6 `01-task-pending` ✂D6, `12-denied`, `11-stopped`). The fake bridge pushes the frames a Linux
 // bridge sends; chela itself never asks on macOS (no approval channel), so this is the only browser check of the card.
@@ -141,17 +142,19 @@ for (const lang of ["en", "th"] as const) {
       await expectNoHorizontalScroll(page, step("collapsed"));
       await expectControlContrast(page, step("collapsed"));
 
-      // Expanded: the long odd action wraps inside the card, LTR-isolated and monospace.
-      await card.getByRole("button", { name: w.show }).click();
-      await expect(card.getByRole("button", { name: w.hide })).toHaveAttribute("aria-expanded", "true");
-      const pre = card.locator("pre");
-      await expect(pre).toContainText("IMG_4012");
-      await expect(pre.locator("bdi")).toHaveAttribute("dir", "ltr");
-      expect(await pre.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/mono|Menlo|Consolas/);
-      await expect(page.locator("body")).not.toContainText("policy-reason-never-shown");
-      await expectAxeClean(page, step("expanded"));
-      await expectNoHorizontalScroll(page, step("expanded"));
-      await expectControlContrast(page, step("expanded"));
+      // Expanded (when details are on): the long odd action wraps inside the card, LTR-isolated and monospace.
+      if (SHOW_APPROVAL_DETAILS) {
+        await card.getByRole("button", { name: w.show }).click();
+        await expect(card.getByRole("button", { name: w.hide })).toHaveAttribute("aria-expanded", "true");
+        const pre = card.locator("pre");
+        await expect(pre).toContainText("IMG_4012");
+        await expect(pre.locator("bdi")).toHaveAttribute("dir", "ltr");
+        expect(await pre.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/mono|Menlo|Consolas/);
+        await expect(page.locator("body")).not.toContainText("policy-reason-never-shown");
+        await expectAxeClean(page, step("expanded"));
+        await expectNoHorizontalScroll(page, step("expanded"));
+        await expectControlContrast(page, step("expanded"));
+      }
 
       // Shortcuts never fire from the composer.
       // (Esc in the composer is the composer's own Stop on a running turn, so it is not pressed here; it never
@@ -165,7 +168,7 @@ for (const lang of ["en", "th"] as const) {
 
       // Inside the card, Esc denies once; the buttons wait (aria-disabled) and focus stays put.
       await expect(card).toHaveAttribute("data-armed");
-      await card.getByRole("button", { name: w.hide }).focus();
+      await card.getByRole("button", { name: w.deny, exact: true }).focus();
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
       await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([{ type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "reject" }]);
@@ -255,13 +258,15 @@ test("several asks: one card at a time (1 of 2), a double-click answers only the
 });
 
 test("an unmasked ask shows only the fixed note; a long masked one shows its head and tail; a multi-line one is withheld", async ({ page }) => {
+  test.skip(!SHOW_APPROVAL_DETAILS, "details are off (fallback F1)");
   await page.setViewportSize({ width: 960, height: 640 });
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTask(page);
   bridge.push({ type: "turn_started" });
   bridge.push({ type: "approval_asked", id: "u1", nonce: "n-u1", tool: "bash", action: "curl -H secret-token-raw x", action_masked: false, reason: "r" });
-  await expect(page.getByText("chela didn't send a version of this request that's safe to show, so this app can't show the details.")).toBeVisible();
+  await expect(page.getByText("chela didn't send a version of this request that's safe to show, so this app can't show the details. If you're not sure, choose Deny.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Allow", exact: true })).not.toHaveAttribute("aria-keyshortcuts");
   await expect(page.getByRole("button", { name: "Show the actual command" })).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("secret-token-raw");
   await expectAxeClean(page, "unmasked");

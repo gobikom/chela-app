@@ -305,6 +305,18 @@ describe("Chat", () => {
       expect(screen.queryByText(WAIT)).toBeNull();
     });
 
+    it("offers the Stop the line asks for, even with no turn on this socket, and Stop sends interrupt (the bridge forwards it)", async () => {
+      render(<Chat client={client} />, { wrapper });
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      status(true);
+      expect(screen.getByText(/Press Stop to cancel this reply/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+      expect(client.send).toHaveBeenCalledWith({ type: "interrupt" });
+      status(false);
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    });
+
     it("is the only source once received: a live ask cannot show it, a live resolve cannot hide it", () => {
       render(<Chat client={client} />, { wrapper });
       status(false);
@@ -459,6 +471,21 @@ describe("Chat", () => {
       expect(live.closest("[aria-live=polite]")).not.toBeNull();
       expect(composer).toHaveFocus();
       expect(document.activeElement).not.toBe(screen.getByRole("button", { name: "Allow" }));
+    });
+
+    it("announces asks that arrive together in one update with one line that counts them all", () => {
+      render(<Chat client={client} />, { wrapper });
+      act(() => {
+        const s = useStore.getState();
+        s.apply({ type: "turn_started" });
+        s.apply({ type: "approval_asked", id: "a", nonce: "n-a", tool: "bash", action: "x", action_masked: true, reason: "r" });
+        s.apply({ type: "approval_asked", id: "b", nonce: "n-b", tool: "edit_file", action: "y", action_masked: true, reason: "r" });
+        s.apply({ type: "approval_asked", id: "c", nonce: "n-c", tool: "web_fetch", action: "z", action_masked: true, reason: "r" });
+      });
+      const region = screen.getByText("Requests 1 to 3: chela needs your OK for 3 things. Shown first: chela wants to run a command.");
+      expect(region.closest("[aria-live=polite]")).not.toBeNull();
+      act(() => useStore.getState().apply({ type: "approval_asked", id: "d", nonce: "n-d", tool: "bash", action: "w", action_masked: true, reason: "r" }));
+      expect(region).toHaveTextContent("Request 4: chela wants to run a command. chela needs your OK.");
     });
 
     it("announces every new ask with its own text, even an identical one behind the shown card, and the next card when it moves up", () => {

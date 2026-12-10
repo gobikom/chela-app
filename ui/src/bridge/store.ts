@@ -41,8 +41,12 @@ const KINDS: Record<string, ApprovalKind> = {
   web_fetch: "web", http_fetch: "web", web_search: "web",
   agent_send: "agent", agent_list: "agent", agent_status: "agent", await_reply: "agent", ping_reply: "agent",
 };
+/** chela's own tools reach the model through its built-in MCP server (`mcp__chela__*`): not a user connector. */
+const CHELA_MCP = "mcp__chela__";
 export function kindOf(tool: string): ApprovalKind {
-  return Object.hasOwn(KINDS, tool) ? KINDS[tool]! : tool.startsWith("mcp__") ? "connector" : "other";
+  if (Object.hasOwn(KINDS, tool)) return KINDS[tool]!;
+  if (tool.startsWith(CHELA_MCP)) return "other";
+  return tool.startsWith("mcp__") ? "connector" : "other";
 }
 
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
@@ -323,7 +327,8 @@ export function createTaskStore(): TaskStore {
                 pendingApprovals: [...s.pendingApprovals, event.id],
                 approvalNonces: new Map(s.approvalNonces).set(event.id, event.nonce),
                 ...(answerable(event.id) && {
-                  asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action, masked: event.action_masked }],
+                  // An unmasked action may be chela's raw text: it is never kept, not even unrendered.
+                  asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action_masked ? event.action : "", masked: event.action_masked }],
                 }),
                 approvalOutcome: null,
               }

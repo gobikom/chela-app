@@ -54,8 +54,8 @@ describe("ApprovalCard", () => {
   });
 
   it.each([
-    ["command", "Runs a command in your folder"],
-    ["file", "Changes a file in your folder"],
+    ["command", "Runs a command on this computer"],
+    ["file", "Changes or creates a file"],
     ["web", "Sends data off this computer"],
     ["agent", "Talks to another chela agent"],
     ["connector", "Uses a connector"],
@@ -104,7 +104,7 @@ describe("ApprovalCard", () => {
       withDetails(ask({ masked: false, action: "curl -H 'Authorization: secret-token' x" }));
       expect(screen.queryByRole("button", { name: /actual command/i })).toBeNull();
       expect(document.body.textContent).not.toMatch(/secret-token|curl/);
-      expect(screen.getByText("chela didn't send a version of this request that's safe to show, so this app can't show the details.")).toBeInTheDocument();
+      expect(screen.getByText("chela didn't send a version of this request that's safe to show, so this app can't show the details. If you're not sure, choose Deny.")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
     });
 
@@ -127,6 +127,9 @@ describe("ApprovalCard", () => {
       ["a no-break space", `rm -rf /${char(0xa0)}tmp`],
       ["a Hangul filler", `rm${char(0x3164)}x`],
       ["a blank Braille glyph", `rm${char(0x2800)}x`],
+      ["a variation selector (default ignorable)", `rm${char(0xfe0f)}x`],
+      ["a combining grapheme joiner (default ignorable)", `rm${char(0x034f)}x`],
+      ["a Mongolian free variation selector (default ignorable)", `rm${char(0x180b)}x`],
     ])("withholds an action with %s, and steers to Deny before it is opened", async (_name, action) => {
       withDetails(ask({ action }));
       expect(screen.getByText(/can't be shown safely\. If you're not sure, choose Deny\./)).toBeInTheDocument();
@@ -164,7 +167,7 @@ describe("ApprovalCard", () => {
       expect(screen.getByRole("button", { name: "Allow" })).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
     });
 
-    it("F1 (showDetails=false): no details control, no note, no action text anywhere, buttons intact", () => {
+    it("F1 (showDetails=false): no details control, no 'can't show the details' note, no action text anywhere, buttons intact", () => {
       show(ask(), { showDetails: false });
       show(ask({ id: "a2", masked: false }), { showDetails: false });
       expect(screen.queryByRole("button", { name: /actual command/i })).toBeNull();
@@ -295,7 +298,7 @@ describe("ApprovalCard", () => {
     await i18n.changeLanguage("th");
     withDetails(ask({ kind: "file" }));
     expect(screen.getByRole("group", { name: "chela ขอแก้ไขไฟล์" })).toBeInTheDocument();
-    expect(screen.getByText("แก้ไฟล์ในโฟลเดอร์ของคุณ")).toBeInTheDocument();
+    expect(screen.getByText("แก้ไขหรือสร้างไฟล์")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "ดูคำสั่งจริง" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "อนุญาต" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "ไม่อนุญาต" })).toBeInTheDocument();
@@ -342,6 +345,27 @@ describe("ApprovalCard", () => {
       expect(screen.getByRole("button", { name: "Deny" })).toHaveFocus();
       await userEvent.keyboard(" ");
       expect(send.mock.calls).toEqual([[reply("reject")]]);
+    });
+
+    it.each([
+      ["withheld (multi-line)", ask({ action: "ls\nrm -rf ~" }), true, /can't be shown safely/],
+      ["cut (head and tail)", ask({ action: "x".repeat(ACTION_LIMIT + 1) }), true, /Part of this command/],
+      ["unmasked (all current chela asks)", ask({ masked: false }), true, /can't show the details\. If you're not sure, choose Deny\./],
+      ["blank", ask({ action: "  " }), true, /doesn't show what chela will do/],
+      ["F1 fallback (showDetails=false)", ask(), false, /doesn't show what chela will do/],
+    ] as const)("%s: no ⌘⏎ (handler, aria-keyshortcuts, hint), Allow is click-only and described by the Deny line", async (_name, a, details, line) => {
+      show(a, { showDetails: details });
+      const allow = screen.getByRole("button", { name: "Allow" });
+      expect(screen.getByText(line)).toHaveClass("text-warn");
+      expect(allow).not.toHaveAttribute("aria-keyshortcuts");
+      expect(allow).toHaveAccessibleDescription(line);
+      expect(allow.querySelector("kbd")).toBeNull();
+      screen.getByRole("button", { name: "Deny" }).focus();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+      expect(send).not.toHaveBeenCalled();
+      await userEvent.click(allow);
+      expect(send.mock.calls).toEqual([[reply("once")]]);
     });
 
     it("⌘⏎ does not allow an action that can't be shown in full; Esc still denies", async () => {

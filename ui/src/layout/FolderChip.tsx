@@ -26,8 +26,8 @@ function Caret() {
 }
 
 /** What the folder chip says: the folder's last segment, or a prompt to choose one. */
-function folderText(folder: string | null, choose: string): string {
-  return folder === null || folder === "" ? choose : basename(folder);
+function folderText(folder: string | null, choose: string, unshown: string): string {
+  return folder === null || folder === "" ? choose : spoofable(folder) ? unshown : basename(folder);
 }
 
 /**
@@ -110,7 +110,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     closeToChip();
   }
 
-  const folderName = folderText(folder, t("ctx.choose_short"));
+  const folderName = folderText(folder, t("ctx.choose_short"), t("ctx.folder_unshown"));
   const level = t(`safety.short.${preset}`);
   const errorId = `${id}-error`;
   const waitId = `${id}-wait`;
@@ -119,8 +119,8 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
       <span className={CHIP_GROUP} data-chips="home">
         <button type="button" data-chip="folder" aria-haspopup="dialog" aria-expanded={open && anchor?.dataset.chip === "folder"}
           aria-disabled={disabled || undefined} onClick={disabled ? undefined : toggle}
-          title={folder ?? undefined} aria-describedby={describedBy}
-          aria-label={`${t("ctx.folder_label")}: ${folder === null || folder === "" ? t("ctx.choose_short") : folder}`}
+          title={folder !== null && !spoofable(folder) ? folder : undefined} aria-describedby={describedBy}
+          aria-label={`${t("ctx.folder_label")}: ${folder === null || folder === "" ? t("ctx.choose_short") : spoofable(folder) ? t("ctx.folder_unshown") : folder}`}
           className={CHIP_BUTTON}>
           <Icon name="folder" size={14} />
           <span className="min-w-0 truncate"><bdi dir="ltr">{folderName}</bdi></span>
@@ -146,18 +146,23 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
             <>
               <span id={`${id}-recent`} className={NOTE}>{t("ctx.recent")}</span>
               <div role="radiogroup" aria-labelledby={`${id}-recent`} className="flex flex-col gap-px">
-                {recent.map((path) => (
-                  <label key={path} title={path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent`}>
-                    <input type="radio" name={`${id}-folder`} value={path} aria-label={path} checked={path === folder}
+                {recent.map((path, index) => {
+                  // A name that could fake a gap or a break is never drawn: the row says so, and stays choosable.
+                  const hidden = spoofable(path);
+                  const label = hidden ? t("ctx.folder_unshown_n", { number: index + 1 }) : path;
+                  return (
+                  <label key={path} title={hidden ? undefined : path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent`}>
+                    <input type="radio" name={`${id}-folder`} value={path} aria-label={label} checked={path === folder}
                       onChange={() => { onFolder(path); closeToChip(); }} className="peer sr-only" />
                     <span aria-hidden="true" className="text-accent"><Icon name="folder" size={16} /></span>
                     <span className="min-w-0 flex-1 leading-[1.35]">
-                      <span className="block truncate">{basename(path)}</span>
-                      <span className="block truncate font-mono text-xs text-muted"><bdi dir="ltr">{midTrunc(path)}</bdi></span>
+                      <span className="block truncate">{hidden ? label : basename(path)}</span>
+                      {!hidden && <span className="block truncate font-mono text-xs text-muted"><bdi dir="ltr">{midTrunc(path)}</bdi></span>}
                     </span>
                     <span aria-hidden="true" className="text-accent opacity-0 peer-checked:opacity-100">✓</span>
                   </label>
-                ))}
+                  );
+                })}
               </div>
             </>
           )}

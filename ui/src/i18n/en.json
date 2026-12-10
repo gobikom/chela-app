@@ -429,8 +429,8 @@
   "error.unknown_approval": "That request is no longer waiting.",
   "error.bad_decision": "Your answer couldn't be sent. Try again.",
   "approval.chip": "Needs your OK",
-  "approval.caution.command": "Runs a command in your folder",
-  "approval.caution.file": "Changes a file in your folder",
+  "approval.caution.command": "Runs a command on this computer",
+  "approval.caution.file": "Changes or creates a file",
   "approval.caution.web": "Sends data off this computer",
   "approval.caution.connector": "Uses a connector",
   "approval.caution.other": "chela wants to do something that needs your OK",
@@ -446,10 +446,14 @@
   "approval.hidden_chars_one": "… 1 character hidden here …",
   "approval.hidden_chars_other": "… {{count}} characters hidden here …",
   "approval.masked_note": "chela hides secrets, such as passwords and keys, in this text.",
-  "approval.no_details": "chela didn't send a version of this request that's safe to show, so this app can't show the details.",
+  "approval.no_details": "chela didn't send a version of this request that's safe to show, so this app can't show the details. If you're not sure, choose Deny.",
   "approval.stopping": "You pressed Stop. Waiting for chela to stop…",
   "approval.deny_hint": "Deny skips only this step, and chela may keep working. Stop ends the whole reply.",
   "approval.announce_next": "Next request, {{index}} of {{total}}: {{title}}.",
   "error.stale_approval": "That answer was for an earlier request, so it wasn't used. Answer the request on screen.",
-  "error.duplicate_approval": "chela reused a request it had already made, so this app said no for you."
+  "error.duplicate_approval": "chela reused a request it had already made, so this app said no for you.",
+  "approval.not_shown": "This app doesn't show what chela will do. If you're not sure, choose Deny.",
+  "ctx.folder_unshown": "A folder whose name can't be shown",
+  "ctx.folder_unshown_n": "Recent folder {{number}} (name can't be shown)",
+  "approval.announce_many": "Requests {{first}} to {{last}}: chela needs your OK for {{count}} things. Shown first: {{title}}."
 }

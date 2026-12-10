@@ -429,8 +429,8 @@
   "error.unknown_approval": "คำขอนั้นไม่ได้รอคำตอบแล้ว",
   "error.bad_decision": "ส่งคำตอบไม่สำเร็จ ลองอีกครั้ง",
   "approval.chip": "รอคุณอนุญาต",
-  "approval.caution.command": "รันคำสั่งในโฟลเดอร์ของคุณ",
-  "approval.caution.file": "แก้ไฟล์ในโฟลเดอร์ของคุณ",
+  "approval.caution.command": "รันคำสั่งบนเครื่องนี้",
+  "approval.caution.file": "แก้ไขหรือสร้างไฟล์",
   "approval.caution.web": "ส่งข้อมูลออกนอกเครื่องนี้",
   "approval.caution.connector": "ใช้การเชื่อมต่อ",
   "approval.caution.other": "chela ต้องการทำสิ่งที่ต้องขออนุญาตคุณ",
@@ -446,10 +446,14 @@
   "approval.hidden_chars_one": "… ซ่อนไว้ 1 ตัวอักษร …",
   "approval.hidden_chars_other": "… ซ่อนไว้ {{count}} ตัวอักษร …",
   "approval.masked_note": "chela ซ่อนข้อมูลลับ เช่น รหัสผ่านและคีย์ ไว้ในข้อความนี้แล้ว",
-  "approval.no_details": "chela ไม่ได้ส่งคำขอในแบบที่แสดงได้อย่างปลอดภัย แอปนี้จึงแสดงรายละเอียดไม่ได้",
+  "approval.no_details": "chela ไม่ได้ส่งคำขอในแบบที่แสดงได้อย่างปลอดภัย แอปนี้จึงแสดงรายละเอียดไม่ได้ ถ้าไม่แน่ใจ ให้เลือก \"ไม่อนุญาต\"",
   "approval.stopping": "คุณกดหยุดแล้ว กำลังรอให้ chela หยุด…",
   "approval.deny_hint": "\"ไม่อนุญาต\" ข้ามแค่ขั้นนี้ chela อาจทำงานต่อ ส่วน \"หยุด\" จะหยุดคำตอบทั้งหมด",
   "approval.announce_next": "คำขอถัดไป {{index}} จาก {{total}}: {{title}}",
   "error.stale_approval": "คำตอบนั้นเป็นของคำขอก่อนหน้า จึงไม่ได้ใช้ ตอบคำขอที่แสดงอยู่ได้เลย",
-  "error.duplicate_approval": "chela ส่งคำขอที่เคยใช้ไปแล้วซ้ำ แอปนี้จึงตอบไม่อนุญาตแทนคุณ"
+  "error.duplicate_approval": "chela ส่งคำขอที่เคยใช้ไปแล้วซ้ำ แอปนี้จึงตอบไม่อนุญาตแทนคุณ",
+  "approval.not_shown": "แอปนี้ไม่ได้แสดงว่า chela จะทำอะไร ถ้าไม่แน่ใจ ให้เลือก \"ไม่อนุญาต\"",
+  "ctx.folder_unshown": "โฟลเดอร์ที่แสดงชื่อไม่ได้",
+  "ctx.folder_unshown_n": "โฟลเดอร์ล่าสุดที่ {{number}} (แสดงชื่อไม่ได้)",
+  "approval.announce_many": "คำขอที่ {{first}} ถึง {{last}}: chela ต้องให้คุณอนุญาต {{count}} เรื่อง แสดงก่อน: {{title}}"
 }

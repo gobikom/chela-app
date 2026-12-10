@@ -197,6 +197,26 @@ it("if the first prompt cannot be written, the task shows a read-only Message no
   expect(card.querySelector("[data-held-text]")).toHaveTextContent("Tidy this folder");
 });
 
+it("a recent folder with a no-break or ideographic space (Thai, Japanese) keeps the snapshot: the manager stays ready, its name falls back", async () => {
+  const thai = `~/งาน${String.fromCharCode(0xa0)}ร้าน`;
+  const jp = `~/書類${String.fromCharCode(0x3000)}フォルダ`;
+  const { management } = managed({ recent_folders: [thai, jp, "~/Downloads"] });
+  // Accepted: Home is up and nothing was refused or reconnected.
+  expect(management.closed).toBe(false);
+  const u = user();
+  await u.click(plusButton());
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: A folder whose name can't be shown");
+  expect(document.body.textContent).not.toContain("ร้าน");
+  await u.click(folderChip());
+  const popover = screen.getByRole("dialog", { name: "Folder for this task" });
+  const radios = within(popover).getAllByRole("radio").filter((r) => (r as HTMLInputElement).name.endsWith("-folder"));
+  expect(radios.map((r) => r.getAttribute("aria-label"))).toEqual([
+    "Recent folder 1 (name can't be shown)", "Recent folder 2 (name can't be shown)", "~/Downloads"]);
+  expect(popover.textContent).not.toMatch(/ร้าน|フォルダ/);
+  await u.click(radios[2]!);
+  expect(folderChip()).toHaveAccessibleName("Folder for this task: ~/Downloads");
+});
+
 it("the folder popover: recents, Escape returns focus to the chip, an outside press closes it", async () => {
   managed();
   const u = user();

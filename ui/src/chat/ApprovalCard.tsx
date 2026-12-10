@@ -5,14 +5,9 @@ import { spoofable } from "../bridge/management";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { approvalReply, type ApprovalAsk } from "../bridge/store";
 
-/**
- * Whether the card offers chela's masked `action` behind "Show the actual command" (Q1 = B: that text is the thing
- * being consented to, chela's own display copy with secrets masked, not diagnostics). It is offered only for an ask
- * the bridge flags `action_masked`; any other ask gets a fixed "details aren't available" line instead. `false` is
- * fallback F1: no disclosure and no line, the card keeps its fixed title, caution line and the two buttons. `reason`
- * and the tool string are never shown either way.
- */
-export const SHOW_APPROVAL_DETAILS = true;
+import { SHOW_APPROVAL_DETAILS } from "./approval-details";
+
+export { SHOW_APPROVAL_DETAILS };
 
 /** Longest action text shown whole, in characters (code points). A longer one shows its head and tail only. */
 export const ACTION_LIMIT = 2000;
@@ -134,8 +129,11 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   const text = ask.action;
   const visible = showDetails && ask.masked && text.trim() !== "";
   const view = visible ? actionView(text) : null;
-  // The action cannot be read in full: steer to Deny, and only a deliberate click (no shortcut) allows it.
-  const notWhole = view !== null && view.kind !== "whole";
+  // The action cannot be read in full (not shown at all: unmasked, blank, or the F1 fallback; withheld; or cut): steer
+  // to Deny, and only a deliberate click (no shortcut) allows it.
+  const notWhole = view === null || view.kind !== "whole";
+  const warning = view === null ? (showDetails && !ask.masked ? "approval.no_details" : "approval.not_shown")
+    : view.kind === "unsafe" ? "approval.unsafe_details" : "approval.partial";
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     // Never act mid-composition (Thai and other IMEs use Enter and Esc to finish a word).
@@ -168,7 +166,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       </div>
       <h2 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h2>
       <p className="m-0 text-[13.5px] text-text2">{t(`approval.caution.${ask.kind}`)}</p>
-      {notWhole && <p id={partial} className="m-0 text-[13.5px] text-warn">{t(view?.kind === "unsafe" ? "approval.unsafe_details" : "approval.partial")}</p>}
+      {notWhole && <p id={partial} className="m-0 text-[13.5px] text-warn">{t(warning)}</p>}
       {visible && (
         <>
           <button type="button" aria-expanded={open} aria-controls={details} aria-disabled={sending || undefined}
@@ -196,7 +194,6 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
           )}
         </>
       )}
-      {showDetails && !ask.masked && <p className="m-0 text-xs text-muted">{t("approval.no_details")}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" aria-disabled={blocked || undefined}
           aria-keyshortcuts={notWhole ? undefined : "Meta+Enter Control+Enter"}

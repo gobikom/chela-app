@@ -132,9 +132,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const online = useOnline();
   const onlineNow = useRef(online);
   onlineNow.current = online;
+  // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
+  const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
+  // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
+  // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
+  const busy = running || waiting;
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
-    isRunning: running,
+    isRunning: busy,
     isDisabled: stopped !== null || connection !== "open",
     convertMessage: convert,
     onNew: async (message) => {
@@ -215,8 +220,6 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
   // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
   const connected = interactive && stopped === null && connection === "open" && !error;
-  // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
-  const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
   // Polite one-shot announcement per ask; focus never moves (the user may be typing).
   // Every new ask is announced with its own number in the turn, so two asks in a row never read as the same text;
   // when the shown card moves on to one announced earlier, that is announced too. Cleared when no card is left.
@@ -229,7 +232,13 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     const fresh = cards.filter((ask) => !seen.ids.has(ask.id));
     for (const ask of fresh) seen.ids.add(ask.id);
     const latest = fresh.at(-1);
-    if (latest !== undefined) {
+    if (fresh.length > 1) {
+      // Several asks in one update: one announcement that names how many, never just the last one.
+      setAskAnnounce(t("approval.announce_many", {
+        first: seen.ids.size - fresh.length + 1, last: seen.ids.size, count: fresh.length,
+        title: t(`approval.title.${(card ?? latest!).kind}`),
+      }));
+    } else if (latest !== undefined) {
       setAskAnnounce(t("approval.announce", { n: seen.ids.size, title: t(`approval.title.${latest.kind}`) }));
     } else if (card !== undefined && card.id !== seen.shown) {
       setAskAnnounce(t("approval.announce_next", { index: 1, total: cards.length, title: t(`approval.title.${card.kind}`) }));
@@ -336,7 +345,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             : <ComposerPrimitive.Input id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{bar}</div>
-            {running ? (
+            {busy ? (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
                   <Button variant="ghost" shape="round">
