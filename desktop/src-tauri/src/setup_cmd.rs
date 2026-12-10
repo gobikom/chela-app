@@ -1,0 +1,625 @@
+//! In-app setup (#227): the bundled `setup` window can write `config.json` when the launch found
+//! no usable settings, and shows a plain message when chela did not start.
+//!
+//! Trust boundary: five commands, granted to the `setup` window only (`capabilities/setup.json`,
+//! local pages only), and each command checks the window label and the bundled origin again
+//! (`authorize`). Only `setup_status` answers at any time; the others work only while the page
+//! offers the form (`Gate`), so a running app cannot rewrite its settings. The page sends three
+//! strings; everything is checked again here. The only file written is `config.json` in the app
+//! config folder (owner-only folder, `0600` file, atomic replace through `SettingsStore::save`).
+//!
+//! Rule #21: the page gets fixed keys, paths and model ids, never chela's output or an OS
+//! message. chela is found only at fixed places (no `PATH`, no login shell) and checked with
+//! `chela --version` against the bridge's own version rule.
+use crate::{
+    nav,
+    picker::{self, Dialog},
+    preferences::PreferencesStore,
+    run,
+    settings::{Settings, SettingsStore},
+    stop_log,
+};
+use chela_bridge::{app::Language, models, wire};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager, WebviewWindow};
+use url::Url;
+
+/// The only window these commands serve.
+const SETUP: &str = "setup";
+/// The models the form offers: subscription routes that chela documents. Nothing here claims the
+/// person is signed in; the page says so (`model.honest`).
+pub(crate) const MODELS: [&str; 4] = [
+    "chatgpt-codex/gpt-6.2-sol",
+    "chatgpt-codex/gpt-6.2",
+    "agent/claude-sonnet-5",
+    "grok-sub/grok-4.7",
+];
+/// How long `chela --version` may take before it counts as not runnable.
+const VERSION_WAIT: Duration = Duration::from_secs(3);
+/// The most of `chela --version` output that is read (one short line is expected).
+const VERSION_BYTES: u64 = 256;
+
+/// Why the form is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Need {
+    /// No `config.json` yet.
+    Missing,
+    /// `config.json` exists but cannot be used.
+    Invalid,
+}
+
+/// Why chela did not start, as a fixed key for the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Failure {
+    NotReady,
+    Version,
+    CannotStart,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Launching, or a problem the form cannot fix: the page shows `#status` as before.
+    Idle,
+    /// The launch stopped before anything started: saving starts the app.
+    Needed(Need),
+    /// chela did not start: saving writes the file, the person reopens the app. `bool`: the
+    /// launch read `config.json` (a dev build's environment override cannot be fixed here).
+    Failed(Failure, bool),
+    /// A save is in progress; `prev` comes back if it fails.
+    Saving(Prev),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prev {
+    Needed(Need),
+    Failed(Failure),
+}
+
+impl Prev {
+    fn mode(self) -> Mode {
+        match self {
+            Prev::Needed(need) => Mode::Needed(need),
+            Prev::Failed(failure) => Mode::Failed(failure, true),
+        }
+    }
+}
+
+/// What the setup page may do now. Managed app state.
+pub(crate) struct Gate(Mutex<Mode>);
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self(Mutex::new(Mode::Idle))
+    }
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, Mode> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, mode: Mode) {
+        *self.lock() = mode;
+    }
+
+    /// The form may be on screen (a save may be in progress).
+    fn form_open(&self) -> bool {
+        matches!(
+            *self.lock(),
+            Mode::Needed(_) | Mode::Failed(_, true) | Mode::Saving(_)
+        )
+    }
+
+    /// Needed/Failed -> Saving. Anything else is `busy` (one save at a time, none while running).
+    fn begin_save(&self) -> Result<Prev, &'static str> {
+        let mut mode = self.lock();
+        let prev = match *mode {
+            Mode::Needed(need) => Prev::Needed(need),
+            Mode::Failed(failure, true) => Prev::Failed(failure),
+            Mode::Idle | Mode::Failed(_, false) | Mode::Saving(_) => return Err("busy"),
+        };
+        *mode = Mode::Saving(prev);
+        Ok(prev)
+    }
+}
+
+/// The launch error the form can fix, if any. Only the `config.json` source is fixable: a
+/// complete or partial environment override (dev builds) wins over the file, and an unresolved
+/// config folder has nowhere to write.
+pub(crate) fn need_for(msg: &str) -> Option<Need> {
+    if msg == run::NO_FILE || msg == run::NO_FILE_INSTALLED {
+        Some(Need::Missing)
+    } else if msg.starts_with("config.json") {
+        Some(Need::Invalid)
+    } else {
+        None
+    }
+}
+
+/// A readiness failure as a fixed key (the bridge's own fixed prefixes).
+pub(crate) fn failure_for(why: &str) -> Failure {
+    if why.starts_with("chela readiness timed out") {
+        Failure::NotReady
+    } else if why.starts_with("unsupported chela version ") {
+        Failure::Version
+    } else if why.starts_with("cannot start chela") {
+        Failure::CannotStart
+    } else {
+        Failure::Other
+    }
+}
+
+/// The launch stopped on a settings problem the form can fix (main thread).
+pub(crate) fn needed(handle: &AppHandle, need: Need) {
+    handle.state::<Gate>().set(Mode::Needed(need));
+    refresh(handle);
+}
+
+/// chela did not start (main thread). Set before the stop wait, so the page is already plain.
+/// `editable`: the launch read `config.json`, so changing it can help.
+pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool) {
+    handle
+        .state::<Gate>()
+        .set(Mode::Failed(failure_for(why), editable));
+    refresh(handle);
+}
+
+/// Asks a loaded page to read the status again. A page that is not loaded yet reads it on load.
+fn refresh(handle: &AppHandle) {
+    if let Some(window) = handle.get_webview_window(SETUP)
+        && window
+            .eval("window.chelaSetupRefresh&&window.chelaSetupRefresh()")
+            .is_err()
+    {
+        stop_log::warning("chela-app: could not update the setup page\n".into());
+    }
+}
+
+/// The command's own check, mirroring the capability: the `setup` window on the bundled origin.
+fn authorize(label: &str, url: Option<&Url>) -> Result<(), &'static str> {
+    if label == SETUP && url.is_some_and(nav::is_setup) {
+        Ok(())
+    } else {
+        Err("not_allowed")
+    }
+}
+
+fn authorized(window: &WebviewWindow) -> Result<(), &'static str> {
+    let url = window.url().ok();
+    authorize(window.label(), url.as_ref()).inspect_err(|_| {
+        stop_log::warning("chela-app: a setup command was refused\n".into());
+    })
+}
+
+/// What `chela --version` (and the file itself) said, as a fixed key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChelaStatus {
+    Ok,
+    /// chela, but outside the bridge's supported range.
+    Unsupported,
+    /// Runs, but does not answer like chela.
+    NotChela,
+    /// Missing, not a runnable file, failed or too slow.
+    NotRunnable,
+    /// No candidate place had a chela.
+    NotFound,
+}
+
+/// The version in `chela --version` output (`chela 1.49.4+55ccc4a`), first line only.
+fn parse_version(out: &str) -> Option<&str> {
+    let version = out.lines().next()?.trim().strip_prefix("chela ")?;
+    (!version.is_empty() && !version.contains(char::is_whitespace)).then_some(version)
+}
+
+/// Runs `<path> --version` with no environment, no input and stderr discarded, bounded by
+/// `wait`. Only this process's own child is ever killed. `None`: it could not run, failed, or
+/// took too long.
+fn version_output(path: &Path, wait: Duration) -> Option<String> {
+    let mut tries = 0;
+    let mut child = loop {
+        let spawned = Command::new(path)
+            .arg("--version")
+            .env_clear()
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(child) => break child,
+            // ETXTBSY: the file is still open for writing somewhere (an update in progress).
+            Err(e) if e.raw_os_error() == Some(26) && cfg!(unix) && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    };
+    let deadline = Instant::now() + wait;
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let mut out = Vec::new();
+    child
+        .stdout
+        .take()?
+        .take(VERSION_BYTES)
+        .read_to_end(&mut out)
+        .ok()?;
+    success.then(|| String::from_utf8(out).ok()).flatten()
+}
+
+fn runnable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    meta.is_file()
+}
+
+/// Checks a chela path: an absolute UTF-8 path to a runnable file whose `--version` is inside
+/// the bridge's supported range.
+pub(crate) fn check_chela(path: &Path, wait: Duration) -> ChelaStatus {
+    if !path.is_absolute() || path.to_str().is_none() || !runnable_file(path) {
+        return ChelaStatus::NotRunnable;
+    }
+    let Some(out) = version_output(path, wait) else {
+        return ChelaStatus::NotRunnable;
+    };
+    match parse_version(&out) {
+        Some(version) if wire::supported_version(version) => ChelaStatus::Ok,
+        Some(_) => ChelaStatus::Unsupported,
+        None => ChelaStatus::NotChela,
+    }
+}
+
+/// The fixed places chela is looked for, in order. No `PATH` search, no login shell (it would run
+/// the person's dotfiles).
+pub(crate) fn candidates(home: Option<&Path>) -> Vec<PathBuf> {
+    if !cfg!(unix) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(home) = home.filter(|h| h.is_absolute()) {
+        out.push(home.join(".local/bin/chela"));
+    }
+    out.push(PathBuf::from("/opt/homebrew/bin/chela"));
+    out.push(PathBuf::from("/usr/local/bin/chela"));
+    out
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct Found {
+    path: Option<String>,
+    status: ChelaStatus,
+}
+
+/// The first place whose chela checks out; else the first existing file with its problem; else
+/// `NotFound`. `known` (the saved path, if any) is tried first.
+fn find(known: Option<PathBuf>, places: Vec<PathBuf>, wait: Duration) -> Found {
+    let mut first_bad = None;
+    for place in known.into_iter().chain(places) {
+        if fs::metadata(&place).is_err() {
+            continue;
+        }
+        let status = check_chela(&place, wait);
+        let path = place.to_str().map(str::to_owned);
+        if status == ChelaStatus::Ok && path.is_some() {
+            return Found { path, status };
+        }
+        if first_bad.is_none() && path.is_some() {
+            first_bad = Some(Found { path, status });
+        }
+    }
+    first_bad.unwrap_or(Found {
+        path: None,
+        status: ChelaStatus::NotFound,
+    })
+}
+
+fn config_dir(handle: &AppHandle) -> Option<PathBuf> {
+    handle
+        .path()
+        .app_config_dir()
+        .ok()
+        .filter(|d| d.is_absolute())
+}
+
+/// The saved record, when it still loads (its paths are not probed here).
+fn saved(dir: Option<&Path>) -> Option<Settings> {
+    let store = SettingsStore::new(dir?.join("config.json")).ok()?;
+    store.load().ok().flatten()
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Status {
+    /// `starting` (show `#status` if it has text), `setup` (the form) or `failed`.
+    mode: &'static str,
+    need: Option<Need>,
+    failure: Option<Failure>,
+    /// `failed` only: the settings form may be opened (the launch read `config.json`).
+    editable: bool,
+    /// The saved UI language (`en`/`th`), else the page follows the system.
+    language: Option<&'static str>,
+    /// Offered model ids: the fixed list, plus the saved one first when it is not in it.
+    models: Vec<String>,
+    /// Saved values to start from (paths and a checked model id only).
+    model: Option<String>,
+    working_directory: Option<String>,
+}
+
+fn status_from(mode: Mode, record: Option<&Settings>, language: Option<Language>) -> Status {
+    let (mode, need, failure, editable) = match mode {
+        Mode::Needed(need) | Mode::Saving(Prev::Needed(need)) => ("setup", Some(need), None, true),
+        Mode::Failed(failure, editable) => ("failed", None, Some(failure), editable),
+        Mode::Saving(Prev::Failed(failure)) => ("failed", None, Some(failure), true),
+        Mode::Idle => ("starting", None, None, false),
+    };
+    let saved_model = record
+        .map(|r| r.model.clone())
+        .filter(|m| models::check(m).is_ok());
+    let mut offered: Vec<String> = MODELS.iter().map(|m| (*m).to_owned()).collect();
+    if let Some(m) = &saved_model
+        && !offered.contains(m)
+    {
+        offered.insert(0, m.clone());
+    }
+    let working_directory = record
+        .and_then(|r| r.working_directory.to_str().map(str::to_owned))
+        .filter(|_| record.is_some_and(|r| r.working_directory.is_dir()));
+    Status {
+        mode,
+        need,
+        failure,
+        editable,
+        language: language.map(|l| match l {
+            Language::En => "en",
+            Language::Th => "th",
+        }),
+        models: offered,
+        model: saved_model,
+        working_directory,
+    }
+}
+
+/// What the page may do now, plus the saved values to start from. Always answers.
+#[tauri::command]
+pub(crate) fn setup_status(window: WebviewWindow) -> Result<Status, &'static str> {
+    authorized(&window)?;
+    let handle = window.app_handle();
+    let mode = *handle.state::<Gate>().lock();
+    let dir = config_dir(handle);
+    let record = if matches!(mode, Mode::Idle) {
+        None
+    } else {
+        saved(dir.as_deref())
+    };
+    let language = dir
+        .and_then(|d| PreferencesStore::in_dir(&d).load().ok().flatten())
+        .and_then(|r| r.language);
+    Ok(status_from(mode, record.as_ref(), language))
+}
+
+fn form_window(window: &WebviewWindow) -> Result<(), &'static str> {
+    authorized(window)?;
+    if window.app_handle().state::<Gate>().form_open() {
+        Ok(())
+    } else {
+        Err("busy")
+    }
+}
+
+fn home(handle: &AppHandle) -> Option<PathBuf> {
+    handle.path().home_dir().ok().filter(|h| h.is_absolute())
+}
+
+/// Looks for chela: the saved path first, then the fixed places.
+#[tauri::command]
+pub(crate) async fn setup_find_chela(window: WebviewWindow) -> Result<Found, &'static str> {
+    form_window(&window)?;
+    let handle = window.app_handle().clone();
+    let known = saved(config_dir(&handle).as_deref()).map(|r| r.executable);
+    let places = candidates(home(&handle).as_deref());
+    tauri::async_runtime::spawn_blocking(move || find(known, places, VERSION_WAIT))
+        .await
+        .map_err(|_| "failed")
+}
+
+/// The person chooses chela themselves; the choice is checked like a found one. `None`: cancelled.
+#[tauri::command]
+pub(crate) async fn setup_pick_chela(window: WebviewWindow) -> Result<Option<Found>, &'static str> {
+    form_window(&window)?;
+    let start = home(window.app_handle())
+        .map(|h| h.join(".local/bin"))
+        .filter(|d| d.is_dir());
+    let Some(path) = picker::open(window, Dialog::File(start)).await? else {
+        return Ok(None);
+    };
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        let status = check_chela(Path::new(&path), VERSION_WAIT);
+        Found {
+            path: Some(path),
+            status,
+        }
+    })
+    .await
+    .map_err(|_| "failed")?;
+    Ok(Some(found))
+}
+
+/// The work folder picker. `None`: cancelled.
+#[tauri::command]
+pub(crate) async fn setup_pick_folder(
+    window: WebviewWindow,
+) -> Result<Option<String>, &'static str> {
+    form_window(&window)?;
+    picker::open(window, Dialog::Folder).await
+}
+
+/// The three strings the page sends. Unknown fields are refused.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveRequest {
+    executable: String,
+    working_directory: String,
+    model: String,
+}
+
+/// What the checks may use: the home folder (refused as a work folder) and the saved record.
+struct Context<'a> {
+    home: Option<&'a Path>,
+    saved: Option<&'a Settings>,
+    wait: Duration,
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// Checks the request like `Settings::validate` and more: an offered model (or the saved one), a
+/// work folder that is neither the home folder nor the root, and a chela that passes the version
+/// rule. Extra `models` of a saved record that still loads are kept. Cheap checks run first.
+fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
+    let saved_model = ctx.saved.map(|s| s.model.as_str());
+    if !(MODELS.contains(&req.model.as_str()) || saved_model == Some(req.model.as_str()))
+        || models::check(&req.model).is_err()
+    {
+        return Err("model_invalid");
+    }
+    let executable = PathBuf::from(req.executable);
+    let working_directory = PathBuf::from(req.working_directory);
+    if !working_directory.is_absolute() || !working_directory.is_dir() {
+        return Err("folder_invalid");
+    }
+    if working_directory.parent().is_none()
+        || ctx.home.is_some_and(|h| same_dir(&working_directory, h))
+    {
+        return Err("folder_home");
+    }
+    let settings = Settings {
+        executable,
+        working_directory,
+        model: req.model,
+        models: ctx.saved.map(|s| s.models.clone()).unwrap_or_default(),
+    };
+    settings.validate().map_err(|e| {
+        use crate::settings::SettingsError as E;
+        match e {
+            E::InvalidWorkingDirectory => "folder_invalid",
+            E::InvalidModel | E::InvalidModels => "model_invalid",
+            _ => "chela_not_runnable",
+        }
+    })?;
+    match check_chela(&settings.executable, ctx.wait) {
+        ChelaStatus::Ok => Ok(settings),
+        ChelaStatus::Unsupported => Err("chela_unsupported"),
+        ChelaStatus::NotChela => Err("chela_not_chela"),
+        ChelaStatus::NotRunnable | ChelaStatus::NotFound => Err("chela_not_runnable"),
+    }
+}
+
+/// Creates the app config folder owner-only (and narrows an existing one), then saves
+/// `config.json` in it through `SettingsStore::save` (staged `0600`, synced, renamed).
+fn write_config(dir: &Path, settings: &Settings) -> Result<(), &'static str> {
+    if !dir.is_absolute() {
+        return Err("save_failed");
+    }
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(|_| "save_failed")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|_| "save_failed")?;
+    }
+    let store = SettingsStore::new(dir.join("config.json")).map_err(|_| "save_failed")?;
+    store.save(settings).map_err(|e| {
+        stop_log::warning(format!(
+            "chela-app: setup could not save the settings ({e:?})\n"
+        ));
+        "save_failed"
+    })
+}
+
+/// Checks and writes `config.json`. `starting`: the launch had stopped on its settings, so the
+/// app starts now. `reopen`: chela had already failed this run, so the person reopens the app.
+#[tauri::command]
+pub(crate) async fn setup_save(
+    window: WebviewWindow,
+    request: SaveRequest,
+) -> Result<&'static str, &'static str> {
+    authorized(&window)?;
+    let handle = window.app_handle().clone();
+    let prev = handle.state::<Gate>().begin_save()?;
+    let target = handle.clone();
+    let written = tauri::async_runtime::spawn_blocking(move || {
+        let dir = config_dir(&target).ok_or("save_failed")?;
+        let saved = saved(Some(&dir));
+        let home = home(&target);
+        let ctx = Context {
+            home: home.as_deref(),
+            saved: saved.as_ref(),
+            wait: VERSION_WAIT,
+        };
+        let settings = build(request, &ctx)?;
+        write_config(&dir, &settings)
+    })
+    .await
+    .unwrap_or(Err("save_failed"));
+    let gate = handle.state::<Gate>();
+    if let Err(key) = written {
+        gate.set(prev.mode());
+        return Err(key);
+    }
+    match prev {
+        Prev::Needed(_) => {
+            gate.set(Mode::Idle);
+            let target = handle.clone();
+            if handle
+                .run_on_main_thread(move || run::start_bridge(target))
+                .is_err()
+            {
+                stop_log::warning("chela-app: the app loop ended before the saved start\n".into());
+            }
+            Ok("starting")
+        }
+        Prev::Failed(failure) => {
+            gate.set(Mode::Failed(failure, true));
+            Ok("reopen")
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "setup_cmd/tests.rs"]
+mod tests;

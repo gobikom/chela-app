@@ -15,9 +15,8 @@ mod quit;
 #[cfg(target_os = "linux")]
 mod quit_notice;
 mod run;
-// Startup only loads and validates; saving has no caller until a settings screen exists.
-#[cfg_attr(not(test), allow(dead_code))]
 mod settings;
+mod setup_cmd;
 mod stop_log;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
@@ -50,6 +49,7 @@ pub fn run() {
         .manage(run::Diag(init_err))
         .manage(bridge)
         .manage(setup.clone())
+        .manage(setup_cmd::Gate::default())
         // App-level hooks exist before any window does, so none can be missed.
         // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
         .on_window_event(|window, event| match (window.label(), event) {
@@ -81,10 +81,22 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         run::smoke_rendered,
-        picker::pick_folder
+        picker::pick_folder,
+        setup_cmd::setup_status,
+        setup_cmd::setup_find_chela,
+        setup_cmd::setup_pick_chela,
+        setup_cmd::setup_pick_folder,
+        setup_cmd::setup_save
     ]);
     #[cfg(not(debug_assertions))]
-    let builder = builder.invoke_handler(tauri::generate_handler![picker::pick_folder]);
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        picker::pick_folder,
+        setup_cmd::setup_status,
+        setup_cmd::setup_find_chela,
+        setup_cmd::setup_pick_chela,
+        setup_cmd::setup_pick_folder,
+        setup_cmd::setup_save
+    ]);
     let built = builder.build(tauri::generate_context!());
     let app = match built {
         Ok(app) => app,

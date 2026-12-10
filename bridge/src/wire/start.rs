@@ -71,12 +71,21 @@ pub const SANDBOX_REFUSED: &str =
 /// I-V: outside this range the bridge refuses to serve (fails closed).
 pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
 
+/// The one version rule (I-V): a semver inside [`SUPPORTED`].
+fn supports(v: &Version) -> bool {
+    VersionReq::parse(SUPPORTED).expect("valid SUPPORTED").matches(v)
+}
+
+/// The desktop setup screen applies the same rule to `chela --version` before it saves a path.
+pub fn supported_version(found: &str) -> bool {
+    Version::parse(found).is_ok_and(|v| supports(&v))
+}
+
 /// Never repeats chela's `version` text (#200): a parsed version is shown as its three numbers
 /// only (a pre-release or build tag is dropped), anything else as a fixed word.
 fn check_version(start: &Value) -> Result<()> {
-    let req = VersionReq::parse(SUPPORTED).expect("valid SUPPORTED");
     let found = match start["version"].as_str().map(Version::parse) {
-        Some(Ok(v)) if req.matches(&v) => return Ok(()),
+        Some(Ok(v)) if supports(&v) => return Ok(()),
         Some(Ok(v)) => format!("{}.{}.{}", v.major, v.minor, v.patch),
         Some(Err(_)) => "unreadable".to_owned(),
         None => "missing".to_owned(),

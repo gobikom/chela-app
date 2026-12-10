@@ -11,7 +11,7 @@ fn is_bridge(target: &Url, bridge: &Url) -> bool {
 
 /// The packaged setup page: exactly this platform's origin, default port, no credentials.
 /// (Windows serves it as `http://tauri.localhost`; macOS and Linux as `tauri://localhost`.)
-fn is_setup(target: &Url) -> bool {
+pub(crate) fn is_setup(target: &Url) -> bool {
     let (scheme, host) = if cfg!(windows) {
         ("http", "tauri.localhost")
     } else {

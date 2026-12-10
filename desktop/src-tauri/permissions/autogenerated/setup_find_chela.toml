@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-find-chela"
+description = "Enables the setup_find_chela command without any pre-configured scope."
+commands.allow = ["setup_find_chela"]
+
+[[permission]]
+identifier = "deny-setup-find-chela"
+description = "Denies the setup_find_chela command without any pre-configured scope."
+commands.deny = ["setup_find_chela"]

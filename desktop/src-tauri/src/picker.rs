@@ -1,4 +1,5 @@
 //! Native folder picker (PR 7c). `pick_folder` is the only app command the `chat` window may call.
+//! The bundled setup window reuses the dialog runner (`open`) through its own commands (#227).
 //!
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
@@ -133,6 +134,23 @@ pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'stat
         crate::stop_log::warning(format!("chela-app: folder picker refused ({why:?})\n"));
         return Err(FAILED);
     }
+    open(window, Dialog::Folder).await
+}
+
+/// What [`open`] asks the system for.
+pub(crate) enum Dialog {
+    Folder,
+    /// One file, starting in this folder when it is given.
+    File(Option<std::path::PathBuf>),
+}
+
+/// The shared dialog runner for an already authorized window (`pick_folder` above, and the setup
+/// window's pickers in `setup_cmd`): one dialog at a time across the app, the `COOLDOWN`, the
+/// dialog parented to `window`, and only an absolute UTF-8 path back. Fixed log text only.
+pub(crate) async fn open(
+    window: WebviewWindow,
+    what: Dialog,
+) -> Result<Option<String>, &'static str> {
     let last = LAST_CLOSED.lock().ok().and_then(|last| *last);
     if cooling(last, Instant::now()) {
         return Ok(None);
@@ -144,17 +162,21 @@ pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'stat
     // The blocking dialog must not run on the main thread (it needs the main loop to draw).
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard; // released when the dialog returns
-        app.dialog()
-            .file()
-            .set_parent(&window)
-            .blocking_pick_folder()
+        let dialog = app.dialog().file().set_parent(&window);
+        match what {
+            Dialog::Folder => dialog.blocking_pick_folder(),
+            Dialog::File(start) => match start {
+                Some(dir) => dialog.set_directory(dir).blocking_pick_file(),
+                None => dialog.blocking_pick_file(),
+            },
+        }
     })
     .await;
     let picked = match picked {
         Ok(Some(picked)) => picked,
         Ok(None) => return Ok(None), // cancelled
         Err(_) => {
-            crate::stop_log::warning("chela-app: the folder picker stopped unexpectedly\n".into());
+            crate::stop_log::warning("chela-app: the picker stopped unexpectedly\n".into());
             return Err(FAILED);
         }
     };
@@ -162,7 +184,7 @@ pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'stat
         Some(path) => Ok(Some(path)),
         None => {
             crate::stop_log::warning(
-                "chela-app: the chosen folder is not an absolute UTF-8 path\n".into(),
+                "chela-app: the chosen item is not an absolute UTF-8 path\n".into(),
             );
             Err(FAILED)
         }

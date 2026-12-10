@@ -11,7 +11,7 @@ use crate::{
     nav,
     preferences::PreferencesStore,
     settings::{SettingsError, SettingsStore},
-    stop_log,
+    setup_cmd, stop_log,
 };
 #[cfg(all(test, target_os = "linux"))]
 use chela_bridge::app::TaskStart;
@@ -95,13 +95,13 @@ impl Setup {
 pub struct Diag(pub Option<String>);
 
 const PARTIAL: &str = "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them to use config.json (a partial or empty override is not combined with the file)";
-const NO_FILE: &str = "no settings: create config.json in the app config directory (see the README), or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
+pub(crate) const NO_FILE: &str = "no settings: create config.json in the app config directory (see the README), or set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 const NO_DIR: &str = "the app config directory could not be resolved; set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL";
 /// Fixed text when the desktop UI bundle is unusable: no configured value or path is formatted.
 const NO_UI: &str = "the desktop app needs the built UI: reinstall the app, or set CHELA_APP_UI_DIR to the absolute path of ui/dist (a folder containing a readable index.html), then reopen the app";
 /// Installed-build forms of `NO_FILE`, `NO_DIR` and `NO_UI`: an installed build ignores the
 /// variables (#229), so its text does not suggest them.
-const NO_FILE_INSTALLED: &str =
+pub(crate) const NO_FILE_INSTALLED: &str =
     "no settings: create config.json in the app config directory (see the README)";
 const NO_DIR_INSTALLED: &str = "the app config directory could not be resolved";
 const NO_UI_INSTALLED: &str =
@@ -167,6 +167,15 @@ fn settings_env(
         }
     }
     move |k: &str| if bundled { None } else { get(k) }
+}
+
+/// The launch read `config.json`: a bundled build always does; a dev build only when none of the
+/// core variables is set (a set one, even empty, is never combined with the file).
+fn reads_config_file() -> bool {
+    bundled_build()
+        || ["CHELA_APP_CHELA", "CHELA_APP_CWD", "CHELA_APP_MODEL"]
+            .iter()
+            .all(|k| std::env::var_os(k).is_none())
 }
 
 /// A bundled build's launch errors do not suggest the variables it ignores.
@@ -339,10 +348,19 @@ pub fn start(handle: AppHandle) {
     start_bridge(handle);
 }
 
-fn start_bridge(handle: AppHandle) {
+/// Also the in-app setup's start after it saved `config.json` (`setup_cmd::setup_save`): the
+/// launch had stopped before `prepare`, so `Life` is still idle.
+pub(crate) fn start_bridge(handle: AppHandle) {
     let (cfg, models) = match launch_config(&handle) {
         Ok(launch) => launch,
-        Err(msg) => return show_error(&handle, &msg),
+        Err(msg) => {
+            show_error(&handle, &msg);
+            // The fixed text above stays in `#status` (and the log); the page shows the form.
+            if let Some(need) = setup_cmd::need_for(&msg) {
+                setup_cmd::needed(&handle, need);
+            }
+            return;
+        }
     };
     // Before `prepare`: an unusable UI bundle must not create a child, port or token.
     if let Err(msg) = check_ui(cfg.ui_dir.as_deref()) {
@@ -435,6 +453,8 @@ fn on_ready(handle: &AppHandle, ready: Result<TaskReady, String>) {
                 {
                     smoke_notice_status("owned startup version rejected");
                 }
+                // Before the bounded stop wait: the page turns plain at once (#227).
+                setup_cmd::failed(handle, &why, reads_config_file());
                 return fail(handle, stop, &why);
             }
         },

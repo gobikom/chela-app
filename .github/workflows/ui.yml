@@ -1,10 +1,10 @@
 name: ui
 on:
   pull_request:
-    paths: ["ui/**", ".github/workflows/ui.yml"]
+    paths: ["ui/**", "desktop/setup/**", ".github/workflows/ui.yml"]
   push:
     branches: [main]
-    paths: ["ui/**", ".github/workflows/ui.yml"]
+    paths: ["ui/**", "desktop/setup/**", ".github/workflows/ui.yml"]
 permissions:
   contents: read
 jobs:

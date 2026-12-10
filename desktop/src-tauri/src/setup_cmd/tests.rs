@@ -1,0 +1,540 @@
+use super::*;
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(3);
+
+fn u(s: &str) -> Url {
+    Url::parse(s).unwrap()
+}
+
+/// A runnable script standing in for chela. Written, closed and made executable before use.
+#[cfg(unix)]
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn good_chela(dir: &Path) -> PathBuf {
+    script(dir, "chela", "echo 'chela 1.49.4+55ccc4a'")
+}
+
+fn req(exe: &Path, cwd: &Path, model: &str) -> SaveRequest {
+    SaveRequest {
+        executable: exe.to_str().unwrap().into(),
+        working_directory: cwd.to_str().unwrap().into(),
+        model: model.into(),
+    }
+}
+
+#[test]
+fn only_file_source_errors_open_the_form() {
+    assert_eq!(need_for(run::NO_FILE), Some(Need::Missing));
+    assert_eq!(need_for(run::NO_FILE_INSTALLED), Some(Need::Missing));
+    for invalid in [
+        "config.json: executable is not a runnable file",
+        "config.json: working_directory is not a directory",
+        "config.json is not a valid settings record",
+        "config.json could not be read",
+    ] {
+        assert_eq!(need_for(invalid), Some(Need::Invalid), "{invalid}");
+    }
+    for other in [
+        "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together, or none of them",
+        "the app config directory could not be resolved",
+        "the desktop app needs the built UI: reinstall the app, then reopen it",
+        "cannot start: x",
+        "",
+    ] {
+        assert_eq!(need_for(other), None, "{other}");
+    }
+}
+
+#[test]
+fn readiness_failures_become_fixed_keys() {
+    assert_eq!(
+        failure_for("chela readiness timed out: no cause reported"),
+        Failure::NotReady
+    );
+    assert_eq!(
+        failure_for("unsupported chela version \"1.0.0\" (need >=1.49.1, <2.0.0)"),
+        Failure::Version
+    );
+    assert_eq!(
+        failure_for("cannot start chela /x/chela: No such file"),
+        Failure::CannotStart
+    );
+    assert_eq!(failure_for("chela ended before readiness"), Failure::Other);
+}
+
+#[test]
+fn only_the_setup_window_on_the_bundled_origin_is_served() {
+    let bundled = if cfg!(windows) {
+        "http://tauri.localhost/index.html"
+    } else {
+        "tauri://localhost/index.html"
+    };
+    assert_eq!(authorize("setup", Some(&u(bundled))), Ok(()));
+    for label in ["chat", "Setup", "setup2", ""] {
+        assert_eq!(authorize(label, Some(&u(bundled))), Err("not_allowed"));
+    }
+    assert_eq!(authorize("setup", None), Err("not_allowed"));
+    for bad in [
+        "http://127.0.0.1:4321/",
+        "tauri://evil/index.html",
+        "tauri://localhost:9/index.html",
+        "https://tauri.localhost/",
+        "file:///tmp/index.html",
+        "about:blank",
+    ] {
+        assert_eq!(
+            authorize("setup", Some(&u(bad))),
+            Err("not_allowed"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn the_gate_allows_one_save_and_only_while_the_form_is_offered() {
+    let gate = Gate::default();
+    assert!(!gate.form_open());
+    assert_eq!(gate.begin_save(), Err("busy"));
+    gate.set(Mode::Needed(Need::Missing));
+    assert!(gate.form_open());
+    assert_eq!(gate.begin_save(), Ok(Prev::Needed(Need::Missing)));
+    assert_eq!(gate.begin_save(), Err("busy"), "a second save waits");
+    gate.set(Prev::Needed(Need::Missing).mode());
+    assert_eq!(gate.begin_save(), Ok(Prev::Needed(Need::Missing)));
+    // A failure under a dev-build environment override cannot be fixed by the file.
+    gate.set(Mode::Failed(Failure::NotReady, false));
+    assert!(!gate.form_open());
+    assert_eq!(gate.begin_save(), Err("busy"));
+    gate.set(Mode::Failed(Failure::NotReady, true));
+    assert!(gate.form_open());
+    assert_eq!(gate.begin_save(), Ok(Prev::Failed(Failure::NotReady)));
+}
+
+#[test]
+fn version_lines_are_parsed_strictly() {
+    assert_eq!(
+        parse_version("chela 1.49.4+55ccc4a\n"),
+        Some("1.49.4+55ccc4a")
+    );
+    assert_eq!(parse_version("chela 1.49.1"), Some("1.49.1"));
+    assert_eq!(parse_version("chela 1.49.1 extra"), None);
+    assert_eq!(parse_version("chela "), None);
+    assert_eq!(parse_version("python 3.12"), None);
+    assert_eq!(parse_version(""), None);
+    assert_eq!(parse_version("\nchela 1.49.1"), None, "first line only");
+}
+
+#[test]
+fn candidates_are_the_fixed_places_only() {
+    let places = candidates(Some(Path::new("/home/u")));
+    if cfg!(unix) {
+        assert_eq!(
+            places,
+            vec![
+                PathBuf::from("/home/u/.local/bin/chela"),
+                PathBuf::from("/opt/homebrew/bin/chela"),
+                PathBuf::from("/usr/local/bin/chela"),
+            ]
+        );
+        assert_eq!(candidates(None).len(), 2);
+        assert_eq!(candidates(Some(Path::new("relative"))).len(), 2);
+    } else {
+        assert!(places.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn chela_is_checked_with_the_bridge_version_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    assert_eq!(check_chela(&good_chela(d), WAIT), ChelaStatus::Ok);
+    let old = script(d, "old", "echo 'chela 1.0.0'");
+    assert_eq!(check_chela(&old, WAIT), ChelaStatus::Unsupported);
+    let future = script(d, "future", "echo 'chela 2.0.0'");
+    assert_eq!(check_chela(&future, WAIT), ChelaStatus::Unsupported);
+    let other = script(d, "other", "echo 'Python 3.12.1'");
+    assert_eq!(check_chela(&other, WAIT), ChelaStatus::NotChela);
+    let failing = script(d, "failing", "echo 'chela 1.49.4'; exit 3");
+    assert_eq!(check_chela(&failing, WAIT), ChelaStatus::NotRunnable);
+    // No environment reaches it (nothing of the app's is leaked to a candidate). `sh` may set a
+    // default `PATH` itself, so `HOME` (set for the test runner) is the witness.
+    assert!(std::env::var_os("HOME").is_some(), "the witness needs HOME");
+    let env = script(
+        d,
+        "env",
+        "if [ -z \"$HOME\" ]; then echo 'chela 1.49.4'; else echo leaked; fi",
+    );
+    assert_eq!(check_chela(&env, WAIT), ChelaStatus::Ok);
+    // Not executable, a folder, missing, relative.
+    let plain = d.join("plain");
+    fs::write(&plain, "#!/bin/sh\necho 'chela 1.49.4'\n").unwrap();
+    assert_eq!(check_chela(&plain, WAIT), ChelaStatus::NotRunnable);
+    assert_eq!(check_chela(d, WAIT), ChelaStatus::NotRunnable);
+    assert_eq!(
+        check_chela(&d.join("missing"), WAIT),
+        ChelaStatus::NotRunnable
+    );
+    assert_eq!(
+        check_chela(Path::new("chela"), WAIT),
+        ChelaStatus::NotRunnable
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slow_candidate_is_stopped_at_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = script(dir.path(), "slow", "while :; do :; done");
+    let started = Instant::now();
+    assert_eq!(
+        check_chela(&slow, Duration::from_millis(300)),
+        ChelaStatus::NotRunnable
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[cfg(unix)]
+#[test]
+fn find_prefers_the_saved_path_then_the_first_working_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let a = d.join("a");
+    let b = d.join("b");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    let old = script(&a, "chela", "echo 'chela 1.0.0'");
+    let good = good_chela(&b);
+    let missing = d.join("missing/chela");
+    // Missing places are skipped; a bad one is passed over for a working one.
+    let found = find(None, vec![missing.clone(), old.clone(), good.clone()], WAIT);
+    assert_eq!(found.status, ChelaStatus::Ok);
+    assert_eq!(found.path.as_deref(), good.to_str());
+    // The saved path comes first.
+    let saved = script(d, "saved", "echo 'chela 1.49.9'");
+    let found = find(Some(saved.clone()), vec![good.clone()], WAIT);
+    assert_eq!(found.path.as_deref(), saved.to_str());
+    // Only a bad one: its path and its problem.
+    let found = find(None, vec![missing.clone(), old.clone()], WAIT);
+    assert_eq!(found.status, ChelaStatus::Unsupported);
+    assert_eq!(found.path.as_deref(), old.to_str());
+    // Nothing anywhere.
+    assert_eq!(
+        find(None, vec![missing], WAIT),
+        Found {
+            path: None,
+            status: ChelaStatus::NotFound
+        }
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_checks_like_settings_and_refuses_home_root_and_other_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let home = d.join("home");
+    let work = home.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let chela = good_chela(d);
+    let ctx = Context {
+        home: Some(&home),
+        saved: None,
+        wait: WAIT,
+    };
+    let ok = build(req(&chela, &work, MODELS[0]), &ctx).unwrap();
+    assert_eq!(ok.executable, chela);
+    assert_eq!(ok.working_directory, work);
+    assert_eq!(ok.model, MODELS[0]);
+    assert!(ok.models.is_empty());
+    for model in MODELS {
+        assert!(build(req(&chela, &work, model), &ctx).is_ok(), "{model}");
+    }
+    assert_eq!(
+        build(req(&chela, &work, "glm-5.2"), &ctx).err(),
+        Some("model_invalid"),
+        "not offered and not saved"
+    );
+    assert_eq!(
+        build(req(&chela, &work, "--evil"), &ctx).err(),
+        Some("model_invalid")
+    );
+    assert_eq!(
+        build(req(&chela, &home, MODELS[0]), &ctx).err(),
+        Some("folder_home")
+    );
+    // The same home folder through a trailing `.` component.
+    assert_eq!(
+        build(req(&chela, &home.join("."), MODELS[0]), &ctx).err(),
+        Some("folder_home")
+    );
+    assert_eq!(
+        build(req(&chela, Path::new("/"), MODELS[0]), &ctx).err(),
+        Some("folder_home")
+    );
+    assert_eq!(
+        build(req(&chela, &d.join("nope"), MODELS[0]), &ctx).err(),
+        Some("folder_invalid")
+    );
+    assert_eq!(
+        build(req(&chela, &chela, MODELS[0]), &ctx).err(),
+        Some("folder_invalid"),
+        "a file is not a folder"
+    );
+    let relative = SaveRequest {
+        executable: chela.to_str().unwrap().into(),
+        working_directory: "work".into(),
+        model: MODELS[0].into(),
+    };
+    assert_eq!(build(relative, &ctx).err(), Some("folder_invalid"));
+    let old = script(d, "old", "echo 'chela 1.0.0'");
+    assert_eq!(
+        build(req(&old, &work, MODELS[0]), &ctx).err(),
+        Some("chela_unsupported")
+    );
+    let other = script(d, "other", "echo hello");
+    assert_eq!(
+        build(req(&other, &work, MODELS[0]), &ctx).err(),
+        Some("chela_not_chela")
+    );
+    assert_eq!(
+        build(req(&d.join("missing"), &work, MODELS[0]), &ctx).err(),
+        Some("chela_not_runnable")
+    );
+    let relative_exe = SaveRequest {
+        executable: "chela".into(),
+        working_directory: work.to_str().unwrap().into(),
+        model: MODELS[0].into(),
+    };
+    assert_eq!(build(relative_exe, &ctx).err(), Some("chela_not_runnable"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_model_and_its_extras_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let chela = good_chela(d);
+    let saved = Settings {
+        executable: chela.clone(),
+        working_directory: d.to_path_buf(),
+        model: "glm-5.2".into(),
+        models: vec!["chatgpt-codex/gpt-6.2".into()],
+    };
+    let ctx = Context {
+        home: None,
+        saved: Some(&saved),
+        wait: WAIT,
+    };
+    let built = build(req(&chela, d, "glm-5.2"), &ctx).unwrap();
+    assert_eq!(built.model, "glm-5.2");
+    assert_eq!(built.models, vec!["chatgpt-codex/gpt-6.2".to_owned()]);
+    let built = build(req(&chela, d, MODELS[2]), &ctx).unwrap();
+    assert_eq!(built.models, vec!["chatgpt-codex/gpt-6.2".to_owned()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn config_is_written_owner_only_in_the_shape_the_helper_wrote() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let chela = good_chela(root.path());
+    let dir = root
+        .path()
+        .join("Application Support/digital.goko.chela-app");
+    let settings = Settings {
+        executable: chela.clone(),
+        working_directory: work.clone(),
+        model: MODELS[0].into(),
+        models: Vec::new(),
+    };
+    write_config(&dir, &settings).unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    let file = dir.join("config.json");
+    assert_eq!(mode(&file), 0o600);
+    // Exactly the helper's keys; no `models` when there are none.
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["executable", "model", "working_directory"]);
+    assert_eq!(json["executable"], chela.to_str().unwrap());
+    assert_eq!(json["working_directory"], work.to_str().unwrap());
+    assert_eq!(json["model"], MODELS[0]);
+    // The launch reads it back as valid settings.
+    let loaded = SettingsStore::new(file.clone())
+        .unwrap()
+        .load()
+        .unwrap()
+        .unwrap();
+    assert!(loaded == settings);
+    loaded.validate().unwrap();
+    // Nothing else was left in the folder (no staged file).
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["config.json"]);
+    // An existing, wider folder is narrowed; a second save replaces the file atomically.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let with_models = Settings {
+        models: vec![MODELS[1].into()],
+        ..settings
+    };
+    write_config(&dir, &with_models).unwrap();
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&file), 0o600);
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(json["models"], serde_json::json!([MODELS[1]]));
+    assert!(write_config(Path::new("relative"), &with_models).is_err());
+}
+
+#[test]
+fn status_offers_fixed_models_and_only_checked_saved_values() {
+    let s = status_from(Mode::Idle, None, None);
+    assert_eq!(s.mode, "starting");
+    assert!(!s.editable);
+    assert_eq!(s.models, MODELS.map(str::to_owned).to_vec());
+    let s = status_from(Mode::Needed(Need::Missing), None, Some(Language::Th));
+    assert_eq!(
+        (s.mode, s.need, s.language),
+        ("setup", Some(Need::Missing), Some("th"))
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let saved = Settings {
+        executable: PathBuf::from("/x/chela"),
+        working_directory: dir.path().to_path_buf(),
+        model: "glm-5.2".into(),
+        models: Vec::new(),
+    };
+    let s = status_from(Mode::Failed(Failure::NotReady, true), Some(&saved), None);
+    assert_eq!(
+        (s.mode, s.failure, s.editable),
+        ("failed", Some(Failure::NotReady), true)
+    );
+    assert_eq!(s.models[0], "glm-5.2", "the saved model is offered first");
+    assert_eq!(s.models.len(), MODELS.len() + 1);
+    assert_eq!(s.model.as_deref(), Some("glm-5.2"));
+    assert_eq!(s.working_directory.as_deref(), dir.path().to_str());
+    // A saved model id that fails the id rule is not echoed; a gone folder is not offered.
+    let odd = Settings {
+        model: "bad model\u{7}".into(),
+        working_directory: dir.path().join("gone"),
+        ..saved
+    };
+    let s = status_from(Mode::Needed(Need::Invalid), Some(&odd), None);
+    assert_eq!(s.model, None);
+    assert_eq!(s.models.len(), MODELS.len());
+    assert_eq!(s.working_directory, None);
+    // Saving keeps the view it came from.
+    let s = status_from(Mode::Saving(Prev::Failed(Failure::Version)), None, None);
+    assert_eq!((s.mode, s.editable), ("failed", true));
+}
+
+#[test]
+fn every_offered_model_passes_the_catalog_rule() {
+    for model in MODELS {
+        assert!(models::check(model).is_ok(), "{model}");
+    }
+    let extras: Vec<String> = MODELS[1..].iter().map(|m| (*m).to_owned()).collect();
+    assert!(chela_bridge::models::Catalog::new(MODELS[0], &extras).is_ok());
+}
+
+#[test]
+fn the_setup_capability_grants_the_setup_commands_and_nothing_wider() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/capabilities/setup.json"
+    ))
+    .unwrap();
+    let cap: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(cap["windows"], serde_json::json!(["setup"]));
+    assert!(cap.get("remote").is_none());
+    assert!(cap.get("webviews").is_none());
+    assert_eq!(
+        cap["permissions"],
+        serde_json::json!([
+            "core:default",
+            "allow-smoke-rendered",
+            "allow-setup-status",
+            "allow-setup-find-chela",
+            "allow-setup-pick-chela",
+            "allow-setup-pick-folder",
+            "allow-setup-save"
+        ])
+    );
+}
+
+/// The real Tauri ACL with the real capability files: the setup commands reach the bundled setup
+/// window only, never the chat window (even with its picker grant) nor a remote page in setup.
+#[test]
+fn the_acl_reaches_setup_commands_only_from_the_setup_window() {
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
+    use tauri::webview::InvokeRequest;
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+    let app = mock_builder()
+        .invoke_handler(|invoke| {
+            invoke.resolver.resolve("reached");
+            true
+        })
+        .build(tauri::generate_context!(test = true))
+        .unwrap();
+    app.add_capability(crate::picker::capability(4321)).unwrap();
+    let bridge = u("http://127.0.0.1:4321/?tasks=1");
+    let chat = WebviewWindowBuilder::new(&app, "chat", WebviewUrl::External(bridge.clone()))
+        .build()
+        .unwrap();
+    let setup = WebviewWindowBuilder::new(&app, "setup", WebviewUrl::default())
+        .build()
+        .unwrap();
+    let call = |window: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, url: &str| {
+        get_ipc_response(
+            window,
+            InvokeRequest {
+                cmd: cmd.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: u(url),
+                body: InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.to_string(),
+            },
+        )
+        .is_ok()
+    };
+    let local = "tauri://localhost/index.html";
+    for cmd in [
+        "setup_status",
+        "setup_find_chela",
+        "setup_pick_chela",
+        "setup_pick_folder",
+        "setup_save",
+    ] {
+        assert!(call(&setup, cmd, local), "setup window must reach {cmd}");
+        assert!(
+            !call(&setup, cmd, "http://127.0.0.1:4321/"),
+            "a remote page in setup must not reach {cmd}"
+        );
+        assert!(!call(&chat, cmd, bridge.as_str()), "chat reached {cmd}");
+        assert!(
+            !call(&chat, cmd, local),
+            "a local page in chat reached {cmd}"
+        );
+    }
+}
