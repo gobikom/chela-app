@@ -309,7 +309,7 @@ fn build_checks_like_settings_and_refuses_home_root_and_other_models() {
     );
     assert_eq!(
         build(req(&chela, Path::new("/"), MODELS[0]), &ctx).err(),
-        Some("folder_home")
+        Some("folder_root")
     );
     assert_eq!(
         build(req(&chela, &d.join("nope"), MODELS[0]), &ctx).err(),
@@ -843,10 +843,102 @@ fn a_folder_that_resolves_to_the_root_is_refused() {
     for root in [link.as_path(), dotdot.as_path(), Path::new("/")] {
         assert_eq!(
             build(req(&chela, root, MODELS[0]), &ctx).err(),
-            Some("folder_home"),
+            Some("folder_root"),
             "{}",
             root.display()
         );
     }
     assert!(build(req(&chela, &work, MODELS[0]), &ctx).is_ok());
+}
+
+/// Setup applies the bridge's launch folder policy, so it never saves a folder the launch
+/// would refuse with `LAUNCH_FOLDER_REFUSED`.
+#[cfg(unix)]
+#[test]
+fn a_folder_the_bridge_refuses_is_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let chela = good_chela(d);
+    let work = d.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let link = d.join("usrlink");
+    std::os::unix::fs::symlink("/usr/bin", &link).unwrap();
+    let mut refused = vec![PathBuf::from("/usr/bin"), link];
+    #[cfg(target_os = "macos")]
+    refused.push(PathBuf::from("/Users"));
+    #[cfg(not(target_os = "macos"))]
+    refused.extend(
+        ["/home", "/opt"]
+            .map(PathBuf::from)
+            .into_iter()
+            .filter(|p| p.is_dir()),
+    );
+    let folders: Vec<&Path> = refused
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([work.as_path()])
+        .collect();
+    let offered = offer(&[&chela], &folders);
+    let ctx = Context {
+        home: None,
+        saved: None,
+        offered: &offered,
+        suggested: None,
+        wait: WAIT,
+    };
+    for folder in &refused {
+        assert!(
+            !permitted(&folder.canonicalize().unwrap()),
+            "{}",
+            folder.display()
+        );
+        assert_eq!(
+            build(req(&chela, folder, MODELS[0]), &ctx).err(),
+            Some("folder_not_project"),
+            "{}",
+            folder.display()
+        );
+    }
+    assert!(permitted(&work.canonicalize().unwrap()));
+    assert!(build(req(&chela, &work, MODELS[0]), &ctx).is_ok());
+}
+
+/// The strictest launch preset is the default one: no remembered Safety can make the launch
+/// refuse a folder that `permitted` accepted.
+#[test]
+fn the_setup_folder_policy_is_the_strictest_launch_policy() {
+    use chela_bridge::wire::SandboxPreset;
+    assert_ne!(
+        chela_bridge::wire::DEFAULT_SANDBOX,
+        Some(SandboxPreset::ReadOnly)
+    );
+    let usr = Path::new("/usr");
+    for preset in [
+        None,
+        Some(SandboxPreset::WorkspaceWrite),
+        Some(SandboxPreset::DangerFullAccess),
+    ] {
+        assert_eq!(
+            chela_bridge::folder::permit(usr, preset).is_ok(),
+            permitted(usr),
+            "{preset:?}"
+        );
+    }
+}
+
+/// A launch the bridge refused for its folder reopens the form (as a failure the person fixes
+/// by saving, then reopening); any other prepare error does not.
+#[test]
+fn a_refused_launch_folder_routes_to_setup() {
+    assert_eq!(
+        refused_launch(chela_bridge::folder::LAUNCH_FOLDER_REFUSED),
+        Some(Failure::Folder)
+    );
+    assert_eq!(refused_launch("cannot start chela"), None);
+    assert_eq!(refused_launch(""), None);
+    let gate = Gate::default();
+    gate.open(Mode::Failed(Failure::Folder, true));
+    assert_eq!(begin(&gate), Ok(Prev::Failed(Failure::Folder)));
+    let s = status_from(Mode::Failed(Failure::Folder, true), None, None, None);
+    assert_eq!(serde_json::to_value(&s).unwrap()["failure"], "folder");
 }

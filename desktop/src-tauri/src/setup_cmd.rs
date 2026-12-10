@@ -19,7 +19,7 @@ use crate::{
     settings::{Settings, SettingsStore},
     stop_log,
 };
-use chela_bridge::{app::Language, models, wire};
+use chela_bridge::{app::Language, folder, models, wire};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -64,6 +64,8 @@ pub(crate) enum Failure {
     NotReady,
     Version,
     CannotStart,
+    /// The bridge refused the configured work folder (`folder::LAUNCH_FOLDER_REFUSED`).
+    Folder,
     Other,
 }
 
@@ -227,6 +229,18 @@ pub(crate) fn failure_for(why: &str) -> Failure {
     }
 }
 
+/// A launch `prepare` error the form can fix: only the bridge's fixed folder refusal.
+pub(crate) fn refused_launch(msg: &str) -> Option<Failure> {
+    (msg == folder::LAUNCH_FOLDER_REFUSED).then_some(Failure::Folder)
+}
+
+/// The folder policy setup applies before it saves: the bridge's own [`folder::permit`] for the
+/// launch's default preset. A remembered Safety can only loosen it (read-only skips the check;
+/// the other presets apply the same one), so a folder setup accepts is never refused at launch.
+pub(crate) fn permitted(canonical: &Path) -> bool {
+    folder::permit(canonical, wire::DEFAULT_SANDBOX).is_ok()
+}
+
 /// The launch stopped on a settings problem the form can fix (main thread).
 pub(crate) fn needed(handle: &AppHandle, need: Need) {
     handle.state::<Gate>().open(Mode::Needed(need));
@@ -236,9 +250,12 @@ pub(crate) fn needed(handle: &AppHandle, need: Need) {
 /// chela did not start (main thread). Set before the stop wait, so the page is already plain.
 /// `editable`: the launch read `config.json`, so changing it can help.
 pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool) {
-    handle
-        .state::<Gate>()
-        .open(Mode::Failed(failure_for(why), editable));
+    failed_with(handle, failure_for(why), editable);
+}
+
+/// Like [`failed`], with the failure already known (main thread).
+pub(crate) fn failed_with(handle: &AppHandle, failure: Failure, editable: bool) {
+    handle.state::<Gate>().open(Mode::Failed(failure, editable));
     refresh(handle);
 }
 
@@ -677,7 +694,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 /// Checks the request like `Settings::validate` and more: both paths were offered by the
 /// backend in this session (AC2.6), an offered model (or the saved one), a work folder that is
-/// neither the home folder nor the root, and a chela that passes the version rule. Only then is
+/// neither the home folder nor the root and that the bridge's folder policy allows, and a chela that passes the version rule. Only then is
 /// the suggested `~/chela` created, if it was chosen and is missing. Extra `models` of a saved
 /// record that still loads are kept.
 fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
@@ -706,8 +723,26 @@ fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
         || working_directory
             .canonicalize()
             .is_ok_and(|c| c.parent().is_none());
-    if root || ctx.home.is_some_and(|h| same_dir(&working_directory, h)) {
+    if root {
+        return Err("folder_root");
+    }
+    if ctx.home.is_some_and(|h| same_dir(&working_directory, h)) {
         return Err("folder_home");
+    }
+    // The bridge's own policy on the canonical folder (a missing suggestion: its parent's).
+    let canonical = if create {
+        working_directory
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .zip(working_directory.file_name())
+            .map(|(p, name)| p.join(name))
+    } else {
+        working_directory.canonicalize().ok()
+    };
+    match canonical {
+        Some(canonical) if permitted(&canonical) => {}
+        Some(_) => return Err("folder_not_project"),
+        None => return Err("folder_invalid"),
     }
     match check_chela(&executable, ctx.wait) {
         ChelaStatus::Ok => {}

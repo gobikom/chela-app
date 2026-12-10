@@ -28,6 +28,7 @@
       'code.chela_failed': 'Something went wrong while starting chela. Close this window and open chela-app again.',
       'code.app_failed': 'Something went wrong while starting. Close this window and open chela-app again.',
       'code.stop_unconfirmed': 'chela may still be running. If your computer seems slow, restart it.',
+      'code.folder_refused': 'The work folder in the settings can’t be used. It is your home folder, a folder that holds it, or a system folder. Please choose a project folder.',
       'folder.suggest': 'Use a folder named “chela” in your home folder',
       'folder.new': 'This folder doesn’t exist yet. It will be made when you save.',
       'err.not_offered': 'Please choose it again with the Choose… button.',
@@ -51,6 +52,8 @@
       'folder.help': 'chela can create, edit and move files only in this folder. Don’t use your whole home folder. You can make a new folder in the window that opens.',
       'folder.home': 'That is your whole home folder. Please choose or make a folder inside it.',
       'folder.invalid': 'This folder can’t be used. Please choose another one.',
+      'folder.root': 'That is the top folder of the whole computer. Please choose a project folder.',
+      'folder.not_project': 'This folder holds your home folder or system files. Please choose a project folder, or make one inside your home folder.',
       'model.label': 'AI model for new tasks',
       'model.honest': 'chela app can’t check sign-in yet. Your first task will tell you if something is wrong.',
       'model.saved': 'saved',
@@ -74,6 +77,7 @@
       'failed.not_ready': 'chela didn’t get ready in time. Close this window and open chela-app again. If it happens again, check the settings.',
       'failed.version': 'This version of chela doesn’t work with chela-app. Update chela, or check the settings to choose another one.',
       'failed.cannot_start': 'chela-app couldn’t run chela. It may have been moved or removed. Please check the settings.',
+      'failed.folder': 'The work folder in the settings can’t be used: it is your home folder, a folder that holds it, or a system folder. Check the settings to choose a project folder.',
       'failed.other': 'Something went wrong while starting chela. Close this window and open chela-app again. If it happens again, check the settings.',
       'failed.change': 'Check settings',
       'failed.reopen': 'Closing this window quits chela-app.',
@@ -103,6 +107,7 @@
       'code.chela_failed': 'เกิดข้อผิดพลาดระหว่างเปิด chela ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
       'code.app_failed': 'เกิดข้อผิดพลาดระหว่างเริ่มทำงาน ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง',
       'code.stop_unconfirmed': 'chela อาจยังทำงานอยู่ ถ้าเครื่องช้าผิดปกติ ให้รีสตาร์ทเครื่อง',
+      'code.folder_refused': 'โฟลเดอร์งานในการตั้งค่าใช้ไม่ได้ เพราะเป็นโฟลเดอร์บ้าน โฟลเดอร์ที่มีโฟลเดอร์บ้านอยู่ข้างใน หรือโฟลเดอร์ระบบ กรุณาเลือกโฟลเดอร์โปรเจกต์',
       'folder.suggest': 'ใช้โฟลเดอร์ชื่อ “chela” ในโฟลเดอร์บ้าน',
       'folder.new': 'ยังไม่มีโฟลเดอร์นี้ ระบบจะสร้างให้เมื่อกดบันทึก',
       'err.not_offered': 'กรุณาเลือกใหม่อีกครั้งด้วยปุ่ม “เลือก…”',
@@ -126,6 +131,8 @@
       'folder.help': 'chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้ อย่าเลือกทั้งโฟลเดอร์บ้าน (โฮม) สร้างโฟลเดอร์ใหม่ได้ในหน้าต่างที่เปิดขึ้น',
       'folder.home': 'นั่นคือโฟลเดอร์บ้านทั้งหมด กรุณาเลือกหรือสร้างโฟลเดอร์ย่อยข้างใน',
       'folder.invalid': 'ใช้โฟลเดอร์นี้ไม่ได้ กรุณาเลือกโฟลเดอร์อื่น',
+      'folder.root': 'นั่นคือโฟลเดอร์บนสุดของทั้งเครื่อง กรุณาเลือกโฟลเดอร์โปรเจกต์',
+      'folder.not_project': 'โฟลเดอร์นี้มีโฟลเดอร์บ้านหรือไฟล์ระบบอยู่ กรุณาเลือกโฟลเดอร์โปรเจกต์ หรือสร้างโฟลเดอร์ใหม่ในโฟลเดอร์บ้าน',
       'model.label': 'โมเดล AI สำหรับงานใหม่',
       'model.honest': 'chela app ยังตรวจการเข้าสู่ระบบไม่ได้ ถ้ามีปัญหา งานแรกจะแจ้งให้ทราบ',
       'model.saved': 'ที่บันทึกไว้',
@@ -149,6 +156,7 @@
       'failed.not_ready': 'chela ไม่พร้อมทำงานภายในเวลาที่กำหนด ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า',
       'failed.version': 'chela รุ่นนี้ใช้กับ chela-app ไม่ได้ กรุณาอัปเดต chela หรือตรวจการตั้งค่าเพื่อเลือกตัวอื่น',
       'failed.cannot_start': 'chela-app เปิด chela ไม่ได้ อาจถูกย้ายหรือลบไปแล้ว กรุณาตรวจการตั้งค่า',
+      'failed.folder': 'โฟลเดอร์งานในการตั้งค่าใช้ไม่ได้ เพราะเป็นโฟลเดอร์บ้าน โฟลเดอร์ที่มีโฟลเดอร์บ้านอยู่ข้างใน หรือโฟลเดอร์ระบบ กรุณาตรวจการตั้งค่าเพื่อเลือกโฟลเดอร์โปรเจกต์',
       'failed.other': 'เกิดข้อผิดพลาดระหว่างเปิด chela ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า',
       'failed.change': 'ตรวจการตั้งค่า',
       'failed.reopen': 'การปิดหน้าต่างนี้จะปิด chela-app',
@@ -158,7 +166,8 @@
   };
 
   var CHELA_STATUS = ['ok', 'unsupported', 'not_chela', 'not_runnable', 'not_found'];
-  var FAILURES = ['not_ready', 'version', 'cannot_start', 'other'];
+  var FAILURES = ['not_ready', 'version', 'cannot_start', 'folder', 'other'];
+  var FOLDER_ERRORS = ['home', 'root', 'not_project', 'invalid'];
   var CODES = [
     'settings_missing', 'settings_partial', 'config_dir', 'settings_invalid', 'ui_missing',
     'readiness_timeout', 'chela_version', 'chela_cannot_start', 'approval_refused',
@@ -358,7 +367,7 @@
     // Promise folder-only writes only where the app runs chela confined to it (macOS today).
     setText('folder-help', st.folder_confined === true ? t('folder.help') : t('folder.help_open'));
     var folderMsg = '';
-    if (S.folderError === 'home' || S.folderError === 'invalid') folderMsg = t('folder.' + S.folderError);
+    if (FOLDER_ERRORS.indexOf(S.folderError) >= 0) folderMsg = t('folder.' + S.folderError);
     else if (S.folderError) folderMsg = t('err.' + S.folderError);
     setMsg('folder-msg', folderMsg, 'bad');
 
@@ -503,7 +512,7 @@
       function (e) {
         S.saving = false;
         var key = typeof e === 'string' ? e : 'failed';
-        if (key === 'folder_home' || key === 'folder_invalid') {
+        if (/^folder_/.test(key) && FOLDER_ERRORS.indexOf(key.slice('folder_'.length)) >= 0) {
           S.folderError = key.slice('folder_'.length);
           render();
           $('folder-pick').focus();

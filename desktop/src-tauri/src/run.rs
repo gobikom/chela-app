@@ -15,7 +15,7 @@ use crate::{
 };
 #[cfg(all(test, target_os = "linux"))]
 use chela_bridge::app::TaskStart;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use chela_bridge::app::{self, Running};
 use chela_bridge::{
     admission::{AdmissionError, TaskId},
@@ -378,7 +378,15 @@ pub(crate) fn start_bridge(handle: AppHandle) {
         Ok(None) => return, // an end came first: nothing was spawned
         Err(AdmissionError::Prepare(e)) => {
             managed(&handle).close_listener();
-            return show_error(&handle, &e.to_string());
+            let msg = e.to_string();
+            show_error(&handle, &msg);
+            // The bridge refused the configured work folder: `Life` has ended, so the form
+            // saves a new folder and the person reopens the app (defence in depth: setup
+            // already applies the same policy before it saves).
+            if let Some(failure) = setup_cmd::refused_launch(&msg) {
+                setup_cmd::failed_with(&handle, failure, reads_config_file());
+            }
+            return;
         }
         Err(AdmissionError::Quitting) => return,
         Err(AdmissionError::AtCapacity | AdmissionError::GenerationExhausted) => {
@@ -1543,7 +1551,8 @@ fn deliver_target<T>(win: Option<T>) -> Result<T, &'static str> {
 /// (scrubbed) text stays in the log only; nothing derived from chela's output or a path reaches
 /// the page. The page shows fixed EN/TH text per code. Most specific fragment first.
 pub(crate) fn notice_code(text: &str, outcome: Option<&Teardown>) -> String {
-    const CODES: [(&str, &str); 17] = [
+    const CODES: [(&str, &str); 18] = [
+        ("choose a project folder instead", "folder_refused"),
         ("no settings: create config.json", "settings_missing"),
         (
             "set CHELA_APP_CHELA, CHELA_APP_CWD and CHELA_APP_MODEL together",
@@ -2634,6 +2643,10 @@ exec sleep 60
             ),
             (NO_UI, "failed:ui_missing"),
             (NO_UI_INSTALLED, "failed:ui_missing"),
+            (
+                chela_bridge::folder::LAUNCH_FOLDER_REFUSED,
+                "failed:folder_refused",
+            ),
             (
                 "chela readiness timed out: provider_auth_secret_xyz",
                 "failed:readiness_timeout",

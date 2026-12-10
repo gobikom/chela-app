@@ -225,6 +225,18 @@ describe("setup page: missing settings", () => {
     await flush();
     await submit();
     expect(text("folder-msg")).toMatch(/whole home folder/);
+    reply = "folder_root";
+    await submit();
+    expect(text("folder-msg")).toBe("That is the top folder of the whole computer. Please choose a project folder.");
+    expect(text("folder-msg")).not.toMatch(/home folder/);
+    reply = "folder_not_project";
+    await submit();
+    expect(text("folder-msg")).toBe(
+      "This folder holds your home folder or system files. Please choose a project folder, or make one inside your home folder.",
+    );
+    await click("lang");
+    expect(text("folder-msg")).toMatch(/^โฟลเดอร์นี้มีโฟลเดอร์บ้านหรือไฟล์ระบบอยู่/);
+    await click("lang");
     reply = "chela_not_chela";
     await submit();
     expect(text("chela-msg")).toBe("This file isn’t the chela program. Please choose another file.");
@@ -387,10 +399,28 @@ describe("setup page: chela did not start", () => {
     expect(visible("stop-note")).toBe(false);
   });
 
+  it("sends a launch-refused folder back to the settings, then asks to reopen", async () => {
+    mount(setupStatus({ mode: "failed", need: null, failure: "folder", working_directory: "/Users" }), {
+      setup_save: () => "reopen",
+    });
+    deliver("failed:folder_refused");
+    await flush();
+    expect(visible("view-failed")).toBe(true);
+    expect(text("failed-text")).toMatch(/home folder, a folder that holds it, or a system folder/);
+    expect(visible("failed-change")).toBe(true);
+    expect(visible("stop-note")).toBe(false);
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
+    await submit();
+    expect(visible("view-saved")).toBe(true);
+    expectNoRaw();
+  });
+
   it("has a plain text for every failure key and hides the settings when they cannot help", async () => {
     for (const [failure, re] of [
       ["version", /version of chela/],
       ["cannot_start", /couldn’t run chela/],
+      ["folder", /choose a project folder/],
       ["other", /Something went wrong while starting chela/],
       ["unknown-key", /Something went wrong while starting chela/],
     ] as const) {
