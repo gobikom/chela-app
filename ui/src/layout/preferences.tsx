@@ -24,6 +24,12 @@ type Api = {
   firstRun: boolean;
   /** Close the Welcome overlay for the rest of this session (also after a failed save: it shows again next launch). */
   markSeen: () => void;
+  /** The Welcome overlay was reopened from Settings › About (it is not the first run). It never starts a task. */
+  replaying: boolean;
+  /** Reopen the Welcome overlay for the rest of this session. UI-only, the inverse of `markSeen`: it sends nothing. */
+  replay: (opener?: HTMLElement | null) => void;
+  /** The element that opened the replay; focus goes back to it when the overlay closes. */
+  opener: HTMLElement | null;
 };
 
 export const PreferencesContext = createContext<Api | null>(null);
@@ -64,7 +70,10 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [modelPicked, setModelPicked] = useState(false);
   const [seen, setSeen] = useState(false);
-  const markSeen = useCallback(() => setSeen(true), []);
+  const [replaying, setReplaying] = useState(false);
+  const markSeen = useCallback(() => { setSeen(true); setReplaying(false); }, []);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const replay = useCallback((from?: HTMLElement | null) => { setOpener(from ?? null); setReplaying(true); }, []);
 
   // Fill in from the snapshot, but only when what the host holds changed, and never over a control the person changed.
   const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${mode}` : null;
@@ -154,8 +163,11 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     notSavedSettings: failed.includes("language") || failed.includes("sandbox"),
     notSavedModel: failed.includes("model"),
     modelGone: preferences?.modelReset === true && !modelPicked,
-    firstRun: preferences?.firstRun === true && !seen,
+    firstRun: (preferences?.firstRun === true && !seen) || replaying,
     markSeen,
-  }), [hasPreferences, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen]);
+    replaying,
+    replay,
+    opener,
+  }), [hasPreferences, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

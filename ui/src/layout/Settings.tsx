@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
+import { Button } from "../ui/Button";
 import { PageTabs } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
@@ -29,6 +30,7 @@ export function Settings() {
   const { t } = useTranslation();
   const heading = useHeadingFocus();
   const preferences = usePreferences();
+  const replayButton = useRef<HTMLButtonElement>(null);
   const { settingsTab, setSettingsTab } = useSection();
   const tabs = [
     { id: "ai", label: t("settings.tab.ai") },
@@ -59,6 +61,12 @@ export function Settings() {
               <Row label={t("settings.version")}>
                 <span className="font-mono text-xs text-muted">{t("settings.version_value", { version })}</span>
               </Row>
+              {/* Only where the Welcome can show (the desktop app, which can save). It reopens the overlay and starts nothing. */}
+              {preferences?.available && (
+                <Row label={t("settings.replay")} hint={t("settings.replay_hint")}>
+                  <Button ref={replayButton} variant="ghost" onClick={() => preferences.replay(replayButton.current)}>{t("settings.replay_button")}</Button>
+                </Row>
+              )}
             </div>
             <p className="text-sm text-muted">{t("settings.more_soon")}</p>
           </>

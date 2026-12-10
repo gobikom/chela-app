@@ -1,17 +1,29 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import type { Provider } from "../protocol";
 import { hasNativePicker, pickFolder } from "../bridge/desktop";
 import { spoofable } from "../bridge/management";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
+import { Icon } from "../ui/icons";
 import { ServiceRow, serviceProviders } from "./AiServices";
-import { tabStops } from "./folder";
+import { basename, tabStops } from "./folder";
+import { LanguageSwitch, rememberLanguage } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
-type Step = 1 | 2 | 3;
+/** 0 language, 1 AI service, 2 folder, 3 Safety. */
+type Step = 0 | 1 | 2 | 3;
+const LAST: Step = 3;
+/** Services that sign in with an account (a row each). Every other service uses an API key, which is only explained by `ai.keys.note`. */
+const ACCOUNT_SERVICES: readonly Provider[] = ["claude_code", "chatgpt", "grok"];
+/** Back and Skip: borderless text buttons (v6 .ghost), 28px tall. */
+const QUIET = "inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md px-2 text-sm text-muted hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+/** The step heading takes focus from code only (never a tab stop): no ring. The global :focus-visible rule would draw a box around it. */
+const NO_RING = { outline: "none" } as const;
+const LINK = "inline-flex min-h-[28px] items-center gap-1.5 rounded-md px-1.5 text-sm text-accent-t hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 const NOTE = "mt-2 text-sm text-muted";
 
 /** Starting a task from the Welcome's folder picker: the same create the New task dialog sends. */
@@ -90,7 +102,11 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   const backdrop = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const [step, setStep] = useState<Step>(1);
+  const [step, setStep] = useState<Step>(0);
+  const [keys, setKeys] = useState(false);
+  const replaying = preferences?.replaying === true;
+  // The Replay button that opened a replay (passed explicitly, not read from activeElement): it gets focus back on close.
+  const opener = useRef(preferences?.opener ?? null);
   // The folder picked in step 2: a task starts there only with Get started (after the Safety choice in step 3).
   const [chosen, setChosen] = useState<string | null>(null);
   const chosenRef = useRef(chosen);
@@ -102,6 +118,8 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   const presetNow = useRef(preset);
   presetNow.current = preset;
   const before = useRef(preset);
+  // The language picked in step 0. It already shows live; it is saved once, with Get started or Skip.
+  const language = useRef<"en" | "th" | undefined>(undefined);
 
   // Everything behind the dialog is inert (no focus, no clicks, hidden from assistive tech), undone on close.
   useLayoutEffect(() => {
@@ -114,7 +132,11 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
         }
       }
     }
-    return () => marked.forEach((el) => el.removeAttribute("inert"));
+    const from = opener.current;
+    return () => {
+      marked.forEach((el) => el.removeAttribute("inert"));
+      if (from?.isConnected) from.focus();
+    };
   }, []);
 
   // Focus goes to the step's heading on open and on every step change.
@@ -126,13 +148,17 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
     const sandbox = withSafety ? picked.current : undefined;
     // Get started with a picked folder: start the task there with the step-3 choice (else this session's level).
     // Sent before the preferences save, which waits for it (one command at a time). Skip starts nothing.
+    // A replay never starts a task.
     const folder = chosenRef.current;
-    if (withSafety && folder !== null && folderStart?.available) folderStart.start(folder, sandbox);
+    if (withSafety && !replaying && folder !== null && folderStart?.available) folderStart.start(folder, sandbox);
     // Skip keeps the session in step with what is saved: undo a step-3 pick.
     if (!withSafety && picked.current !== undefined) setPreset(before.current);
-    preferences.change(sandbox === undefined ? {} : { sandbox });
+    // The first run always sends the preferences (that creates the file). A replay sends only what was changed.
+    const change = { ...(sandbox === undefined ? {} : { sandbox }), ...(language.current === undefined ? {} : { language: language.current }) };
+    if (!replaying || Object.keys(change).length > 0) preferences.change(change);
+    if (language.current !== undefined) rememberLanguage(language.current);
     preferences.markSeen();
-  }, [preferences, setPreset, folderStart]);
+  }, [preferences, setPreset, folderStart, replaying]);
   const skip = () => finish(false);
   const skipRef = useRef(skip);
   skipRef.current = skip;
@@ -163,10 +189,12 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
     }
   }
 
-  // Step 3 shows the real Safety control, but a click only sets this session's choice; it is saved with Get started.
+  // Steps 0 and 3 show the real Language and Safety controls, but a click only applies for this session; both are
+  // saved once, with Get started or Skip. (Saving at once would create preferences.json and close the Welcome.)
   const held = useMemo(() => preferences && ({
     ...preferences,
-    change: (change: { sandbox?: SafetyChoice }) => {
+    change: (change: { sandbox?: SafetyChoice; language?: "en" | "th" }) => {
+      if (change.language !== undefined) language.current = change.language;
       if (change.sandbox === undefined) return;
       if (picked.current === undefined) before.current = presetNow.current;
       picked.current = change.sandbox;
@@ -174,64 +202,114 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   }), [preferences]);
 
   const providers = serviceProviders(choice.models, info);
+  const accounts = providers.filter((p) => ACCOUNT_SERVICES.includes(p));
   const launchFolder = info === null || spoofable(info.folder) ? null : info.folder;
   const folder = chosen ?? launchFolder;
   const titles = { 1: "welcome.ai_title", 2: "welcome.folder_title", 3: "welcome.safety_title" } as const;
+  const subs = { 0: null, 1: "welcome.ai_sub", 2: "welcome.folder_sub", 3: mode === "choose" ? "welcome.safety_sub" : null } as const;
   const labelId = `${id}-label`;
   const stepId = `${id}-step`;
+  const keysId = `${id}-keys`;
 
   return (
-    <div ref={backdrop} className="fixed inset-0 z-30 grid place-items-center overflow-y-auto bg-bg/95 p-4">
+    <div ref={backdrop} className="fixed inset-0 z-30 overflow-y-auto bg-bg">
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelId}
         onKeyDown={trapTab}
-        className="max-h-full w-full max-w-[560px] overflow-y-auto rounded-md border border-line bg-panel p-6 shadow-xl"
+        className="mx-auto flex w-full max-w-[520px] flex-col gap-[22px] px-4 pb-[72px] pt-10"
       >
-        <p id={labelId} className="text-sm font-semibold text-accent">{t("welcome.label")}</p>
-        <p id={stepId} className="mt-1 text-xs text-muted">{t("welcome.step", { n: step })}</p>
-        <h1 ref={heading} tabIndex={-1} aria-describedby={stepId} className="mt-2 text-xl font-semibold outline-none">{t(titles[step])}</h1>
-
-        {step === 1 && (
-          <>
-            <p className="mt-1 text-sm text-muted">{t("welcome.ai_sub")}</p>
-            {providers.length > 0 && (
-              <ul className="mt-4 divide-y divide-line rounded-md border border-line bg-bg">
-                {providers.map((provider) => <ServiceRow key={provider} provider={provider} status={null} />)}
-              </ul>
+        <div className="flex flex-col items-center gap-3.5 text-center">
+          <span aria-hidden="true" className="grid h-14 w-14 place-items-center rounded-[17px] bg-accent font-mono text-[30px] font-extrabold text-accent-fg shadow-[0_0_48px_-6px_rgba(34,211,238,.45)]">❯</span>
+          <p id={labelId} className="sr-only">{t("welcome.label")}</p>
+          <p id={stepId} className="sr-only">{t("welcome.step", { n: step + 1 })}</p>
+          <div className="flex flex-col gap-1">
+            {step === 0 ? (
+              <>
+                {/* Bilingual on purpose: the person has not chosen a language yet. */}
+                <h1 ref={heading} tabIndex={-1} aria-describedby={stepId} style={NO_RING} className="text-2xl font-semibold outline-none">
+                  <span lang="en">{t("welcome.lang_title", { lng: "en" })}</span> · <span lang="th">{t("welcome.lang_title", { lng: "th" })}</span>
+                </h1>
+                <p className="text-sm text-muted">
+                  <span lang="en">{t("welcome.lang_sub", { lng: "en" })}</span> · <span lang="th">{t("welcome.lang_sub", { lng: "th" })}</span>
+                </p>
+              </>
+            ) : (
+              <h1 ref={heading} tabIndex={-1} aria-describedby={stepId} style={NO_RING} className="text-2xl font-semibold outline-none">{t(titles[step])}</h1>
             )}
-            <p className={NOTE}>{t("ai.cant_check")}</p>
-          </>
-        )}
-        {step === 2 && (
-          <>
-            {folder !== null && (
-              <p data-welcome-folder title={folder} className="mt-4 rounded-md border border-line bg-bg px-4 py-3 text-sm font-semibold">
-                <bdi dir="ltr">{folder}</bdi>
-              </p>
-            )}
-            <p className={NOTE}>{t("welcome.folder_sub")}</p>
-            {canPick && folderStart?.available && <ChooseFolder chosen={chosen !== null} onPicked={setChosen} />}
-          </>
-        )}
-        {step === 3 && (
-          <div className="mt-4">
-            <PreferencesContext.Provider value={held}>
-              <SafetyChoiceSection />
-            </PreferencesContext.Provider>
-            {mode === "choose" && <p className={NOTE}>{t("welcome.safety_sub")}</p>}
+            {subs[step] !== null && <p className="text-sm text-muted">{t(subs[step])}</p>}
           </div>
-        )}
+        </div>
 
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
-          <Button variant="ghost" onClick={skip}>{t("welcome.skip")}</Button>
-          <div className="flex gap-2">
-            {step > 1 && <Button variant="ghost" onClick={() => setStep((step - 1) as Step)}>{t("welcome.back")}</Button>}
-            {step < 3
-              ? <Button onClick={() => setStep((step + 1) as Step)}>{t("welcome.continue")}</Button>
-              : <Button onClick={() => finish(true)}>{t("welcome.start")}</Button>}
+        <div className="flex flex-col gap-3">
+          {step === 0 && (
+            <PreferencesContext.Provider value={held}>
+              <LanguageSwitch variant="cards" persist={false} />
+            </PreferencesContext.Provider>
+          )}
+          {step === 1 && (
+            <>
+              {providers.length === 0 && <p className="text-sm text-muted">{t("welcome.ai_none")}</p>}
+              {accounts.length > 0 && (
+                <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+                  {accounts.map((provider) => <ServiceRow key={provider} provider={provider} status={null} />)}
+                </ul>
+              )}
+              <button
+                type="button"
+                aria-expanded={keys}
+                aria-controls={keysId}
+                onClick={() => setKeys(!keys)}
+                className={`${LINK} self-center`}
+              >
+                <Icon name="key" size={14} />
+                {t("welcome.ai_keys")}
+              </button>
+              <div id={keysId} hidden={!keys}>
+                {keys && (
+                  <p className="rounded-2xl border border-line bg-card px-4 py-3 text-sm text-muted">{t("ai.keys.note")}</p>
+                )}
+              </div>
+              <p className="text-center text-sm text-muted">{t("welcome.ai_honest")}</p>
+            </>
+          )}
+          {step === 2 && (
+            <>
+              {folder !== null && (
+                <div data-welcome-folder title={folder} className="flex items-center gap-3 rounded-2xl border border-line bg-card px-4 py-3.5 text-sm">
+                  <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-raised text-accent-t"><Icon name="folder" size={16} /></span>
+                  <span className="flex min-w-0 flex-col leading-snug">
+                    <span className="font-semibold">{basename(folder)}</span>
+                    <span className="truncate font-mono text-xs text-muted"><bdi dir="ltr">{folder}</bdi></span>
+                  </span>
+                </div>
+              )}
+              {canPick && folderStart?.available && !replaying && <ChooseFolder chosen={chosen !== null} onPicked={setChosen} />}
+            </>
+          )}
+          {step === 3 && (
+            <>
+              <PreferencesContext.Provider value={held}>
+                <SafetyChoiceSection />
+              </PreferencesContext.Provider>
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-col items-center gap-3">
+          {step < LAST
+            ? <Button className="w-full" onClick={() => setStep((step + 1) as Step)}>{t("welcome.continue")}</Button>
+            : <Button className="w-full" onClick={() => finish(true)}>{t("welcome.start")}</Button>}
+          <div aria-hidden="true" className="flex items-center gap-1.5">
+            {[0, 1, 2, 3].map((n) => (
+              <span key={n} className={`h-1.5 rounded-full ${n === step ? "w-[18px] bg-accent" : "w-1.5 bg-dim"}`} />
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            {step > 0 && <button type="button" className={QUIET} onClick={() => setStep((step - 1) as Step)}>{t("welcome.back")}</button>}
+            <button type="button" className={QUIET} onClick={skip}>{t("welcome.skip")}</button>
           </div>
         </div>
       </div>

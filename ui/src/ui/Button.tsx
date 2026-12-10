@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from "react";
+import { forwardRef, type ButtonHTMLAttributes } from "react";
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "ghost"; shape?: "pill" | "round" };
 
@@ -16,6 +16,9 @@ const shapes = {
   round: "h-9 w-9 shrink-0 rounded-full p-0",
 };
 
-export function Button({ variant = "primary", shape = "pill", className = "", type = "button", ...rest }: Props) {
-  return <button type={type} className={`${base} ${variants[variant]} ${shapes[shape]} ${className}`} {...rest} />;
-}
+export const Button = forwardRef<HTMLButtonElement, Props>(function Button(
+  { variant = "primary", shape = "pill", className = "", type = "button", ...rest },
+  ref,
+) {
+  return <button ref={ref} type={type} className={`${base} ${variants[variant]} ${shapes[shape]} ${className}`} {...rest} />;
+});

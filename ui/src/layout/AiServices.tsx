@@ -9,6 +9,8 @@ import { CARD, NOTE, SECTION } from "./screen";
 
 /** Terminal commands that sign in. Constants, never translated and never text from chela. */
 const LOGIN_COMMAND: Partial<Record<Provider, string>> = { chatgpt: "chela login codex", grok: "chela login grok" };
+/** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
+const STEPS: Partial<Record<Provider, string>> = { chatgpt: "ai.signin.device_steps", grok: "ai.signin.device_steps" };
 const SIGNIN_NOTE: Partial<Record<Provider, string>> = { claude_code: "ai.signin.claude_code" };
 const STATUS: Partial<Record<TurnFailureReason, string>> = {
   sign_in_required: "ai.status.sign_in_required",
@@ -21,9 +23,35 @@ const INITIAL: Record<Provider, string> = {
 };
 const API_KEY_DOC = "https://github.com/gobikom/chela-app#ai-models";
 
-export function ServiceRow({ provider, status }: { provider: Provider; status: string | null }) {
+/** "How to set up an API key": a link, except in the desktop chat window, which denies new windows (then the address is copied instead). */
+function ApiKeyLink() {
   const { t } = useTranslation();
   const choice = useModelChoice();
+  if (choice.managed) return null;
+  return (
+    <>
+      {" "}
+      <a href={API_KEY_DOC} target="_blank" rel="noopener noreferrer"
+        className="rounded-md text-accent underline underline-offset-2 hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+        {t("ai.signin.api_key_link")}
+      </a>
+    </>
+  );
+}
+function ApiKeyCopy() {
+  const { t } = useTranslation();
+  const choice = useModelChoice();
+  if (!choice.managed) return null;
+  return (
+    <>
+      <p className="mb-1 mt-2 text-muted">{t("ai.signin.api_key_copy")}</p>
+      <CopyCommand command={API_KEY_DOC} />
+    </>
+  );
+}
+
+export function ServiceRow({ provider, status }: { provider: Provider; status: string | null }) {
+  const { t } = useTranslation();
   const name = t(`ai.provider.${provider}`);
   const command = LOGIN_COMMAND[provider];
   return (
@@ -38,29 +66,12 @@ export function ServiceRow({ provider, status }: { provider: Provider; status: s
         </div>
         {command === undefined ? (
           <>
-          <p className="text-muted">
-            {t(SIGNIN_NOTE[provider] ?? "ai.signin.api_key")}
-            {SIGNIN_NOTE[provider] === undefined && !choice.managed && (
-              <>
-                {" "}
-                <a href={API_KEY_DOC} target="_blank" rel="noopener noreferrer"
-                  className="rounded-md text-accent underline underline-offset-2 hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-                  {t("ai.signin.api_key_link")}
-                </a>
-              </>
-            )}
-          </p>
-          {/* The desktop chat window denies new windows, so a link would do nothing: show the address to copy instead. */}
-          {SIGNIN_NOTE[provider] === undefined && choice.managed && (
-            <>
-              <p className="mb-1 mt-2 text-muted">{t("ai.signin.api_key_copy")}</p>
-              <CopyCommand command={API_KEY_DOC} />
-            </>
-          )}
+            <p className="text-muted">{t(SIGNIN_NOTE[provider] ?? "ai.signin.api_key")}{SIGNIN_NOTE[provider] === undefined && <ApiKeyLink />}</p>
+            {SIGNIN_NOTE[provider] === undefined && <ApiKeyCopy />}
           </>
         ) : (
           <>
-            <p className="mb-1 text-muted">{t("ai.signin.terminal")}</p>
+            <p className="mb-1 text-muted">{t(STEPS[provider] ?? "ai.signin.terminal")}</p>
             <CopyCommand command={command} />
             {provider === "chatgpt" && <p className="mt-2 text-muted">{t("ai.signin.chatgpt_alt")}</p>}
           </>
