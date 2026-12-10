@@ -103,7 +103,7 @@ function safetyPage(mode: SafetyMode, sandbox?: "read-only" | "workspace-write" 
     </SafetyModeProvider>,
   );
 }
-const BOUNDARY = "chela only changes files inside the folder you choose for a task.";
+const BOUNDARY = "chela can create, edit and move files only in the folder you choose for a task.";
 
 it("Safety: the folder-boundary line shows where levels are chosen (both are sandboxed)", async () => {
   safetyPage("choose");

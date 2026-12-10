@@ -202,3 +202,65 @@ it("while a message is held, the suggestion cards cannot replace it and say why"
   await u.click(card);
   expect(message()).toHaveValue("");
 });
+
+const RECEIPT_MS = 3_000;
+const timeout = () => act(async () => { await new Promise((r) => setTimeout(r, RECEIPT_MS + 100)); });
+const settled = async () => { await timeout(); await tick(); };
+const composerOf = (id: string) => document.querySelector<HTMLTextAreaElement>(`#panel-${id} textarea`) ?? document.querySelector<HTMLTextAreaElement>("textarea[id^=composer]")!;
+
+it("a timed-out copy stays attached to its own task (its composer, with the notice); a second create cannot overwrite it", async () => {
+  const { management, snapshot, task } = setup();
+  await sendFromHome("one");
+  accept(management);
+  snapshot([row(management, "ready")]);
+  open(task(first));
+  await settled(); // no receipt
+  expect(document.querySelector("[data-not-sent]")).toHaveTextContent(en["home.not_sent"]);
+  expect(composerOf(first)).toHaveValue("one");
+  // Home is free again, and a second create keeps its own copy: the first stays in its task's composer.
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "two{Enter}");
+  const creates = management.sent.filter((l) => l.includes('"create"'));
+  expect(creates).toHaveLength(2);
+  const second2 = JSON.parse(creates[1]!) as { request: string };
+  act(() => management.frame({ type: "result", operation: "create", id: second2.request, disposition: "accepted" }));
+  snapshot([row(management, "ready"), { task: second, request: second2.request, phase: "ready" }]);
+  expect(document.body).toBeTruthy();
+  expect(composerOf(first)).toHaveValue("one");
+}, 20_000);
+
+it("a late receipt with the exact prompt id still clears the held copy and the notice", async () => {
+  const { management, snapshot, task } = setup();
+  await sendFromHome("one");
+  accept(management);
+  snapshot([row(management, "ready")]);
+  open(task(first));
+  await settled();
+  expect(document.querySelector("[data-not-sent]")).not.toBeNull();
+  const id = (JSON.parse(prompts(task(first))[0]!) as { id: number }).id;
+  act(() => task(first).frame({ type: "managed_prompt_queued", id }));
+  await tick();
+  expect(document.querySelector("[data-not-sent]")).toBeNull();
+  expect(composerOf(first)).toHaveValue("");
+  // Released: removing the task now restores nothing to Home.
+  snapshot([]);
+  await tick();
+  expect(message()).toHaveValue("");
+}, 20_000);
+
+it("a receipt with another id, or a started turn, does not release the copy (no matching by text or by running)", async () => {
+  const { management, snapshot, task } = setup();
+  await sendFromHome("one");
+  accept(management);
+  snapshot([row(management, "ready")]);
+  open(task(first));
+  await tick();
+  const id = (JSON.parse(prompts(task(first))[0]!) as { id: number }).id;
+  act(() => task(first).frame({ type: "managed_prompt_queued", id: id + 1 }));
+  act(() => task(first).frame({ type: "turn_started" }));
+  await tick();
+  snapshot([]);
+  await tick();
+  expect(message()).toHaveValue("one");
+});

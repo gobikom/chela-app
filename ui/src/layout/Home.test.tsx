@@ -204,7 +204,7 @@ it("the folder popover: recents, Escape returns focus to the chip, an outside pr
   expect(radios.map((r) => r.getAttribute("value"))).toEqual(["~/Downloads", "~/Documents/shop"]);
   expect(radios[0]).toBeChecked();
   expect(radios[0]).toHaveFocus();
-  expect(within(popover).getByText("chela never works outside this folder.")).toBeVisible();
+  expect(within(popover).getByText("chela can create, edit and move files only in this folder.")).toBeVisible();
   await u.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(folderChip()).toHaveFocus();
@@ -369,4 +369,20 @@ it("a running task with no known preset does not claim a confinement either", as
   const u = user();
   await u.click(screen.getByRole("button", { name: /Locked for this task/ }));
   expect(screen.getByRole("dialog").querySelector("[data-boundary]")).toBeNull();
+});
+
+it("the native picker returns focus to the chip that opened the shared dialog (Safety, not always Folder)", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Choose folder…" }));
+  expect(safetyChip()).toHaveFocus();
+});
+
+it("the confinement copy states only the write boundary, in EN and TH", async () => {
+  expect(en["ctx.never_outside"]).toBe("chela can create, edit and move files only in this folder.");
+  expect(th["ctx.never_outside"]).toBe("chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้");
+  expect(en["settings.never_outside"]).toMatch(/can create, edit and move files only/);
 });

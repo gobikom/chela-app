@@ -74,18 +74,28 @@ const UserMessage = () => <Bubble who="chat.you" />;
 const AssistantMessage = () => <Bubble who="chat.chela" />;
 
 /** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
-function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
+function DraftKeeper({ keep, later }: { keep: { current: ((text: string, onlyIf?: string) => void) | null }; later: { current: string | null } }) {
   const aui = useAui();
   useEffect(() => {
-    keep.current = (text) => aui.composer().setText(text);
+    // `onlyIf`: clear/replace only while the composer still holds exactly that text (a late receipt must not eat new typing).
+    keep.current = (text, onlyIf) => {
+      if (onlyIf !== undefined && aui.composer().getState().text !== onlyIf) return;
+      aui.composer().setText(text);
+    };
+    // A restore asked for while the composer was not mounted yet lands as soon as it is.
+    if (later.current !== null) {
+      const text = later.current;
+      later.current = null;
+      aui.composer().setText(text);
+    }
     return () => {
       keep.current = null;
     };
-  }, [aui, keep]);
+  }, [aui, keep, later]);
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptLost = false, firstPromptSent = false, onFirstPromptSent, onFirstPromptDone }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptLost = false, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
@@ -99,7 +109,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   firstPromptLost?: boolean;
   /** The socket took the message (it is not yet receipted). */
   firstPromptSent?: boolean;
-  onFirstPromptSent?: () => void;
+  /** The store id of the user message this prompt became, so its receipt is read by id, never by text. */
+  firstPromptMessage?: string | null;
+  onFirstPromptSent?: (message: string | null) => void;
   /** The bridge's answer: "queued" (its `managed_prompt_queued` receipt, or the turn started) or "unknown" (no receipt). */
   onFirstPromptDone?: (receipt: "queued" | "unknown") => void;
 }) {
@@ -112,7 +124,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
   const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
 
-  const restoreDraft = useRef<((text: string) => void) | null>(null);
+  const restoreLater = useRef<string | null>(null);
+  const restoreDraft = useRef<((text: string, onlyIf?: string) => void) | null>(null);
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: running,
@@ -166,20 +179,34 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       setNotSent(true);
       onFirstPromptDone?.("queued");
     } else if (client.sendPrompt) {
-      onFirstPromptSent?.();
+      onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
     } else {
       owner.getState().addUser(firstPrompt);
       onFirstPromptDone?.("queued");
     }
   }, [firstPrompt, firstPromptSent, firstPromptLost, interactive, connection, stopped, client, owner, onFirstPromptSent, onFirstPromptDone]);
-  // The receipt: the bridge's `managed_prompt_queued` for that prompt (or its turn starting) releases the deck's copy;
-  // no receipt in time ("unknown") keeps the copy but stops blocking Send.
-  const receipt = firstPrompt === null || !firstPromptSent ? null
-    : ((status): "queued" | "unknown" | null => (status === "queued" || status === "unknown" ? status : running ? "queued" : null))(
-      messages.find((m) => m.role === "user" && m.text === firstPrompt)?.promptStatus);
+  // The receipt is the bridge's `managed_prompt_queued` carrying the exact prompt id this client sent; the client turns it
+  // into the message's promptStatus, and the message is found by its store id (never by text). No receipt in time
+  // ("unknown") puts the copy in this composer with the notice; a late matching receipt still takes both away.
+  const status = firstPrompt === null || !firstPromptSent || firstPromptMessage === null ? null
+    : messages.find((m) => m.id === firstPromptMessage)?.promptStatus ?? null;
+  const gaveBack = useRef(false);
   useEffect(() => {
-    if (receipt !== null && !firstPromptLost) onFirstPromptDone?.(receipt);
-  }, [receipt, firstPromptLost, onFirstPromptDone]);
+    if (firstPrompt === null || firstPromptLost) return;
+    if (status === "unknown" && !gaveBack.current) {
+      gaveBack.current = true;
+      setTimeout(() => { if (restoreDraft.current) restoreDraft.current(firstPrompt); else restoreLater.current = firstPrompt; }, 0);
+      setNotSent(true);
+      onFirstPromptDone?.("unknown");
+    } else if (status === "queued") {
+      if (gaveBack.current) {
+        gaveBack.current = false;
+        restoreDraft.current?.("", firstPrompt);
+        setNotSent(false);
+      }
+      onFirstPromptDone?.("queued");
+    }
+  }, [status, firstPrompt, firstPromptLost, onFirstPromptDone]);
 
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
@@ -213,7 +240,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <DraftKeeper keep={restoreDraft} />
+      <DraftKeeper keep={restoreDraft} later={restoreLater} />
       <ThreadPrimitive.Root className="flex h-full flex-col">
         <ThreadPrimitive.Viewport
           ref={conversation}

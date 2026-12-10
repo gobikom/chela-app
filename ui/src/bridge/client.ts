@@ -75,11 +75,14 @@ export function connect({
   let promptSequence = 0;
   let pending: { id: number; message: string; timeout: ReturnType<typeof setTimeout> } | undefined;
 
+  const unreceipted = new Map<number, string>();
   const settlePrompt = (status: "queued" | "unknown") => {
     if (!pending) return;
-    const { timeout, message } = pending;
+    const { timeout, message, id } = pending;
     pending = undefined;
     clearTimeout(timeout);
+    // A prompt that timed out may still be receipted later on this socket: remember it so that receipt is not thrown away.
+    if (status === "unknown") unreceipted.set(id, message);
     store().settlePrompt(message, status);
   };
 
@@ -87,6 +90,7 @@ export function connect({
     const current = ws;
     ws = null;
     settlePrompt("unknown");
+    unreceipted.clear(); // a receipt can only arrive on the socket that took the prompt
     current?.close();
   };
 
@@ -109,6 +113,7 @@ export function connect({
   const dial = () => {
     if (closed || retired) return;
     store().setConnection("connecting");
+    unreceipted.clear(); // a receipt only counts on the socket that took the prompt
     let current: WebSocket;
     try {
       current = open(target, [PROTOCOL + token]);
@@ -138,6 +143,13 @@ export function connect({
       const frame = typeof message.data === "string" ? classifyEvent(message.data) : null;
       if (frame?.kind === "managed-prompt-queued" && stopReconnectOnAgentStop) {
         if (frame.id === pending?.id) settlePrompt("queued");
+        else {
+          const late = unreceipted.get(frame.id);
+          if (late !== undefined) {
+            unreceipted.delete(frame.id);
+            store().settlePrompt(late, "queued");
+          }
+        }
         return;
       }
       if (frame?.kind === "known") {

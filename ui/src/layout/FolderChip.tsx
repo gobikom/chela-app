@@ -78,6 +78,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
   }
 
   async function choose() {
+    const opener = anchor; // the chip that opened the shared dialog (Folder or Safety)
     setError(null);
     setPicking(true);
     const picked = await pickFolder();
@@ -87,9 +88,8 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
       onFolder(picked.path);
       setAnchor(null);
     } else if (picked.kind === "failed") setError(PICKER_FAILED);
-    // The system dialog took focus away: it comes back to the folder chip, whatever the dialog did.
-    const chip = document.querySelector<HTMLElement>('[data-chips="home"] [data-chip="folder"]');
-    chip?.focus();
+    // The system dialog took focus away: it comes back to the chip that opened this dialog, whatever the dialog did.
+    opener?.focus();
   }
   function applyTyped() {
     const value = typed.trim();

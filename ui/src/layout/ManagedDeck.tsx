@@ -38,7 +38,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptLost, onFirstPromptSent, onFirstPromptDone, onClose, onVisible, onReport }: {
+function Panel({ task, number, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptLost, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onClose, onVisible, onReport }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -53,7 +53,8 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
   /** The task cannot take it: show it back in the composer with a notice. */
   firstPromptLost: boolean;
   firstPromptSent: boolean;
-  onFirstPromptSent: () => void;
+  firstPromptMessage: string | null;
+  onFirstPromptSent: (message: string | null) => void;
   onFirstPromptDone: (receipt: "queued" | "unknown") => void;
   onClose: () => void;
   /** Reports this task's store while it is the selected one, so AI services can read the visible task. */
@@ -129,6 +130,7 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
               firstPrompt={firstPrompt}
               firstPromptLost={firstPromptLost}
               firstPromptSent={firstPromptSent}
+              firstPromptMessage={firstPromptMessage}
               onFirstPromptSent={onFirstPromptSent}
               onFirstPromptDone={onFirstPromptDone}
             />
@@ -177,7 +179,18 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const sending = useRef<string | null>(null);
   // `lost`: the task cannot take it (it failed to start), so its composer shows it instead (Home already has a newer draft).
   // `sent`: the task's socket took it (not yet receipted). `unsure`: no receipt came; it no longer blocks Send but the copy stays.
-  const [firstPrompt, setFirstPrompt] = useState<{ task: TaskId; text: string; lost?: boolean; sent?: boolean; unsure?: boolean } | null>(null);
+  // Held per task: a copy stays attached to its own task, so a later create can never overwrite it.
+  type Held = { text: string; lost?: boolean; sent?: boolean; unsure?: boolean; message?: string | null };
+  const [held, setHeld] = useState<Record<string, Held>>({});
+  const patchHeld = (task: string, patch: (now: Held) => Held | null) => setHeld((all) => {
+    const now = all[task];
+    if (!now) return all;
+    const next = patch(now);
+    if (next === now) return all;
+    const rest = Object.fromEntries(Object.entries(all).filter(([id]) => id !== task));
+    return next === null ? rest : { ...rest, [task]: next };
+  });
+  const holding = Object.values(held).some((h) => !h.unsure);
   // The request id of the create Home sent: the new task is the row that carries it, never "the next unseen task".
   const homeRequest = useRef<string | null>(null);
   // The tasks list as it was when the bridge accepted Home's create: a later list without the new task releases the wait.
@@ -347,7 +360,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
         sending.current = null;
         setHomeSending(false);
         setDraft("");
-        setFirstPrompt({ task: added.task, text });
+        setHeld((all) => ({ ...all, [added.task]: { text } }));
       }
       // Followed to the new task, wherever it was started from.
       if (sectionRef.current === "home") show("tasks");
@@ -384,7 +397,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   function sendHome() {
     const text = draft.trim();
-    if (text === "" || homeFolder === null || sending.current !== null || (firstPrompt !== null && !firstPrompt.unsure) || !connected || tasks.length >= 2 || busy) return;
+    if (text === "" || homeFolder === null || sending.current !== null || holding || !connected || tasks.length >= 2 || busy) return;
     setHomeError(null);
     acceptedAt.current = null;
     homeRequest.current = null;
@@ -402,19 +415,24 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   // gives the message back, in words: into Home when that is free, appended when Home already has newer text, or,
   // while the failed task is still listed and Home has a newer draft, into that task's composer. Never dropped.
   useEffect(() => {
-    if (!firstPrompt || firstPrompt.lost) return;
-    const row = tasks.find((task) => task.task === firstPrompt.task);
-    if (row && !GAVE_UP.includes(row.phase)) return;
-    if (row && draft !== "") {
-      setFirstPrompt({ ...firstPrompt, lost: true });
+    for (const [id, copy] of Object.entries(held)) {
+      if (copy.lost) continue;
+      const row = tasks.find((task) => task.task === id);
+      if (row && !GAVE_UP.includes(row.phase)) continue;
+      // A timed-out copy is already in its own task's composer; only the task going away brings it home.
+      if (row && copy.unsure) continue;
+      if (row && draft !== "") {
+        patchHeld(id, (now) => ({ ...now, lost: true }));
+        return;
+      }
+      setDraft((now) => (now === "" ? copy.text : `${now}\n\n${copy.text}`));
+      setHomeError("home.not_sent");
+      patchHeld(id, () => null);
+      show("home");
+      setHomeFocus((n) => n + 1);
       return;
     }
-    setDraft((now) => (now === "" ? firstPrompt.text : `${now}\n\n${firstPrompt.text}`));
-    setHomeError("home.not_sent");
-    setFirstPrompt(null);
-    show("home");
-    setHomeFocus((n) => n + 1);
-  }, [tasks, firstPrompt, draft, show]);
+  }, [tasks, held, draft, show]); // eslint-disable-line react-hooks/exhaustive-deps
   const headerContent = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
@@ -528,11 +546,12 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           initial={task.request === null}
           number={index + 1}
           closeReason={!connected ? t("tabs.reason.offline") : busy ? t("tabs.reason.busy") : task.phase === "closing" ? t("tabs.reason.closing") : task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped" ? t("tabs.reason.close_unavailable") : null}
-          firstPrompt={firstPrompt?.task === task.task ? firstPrompt.text : null}
-          firstPromptSent={firstPrompt?.task === task.task && firstPrompt.sent === true}
-          firstPromptLost={firstPrompt?.task === task.task && firstPrompt.lost === true}
-          onFirstPromptSent={() => setFirstPrompt((now) => (now?.task === task.task ? { ...now, sent: true } : now))}
-          onFirstPromptDone={(receipt) => setFirstPrompt((now) => (now?.task !== task.task ? now : receipt === "queued" ? null : now.unsure ? now : { ...now, unsure: true }))}
+          firstPrompt={held[task.task]?.text ?? null}
+          firstPromptSent={held[task.task]?.sent === true}
+          firstPromptLost={held[task.task]?.lost === true}
+          firstPromptMessage={held[task.task]?.message ?? null}
+          onFirstPromptSent={(message) => patchHeld(task.task, (now) => (now.sent ? now : { ...now, sent: true, message }))}
+          onFirstPromptDone={(receipt) => patchHeld(task.task, (now) => (receipt === "queued" ? null : now.unsure ? now : { ...now, unsure: true }))}
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
           onReport={onReport}
@@ -542,7 +561,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
       {homeOn && (
         <Home draft={draft} onDraft={(text) => { setDraft(text); }} folder={homeFolder} recent={recent}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
-          full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} pending={firstPrompt !== null && !firstPrompt.unsure} error={homeError}
+          full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} pending={holding} error={homeError}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
