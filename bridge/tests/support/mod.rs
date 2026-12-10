@@ -91,6 +91,12 @@ pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBu
 
 /// Raw HTTP/1.1 GET with a chosen Host header (empty = omit); returns (status, body).
 pub async fn get(port: u16, path: &str, host: &str) -> (u16, String) {
+    let (code, _, body) = get_full(port, path, host).await;
+    (code, body)
+}
+
+/// `get` that also returns the response headers, lower-cased names, in order.
+pub async fn get_full(port: u16, path: &str, host: &str) -> (u16, Vec<(String, String)>, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
@@ -106,8 +112,14 @@ pub async fn get(port: u16, path: &str, host: &str) -> (u16, String) {
     stream.read_to_end(&mut raw).await.unwrap();
     let text = String::from_utf8_lossy(&raw).into_owned();
     let code = text.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let body = text.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned();
-    (code, body)
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let headers = head
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    (code, headers, body.to_owned())
 }
 
 impl Rig {

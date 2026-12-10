@@ -1,10 +1,10 @@
 name: bridge
 on:
   pull_request:
-    paths: ["bridge/**", "contract/**", ".github/workflows/bridge.yml"]
+    paths: ["bridge/**", "contract/**", "ui/index.html", ".github/workflows/bridge.yml"]
   push:
     branches: [main]
-    paths: ["bridge/**", "contract/**", ".github/workflows/bridge.yml"]
+    paths: ["bridge/**", "contract/**", "ui/index.html", ".github/workflows/bridge.yml"]
   workflow_dispatch:
 permissions:
   contents: read
