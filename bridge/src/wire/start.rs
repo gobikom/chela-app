@@ -73,7 +73,9 @@ pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
 
 /// The one version rule (I-V): a semver inside [`SUPPORTED`].
 fn supports(v: &Version) -> bool {
-    VersionReq::parse(SUPPORTED).expect("valid SUPPORTED").matches(v)
+    VersionReq::parse(SUPPORTED)
+        .expect("valid SUPPORTED")
+        .matches(v)
 }
 
 /// The desktop setup screen applies the same rule to `chela --version` before it saves a path.

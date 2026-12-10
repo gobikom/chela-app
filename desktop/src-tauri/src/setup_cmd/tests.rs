@@ -75,7 +75,11 @@ fn readiness_failures_become_fixed_keys() {
         Failure::NotReady
     );
     assert_eq!(
-        failure_for("unsupported chela version \"1.0.0\" (need >=1.49.1, <2.0.0)"),
+        failure_for("unsupported chela version (found 1.0.0; need >=1.49.1, <2.0.0)"),
+        Failure::Version
+    );
+    assert_eq!(
+        failure_for("unsupported chela version (found unreadable; need >=1.49.1, <2.0.0)"),
         Failure::Version
     );
     assert_eq!(
@@ -83,6 +87,17 @@ fn readiness_failures_become_fixed_keys() {
         Failure::CannotStart
     );
     assert_eq!(failure_for("chela ended before readiness"), Failure::Other);
+    // #200's fixed tails (a cause code, a JSON error class) keep the generic failure.
+    for other in [
+        "chela ended before readiness: provider_auth",
+        "chela ended before readiness: no cause reported",
+        "invalid chela startup JSON: syntax",
+        "readiness probe rejected: queue_full",
+        "chela startup failed: provider_auth",
+        "chela stdin, stdout or stderr is not piped",
+    ] {
+        assert_eq!(failure_for(other), Failure::Other, "{other}");
+    }
 }
 
 /// The bridge's fixed refusals keep their own failure (and copy), matched on the exact fixed
@@ -104,6 +119,7 @@ fn fixed_sandbox_and_approval_refusals_keep_their_own_failure() {
         format!("x {SANDBOX_REFUSED}"),
         format!("{SANDBOX_REFUSED}x"),
         format!("chela ended before readiness: 1 ({APPROVAL_CHANNEL_REFUSED})"),
+        format!("chela ended before readiness: {SANDBOX_REFUSED}"),
         "refused its sandbox setting".to_owned(),
     ] {
         assert!(

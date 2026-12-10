@@ -1616,7 +1616,7 @@ const EXACT_REASONS: [(&str, &str); 22] = [
         "chela owner ended before handing off the child",
         "chela_failed",
     ),
-    ("chela stdin or stdout is not piped", "chela_failed"),
+    ("chela stdin, stdout or stderr is not piped", "chela_failed"),
     ("chela rejected the readiness probe", "chela_failed"),
     ("chela startup line too long", "chela_failed"),
     ("the bridge did not report its address", "app_failed"),
@@ -2735,7 +2735,15 @@ exec sleep 60
                 "failed:readiness_timeout",
             ),
             (
-                "unsupported chela version \"0.0.0\" (need >=1.49.1, <2.0.0)",
+                "unsupported chela version (found 0.0.0; need >=1.49.1, <2.0.0)",
+                "failed:chela_version",
+            ),
+            (
+                "unsupported chela version (found unreadable; need >=1.49.1, <2.0.0)",
+                "failed:chela_version",
+            ),
+            (
+                "unsupported chela version (found missing; need >=1.49.1, <2.0.0)",
                 "failed:chela_version",
             ),
             (
@@ -2747,8 +2755,23 @@ exec sleep 60
                 "failed:chela_ended",
             ),
             (
-                "chela ended before readiness: 1 (boom)",
+                "chela ended before readiness: provider_auth",
                 "failed:chela_ended",
+            ),
+            (
+                "chela ended before readiness: no cause reported",
+                "failed:chela_ended",
+            ),
+            ("invalid chela startup JSON: syntax", "failed:chela_failed"),
+            ("invalid chela startup JSON: eof", "failed:chela_failed"),
+            (
+                "readiness probe rejected: queue_full",
+                "failed:chela_failed",
+            ),
+            ("chela startup failed: provider_auth", "failed:chela_failed"),
+            (
+                "chela stdin, stdout or stderr is not piped",
+                "failed:chela_failed",
             ),
             (
                 "cannot start: diagnostics redaction could not be installed",
@@ -2796,6 +2819,27 @@ exec sleep 60
                     .all(|b| b.is_ascii_lowercase() || b"_:+".contains(&b)),
                 "{code}"
             );
+        }
+    }
+
+    /// The bridge's startup texts are the source of truth (#200 rewrote their tails): every fixed
+    /// text and prefix here that the bridge's startup produces must still be in its source, so a
+    /// renamed text fails this test instead of falling through to `app_failed`.
+    #[test]
+    fn the_bridge_still_produces_every_startup_text() {
+        let start = include_str!("../../../bridge/src/wire/start.rs");
+        let exact = EXACT_REASONS
+            .iter()
+            .map(|(text, _)| *text)
+            .filter(|text| text.starts_with("chela ") || text.starts_with("too many chela "));
+        for text in exact {
+            assert!(start.contains(&format!("\"{text}\"")), "{text}");
+        }
+        for (prefix, _) in PREFIX_REASONS {
+            if matches!(prefix, "config.json" | "cannot start: ") {
+                continue; // the desktop's own texts, not the bridge's
+            }
+            assert!(start.contains(&format!("\"{prefix}")), "{prefix}");
         }
     }
 
