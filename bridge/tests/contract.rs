@@ -35,7 +35,41 @@ fn fixtures_replay_to_expected_ui_events() {
         names += 1;
     }
     assert_eq!(
-        names, 10,
+        names, 11,
         "fixture count changed: update this test deliberately"
     );
+}
+
+/// #200 / rule #21: chela's marker text, put in every field that used to be repeated, never
+/// reaches a UI event. The marker is token-shaped on purpose (lowercase, `_`), so a filter that
+/// only rejects odd characters would not hide it.
+#[test]
+fn no_chela_marker_reaches_the_expected_ui_events() {
+    const MARKER: &str = "ac21_marker";
+    let input = fs::read_to_string(dir().join("rule21_markers.jsonl")).unwrap();
+    assert!(
+        input.matches(MARKER).count() >= 6,
+        "the fixture must carry the marker"
+    );
+    let mut session = Session::default();
+    let mut frames = Vec::new();
+    for line in input.lines() {
+        for event in session.on_event(&serde_json::from_str(line).unwrap()) {
+            frames.push(serde_json::to_string(&event).unwrap());
+        }
+    }
+    assert!(
+        frames.iter().any(|f| f.contains("agent_stopped")),
+        "{frames:?}"
+    );
+    for frame in &frames {
+        assert!(!frame.to_lowercase().contains(MARKER), "{frame}");
+    }
+    for entry in fs::read_dir(dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".expected.jsonl") {
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(!text.contains(MARKER), "{}", path.display());
+        }
+    }
 }

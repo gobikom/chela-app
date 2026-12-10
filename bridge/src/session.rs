@@ -1,7 +1,8 @@
 //! chela event -> UiEvent + session state. Approval rules: B7-B11, B16.
 use crate::{
     changes::{ChangeSet, ChangedFiles},
-    protocol::{ActivityCategory, UiEvent},
+    codes,
+    protocol::{ActivityCategory, StopReason, UiEvent},
 };
 use serde_json::{Value, json};
 use std::{
@@ -152,7 +153,7 @@ impl Session {
 
     /// The one terminal transition: resolve pending approvals, drop queued work, and emit
     /// exactly one `AgentStopped` (I-L). Empty once the agent is already gone.
-    pub fn stop(&mut self, reason: &str) -> Vec<UiEvent> {
+    pub fn stop(&mut self, reason: StopReason) -> Vec<UiEvent> {
         let mut out = Vec::new();
         if self.gone {
             return out;
@@ -165,9 +166,7 @@ impl Session {
         self.active = false;
         self.commands_blocked = false;
         self.gone = true;
-        out.push(UiEvent::AgentStopped {
-            reason: reason.to_owned(),
-        });
+        out.push(UiEvent::AgentStopped { reason });
         out
     }
 
@@ -188,9 +187,11 @@ impl Session {
             "message" => out.push(UiEvent::Text { text: s(v, "text") }),
             "tool_call" => {
                 self.last_tool = s(v, "id");
-                let (id, name, input) = (s(v, "id"), s(v, "name"), s(v, "input"));
-                self.changes.on_call(&id, &name, &input);
-                out.push(UiEvent::ToolStarted { id, name, input });
+                let (id, name) = (s(v, "id"), s(v, "name"));
+                // The input is read for change tracking only; it never reaches the UI (#200).
+                self.changes
+                    .on_call(&id, &name, v["input"].as_str().unwrap_or_default());
+                out.push(UiEvent::ToolStarted { id, name });
             }
             "tool_result" => {
                 let (id, ok, output) = (s(v, "id"), v["is_error"] != true, s(v, "output"));
@@ -222,7 +223,9 @@ impl Session {
                 self.ended.remove(&input_id);
                 if let Some((id, decision)) = self.answered.remove(&input_id) {
                     let rejected = v["status"] != "accepted";
-                    let error = rejected.then(|| s(v, "reason"));
+                    // chela's reason, as a fixed code (#200).
+                    let error =
+                        rejected.then(|| codes::ack_reason(v["reason"].as_str()).to_owned());
                     let decision = if rejected { "reject".into() } else { decision };
                     out.push(UiEvent::ApprovalResolved {
                         id,
@@ -289,18 +292,27 @@ impl Session {
                 self.changes.end_turn();
                 self.active = false;
                 self.commands_blocked = false;
-                out.push(UiEvent::Error { code: s(v, "code") });
+                // A fixed code only: the UI may show it (#200).
+                out.push(UiEvent::Error {
+                    code: codes::error_code(v["code"].as_str()).to_owned(),
+                });
                 if was_active {
                     out.push(UiEvent::TurnEnded {
                         stop_reason: "error".into(),
                     });
                 }
             }
-            "process_end" if !self.gone => out.extend(self.stop(&s(v, "reason"))),
+            "process_end" if !self.gone => {
+                out.extend(self.stop(StopReason::of_process_end(v["reason"].as_str())));
+            }
             "process_end" => {} // idempotent after the first stop (I-L: exactly one agent_stopped)
             "provider_usage" => {} // per-turn usage telemetry; not shown in the UI
             other => out.push(UiEvent::Diagnostic {
-                message: format!("unhandled chela event: {other:?}"),
+                // A known chela event name or a fixed word, never chela's own text (#200).
+                message: format!(
+                    "unhandled chela event: {:?}",
+                    codes::event_type(Some(other))
+                ),
             }), // B16
         }
         out
@@ -359,6 +371,98 @@ mod tests {
         events.iter().flat_map(|e| s.on_event(e)).collect()
     }
 
+    /// #200: chela's text in an approval ack reason, a fatal error code, an unknown event type or a
+    /// `process_end` reason reaches no UI event; only fixed codes do.
+    #[test]
+    fn chela_text_never_reaches_a_ui_event() {
+        const MARKER: &str = "ac21_marker";
+        let mut s = Session::with_root("/work".into());
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&json!({"type":"approval_request","id":"p","action_hash":"h","tool":"bash","action":"ls"}));
+        s.reply("p", "once").unwrap();
+        s.correlate("f1", "p", "once");
+        let mut out = s.on_event(
+            &json!({"type":"input_ack","input_id":"f1","status":"rejected","reason":MARKER}),
+        );
+        assert_eq!(
+            out,
+            [UiEvent::ApprovalResolved {
+                id: "p".into(),
+                decision: "reject".into(),
+                error: Some("other".into()),
+            }]
+        );
+        out.extend(feed(
+            &mut s,
+            &[
+                call("t", "write_file", MARKER),
+                json!({"type":MARKER}),
+                json!({"type":"error","code":MARKER,"fatal":true,"message":MARKER}),
+                json!({"type":"process_end","reason":MARKER}),
+            ],
+        ));
+        let frames = serde_json::to_string(&out).unwrap();
+        assert!(!frames.contains(MARKER), "{frames}");
+        assert!(
+            out.contains(&UiEvent::ToolStarted {
+                id: "t".into(),
+                name: "write_file".into()
+            }),
+            "{out:?}"
+        );
+        assert!(out.contains(&UiEvent::Error {
+            code: "other".into()
+        }));
+        assert_eq!(
+            out.last(),
+            Some(&UiEvent::AgentStopped {
+                reason: StopReason::ChelaEnded
+            })
+        );
+    }
+
+    #[test]
+    fn only_the_readers_own_end_codes_name_a_stop() {
+        for (reason, expected) in [
+            (Some("stdout_closed"), StopReason::StdoutClosed),
+            (Some("line_too_long"), StopReason::LineTooLong),
+            (Some("read_failed"), StopReason::ReadFailed),
+            (Some("reader_stopped"), StopReason::ReaderStopped),
+            // Bridge-only causes and anything chela sends read as chela's own end.
+            (Some("write_failed"), StopReason::ChelaEnded),
+            (Some("driver_failed"), StopReason::ChelaEnded),
+            (Some("killed by signal"), StopReason::ChelaEnded),
+            (Some(""), StopReason::ChelaEnded),
+            (None, StopReason::ChelaEnded),
+        ] {
+            assert_eq!(StopReason::of_process_end(reason), expected, "{reason:?}");
+            let mut s = Session::default();
+            let mut end = json!({"type":"process_end"});
+            if let Some(reason) = reason {
+                end["reason"] = json!(reason);
+            }
+            assert_eq!(
+                s.on_event(&end),
+                [UiEvent::AgentStopped { reason: expected }]
+            );
+        }
+        for reason in [
+            StopReason::ChelaEnded,
+            StopReason::StdoutClosed,
+            StopReason::LineTooLong,
+            StopReason::ReadFailed,
+            StopReason::ReaderStopped,
+            StopReason::WriteFailed,
+            StopReason::DriverFailed,
+        ] {
+            // The serialized code is `as_str`, the spelling the reader writes.
+            assert_eq!(
+                serde_json::to_value(reason).unwrap(),
+                json!(reason.as_str())
+            );
+        }
+    }
+
     #[test]
     fn a_call_without_its_result_never_lists_the_path() {
         let mut s = Session::with_root("/work".into());
@@ -380,7 +484,7 @@ mod tests {
         // Same after chela stops.
         let mut s = Session::with_root("/work".into());
         feed(&mut s, &[call("1", "edit_file", "a.txt")]);
-        s.stop("could not write to chela");
+        s.stop(StopReason::WriteFailed);
         assert!(s.changes().files.is_empty());
         assert!(s.changes().unlisted, "dropped at stop");
     }

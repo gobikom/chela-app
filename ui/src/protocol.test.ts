@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, COMMAND_TYPES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -32,7 +32,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null" } as const;
   const shapeOf = (source: string) => {
     const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
@@ -50,7 +50,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0 } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0 } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -76,6 +76,41 @@ describe("protocol mirror", () => {
     for (const reason of [undefined, null, 4, "__proto__", "future_reason", { detail: "SYNTHETIC_TOKEN" }]) {
       expect(classifyEvent(JSON.stringify({ type: "turn_failed", reason })))
         .toEqual({ kind: "known", event: { type: "turn_failed", reason: "unknown" } });
+    }
+  });
+
+  it("mirrors the Rust stop reasons and keeps only the fixed code (#200)", () => {
+    expect([...STOP_REASONS].sort()).toEqual(variants("StopReason").sort());
+    for (const reason of STOP_REASONS) {
+      const frame = { type: "agent_stopped", reason, message: "ac21_marker /Users/someone", exit: "ac21_marker" };
+      expect(classifyEvent(JSON.stringify(frame))).toEqual({ kind: "known", event: { type: "agent_stopped", reason } });
+    }
+    // The agent must still read as stopped: an older bridge's free text, a missing or a newer reason is "unknown".
+    for (const reason of [undefined, null, 4, "__proto__", "chela exited (exit status: 1)", "ac21_marker", { detail: "ac21_marker" }]) {
+      const classified = classifyEvent(JSON.stringify({ type: "agent_stopped", reason }));
+      expect(classified).toEqual({ kind: "known", event: { type: "agent_stopped", reason: "unknown" } });
+      expect(JSON.stringify(classified)).not.toContain("ac21_marker");
+    }
+  });
+
+  it("tool_started keeps only its id and name: an older bridge's input never rides along (#200)", () => {
+    const old = { type: "tool_started", id: "t1", name: "bash", input: "{\"command\":\"ac21_marker\"}" };
+    const classified = classifyEvent(JSON.stringify(old));
+    expect(classified).toEqual({ kind: "known", event: { type: "tool_started", id: "t1", name: "bash" } });
+    expect(JSON.stringify(classified)).not.toContain("ac21_marker");
+  });
+
+  it("the contract fixtures' expected UI events carry no tool input and no chela marker (#200)", () => {
+    const dir = resolve(process.cwd(), "../contract/fixtures/synthetic");
+    for (const name of readdirSync(dir).filter((f) => f.endsWith(".expected.jsonl"))) {
+      for (const line of readFileSync(resolve(dir, name), "utf8").split("\n").filter(Boolean)) {
+        expect(line, name).not.toContain("ac21_marker");
+        const classified = classifyEvent(line);
+        expect(classified.kind, `${name}: ${line}`).toBe("known");
+        if (classified.kind === "known" && classified.event.type === "tool_started") {
+          expect(Object.keys(JSON.parse(line)).sort(), name).toEqual(["id", "name", "type"]);
+        }
+      }
     }
   });
 
@@ -108,7 +143,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || (type === "task_info" && f !== "folder");
+        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "task_info" && f !== "folder");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -245,20 +280,20 @@ describe("protocol mirror", () => {
     '{"type":"text"}',
     '{"type":"text","text":5}',
     '{"type":"thinking","text":null}',
-    '{"type":"tool_started","id":"1","name":"n"}',
+    '{"type":"tool_started","id":"1"}',
     '{"type":"tool_finished","id":"1","ok":"yes","output":""}',
     '{"type":"approval_asked","id":"1","tool":"t","action":"a"}',
     '{"type":"approval_resolved","id":"1","decision":"allow"}',
     '{"type":"approval_resolved","id":"1","decision":"allow","error":3}',
     '{"type":"approval_auto_denied","id":1,"code":"c"}',
     '{"type":"turn_ended"}',
-    '{"type":"agent_stopped","reason":false}',
     '{"type":"diagnostic"}',
     '{"type":"error","code":{}}',
   ])("a known type with missing or mistyped fields is malformed: %s", (bad) => {
     expect(classifyEvent(bad)).toMatchObject({ kind: "malformed" });
   });
   it.each([
+    '{"type":"tool_started","id":"1","name":"n"}',
     '{"type":"tool_started","id":"1","name":"n","input":"i"}',
     '{"type":"tool_finished","id":"1","ok":false,"output":""}',
     '{"type":"approval_asked","id":"1","tool":"t","action":"a","reason":"r"}',

@@ -6,3 +6,5 @@ synthetic — re-record from a real chela run
 turn_failure.jsonl — line 3 is a verbatim real chela 1.49.4 capture (codex model_not_found); the other lines are synthetic.
 
 commands_blocked.jsonl — turns 1–2 are a verbatim real chela 1.49.4 macOS session capture (headless bash-capability denial, then a chat-only turn); turn 3 is synthetic (the unmeasured-context variant with no policy_block).
+
+rule21_markers.jsonl — synthetic (#200): every chela field that used to be repeated (tool input, ack reason, event type, fatal error code, process_end reason) carries the marker `ac21_marker`; the expected UI events must not contain it.

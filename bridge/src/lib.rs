@@ -5,6 +5,7 @@ pub mod admission;
 pub mod app;
 pub mod auth;
 pub mod changes;
+pub mod codes;
 // Private owner contract and owned child process (#19/#31), wired through `wire::start`.
 // Some contract items (blocking waits, the informational pid) are used only by tests.
 #[cfg_attr(not(test), allow(dead_code))]

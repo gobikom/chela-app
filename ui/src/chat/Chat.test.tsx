@@ -165,7 +165,7 @@ describe("Chat", () => {
 
   it("shows the stopped notice and no restart control (I-L)", () => {
     render(<Chat client={client} />, { wrapper });
-    act(() => useStore.getState().apply({ type: "agent_stopped", reason: "could not write to chela" }));
+    act(() => useStore.getState().apply({ type: "agent_stopped", reason: "write_failed" }));
     expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
     expect(screen.getByRole("alert")).toHaveTextContent("Restart chela-app to continue.");
     expect(screen.queryByRole("button", { name: /restart/i })).toBeNull();
@@ -218,7 +218,7 @@ describe("Chat", () => {
     }
     act(() => {
       useStore.getState().setConnection("failed");
-      useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" });
+      useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
     });
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
@@ -270,7 +270,7 @@ describe("Chat", () => {
 
     it("never hides or replaces a stopped agent", () => {
       render(<Chat client={client} />, { wrapper });
-      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" }));
+      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" }));
       expect(screen.queryByText(/Connected/)).toBeNull();
       expect(screen.getByText("chela stopped.")).toBeInTheDocument();
     });
@@ -317,7 +317,7 @@ describe("Chat", () => {
     it("never shows for a stopped agent or a closed connection, and is Thai in Thai", async () => {
       render(<Chat client={client} />, { wrapper });
       status(true);
-      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited" }));
+      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" }));
       expect(screen.queryByText(WAIT)).toBeNull();
       act(() => useStore.setState({ stopped: null }));
       act(() => useStore.getState().setConnection("closed"));
@@ -459,7 +459,7 @@ describe("Chat", () => {
     const ends: [string, (s: ReturnType<typeof useStore.getState>) => void, string][] = [
       ["E1", (s) => s.apply({ type: "turn_ended", stop_reason: "done" }), "Reply finished."],
       ["E3", (s) => s.apply({ type: "turn_ended", stop_reason: "interrupted" }), "Reply interrupted."],
-      ["E6", (s) => s.apply({ type: "agent_stopped", reason: "x" }), "Reply interrupted."],
+      ["E6", (s) => s.apply({ type: "agent_stopped", reason: "chela_ended" }), "Reply interrupted."],
       ["E7", (s) => s.apply({ type: "error", code: "events_lost" }), "Reply interrupted."],
       ["E8", (s) => s.setConnection("closed"), "Reply interrupted."],
     ];
@@ -473,7 +473,7 @@ describe("Chat", () => {
 
     const emptyEnds: [string, (s: ReturnType<typeof useStore.getState>) => void][] = [
       ["interrupted", (s) => s.apply({ type: "turn_ended", stop_reason: "interrupted" })],
-      ["agent_stopped", (s) => s.apply({ type: "agent_stopped", reason: "x" })],
+      ["agent_stopped", (s) => s.apply({ type: "agent_stopped", reason: "chela_ended" })],
       ["events_lost", (s) => s.apply({ type: "error", code: "events_lost" })],
       ["socket drop", (s) => s.setConnection("closed")],
     ];
@@ -497,7 +497,7 @@ describe("Chat", () => {
     it("E9: an end while idle announces nothing", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().setConnection("closed"));
-      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "x" }));
+      act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" }));
       expect(live()).toHaveTextContent("");
     });
 
@@ -661,11 +661,11 @@ describe("a11y structure (item 6b)", () => {
 
   it("stopped shows fixed localised copy and never the bridge's raw reason (F9)", async () => {
     render(<Chat client={client} />, { wrapper });
-    act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela exited (exit status: 1)" }));
+    act(() => useStore.getState().apply({ type: "agent_stopped", reason: "write_failed" }));
     expect(screen.getByRole("alert")).toHaveTextContent("chela stopped.");
-    expect(screen.getByRole("alert")).not.toHaveTextContent(/exit status|chela exited/);
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/write_failed/);
     await act(() => i18n.changeLanguage("th"));
     expect(screen.getByRole("alert")).toHaveTextContent("chela หยุดทำงานแล้ว");
-    expect(screen.getByRole("alert")).not.toHaveTextContent(/exit status|chela exited/);
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/write_failed/);
   });
 });

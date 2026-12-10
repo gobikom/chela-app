@@ -3,6 +3,7 @@ mod start;
 
 use crate::{
     child_owner::{CommandClaim, Owner},
+    protocol::StopReason,
     wire::frame::Signer,
 };
 use serde_json::{Value, json};
@@ -64,6 +65,11 @@ pub(crate) async fn read_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+/// A `process_end` the reader synthesizes; its reason is a fixed [`StopReason`] code.
+pub(crate) fn end(reason: StopReason) -> Value {
+    json!({"type":"process_end","reason":reason.as_str()})
+}
+
 impl Events {
     pub async fn next_event(&mut self) -> Option<Value> {
         self.next_event_with_origin().await.map(|(event, _)| event)
@@ -85,16 +91,16 @@ impl Events {
                 }),
                 Ok(Some(Err(()))) => {
                     reader_ended = true;
-                    json!({"type":"process_end","reason":"chela line too long"})
+                    end(StopReason::LineTooLong)
                 }
                 Ok(None) => {
                     reader_ended = true;
-                    json!({"type":"process_end","reason":"chela stdout closed"})
+                    end(StopReason::StdoutClosed)
                 }
                 Err(e) => {
                     reader_ended = true;
-                    tracing::warn!("reading chela stdout failed: {e}");
-                    json!({"type":"process_end","reason":"chela stdout read failed"})
+                    tracing::warn!(kind = ?e.kind(), "reading chela stdout failed");
+                    end(StopReason::ReadFailed)
                 }
             }
         };

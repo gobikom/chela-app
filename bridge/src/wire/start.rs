@@ -3,7 +3,7 @@ use crate::{
     Result,
     child_owner::{Owner, Policy},
     child_process::{self, Handoff},
-    error, lifecycle,
+    codes, error, lifecycle,
 };
 use semver::{Version, VersionReq};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout},
+    process::{ChildStderr, ChildStdin, ChildStdout},
 };
 
 /// Bounds handle acquisition and the readiness handshake together.
@@ -71,21 +71,33 @@ pub const SANDBOX_REFUSED: &str =
 /// I-V: outside this range the bridge refuses to serve (fails closed).
 pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
 
+/// Never repeats chela's `version` text (#200): a parsed version is shown as its three numbers
+/// only (a pre-release or build tag is dropped), anything else as a fixed word.
 fn check_version(start: &Value) -> Result<()> {
-    let found = start["version"].as_str().unwrap_or_default();
     let req = VersionReq::parse(SUPPORTED).expect("valid SUPPORTED");
-    match Version::parse(found) {
-        Ok(v) if req.matches(&v) => Ok(()),
-        _ => Err(error(&format!(
-            "unsupported chela version {:?} (need {SUPPORTED})",
-            if found.is_empty() { "missing" } else { found }
-        ))
-        .into()),
-    }
+    let found = match start["version"].as_str().map(Version::parse) {
+        Some(Ok(v)) if req.matches(&v) => return Ok(()),
+        Some(Ok(v)) => format!("{}.{}.{}", v.major, v.minor, v.patch),
+        Some(Err(_)) => "unreadable".to_owned(),
+        None => "missing".to_owned(),
+    };
+    Err(error(&format!(
+        "unsupported chela version (found {found}; need {SUPPORTED})"
+    ))
+    .into())
 }
 
+/// The serde_json error class only, never its text or the line (#200).
 fn startup_json(line: &str) -> std::io::Result<Value> {
-    serde_json::from_str(line).map_err(|e| error(&format!("invalid chela startup JSON: {e}")))
+    serde_json::from_str(line).map_err(|e| {
+        let class = match e.classify() {
+            serde_json::error::Category::Io => "io",
+            serde_json::error::Category::Syntax => "syntax",
+            serde_json::error::Category::Data => "data",
+            serde_json::error::Category::Eof => "eof",
+        };
+        error(&format!("invalid chela startup JSON: {class}"))
+    })
 }
 
 async fn startup_line<R: tokio::io::AsyncBufRead + Unpin>(r: &mut R) -> Result<Option<String>> {
@@ -180,11 +192,28 @@ fn chela_command(
     if approval_channel {
         cmd.arg("--approval-channel");
     }
+    // stderr is piped and drained, never inherited: chela's own text must not reach the
+    // bridge's stderr or the app's logs (rule #21, #200). See [`drain_stderr`].
     cmd.arg("--cwd")
         .arg(cwd)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd
+}
+
+/// Reads chela's stderr to its end and discards it, so a chatty chela never blocks on a full
+/// pipe and never sees EPIPE. Only the byte count is logged, never a byte of the text. The
+/// task ends at EOF, when chela (and anything that inherited the pipe) has exited.
+fn drain_stderr(stderr: ChildStderr) {
+    tokio::spawn(async move {
+        let mut stderr = stderr;
+        match tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await {
+            Ok(0) => {}
+            Ok(bytes) => tracing::debug!(bytes, "chela stderr discarded"),
+            Err(e) => tracing::debug!(kind = ?e.kind(), "chela stderr drain ended"),
+        }
+    });
 }
 
 fn note_approval_channel(enabled: bool) {
@@ -211,15 +240,13 @@ fn refuses_sandbox(v: &Value) -> bool {
         })
 }
 
-/// Names an unexpected first frame. An error frame shows its `code` only when it is a short
-/// `^[a-z_]{1,32}$` token; chela's free-text `message` never reaches the bridge error.
+/// Names an unexpected first frame with fixed words only (#200): a known chela event name, and
+/// for an error frame a known chela `code`; anything else is `other` / `missing`. chela's
+/// free-text `message` never reaches the bridge error.
 fn first_frame(v: &Value) -> String {
-    let token = |c: &&str| {
-        (1..=32).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-    };
-    match (v["type"].as_str(), v["code"].as_str().filter(token)) {
-        (Some("error"), Some(code)) => format!("error (code={code})"),
-        (kind, _) => format!("{kind:?}"),
+    match codes::event_type(v["type"].as_str()) {
+        "error" => format!("error (code={})", codes::error_code(v["code"].as_str())),
+        kind => kind.to_owned(),
     }
 }
 
@@ -240,7 +267,7 @@ impl Handshake {
         tokio::time::timeout(STARTUP, ready)
             .await
             .unwrap_or_else(|_| {
-                let cause = cause.as_deref().unwrap_or("no cause reported");
+                let cause = cause.unwrap_or("no cause reported");
                 Err(error(&format!("chela readiness timed out: {cause}")).into())
             })
     }
@@ -264,9 +291,11 @@ async fn handoff(
     let handoff =
         handoff.map_err(|e| error(&format!("cannot start chela {}: {e}", executable.display())))?;
     note_approval_channel(APPROVAL_CHANNEL); // only once chela actually spawned
-    let (Some(stdin), Some(stdout)) = (handoff.stdin, handoff.stdout) else {
-        return Err(error("chela stdin or stdout is not piped").into());
+    let (Some(stdin), Some(stdout), Some(stderr)) = (handoff.stdin, handoff.stdout, handoff.stderr)
+    else {
+        return Err(error("chela stdin, stdout or stderr is not piped").into());
     };
+    drain_stderr(ChildStderr::from_std(stderr)?);
     Ok((ChildStdin::from_std(stdin)?, ChildStdout::from_std(stdout)?))
 }
 
@@ -275,7 +304,7 @@ async fn ready(
     executable: &Path,
     signer: Signer,
     write_timeout: Duration,
-    cause: &mut Option<String>,
+    cause: &mut Option<&'static str>,
 ) -> Result<(Events, Value, Input)> {
     let (stdin, stdout) = handoff(rx, executable).await?;
     let mut input = Input::new(stdin, signer, write_timeout);
@@ -309,13 +338,14 @@ async fn ready(
             let event = startup_json(&line)?;
             match event["type"].as_str().unwrap_or_default() {
                 "input_ack" if event["input_id"] == "probe-0" => {
-                    let reason = event["reason"].as_str().unwrap_or("missing reason");
+                    // A fixed code, never chela's own reason text (#200).
+                    let reason = codes::ack_reason(event["reason"].as_str());
                     if event["status"] != "accepted"
                         && !(event["status"] == "rejected" && reason == "no_turn_running")
                     {
                         return Err(error(&format!("readiness probe rejected: {reason}")).into());
                     }
-                    if let Some(cause) = cause.as_deref() {
+                    if let Some(cause) = *cause {
                         return Err(error(&format!("chela startup failed: {cause}")).into());
                     }
                     return Ok(start);
@@ -325,15 +355,12 @@ async fn ready(
                 }
                 // P3: only a fatal error (absent flag counts as fatal) blocks readiness.
                 "error" if event["fatal"] != false => {
-                    cause.get_or_insert_with(|| event["code"].as_str().unwrap_or("").to_owned());
+                    cause.get_or_insert_with(|| codes::error_code(event["code"].as_str()));
                 }
                 "process_end" => {
-                    let reason = &event["reason"];
-                    let cause = cause.as_deref().unwrap_or("no cause reported");
-                    return Err(error(&format!(
-                        "chela ended before readiness: {reason} ({cause})"
-                    ))
-                    .into());
+                    // chela's `reason` is never repeated (#200): the fixed cause code only.
+                    let cause = cause.unwrap_or("no cause reported");
+                    return Err(error(&format!("chela ended before readiness: {cause}")).into());
                 }
                 _ if buffered.len() < 64 => buffered.push_back(event),
                 _ => return Err(error("too many chela events before readiness").into()),
@@ -573,27 +600,62 @@ mod tests {
     }
 
     #[test]
-    fn first_frame_shows_only_a_short_code_token() {
+    fn first_frame_shows_only_known_chela_names() {
         let frame = |code: Value| json!({"type":"error","code":code,"message":"SECRET"});
         assert_eq!(first_frame(&frame(json!("usage"))), "error (code=usage)");
         assert_eq!(
             first_frame(&frame(json!("provider_auth"))),
             "error (code=provider_auth)"
         );
+        // Token-shaped but unknown codes are not repeated either (#200).
         for bad in [
+            json!("ac21_marker"),
             json!(""),
             json!("Usage"),
             json!("a-b"),
             json!("x".repeat(33)),
-            json!(7),
         ] {
             assert_eq!(
                 first_frame(&frame(bad.clone())),
-                r#"Some("error")"#,
+                "error (code=other)",
                 "{bad}"
             );
         }
-        assert_eq!(first_frame(&json!({"type":"nope"})), r#"Some("nope")"#);
-        assert_eq!(first_frame(&json!({})), "None");
+        assert_eq!(first_frame(&frame(json!(7))), "error (code=missing)");
+        assert_eq!(first_frame(&json!({"type":"ac21_marker"})), "other");
+        assert_eq!(first_frame(&json!({"type":"turn_end"})), "turn_end");
+        assert_eq!(first_frame(&json!({})), "missing");
+    }
+
+    #[test]
+    fn check_version_never_repeats_the_version_text() {
+        let err = |v: Value| {
+            check_version(&json!({"version": v}))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(check_version(&json!({"version":"1.49.1"})).is_ok());
+        assert_eq!(
+            err(json!("ac21_marker")),
+            format!("unsupported chela version (found unreadable; need {SUPPORTED})")
+        );
+        assert_eq!(
+            err(json!("1.48.9-acmarker+acmarker")),
+            format!("unsupported chela version (found 1.48.9; need {SUPPORTED})")
+        );
+        for missing in [json!(null), json!(149), json!(["1.49.1"])] {
+            assert_eq!(
+                err(missing),
+                format!("unsupported chela version (found missing; need {SUPPORTED})")
+            );
+        }
+    }
+
+    #[test]
+    fn startup_json_errors_name_a_class_only() {
+        for (line, class) in [("ac21_marker", "syntax"), ("{\"ac21_marker\"", "eof")] {
+            let err = startup_json(line).unwrap_err().to_string();
+            assert_eq!(err, format!("invalid chela startup JSON: {class}"));
+        }
     }
 }

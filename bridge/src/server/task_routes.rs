@@ -385,7 +385,7 @@ mod tests {
         task.controller
             .events
             .send(UiEvent::AgentStopped {
-                reason: "fixture ended".into(),
+                reason: crate::protocol::StopReason::ChelaEnded,
             })
             .unwrap();
         assert_eq!(
@@ -579,7 +579,7 @@ mod tests {
         // A reconnect after retirement still replays the stop frame first.
         task.controller
             .stopped
-            .send_replace(Some("fixture ended".into()));
+            .send_replace(Some(crate::protocol::StopReason::ChelaEnded));
         socket.close(None).await.unwrap();
         while timeout(LIMIT, socket.next()).await.unwrap().is_some() {}
         // The slot frees when the server side finishes; poll the upgrade, bounded.
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(frame(&mut socket).await, no_changes());
         task.controller
             .stopped
-            .send_replace(Some("fixture stopped".into()));
+            .send_replace(Some(crate::protocol::StopReason::ChelaEnded));
         assert!(task.controller.child.try_terminal().is_none());
         assert!(task.controller.child.claim_command().is_some());
         socket
@@ -780,7 +780,7 @@ mod tests {
                 stop_reason: "done".into(),
             },
             UiEvent::AgentStopped {
-                reason: "fixture ended".into(),
+                reason: crate::protocol::StopReason::ChelaEnded,
             },
         ]
         .into_iter()
@@ -841,7 +841,7 @@ mod tests {
         controller
             .events
             .send(UiEvent::AgentStopped {
-                reason: "fixture ended".into(),
+                reason: crate::protocol::StopReason::ChelaEnded,
             })
             .unwrap();
         assert!(futures_util::poll!(&mut active).is_pending());
@@ -969,7 +969,7 @@ mod tests {
             a.controller
                 .events
                 .send(UiEvent::AgentStopped {
-                    reason: "fixture ended".into()
+                    reason: crate::protocol::StopReason::ChelaEnded
                 })
                 .is_ok()
         );
@@ -992,7 +992,9 @@ mod tests {
         assert_eq!(status(connect(port, "0000000000000001", true).await), 404);
         let mut a = a;
         assert!(a.received.try_recv().is_err());
-        b.controller.stopped.send_replace(Some("ended".into()));
+        b.controller
+            .stopped
+            .send_replace(Some(crate::protocol::StopReason::ChelaEnded));
         assert!(!routes.has_live_controller());
         assert_eq!(status(connect(port, "0000000000000002", true).await), 404);
         b.controller.stopped.send_replace(None);

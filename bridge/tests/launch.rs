@@ -624,3 +624,79 @@ fn the_cleanup_check_fails_when_no_pid_was_observed() {
 fn the_cleanup_check_fails_when_only_the_bridge_pid_was_observed() {
     assert_cleaned_up(&early_failure_run(Stage::AfterBridge));
 }
+
+/// A fake chela that writes the #200 marker to its stderr before and after the handshake.
+fn marker_chela(dir: &Path, start: &str, body: &str) -> std::path::PathBuf {
+    let chela = dir.join("marker-chela");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' 'ac21_marker before the handshake' >&2\nread -r init\nread -r probe\nprintf '%s\\n' '{start}' '{}'\nprintf '%s\\n' 'ac21_marker after the handshake' >&2\n{body}\n",
+        r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,
+    );
+    std::fs::write(&chela, script).unwrap();
+    std::fs::set_permissions(&chela, std::fs::Permissions::from_mode(0o700)).unwrap();
+    chela
+}
+
+/// #200 steps 1 and 4 against the real binary: chela's stderr is not inherited, and its
+/// `process_end.reason` is not logged; the bridge still logs the stop, with the fixed code.
+#[test]
+fn chela_stderr_and_its_end_reason_never_reach_the_bridge_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = marker_chela(
+        dir.path(),
+        support::PROCESS_START,
+        r#"printf '%s\n' '{"type":"process_end","reason":"ac21_marker"}'; exit 0"#,
+    );
+    let url_file = dir.path().join("launch.url");
+    let child = base(&chela, dir.path())
+        .arg("--url-file")
+        .arg(&url_file)
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    let mut announced = false;
+    for _ in 0..100 {
+        if std::fs::read_to_string(&url_file).is_ok_and(|c| c.ends_with('\n')) {
+            announced = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The stop is logged after the owner's bounded exit wait; give it time before SIGTERM.
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = Command::new("kill").args(["-TERM", &pid]).status();
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(announced, "{stderr}");
+    // Positive control: the stop was logged, with the fixed code.
+    assert!(
+        stderr.contains("chela stopped") && stderr.contains("chela_ended"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("ac21_marker"), "{stderr}");
+    assert!(!stdout_text(&out).contains("ac21_marker"));
+}
+
+/// #200 step 2 against the real binary: the startup error printed on exit never repeats chela's
+/// version text, and chela's stderr from the failed start is not inherited either.
+#[test]
+fn a_startup_error_never_repeats_chela_text_on_the_bridge_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = marker_chela(
+        dir.path(),
+        r#"{"type":"process_start","seq":0,"version":"ac21_marker"}"#,
+        "exec sleep 30",
+    );
+    let out = base(&chela, dir.path())
+        .arg("--url-file")
+        .arg(dir.path().join("launch.url"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("chela-bridge: unsupported chela version (found unreadable; need "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("ac21_marker"), "{stderr}");
+}

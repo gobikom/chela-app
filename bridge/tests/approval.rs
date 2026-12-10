@@ -1,5 +1,5 @@
 use chela_bridge::{
-    protocol::{ActivityCategory, TurnFailureReason, UiEvent},
+    protocol::{ActivityCategory, StopReason, TurnFailureReason, UiEvent},
     session::{ReplyError, Session},
 };
 use serde_json::json;
@@ -112,7 +112,13 @@ fn ack_resolves_the_answered_approval_and_a_stale_ack_reports_rejection() {
 fn i_l_exactly_one_agent_stopped_and_silence_afterwards() {
     let mut s = Session::default();
     let first = s.on_event(&json!({"type":"process_end","reason":"a"}));
-    assert_eq!(first, [UiEvent::AgentStopped { reason: "a".into() }]);
+    // chela's own reason never crosses: the fixed code does (#200).
+    assert_eq!(
+        first,
+        [UiEvent::AgentStopped {
+            reason: StopReason::ChelaEnded
+        }]
+    );
     assert!(
         s.on_event(&json!({"type":"process_end","reason":"b"}))
             .is_empty()
@@ -207,8 +213,11 @@ fn b4_fatal_error_while_idle_emits_error_only() {
 fn stop_twice_emits_one_agent_stopped() {
     let mut s = Session::default();
     ask(&mut s, "p", "h");
-    assert_eq!(kinds(&s.stop("a")), ["approval_resolved", "agent_stopped"]);
-    assert!(s.stop("b").is_empty());
+    assert_eq!(
+        kinds(&s.stop(StopReason::WriteFailed)),
+        ["approval_resolved", "agent_stopped"]
+    );
+    assert!(s.stop(StopReason::DriverFailed).is_empty());
 }
 
 #[test]

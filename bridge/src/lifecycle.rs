@@ -8,7 +8,7 @@
 use crate::{
     changes::ChangedFiles,
     child_owner::{Observer, Owner, Terminal},
-    protocol::{UiCommand, UiEvent},
+    protocol::{StopReason, UiCommand, UiEvent},
     session::{AUTO_DENY_PREFIX, ReplyError, Session},
     wire::{Events, Input, Wire},
 };
@@ -189,7 +189,7 @@ pub struct Handle {
     pub commands: mpsc::Sender<UiCommand>,
     pub events: broadcast::Sender<UiEvent>,
     /// `Some(reason)` once chela is gone (or the driver died). Never reset.
-    pub stopped: watch::Sender<Option<String>>,
+    pub stopped: watch::Sender<Option<StopReason>>,
     /// Whether an unresolved approval is observed (see `Session::waiting`); `false` once chela
     /// is gone. A read-only mirror for controller sockets; it answers nothing.
     pub approval: watch::Sender<bool>,
@@ -339,7 +339,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
 /// The state the driver publishes for controller sockets.
 #[derive(Clone)]
 struct Shared {
-    stopped: watch::Sender<Option<String>>,
+    stopped: watch::Sender<Option<StopReason>>,
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
@@ -382,8 +382,8 @@ async fn supervise(
         && e.is_panic()
     {
         tracing::error!("driver task panicked: {e}");
-        let reason = "driver failed".to_owned();
-        state.stopped.send_replace(Some(reason.clone()));
+        let reason = StopReason::DriverFailed;
+        state.stopped.send_replace(Some(reason));
         let _ = out.send(UiEvent::AgentStopped { reason });
     }
 }
@@ -420,9 +420,9 @@ async fn drive(
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
     let (mut reader_done, mut write_failed) = (false, false);
     let emit = |event: UiEvent| {
-        if let UiEvent::AgentStopped { reason } = &event {
-            tracing::warn!(%reason, "chela stopped");
-            state.stopped.send_replace(Some(reason.clone())); // before the broadcast: late joiners read it
+        if let UiEvent::AgentStopped { reason } = event {
+            tracing::warn!(reason = reason.as_str(), "chela stopped"); // a fixed code (#200)
+            state.stopped.send_replace(Some(reason)); // before the broadcast: late joiners read it
         }
         if event == SANDBOX_NOTICE {
             state.sandbox_unavailable.send_replace(true); // before the broadcast: late joiners read it
@@ -466,15 +466,19 @@ async fn drive(
                         if !stopped {
                             tracing::error!("chela event reader ended without process_end");
                         }
-                        (json!({"type":"process_end","reason":"chela reader stopped"}), true)
+                        (crate::wire::end(StopReason::ReaderStopped), true)
                     }
                 };
                 if event["type"] == "process_end" {
-                    // The owner reaps chela, so the stop reason can carry its exit status.
+                    // chela's own `reason` is upstream text: only the reader's fixed codes are kept (#200).
+                    if !reader_ended && let Some(end) = event.as_object_mut() {
+                        end.remove("reason");
+                    }
+                    // The owner reaps chela. How the exit was observed is logged (bridge text and the
+                    // OS exit status only); the terminal event carries the fixed reason alone.
                     match tokio::time::timeout(Duration::from_millis(500), exit.terminal()).await {
                         Ok(Terminal::Exited { status, .. }) => {
-                            let reason = event["reason"].as_str().unwrap_or_default();
-                            event["reason"] = json!(format!("{reason} ({status})"));
+                            tracing::info!(%status, "chela exited");
                         }
                         Ok(other) => tracing::error!(?other, "chela exit not confirmed"),
                         Err(_) => {
@@ -485,9 +489,6 @@ async fn drive(
                             };
                             tracing::warn!(?cause, "chela was still running after the exit deadline; stopping it");
                             stop(cause);
-                            // A request, not a confirmed exit: say so in the one terminal event, keeping the reason.
-                            let reason = event["reason"].as_str().unwrap_or_default();
-                            event["reason"] = json!(format!("{reason} (stop requested after exit deadline)"));
                         }
                     }
                 }
@@ -564,7 +565,7 @@ async fn drive(
             // A failed or timed-out write is terminal: `Input` is poisoned (a partial line
             // may be in the pipe), so the agent stops instead of failing every later command.
             fail("write_failed");
-            for ui in session.stop("could not write to chela") {
+            for ui in session.stop(StopReason::WriteFailed) {
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
             stopped = true;
