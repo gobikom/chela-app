@@ -1,7 +1,10 @@
 /* Setup window (#227). Tokens and components copied from mockup v6 (onboarding P0-4). */
 :root {
   --bg: #0c0c0c; --card: #181818; --raised: #202020; --ctl: #1d1d1d; --ctl-h: #262626;
-  --line: rgba(255, 255, 255, .08); --line2: rgba(255, 255, 255, .14);
+  --line: rgba(255, 255, 255, .08);
+  /* Control boundaries (pickers, model list): the main UI's --control-border, #707070, at least
+     3:1 against the card, the page and the control's own fill. Decorative lines keep --line. */
+  --control: #707070;
   --text: #f5f5f2; --text2: #d2d2cc; --muted: #a8a8a1; --dim: #9c9c95;
   --chela: #22d3ee; --chela-ink: #03242b; --chela-s: rgba(34, 211, 238, .12); --chela-g: rgba(34, 211, 238, .35); --chela-t: #67e8f9;
   --warn: #ffb020; --warn-s: rgba(255, 176, 32, .12); --bad: #ff7a7f; --bad-s: rgba(255, 92, 98, .14); --ok: #7ee08a; --ok-s: rgba(126, 224, 138, .12);
@@ -39,7 +42,7 @@ html[lang=th] .lbl { letter-spacing: .01em; font-size: 12.5px }
 @media (prefers-reduced-motion: reduce) { .ms { animation: none } }
 .ic { flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; margin-top: 2px }
 
-.btn { min-height: 34px; padding: 0 14px; border: 1px solid var(--line2); border-radius: 10px; background: var(--ctl); font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex-shrink: 0 }
+.btn { min-height: 34px; padding: 0 14px; border: 1px solid var(--control); border-radius: 10px; background: var(--ctl); font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex-shrink: 0 }
 .btn:hover { background: var(--ctl-h) }
 .btnp { min-height: 34px; padding: 0 16px; border: none; border-radius: 10px; background: var(--chela); color: var(--chela-ink); font-size: 13.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: box-shadow .2s; white-space: nowrap }
 .btnp:hover { box-shadow: 0 0 18px 0 var(--chela-g) }
@@ -55,7 +58,7 @@ html[lang=th] .lbl { letter-spacing: .01em; font-size: 12.5px }
 .ico { width: 34px; height: 34px; border-radius: 10px; background: var(--ctl-h); color: var(--text2); display: flex; align-items: center; justify-content: center; flex-shrink: 0 }
 .ico .ic { margin-top: 0 }
 .path { overflow-wrap: anywhere }
-.field { width: 100%; border: 1px solid var(--line2); border-radius: 10px; padding: 8px 12px; font-size: 14px; background: var(--ctl); color: var(--text); min-height: 36px }
+.field { width: 100%; border: 1px solid var(--control); border-radius: 10px; padding: 8px 12px; font-size: 14px; background: var(--ctl); color: var(--text); min-height: 36px }
 select.field { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 30px }
 .note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: 12px; font-size: 13px }
 .note.warn { background: var(--warn-s); color: #ffd27a }
