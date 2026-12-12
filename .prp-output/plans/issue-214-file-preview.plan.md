@@ -56,7 +56,7 @@ Every other case returns a fixed refusal code and no content. Nothing about the 
 |---|---|---|
 | B1 | The listed path's final component is a symlink (to inside or outside the folder) | refused, nothing read |
 | B2 | An intermediate directory is a symlink | refused |
-| B3 | A directory is swapped for a symlink or another directory between list and read (TOCTOU) | refused (identity mismatch) |
+| B3 | A directory is swapped for a symlink, or moved outside the folder, between list and read (TOCTOU) | refused (NOFOLLOW + identity checks on open and on the post-read re-walk). Clarified 2026-12-13 after codex R5: an in-folder directory replaced by another in-folder directory is not refused. The preview shows the current content at the listed path, the same as an edited file, and nothing outside the folder can be reached. |
 | B4 | The final component is a FIFO, socket or device | refused without blocking (O_NONBLOCK + fstat type check) |
 | B5 | The file was replaced by a directory, or was deleted | refused (`not_found`) |
 | B6 | Hard link to a file outside the folder | allowed only as content of an in-folder regular file. Documented as an accepted residual: the agent could already read the file, and the user sees what chela put in its folder. |
