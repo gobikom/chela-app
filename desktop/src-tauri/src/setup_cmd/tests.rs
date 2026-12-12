@@ -251,6 +251,8 @@ fn chela_is_checked_with_the_bridge_version_rule() {
     assert_eq!(check_chela(&good_chela(d), WAIT), ChelaStatus::Ok);
     let old = script(d, "old", "echo 'chela 1.0.0'");
     assert_eq!(check_chela(&old, WAIT), ChelaStatus::Unsupported);
+    let below = script(d, "below", "echo 'chela 1.49.9'");
+    assert_eq!(check_chela(&below, WAIT), ChelaStatus::Unsupported);
     let future = script(d, "future", "echo 'chela 2.0.0'");
     assert_eq!(check_chela(&future, WAIT), ChelaStatus::Unsupported);
     let other = script(d, "other", "echo 'Python 3.12.1'");

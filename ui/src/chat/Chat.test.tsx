@@ -685,6 +685,7 @@ describe("Chat", () => {
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
       await vi.waitFor(() => expect(screen.getByRole("group")).toHaveAttribute("data-armed"), { timeout: 3000 });
+      await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
       screen.getByRole("button", { name: "Allow" }).focus();
       await userEvent.keyboard("{Control>}{Enter}{/Control}");
       expect(client.send).toHaveBeenCalledWith({ type: "approval_reply", id: "secret-id", nonce: "n1", decision: "once" });

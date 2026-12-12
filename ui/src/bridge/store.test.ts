@@ -185,6 +185,7 @@ describe("approval asks", () => {
     expect(s.asks).toEqual([{ id: "a", kind: "connector", action: "do it", masked: true }, { id: "b", kind: "other", action: "raw-unmasked-text", masked: false }]);
     // Q1 = A (#260): an unmasked action is kept to be shown; the tool string never is.
     expect(JSON.stringify(s)).not.toContain("secret-tool");
+    expect(JSON.stringify(s)).not.toContain("secret-reason");
     expect(s.pendingApprovals).toEqual(["a", "b"]);
     expect(JSON.stringify(s.asks)).not.toMatch(/secret|srv__do/);
   });

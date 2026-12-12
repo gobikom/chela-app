@@ -132,6 +132,8 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   // The action cannot be read in full (not shown at all: blank or the F1 fallback; withheld; or cut): steer
   // to Deny, and only a deliberate click (no shortcut) allows it.
   const notWhole = view === null || view.kind !== "whole";
+  // The Allow shortcut is offered only once the whole command is on screen (details open); a click is always possible.
+  const shortcut = !notWhole && open;
   const warning = view === null ? "approval.not_shown"
     : view.kind === "unsafe" ? "approval.unsafe_details" : "approval.partial";
 
@@ -143,7 +145,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
     if (!deny && !allow) return;
     event.preventDefault();
     event.stopPropagation();
-    if (allow && notWhole) return;
+    if (allow && !shortcut) return;
     answer(allow ? "once" : "reject");
   };
 
@@ -196,11 +198,11 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       )}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" aria-disabled={blocked || undefined}
-          aria-keyshortcuts={notWhole ? undefined : "Meta+Enter Control+Enter"}
+          aria-keyshortcuts={shortcut ? "Meta+Enter Control+Enter" : undefined}
           aria-describedby={notWhole ? partial : undefined}
           onClick={() => answer("once")}
           className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
-          {t("approval.allow")} {!notWhole && <Kbd>{allowKeys()}</Kbd>}
+          {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
         </button>
         {sending && <span role="status" className="text-[13px] text-muted">{t("approval.sending")}</span>}
         {stopping && !sending && <span role="status" className="text-[13px] text-muted">{t("approval.stopping")}</span>}
