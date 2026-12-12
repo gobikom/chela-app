@@ -25,6 +25,9 @@ unicode-normalization = { version = "0.1.26", default-features = false }
 [target.'cfg(unix)'.dependencies]
 # stat(2) in the spawn's pre_exec (async-signal-safe, no allocation) and F_GETPATH (#196).
 libc = "0.2"
+# Handle-based folder walk for the changed-files snapshot (#215): openat/fstatat with no link
+# followed. Already in Cargo.lock (tempfile); no new crate.
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }

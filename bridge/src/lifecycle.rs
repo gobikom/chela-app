@@ -353,14 +353,11 @@ struct Shared {
 }
 
 /// The folder a task is compared in, before a prompt and after its turn (#215). The bridge reads
-/// it in process only (see `snapshot`): no process is started and no link is followed.
+/// it in process only (see `snapshot`): no process is started and no link is followed. It holds
+/// the folder as an open handle taken at launch; no walk resolves the path again.
 #[derive(Clone)]
 struct FolderWatch {
-    root: PathBuf,
-    /// The folder's identity when the task started: a swapped folder is never walked.
-    id: crate::snapshot::RootId,
-    /// Whether commands are confined to the folder, so a complete comparison can clear `unlisted`.
-    confined: bool,
+    pin: std::sync::Arc<crate::snapshot::Pin>,
 }
 
 /// The walk before a prompt may take this long; the prompt waits for it, so it stays short.
@@ -375,7 +372,7 @@ type Compared = (u64, Option<Vec<Vec<String>>>);
 
 impl FolderWatch {
     /// `None` (no comparison, today's behaviour) without a folder, for a read-only task (nothing
-    /// can change), or when the folder is not a plain folder now.
+    /// can change), when the folder is not a plain folder now, or where there are no handles.
     fn of(
         root: Option<&std::path::Path>,
         sandbox: Option<crate::wire::SandboxPreset>,
@@ -383,33 +380,24 @@ impl FolderWatch {
         if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
             return None;
         }
-        let root = root?;
         Some(Self {
-            root: root.to_owned(),
-            id: crate::snapshot::root_id(root)?,
-            confined: crate::wire::confines(sandbox),
+            pin: std::sync::Arc::new(crate::snapshot::Pin::at(root?)?),
         })
     }
 
     /// The walk before a prompt. Only a complete one is kept: without it there is nothing to
-    /// compare against and `unlisted` stays as it is.
+    /// compare against and the turn adds no rows.
     async fn before(&self) -> Option<crate::snapshot::Snapshot> {
-        let snap = crate::snapshot::take_bounded(
-            self.root.clone(),
-            Some(self.id),
-            BEFORE_BUDGET,
-            BEFORE_WAIT,
-        )
-        .await;
+        let snap =
+            crate::snapshot::take_bounded(self.pin.clone(), BEFORE_BUDGET, BEFORE_WAIT).await;
         snap.is_complete().then_some(snap)
     }
 
     /// Walks again beside the driver and sends the comparison back, tagged with its turn.
     fn after(&self, before: crate::snapshot::Snapshot, turn: u64, done: mpsc::Sender<Compared>) {
-        let (root, id) = (self.root.clone(), self.id);
+        let pin = self.pin.clone();
         tokio::spawn(async move {
-            let after =
-                crate::snapshot::take_bounded(root, Some(id), AFTER_BUDGET, AFTER_WAIT).await;
+            let after = crate::snapshot::take_bounded(pin, AFTER_BUDGET, AFTER_WAIT).await;
             let changed = crate::snapshot::diff(&before, &after);
             // Counts only, never a path.
             tracing::debug!(
@@ -622,8 +610,8 @@ async fn drive(
                 }
             }
             Some((of, changed)) = results.recv() => {
-                if of == turn && let Some(watch) = &state.watch {
-                    session.apply_snapshot(changed.as_deref(), watch.confined);
+                if of == turn && state.watch.is_some() {
+                    session.apply_snapshot(changed.as_deref());
                     publish(&session);
                 }
             }
@@ -644,9 +632,6 @@ async fn drive(
                         {
                             turn += 1;
                             before = watch.before().await;
-                            if before.is_some() {
-                                session.begin_snapshot_turn();
-                            }
                         }
                         input.send_claimed(claim, "prompt", None, json!({"text": text})).await
                     }
@@ -1316,11 +1301,7 @@ mod watch_tests {
         let link = root.join("link");
         std::os::unix::fs::symlink(&root, &link).unwrap();
         assert!(watch(Some(&link), None).is_none(), "a link is never a root");
-        let danger = watch(Some(&root), Some(SandboxPreset::DangerFullAccess)).unwrap();
-        assert!(
-            !danger.confined,
-            "full access never clears the unlisted line"
-        );
+        assert!(watch(Some(&root), Some(SandboxPreset::DangerFullAccess)).is_some());
     }
 
     #[test]

@@ -306,8 +306,6 @@ pub struct ChangeSet {
     /// must not read as an unknown tool. At most [`MAX_PENDING`]; cleared at turn end.
     blocked: VecDeque<String>,
     snapshot: ChangedFiles,
-    /// `unlisted` as it stood when the current turn began ([`ChangeSet::begin_turn`]).
-    held_unlisted: bool,
 }
 
 impl ChangeSet {
@@ -323,15 +321,8 @@ impl ChangeSet {
         &self.snapshot
     }
 
-    /// A prompt is about to start a turn whose changes a folder comparison will list: remember
-    /// whether the list was already incomplete, so [`Self::settle_unlisted`] never clears what an
-    /// earlier turn left behind.
-    pub fn begin_turn(&mut self) {
-        self.held_unlisted = self.snapshot.unlisted;
-    }
-
     /// One path from the folder comparison, as names relative to the work folder (#215). It
-    /// goes through the same name rule and length cap as a file-tool path; one that fails is
+    /// goes through the same name rule and length cap as a file-tool path (it only adds a row, it never touches `unlisted`); one that fails is
     /// only counted in `unshown`, never stored. Text only, like the rest of this module.
     pub fn add_relative(&mut self, parts: &[String]) {
         if parts.is_empty() {
@@ -344,15 +335,6 @@ impl ChangeSet {
             Classified::Shown(shown)
         };
         self.add(classified);
-    }
-
-    /// The folder comparison for this turn finished. Only a complete one, on a platform that
-    /// confines commands to the folder, can show that no change went unlisted, so only then does
-    /// `unlisted` fall back to what it was before the turn. Otherwise it is left as it is.
-    pub fn settle_unlisted(&mut self, complete: bool, confined: bool) {
-        if complete && confined {
-            self.snapshot.unlisted = self.held_unlisted;
-        }
     }
 
     /// A `tool_call`: classify now, so the raw input is never kept. An id over [`MAX_CALL_ID`]
@@ -1064,23 +1046,15 @@ mod tests {
     }
 
     #[test]
-    fn settle_unlisted_clears_only_what_this_turn_set_and_only_when_sure() {
-        let turn = |held: bool, complete: bool, confined: bool| {
-            let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
-            s.snapshot.unlisted = held;
-            s.begin_turn();
-            s.on_call("1", "bash", "{}");
-            s.on_result("1", Some(false)); // a command ran: unlisted
-            assert!(s.snapshot().unlisted);
-            s.settle_unlisted(complete, confined);
-            s.snapshot().unlisted
-        };
-        // (held from an earlier turn, complete, confined) -> unlisted afterwards
-        assert!(!turn(false, true, true));
-        assert!(turn(true, true, true)); // an earlier turn's gap stays
-        assert!(turn(false, false, true)); // the comparison did not finish
-        assert!(turn(false, true, false)); // nothing confines commands to the folder
-        assert!(turn(false, false, false));
+    fn add_relative_never_touches_unlisted() {
+        let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        s.on_call("1", "bash", "{}");
+        s.on_result("1", Some(false)); // a command ran: unlisted
+        s.add_relative(&parts("a.txt"));
+        assert!(s.snapshot().unlisted, "adding rows never clears it");
+        let mut quiet = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        quiet.add_relative(&parts("a.txt"));
+        assert!(!quiet.snapshot().unlisted, "and never sets it");
     }
 
     #[test]

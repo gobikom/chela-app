@@ -189,12 +189,12 @@ impl Rig {
         self.connect_with("/ws", &[]).await.unwrap()
     }
 
-    /// Where a fake that wrote `echo $$ > "$REC.pid"` left its pid.
     /// The task's folder for a rig made with [`rig_task`]: the one the bridge compares.
     pub fn work(&self) -> PathBuf {
         self._dir.path().join("work")
     }
 
+    /// Where a fake that wrote `echo $$ > "$REC.pid"` left its pid.
     pub fn pid_file(&self) -> PathBuf {
         let mut name = self.rec.clone().into_os_string();
         name.push(".pid");

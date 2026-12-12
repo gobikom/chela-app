@@ -52,7 +52,7 @@ async fn run(rig: &Rig) -> ChangedFiles {
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let now = rig.changes().borrow().clone();
-        if now == last && now.unlisted == !wire::folder_confined() {
+        if now == last && now.unlisted {
             break;
         }
         last = now;
@@ -86,9 +86,9 @@ async fn commands_that_create_edit_and_delete_files_are_listed() {
         ["a.txt", "b.txt", "c.txt", "sub/d.txt"]
     );
     assert_eq!((changed.more, changed.outside, changed.unshown), (0, 0, 0));
-    // The bash call left `unlisted`; a complete comparison clears it only where commands are
-    // confined to the folder.
-    assert_eq!(changed.unlisted, !wire::folder_confined());
+    // The comparison only adds rows: the bash call's `unlisted` line stays, even though the walk
+    // was complete.
+    assert!(changed.unlisted);
 }
 
 #[tokio::test]

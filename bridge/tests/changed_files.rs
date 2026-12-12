@@ -13,10 +13,10 @@ fn empty() -> Value {
     json!({"type":"changed_files","files":[],"more":0,"outside":0,"unshown":0,"unlisted":false})
 }
 
-/// The bash run leaves `unlisted` set; where commands are confined to the folder, the folder
-/// comparison after the turn finds nothing else changed and clears it (#215).
+/// The bash run leaves `unlisted` set; the folder comparison (#215) only adds rows and never
+/// clears it.
 fn unlisted() -> bool {
-    !chela_bridge::wire::folder_confined()
+    true
 }
 
 fn done() -> Value {
