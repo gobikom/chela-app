@@ -200,6 +200,11 @@ pub struct Handle {
     /// The files chela's file tools changed in this task (item 5; see `Session::changes`). A
     /// read-only mirror for controller sockets; kept after chela is gone.
     pub changes: watch::Sender<ChangedFiles>,
+    /// How many baseline walks have resolved (complete or not) in this task; `None` where the
+    /// folder is not compared. Lets a test write its fixture only once the turn's baseline is
+    /// taken. Read by nothing in the bridge.
+    #[doc(hidden)]
+    pub baselines: Option<watch::Sender<u64>>,
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
     pub(crate) info: TaskInfo,
@@ -228,6 +233,7 @@ impl Handle {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             changes: watch::channel(ChangedFiles::default()).0,
+            baselines: None,
             approval_channel: true,
             info: TaskInfo {
                 folder: "/w".into(),
@@ -298,6 +304,7 @@ impl Handle {
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
+    let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let counts = counts_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
@@ -330,6 +337,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
         approval,
         sandbox_unavailable,
         changes,
+        baselines,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         info,
         counts,
@@ -359,6 +367,8 @@ struct Shared {
 #[derive(Clone)]
 struct FolderWatch {
     pin: std::sync::Arc<crate::snapshot::Pin>,
+    /// Counts resolved baselines (see [`Handle::baselines`]); nobody need be listening.
+    resolved: watch::Sender<u64>,
 }
 
 /// Both walks run beside the driver, which never waits for one.
@@ -389,6 +399,7 @@ impl FolderWatch {
         }
         Some(Self {
             pin: std::sync::Arc::new(crate::snapshot::Pin::of(folder)?),
+            resolved: watch::channel(0).0,
         })
     }
 
@@ -398,9 +409,11 @@ impl FolderWatch {
     fn before(&self) -> Baseline {
         let (tx, rx) = oneshot::channel();
         let pin = self.pin.clone();
+        let resolved = self.resolved.clone();
         tokio::spawn(async move {
             let snap = crate::snapshot::take_bounded(pin, WALK_BUDGET, WALK_WAIT).await;
             let _ = tx.send(snap.is_complete().then(|| Arc::new(snap)));
+            resolved.send_modify(|n| *n += 1);
         });
         rx
     }
@@ -953,7 +966,10 @@ mod tests {
             sandbox_unavailable: watch::channel(false).0,
             changes: changes.clone(),
             root: None,
-            watch: Some(FolderWatch { pin }),
+            watch: Some(FolderWatch {
+                pin,
+                resolved: watch::channel(0).0,
+            }),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1367,6 +1383,7 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
+                baselines: None,
                 approval_channel: true,
                 info: TaskInfo {
                     folder: "/w".into(),

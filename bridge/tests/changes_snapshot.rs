@@ -13,6 +13,18 @@ const PROMPT: &str = r#"{"type":"prompt","text":"go"}"#;
 /// The walks are capped process-wide, so these tests take turns.
 static TURNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Shell that holds a fake chela until the test releases its `n`th prompt ([`release`]): the
+/// fixture then never writes while that prompt's baseline walk may still be reading.
+fn wait_go(n: u32) -> String {
+    format!("until [ -e \"$(dirname \"$REC\")/go{n}\" ]; do sleep 0.01; done")
+}
+
+/// Waits for the task's `n`th baseline to resolve, then lets the fake chela go on.
+async fn release(rig: &Rig, n: u32) {
+    rig.baseline_resolved(n.into()).await;
+    std::fs::write(rig.work().with_file_name(format!("go{n}")), "").unwrap();
+}
+
 /// A fake chela whose one turn runs `commands` in the task folder (`$W`) and reports a bash call.
 fn turn(commands: &str) -> String {
     turn_in("\"$(dirname \"$REC\")/work\"", commands)
@@ -35,7 +47,8 @@ fn turn_in(work: &str, commands: &str) -> String {
             .join(" ")
     };
     format!(
-        "W={work}\nread -r go\nprintf '%s\\n' {}\n{commands}\nprintf '%s\\n' {}\ncat >> \"$REC\"",
+        "W={work}\nread -r go\n{}\nprintf '%s\\n' {}\n{commands}\nprintf '%s\\n' {}\ncat >> \"$REC\"",
+        wait_go(1),
         quote(&lines),
         quote(&end)
     )
@@ -45,6 +58,7 @@ fn turn_in(work: &str, commands: &str) -> String {
 async fn run(rig: &Rig) -> ChangedFiles {
     let mut ws = rig.connect().await;
     send(&mut ws, PROMPT).await;
+    release(rig, 1).await;
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(10), next_any(&mut ws))
             .await
@@ -284,17 +298,18 @@ async fn a_queued_prompt_and_the_turn_it_waited_behind_get_no_rows() {
 #[tokio::test]
 async fn an_edit_made_while_idle_between_turns_is_never_listed() {
     let _turn = TURNS.lock().await;
-    let turn_of = |name: &str| {
+    let turn_of = |name: &str, n: u32| {
         vec![
             READ.to_string(),
+            wait_go(n),
             emit(START),
             format!("echo x > \"$W/{name}\""),
             emit(BASH),
             emit(END),
         ]
     };
-    let mut parts = turn_of("a.txt");
-    parts.extend(turn_of("c.txt"));
+    let mut parts = turn_of("a.txt", 1);
+    parts.extend(turn_of("c.txt", 2));
     let rig = rig_task(
         &script(&parts),
         wire::WRITE_TIMEOUT,
@@ -304,10 +319,12 @@ async fn an_edit_made_while_idle_between_turns_is_never_listed() {
     .await;
     let mut ws = rig.connect().await;
     send(&mut ws, PROMPT).await;
+    release(&rig, 1).await;
     until(&mut ws, "turn_ended", 1).await;
     assert_eq!(settled(&rig).await.files, ["a.txt"]);
     std::fs::write(rig.work().join("between.txt"), "x").unwrap();
     send(&mut ws, PROMPT).await;
+    release(&rig, 2).await;
     until(&mut ws, "turn_ended", 1).await;
     assert_eq!(sorted(settled(&rig).await.files), ["a.txt", "c.txt"]);
 }
@@ -322,6 +339,7 @@ async fn another_inputs_rejected_ack_leaves_the_prompts_baseline() {
         READ.into(),
         "IID=$ID".into(),
         READ.into(), // the prompt
+        wait_go(1),
         ack.into(),
         emit(START),
         "echo x > \"$W/c.txt\"".into(),
@@ -332,6 +350,7 @@ async fn another_inputs_rejected_ack_leaves_the_prompts_baseline() {
     let mut ws = rig.connect().await;
     send(&mut ws, r#"{"type":"interrupt"}"#).await;
     send(&mut ws, PROMPT).await;
+    release(&rig, 1).await;
     until(&mut ws, "turn_ended", 1).await;
     assert_eq!(settled(&rig).await.files, ["c.txt"]);
 }
@@ -346,6 +365,7 @@ async fn a_rejected_ack_for_the_prompt_drops_its_baseline() {
         READ.into(),
         ack.into(),
         READ.into(),
+        wait_go(2),
         emit(START),
         "echo x > \"$W/c.txt\"".into(),
         emit(BASH),
@@ -358,6 +378,7 @@ async fn a_rejected_ack_for_the_prompt_drops_its_baseline() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     std::fs::write(rig.work().join("between.txt"), "x").unwrap();
     send(&mut ws, PROMPT).await;
+    release(&rig, 2).await;
     until(&mut ws, "turn_ended", 1).await;
     assert_eq!(settled(&rig).await.files, ["c.txt"]);
 }

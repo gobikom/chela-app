@@ -123,31 +123,37 @@ struct FileArgs<'a> {
 /// `root: None` (no known folder): an absolute path is outside, a relative one is read against
 /// a virtual `/`. Text only: never touches the disk.
 pub fn classify(root: Option<&Path>, input: &str) -> Classified {
+    classify_keyed(root, input).0
+}
+
+/// [`classify`], plus (for a name that cannot be shown) a hash of the name, so the same unsafe
+/// name is counted once however many rows name it. The name itself is never kept.
+fn classify_keyed(root: Option<&Path>, input: &str) -> (Classified, Option<u64>) {
     // chela sends an object; serde would also read a struct from an array, so refuse that first.
     if !input.trim_start().starts_with('{') {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     }
     let Ok(FileArgs { path: Some(raw) }) = serde_json::from_str::<FileArgs>(input) else {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     };
     if raw.is_empty() || raw.len() > MAX_INPUT_PATH {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     }
     // Windows (rule v2 item 7): a `:` anywhere but a leading `C:\` drive is an alternate data
     // stream (`a.txt:s`) or a drive-relative path (`a:b`). Checked on the raw text, before
     // `Path` reads `a:` as a drive prefix and the name comes out Outside instead.
     if cfg!(windows) && stream_colon(&raw) {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     }
     let path = Path::new(raw.as_ref());
     if path.components().any(|c| c == Component::ParentDir) {
-        return Classified::Unshown; // text alone cannot tell where `..` leads past a symlink
+        return (Classified::Unshown, None); // text alone cannot tell where `..` leads past a symlink
     }
     let plain = root.map(strip_verbatim);
     let base = plain.as_deref().unwrap_or(Path::new("/"));
     let joined = if path.is_absolute() {
         if root.is_none() {
-            return Classified::Outside;
+            return (Classified::Outside, None);
         }
         path.to_path_buf()
     } else {
@@ -155,20 +161,21 @@ pub fn classify(root: Option<&Path>, input: &str) -> Classified {
     };
     let normal = normalize(&joined);
     let Ok(rel) = normal.strip_prefix(base) else {
-        return Classified::Outside;
+        return (Classified::Outside, None);
     };
     let parts: Vec<_> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
     if parts.is_empty() {
-        return Classified::Unshown; // the work folder itself is not a file
+        return (Classified::Unshown, None); // the work folder itself is not a file
     }
     let shown = parts.join("/");
     if unsafe_name(&parts) || shown.chars().count() > MAX_SHOWN_CHARS {
-        return Classified::Unshown;
+        let key = Some(name_key(&shown));
+        return (Classified::Unshown, key);
     }
-    Classified::Shown(shown)
+    (Classified::Shown(shown), None)
 }
 
 /// Whether a name cannot be drawn so that it reads as exactly itself: any part fails the shared
@@ -292,7 +299,8 @@ fn normalize(path: &Path) -> PathBuf {
 /// What a started tool call will mean once its result arrives.
 #[derive(Debug)]
 enum Call {
-    Write(Classified),
+    /// The classified path, and for an unsafe name the hash of it ([`name_key`]).
+    Write(Classified, Option<u64>),
     ReadOnly,
     Other,
 }
@@ -310,17 +318,40 @@ pub struct ChangeSet {
     /// (a tool row and the folder comparison name the same file). At most [`MAX_EVICTED`]; past
     /// that an evicted path is only counted, and may be counted again if it comes back.
     evicted: HashSet<u64>,
+    /// Hashes of the names counted in `unshown`, so one unsafe name is counted once across tool
+    /// rows and folder rows. Never the name. At most [`MAX_EVICTED`]; past that a name is only
+    /// counted.
+    unshown_seen: HashSet<u64>,
 }
 
 /// Bound on the evicted-path memory: 8 bytes each, so at most about 160 KiB per task.
 const MAX_EVICTED: usize = 20_000;
+
+/// A name as the platform's file system compares it. macOS (case-insensitive APFS): `Notes.txt`
+/// and `notes.txt` are one file, so NFC and simple case folding. Elsewhere the folder is not
+/// compared and names are exact.
+#[cfg(target_os = "macos")]
+fn fold(name: &str) -> Cow<'_, str> {
+    use unicode_normalization::UnicodeNormalization;
+    Cow::Owned(name.nfc().collect::<String>().to_lowercase())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fold(name: &str) -> Cow<'_, str> {
+    Cow::Borrowed(name)
+}
 
 fn path_key(path: &str) -> u64 {
     use std::hash::BuildHasher;
     // One random state per process: the key never leaves memory.
     static STATE: std::sync::OnceLock<std::collections::hash_map::RandomState> =
         std::sync::OnceLock::new();
-    STATE.get_or_init(Default::default).hash_one(path)
+    STATE.get_or_init(Default::default).hash_one(&*fold(path))
+}
+
+/// The key of an unshown name: the same hash as a path, kept in its own set.
+fn name_key(name: &str) -> u64 {
+    path_key(name)
 }
 
 impl ChangeSet {
@@ -344,18 +375,24 @@ impl ChangeSet {
             return;
         }
         let shown = parts.join("/");
-        let classified = if unsafe_name(parts) || shown.chars().count() > MAX_SHOWN_CHARS {
-            Classified::Unshown
-        } else {
-            Classified::Shown(shown)
-        };
-        // Already counted (listed rows only move to the front; evicted ones are in `more`).
-        if let Classified::Shown(path) = &classified
-            && self.evicted.contains(&path_key(path))
+        if unsafe_name(parts) || shown.chars().count() > MAX_SHOWN_CHARS {
+            self.add_keyed(Classified::Unshown, Some(name_key(&shown)));
+            return;
+        }
+        // Already counted: an evicted path is in `more`, and a listed name that differs only in
+        // case is the same file (a tool row names it as chela wrote it, the folder as it is on
+        // disk). An identical listed name only moves to the front.
+        let folded = fold(&shown);
+        if self.evicted.contains(&path_key(&shown))
+            || self
+                .snapshot
+                .files
+                .iter()
+                .any(|f| *f != shown && fold(f) == folded)
         {
             return;
         }
-        self.add(classified);
+        self.add(Classified::Shown(shown));
     }
 
     /// A `tool_call`: classify now, so the raw input is never kept. An id over [`MAX_CALL_ID`]
@@ -365,7 +402,10 @@ impl ChangeSet {
             return;
         }
         let call = if WRITE_TOOLS.contains(&name) {
-            Call::Write(classify(self.root.as_deref(), input))
+            {
+                let (classified, key) = classify_keyed(self.root.as_deref(), input);
+                Call::Write(classified, key)
+            }
         } else if read_only(name) {
             Call::ReadOnly
         } else {
@@ -392,9 +432,9 @@ impl ChangeSet {
             return;
         }
         match (self.take(id), is_error) {
-            (Some(Call::Write(classified)), Some(false)) => self.add(classified),
-            (Some(Call::Write(_)), Some(true)) | (Some(Call::ReadOnly), _) => {}
-            (Some(Call::Write(_) | Call::Other), _) | (None, _) => self.snapshot.unlisted = true,
+            (Some(Call::Write(classified, key)), Some(false)) => self.add_keyed(classified, key),
+            (Some(Call::Write(..)), Some(true)) | (Some(Call::ReadOnly), _) => {}
+            (Some(Call::Write(..) | Call::Other), _) | (None, _) => self.snapshot.unlisted = true,
         }
     }
 
@@ -429,6 +469,19 @@ impl ChangeSet {
     fn take(&mut self, id: &str) -> Option<Call> {
         let at = self.pending.iter().position(|(pending, _)| pending == id)?;
         self.pending.remove(at).map(|(_, call)| call)
+    }
+
+    /// `add`, counting an unsafe name (`key`) only the first time it is seen.
+    fn add_keyed(&mut self, classified: Classified, key: Option<u64>) {
+        if let (Classified::Unshown, Some(key)) = (&classified, key) {
+            if self.unshown_seen.contains(&key) {
+                return;
+            }
+            if self.unshown_seen.len() < MAX_EVICTED {
+                self.unshown_seen.insert(key);
+            }
+        }
+        self.add(classified);
     }
 
     fn add(&mut self, classified: Classified) {
@@ -1097,6 +1150,41 @@ mod tests {
         write(&mut s, "again", "f0.txt", true);
         let snap = s.snapshot();
         assert_eq!(snap.files.len() + snap.more as usize, total);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_case_alias_of_a_tool_row_is_one_file() {
+        let mut s = set();
+        write(&mut s, "1", "notes.txt", true);
+        s.add_relative(&parts("Notes.txt"));
+        let snap = s.snapshot();
+        assert_eq!(snap.files, ["notes.txt"]);
+        assert_eq!(snap.files.len() + snap.more as usize, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_case_alias_of_an_evicted_tool_row_is_not_counted_again() {
+        let mut s = set();
+        let total = MAX_FILES + 1;
+        for n in 0..total {
+            write(&mut s, &n.to_string(), &format!("f{n}.txt"), true);
+        }
+        s.add_relative(&[String::from("F0.txt")]);
+        let snap = s.snapshot();
+        assert_eq!(snap.files.len() + snap.more as usize, total);
+    }
+
+    #[test]
+    fn an_unsafe_name_is_counted_once_across_tool_and_folder_rows() {
+        let mut s = set();
+        write(&mut s, "1", " notes.txt", true);
+        s.add_relative(&parts(" notes.txt"));
+        assert_eq!(s.snapshot().unshown, 1);
+        // A different unsafe name still counts.
+        s.add_relative(&parts("tab\there.txt"));
+        assert_eq!(s.snapshot().unshown, 2);
     }
 
     #[test]

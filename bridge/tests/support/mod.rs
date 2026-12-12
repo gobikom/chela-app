@@ -165,6 +165,23 @@ impl Rig {
         &self._handle.approval
     }
 
+    /// Resolves once the `n`th baseline walk of this task has finished (complete or not): from
+    /// then on a fixture's writes cannot land inside that baseline. At once where the folder is
+    /// not compared; panics if the walk never resolves.
+    pub async fn baseline_resolved(&self, n: u64) {
+        let Some(resolved) = self._handle.baselines.as_ref() else {
+            return;
+        };
+        let mut seen = resolved.subscribe();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            seen.wait_for(|done| *done >= n),
+        )
+        .await
+        .expect("the baseline never resolved")
+        .unwrap();
+    }
+
     /// The real driver's changed-files watch (item 5), for lag tests.
     pub fn changes(&self) -> &tokio::sync::watch::Sender<chela_bridge::changes::ChangedFiles> {
         &self._handle.changes
