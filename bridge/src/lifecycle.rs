@@ -25,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -361,12 +361,14 @@ struct FolderWatch {
     pin: std::sync::Arc<crate::snapshot::Pin>,
 }
 
-/// The walk before a prompt may take this long; the prompt waits for it, so it stays short.
-const BEFORE_BUDGET: Duration = Duration::from_secs(2);
-const BEFORE_WAIT: Duration = Duration::from_secs(3);
-/// The walk after a turn runs beside the driver; it may take longer.
-const AFTER_BUDGET: Duration = Duration::from_secs(5);
-const AFTER_WAIT: Duration = Duration::from_secs(6);
+/// Both walks run beside the driver, which never waits for one.
+const WALK_BUDGET: Duration = Duration::from_secs(5);
+const WALK_WAIT: Duration = Duration::from_secs(6);
+
+/// A baseline walk that may still be running: `Some(snapshot)` once it finished complete,
+/// `None` if it could not. Read with `try_recv` at turn end; a walk still pending then gives
+/// the turn no rows.
+type Baseline = oneshot::Receiver<Option<Arc<crate::snapshot::Snapshot>>>;
 
 /// One finished comparison: the turn it belongs to, and the changed paths (`None`: incomplete).
 type Compared = (u64, Option<Vec<Vec<String>>>);
@@ -390,12 +392,17 @@ impl FolderWatch {
         })
     }
 
-    /// The walk before a prompt. Only a complete one is kept: without it there is nothing to
-    /// compare against and the turn adds no rows.
-    async fn before(&self) -> Option<Arc<crate::snapshot::Snapshot>> {
-        let snap =
-            crate::snapshot::take_bounded(self.pin.clone(), BEFORE_BUDGET, BEFORE_WAIT).await;
-        snap.is_complete().then(|| Arc::new(snap))
+    /// Starts the walk before a prompt, detached, and returns at once: the driver never awaits a
+    /// walk, so chela's events (a final one included) are never held behind it. Only a complete
+    /// walk is kept: without it there is nothing to compare against and the turn adds no rows.
+    fn before(&self) -> Baseline {
+        let (tx, rx) = oneshot::channel();
+        let pin = self.pin.clone();
+        tokio::spawn(async move {
+            let snap = crate::snapshot::take_bounded(pin, WALK_BUDGET, WALK_WAIT).await;
+            let _ = tx.send(snap.is_complete().then(|| Arc::new(snap)));
+        });
+        rx
     }
 
     /// Walks again beside the driver and sends the comparison back, tagged with its turn.
@@ -407,7 +414,7 @@ impl FolderWatch {
     ) {
         let pin = self.pin.clone();
         tokio::spawn(async move {
-            let after = crate::snapshot::take_bounded(pin, AFTER_BUDGET, AFTER_WAIT).await;
+            let after = crate::snapshot::take_bounded(pin, WALK_BUDGET, WALK_WAIT).await;
             let changed = crate::snapshot::diff(&before, &after);
             // Counts only, never a path.
             tracing::debug!(
@@ -424,7 +431,7 @@ impl FolderWatch {
 /// The turn that is open: what it is compared against, if anything, and whether another prompt
 /// was sent while it ran (then its rows could include that prompt's edits, so it adds none).
 struct Open {
-    before: Option<Arc<crate::snapshot::Snapshot>>,
+    before: Option<Baseline>,
     tainted: bool,
 }
 
@@ -433,14 +440,14 @@ struct Open {
 /// only when it was sent with no turn open and no other prompt waiting.
 struct Sent {
     id: String,
-    before: Option<Arc<crate::snapshot::Snapshot>>,
+    before: Option<Baseline>,
 }
 
 /// What a turn start takes from the prompts waiting: the baseline of the one prompt it can be
 /// matched to, or `None` (no rows). Only a lone prompt is matched: with several waiting, a turn
 /// cannot be told apart from a prompt chela dropped, and a later one was sent after this one's
 /// baseline was taken.
-fn claim_before(sent: &mut Vec<Sent>) -> Option<Arc<crate::snapshot::Snapshot>> {
+fn claim_before(sent: &mut Vec<Sent>) -> Option<Baseline> {
     if sent.is_empty() {
         return None;
     }
@@ -641,7 +648,9 @@ async fn drive(
                 if ends_turn(&event)
                     && let Some(was) = open.take()
                     && let Some(watch) = &state.watch
-                    && let Some(before) = was.before.filter(|_| !was.tainted)
+                    && let Some(mut before) = was.before.filter(|_| !was.tainted)
+                    // A baseline still being taken (or failed) leaves the turn without rows.
+                    && let Ok(Some(before)) = before.try_recv()
                 {
                     watch.after(before, turn, compared.clone());
                 }
@@ -688,7 +697,7 @@ async fn drive(
                             // the turn it was sent during adds no rows either: what changed
                             // while chela was idle would show up as that turn's.
                             let before = match (&mut open, sent.is_empty()) {
-                                (None, true) => watch.before().await,
+                                (None, true) => Some(watch.before()),
                                 (Some(turn_open), _) => {
                                     turn_open.tainted = true;
                                     None
@@ -922,6 +931,60 @@ mod tests {
             .unwrap();
         assert_eq!(event, SANDBOX_NOTICE);
         assert!(*flag.borrow());
+        drop((send, driver, pipe));
+    }
+
+    /// #215: a stalled before-walk never holds up the prompt or chela's events.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stalled_baseline_walk_does_not_delay_chelas_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin = Arc::new(crate::snapshot::Pin::at(dir.path()).unwrap());
+        let _held = crate::snapshot::stall_walks_of(&pin);
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(1);
+        let (out, mut events) = broadcast::channel(8);
+        let (changes, _keep) = (watch::channel(ChangedFiles::default()).0, ());
+        let state = Shared {
+            stopped: watch::channel(None).0,
+            approval: watch::channel(false).0,
+            sandbox_unavailable: watch::channel(false).0,
+            changes: changes.clone(),
+            root: None,
+            watch: Some(FolderWatch { pin }),
+        };
+        let driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        send.send(UiCommand::Prompt { text: "go".into() })
+            .await
+            .unwrap();
+        // Well under chela's 500 ms drain; the old inline wait held these for 3 s.
+        let prompt_sent = Instant::now();
+        for expect in ["started", "text", "ended"] {
+            let event = timeout(Duration::from_millis(400), events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{expect} was held behind the walk"))
+                .unwrap();
+            match (expect, &event) {
+                ("started", UiEvent::TurnStarted)
+                | ("text", UiEvent::Text { .. })
+                | ("ended", UiEvent::TurnEnded { .. }) => {}
+                _ => panic!("unexpected {event:?} for {expect}"),
+            }
+        }
+        assert!(prompt_sent.elapsed() < Duration::from_millis(500));
+        // The baseline never finished, so the turn gets no rows.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*changes.borrow(), ChangedFiles::default());
         drop((send, driver, pipe));
     }
 
@@ -1383,7 +1446,11 @@ mod watch_tests {
     fn sent(id: &str, walked: bool) -> Sent {
         Sent {
             id: id.into(),
-            before: walked.then(|| Arc::new(crate::snapshot::Snapshot::default())),
+            before: walked.then(|| {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(Some(Arc::new(crate::snapshot::Snapshot::default())));
+                rx
+            }),
         }
     }
 

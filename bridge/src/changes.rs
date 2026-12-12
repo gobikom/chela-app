@@ -16,7 +16,7 @@
 use crate::protocol::UiEvent;
 use std::{
     borrow::Cow,
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Component, Path, PathBuf},
 };
 
@@ -306,6 +306,21 @@ pub struct ChangeSet {
     /// must not read as an unknown tool. At most [`MAX_PENDING`]; cleared at turn end.
     blocked: VecDeque<String>,
     snapshot: ChangedFiles,
+    /// Hashes of the paths evicted into `more`, so a path counted once is never counted again
+    /// (a tool row and the folder comparison name the same file). At most [`MAX_EVICTED`]; past
+    /// that an evicted path is only counted, and may be counted again if it comes back.
+    evicted: HashSet<u64>,
+}
+
+/// Bound on the evicted-path memory: 8 bytes each, so at most about 160 KiB per task.
+const MAX_EVICTED: usize = 20_000;
+
+fn path_key(path: &str) -> u64 {
+    use std::hash::BuildHasher;
+    // One random state per process: the key never leaves memory.
+    static STATE: std::sync::OnceLock<std::collections::hash_map::RandomState> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(Default::default).hash_one(path)
 }
 
 impl ChangeSet {
@@ -334,6 +349,12 @@ impl ChangeSet {
         } else {
             Classified::Shown(shown)
         };
+        // Already counted (listed rows only move to the front; evicted ones are in `more`).
+        if let Classified::Shown(path) = &classified
+            && self.evicted.contains(&path_key(path))
+        {
+            return;
+        }
         self.add(classified);
     }
 
@@ -418,11 +439,18 @@ impl ChangeSet {
             Classified::Shown(path) => {
                 if let Some(at) = snap.files.iter().position(|f| *f == path) {
                     snap.files.remove(at);
+                } else if self.evicted.remove(&path_key(&path)) {
+                    // Listed again: it stops being part of `more`.
+                    snap.more = snap.more.saturating_sub(1);
                 }
                 snap.files.insert(0, path);
-                if snap.files.len() > MAX_FILES {
-                    snap.files.pop();
+                if snap.files.len() > MAX_FILES
+                    && let Some(old) = snap.files.pop()
+                {
                     snap.more = snap.more.saturating_add(1);
+                    if self.evicted.len() < MAX_EVICTED {
+                        self.evicted.insert(path_key(&old));
+                    }
                 }
             }
         }
@@ -1043,6 +1071,32 @@ mod tests {
         }
         assert_eq!(s.snapshot().files.len(), MAX_FILES);
         assert_eq!(s.snapshot().more, 3);
+    }
+
+    #[test]
+    fn a_snapshot_of_evicted_tool_rows_counts_nothing_again() {
+        let mut s = set();
+        let total = MAX_FILES + 1;
+        for n in 0..total {
+            write(&mut s, &n.to_string(), &format!("f{n}.txt"), true);
+        }
+        assert_eq!(
+            (s.snapshot().files.len(), s.snapshot().more),
+            (MAX_FILES, 1)
+        );
+        for n in 0..total {
+            s.add_relative(&[format!("f{n}.txt")]);
+        }
+        let snap = s.snapshot();
+        assert_eq!(
+            snap.files.len() + snap.more as usize,
+            total,
+            "distinct files"
+        );
+        // A tool row for an evicted path lists it again without a second count.
+        write(&mut s, "again", "f0.txt", true);
+        let snap = s.snapshot();
+        assert_eq!(snap.files.len() + snap.more as usize, total);
     }
 
     #[test]

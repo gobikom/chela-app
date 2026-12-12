@@ -400,6 +400,19 @@ async fn take_counted(
 #[cfg(test)]
 static STALLED: std::sync::Mutex<Vec<RootId>> = std::sync::Mutex::new(Vec::new());
 
+/// Test-only: holds `pin`'s walks until the guard drops.
+#[cfg(all(test, unix))]
+pub(crate) fn stall_walks_of(pin: &Pin) -> impl Drop + use<> {
+    struct Release(RootId);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            STALLED.lock().unwrap().retain(|id| *id != self.0);
+        }
+    }
+    STALLED.lock().unwrap().push(pin.id);
+    Release(pin.id)
+}
+
 #[cfg(test)]
 fn stall(pin: &Pin) {
     let held = || STALLED.lock().unwrap().contains(&pin.id);
