@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize};
 /// Longest accepted prompt text (B5).
 pub const MAX_TEXT: usize = 64 * 1024;
 
+/// Longest `preview` path accepted, in bytes. A listed path is never longer than the tool input
+/// it came from, which `changes::classify` refuses past `MAX_INPUT_PATH` bytes (it counts a longer
+/// one as unshown), whatever the 300-character row limit would allow in 4-byte characters; so
+/// every path the list can hold fits.
+pub const MAX_PREVIEW_PATH: usize = crate::changes::MAX_INPUT_PATH;
+
 pub(crate) fn valid_prompt(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_TEXT
 }
@@ -40,9 +46,7 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         UiCommand::ApprovalReply { id, nonce, .. } if id.trim().is_empty() || nonce.is_empty() => {
             Err("bad_command")
         }
-        UiCommand::Preview { path }
-            if path.is_empty() || path.len() > crate::changes::MAX_INPUT_PATH =>
-        {
+        UiCommand::Preview { path } if path.is_empty() || path.len() > MAX_PREVIEW_PATH => {
             Err("bad_command")
         }
         _ => Ok(command),

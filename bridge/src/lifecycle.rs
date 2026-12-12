@@ -316,8 +316,20 @@ impl Handle {
 /// `root` is the canonical work folder chela runs in, used as text only to show changed files
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
+    spawn_with_preview_slots(wire, info, root, crate::preview::global_slots())
+}
+
+/// [`spawn`] with the counter of preview reads in flight chosen: the product shares one among
+/// all tasks, a test gives its own so that tests running side by side never take each other's.
+#[doc(hidden)]
+pub fn spawn_with_preview_slots(
+    wire: Wire,
+    info: TaskInfo,
+    root: Option<PathBuf>,
+    slots: &'static std::sync::atomic::AtomicUsize,
+) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
-    let preview = preview_pin(&wire.folder, info.sandbox);
+    let preview = preview_pin(&wire.folder, info.sandbox, slots);
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let compared = watch.as_ref().map(|w| w.compared.clone());
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
@@ -380,7 +392,7 @@ struct Shared {
     /// Set when the folder is compared before and after each turn (#215).
     watch: Option<FolderWatch>,
     /// The launch-pinned folder a file preview reads from (#214); `None`: no preview.
-    preview: Option<Arc<crate::snapshot::Pin>>,
+    preview: Option<crate::preview::Source>,
 }
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
@@ -389,11 +401,13 @@ struct Shared {
 fn preview_pin(
     folder: &crate::folder::Pinned,
     sandbox: Option<crate::wire::SandboxPreset>,
-) -> Option<Arc<crate::snapshot::Pin>> {
+    slots: &'static std::sync::atomic::AtomicUsize,
+) -> Option<crate::preview::Source> {
     if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
         return None;
     }
-    crate::snapshot::Pin::of(folder).map(Arc::new)
+    let pin = Arc::new(crate::snapshot::Pin::of(folder)?);
+    Some(crate::preview::Source { pin, slots })
 }
 
 /// Answers one `preview` command (#214) without waiting for the read: the reply is sent from its
@@ -430,7 +444,7 @@ fn preview_request(
         };
         let _ = out.send(event); // no listener = no controller connected
     }
-    let Some(pin) = state.preview.clone() else {
+    let Some(source) = state.preview.clone() else {
         return reply(out, String::new(), Err(Refusal::Unavailable));
     };
     if !state.changes.borrow().files.contains(&path) {
@@ -440,7 +454,7 @@ fn preview_request(
         return reply(out, path, Err(Refusal::Secret));
     }
     // Started here, in request order: a second request while one is in flight is `busy`.
-    let pending = match preview::start(pin, path.clone(), busy) {
+    let pending = match preview::start(&source, path.clone(), busy) {
         Ok(pending) => pending,
         Err(refusal) => return reply(out, path, Err(refusal)),
     };
@@ -448,14 +462,19 @@ fn preview_request(
     tokio::spawn(async move {
         let result = pending.result().await;
         // The read took time: the list may have moved on (the row evicted, the task changed)
-        // meanwhile. Content goes out only while the path is still listed and still not secret.
+        // meanwhile. Content goes out only while the path is still listed and still not secret,
+        // and the check and the send are one step with respect to an eviction: the list's read
+        // guard (a std lock; the driver's update waits for it) is held across the synchronous
+        // broadcast send, and across no await.
+        let listed = changes.borrow();
         let result = match result {
-            Ok(_) if !changes.borrow().files.contains(&path) || preview::secret_name(&path) => {
+            Ok(_) if !listed.files.contains(&path) || preview::secret_name(&path) => {
                 Err(Refusal::NotListed)
             }
             other => other,
         };
         reply(&out, path, result);
+        drop(listed);
     });
 }
 
@@ -1114,7 +1133,11 @@ mod tests {
             .0,
             root: None,
             watch: None,
-            preview: pinned.then(|| Arc::new(crate::snapshot::Pin::at(root).unwrap())),
+            preview: pinned.then(|| crate::preview::Source {
+                pin: Arc::new(crate::snapshot::Pin::at(root).unwrap()),
+                // Its own counter: tests running side by side never take each other's slots.
+                slots: Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0))),
+            }),
         }
     }
 

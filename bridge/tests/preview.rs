@@ -309,7 +309,7 @@ async fn preview_refuses_unlisted() {
 #[tokio::test]
 async fn preview_command_is_closed_and_bounded() {
     let (_rig, mut ws, _) = listed(&["a.txt"], NONE, ":", |work| put(work, "a.txt", b"a")).await;
-    let long = "a/".repeat(600);
+    let long = "a".repeat(chela_bridge::protocol::MAX_PREVIEW_PATH + 1);
     for bad in [
         json!({"type":"preview","path":""}),
         json!({"type":"preview","path":long}),
@@ -325,6 +325,31 @@ async fn preview_command_is_closed_and_bounded() {
         );
     }
     assert_eq!(ask(&mut ws, "a.txt").await["text"], "a");
+}
+
+/// The longest path the list can hold is 1024 bytes (the file tool's own input limit, which a
+/// 300-character row of 4-byte characters would exceed: that row is counted as unshown, never
+/// listed). Its preview request is accepted and answered for that very path (the file need not
+/// exist: the reply is `not_found`, not `bad_command`); one byte more is a bad command.
+#[tokio::test]
+async fn preview_accepts_every_listable_path_length() {
+    // Four folders of 63 four-byte characters (252 bytes, under a name's 255), then 3: 1024 bytes.
+    let part = |n: usize| "\u{1D400}".repeat(n);
+    let longest = [part(63), part(63), part(63), part(63), part(3)].join("/");
+    assert_eq!(longest.len(), 1024);
+    // 300 characters of 4 bytes: past what a tool input may hold, so never listed.
+    let too_long = [part(63), part(63), part(63), part(63), part(44)].join("/");
+    assert_eq!(too_long.chars().count(), 300);
+    let input = |p: &str| json!({"path": p, "content": "x"}).to_string();
+    assert_eq!(
+        chela_bridge::changes::classify(None, &input(&too_long)),
+        chela_bridge::changes::Classified::Unshown
+    );
+    let (_rig, mut ws, _) = listed(&[longest.as_str()], NONE, ":", |_| {}).await;
+    assert_eq!(ask(&mut ws, &longest).await, refused(&longest, "not_found"));
+    let past = format!("{longest}a");
+    send(&mut ws, &json!({"type":"preview","path":past}).to_string()).await;
+    assert_eq!(frame_of(&mut ws, "error").await["code"], "bad_command");
 }
 
 /// B8: a file of another task is never reachable from this task's socket, even when it is

@@ -105,7 +105,9 @@ pub async fn rig_task_between(
         model: "m1".into(),
         provider: chela_bridge::models::Provider::for_id("m1"),
     };
-    let handle = lifecycle::spawn(wire, info, Some(work));
+    // Its own counter of preview reads: tests running side by side never share the two slots.
+    let slots = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
+    let handle = lifecycle::spawn_with_preview_slots(wire, info, Some(work), slots);
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let token = auth::new_token().unwrap();

@@ -94,25 +94,48 @@ fn fold(part: &str) -> String {
 ///
 /// Names: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, every `id_*` (SSH keys of any
 /// type, `.pub` too), `credentials*` (so `.aws/credentials` too), `.netrc`, `.npmrc`, `.pypirc`,
-/// `.git-credentials`; anything under a `.ssh` folder; and any path with a `.git` component (its
-/// config can hold tokens).
+/// `.git-credentials`, `*.ppk`, `*.jks`, `*.keystore`, `*.tfstate`, `*.tfstate.backup`, `.pgpass`,
+/// `.htpasswd`, `kubeconfig`, `.docker/config.json`; anything under a `.ssh` or `.gnupg` folder;
+/// and any path with a `.git` component (its config can hold tokens).
 pub(crate) fn secret_name(rel: &str) -> bool {
     let mut parts: Vec<String> = rel.split('/').map(fold).collect();
     let Some(name) = parts.pop() else {
         return false;
     };
     // A `.git` at any depth (a nested repository or submodule too) is a secret, the name of a
-    // plain file `.git` included; `.ssh` only as a folder.
+    // plain file `.git` included; `.ssh` and `.gnupg` only as folders.
     if name == ".git"
         || parts
             .iter()
-            .any(|dir| matches!(dir.as_str(), ".git" | ".ssh"))
+            .any(|dir| matches!(dir.as_str(), ".git" | ".ssh" | ".gnupg"))
     {
         return true;
     }
+    // Docker's client config holds registry credentials.
+    if name == "config.json" && parts.last().is_some_and(|dir| dir == ".docker") {
+        return true;
+    }
     const PREFIXES: [&str; 4] = [".env", "id_", "credentials", ".git-credentials"];
-    const SUFFIXES: [&str; 5] = [".pem", ".key", ".p12", ".pfx", ".kdbx"];
-    const EXACT: [&str; 3] = [".netrc", ".npmrc", ".pypirc"];
+    const SUFFIXES: [&str; 10] = [
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".kdbx",
+        ".ppk",
+        ".jks",
+        ".keystore",
+        ".tfstate",
+        ".tfstate.backup",
+    ];
+    const EXACT: [&str; 6] = [
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".pgpass",
+        ".htpasswd",
+        "kubeconfig",
+    ];
     PREFIXES.iter().any(|p| name.starts_with(p))
         || SUFFIXES.iter().any(|s| name.ends_with(s))
         || EXACT.contains(&name.as_str())
@@ -325,6 +348,20 @@ impl Drop for Held {
     }
 }
 
+/// What a task reads previews from: its launch pin, and the counter of reads in flight that it
+/// shares with the other tasks (the process-wide [`global_slots`] in the product; a test may
+/// give its own, so that tests running side by side never take each other's slots).
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub(crate) pin: Arc<Pin>,
+    pub(crate) slots: &'static AtomicUsize,
+}
+
+/// The counter every task shares in the product.
+pub(crate) fn global_slots() -> &'static AtomicUsize {
+    &READS
+}
+
 /// A read started on its own thread, whose answer is waited for with a bound.
 pub(crate) struct Pending {
     rx: tokio::sync::oneshot::Receiver<Result<String, Refusal>>,
@@ -348,11 +385,11 @@ impl Pending {
 /// waiting for still holds them until it really ends, and it never keeps the runtime from
 /// shutting down.
 pub(crate) fn start(
-    pin: Arc<Pin>,
+    source: &Source,
     rel: String,
     task: &Arc<AtomicBool>,
 ) -> Result<Pending, Refusal> {
-    start_counted(&READS, pin, rel, task, READ_WAIT)
+    start_counted(source.slots, source.pin.clone(), rel, task, READ_WAIT)
 }
 
 fn start_counted(
@@ -506,6 +543,22 @@ mod tests {
             ".GIT/hooks/pre-commit",
             ".git/refs/heads/main",
             ".git",
+            "putty/server.PPK",
+            ".pgpass",
+            "db/.PGPASS",
+            ".htpasswd",
+            "web/.htpasswd",
+            "trust.jks",
+            "app.keystore",
+            "deploy/kubeconfig",
+            "KubeConfig",
+            ".docker/config.json",
+            "home/.DOCKER/config.json",
+            ".gnupg/pubring.kbx",
+            "a/.gnupg/private-keys-v1.d/x.key",
+            "terraform.tfstate",
+            "infra/terraform.tfstate.backup",
+            "infra/prod.TFSTATE",
             "sub/.git/config",
             "a/b/.GIT/config",
             "vendor/lib/.git",
@@ -530,6 +583,16 @@ mod tests {
             "grid_x.txt",
             "kid_rsa.txt",
             "ﬅ.txt",
+            "kubeconfig.md",
+            "my-kubeconfig",
+            "x.ppkg",
+            "keystore.md",
+            "tfstate.md",
+            "gnupg/readme.md",
+            ".docker/compose.yml",
+            "config.json",
+            "docker/config.json",
+            ".pgpass.md",
             "ﬆatus.md",
             "ß.txt",
             "report.docx",
