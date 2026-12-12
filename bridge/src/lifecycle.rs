@@ -205,6 +205,12 @@ pub struct Handle {
     /// taken. Read by nothing in the bridge.
     #[doc(hidden)]
     pub baselines: Option<watch::Sender<u64>>,
+    /// Test hooks like `baselines`: how many comparisons the driver has taken in, and how many
+    /// prompts a rejecting ack has dropped. Read by nothing in the bridge.
+    #[doc(hidden)]
+    pub compared: Option<watch::Sender<u64>>,
+    #[doc(hidden)]
+    pub dropped: Option<watch::Sender<u64>>,
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
     pub(crate) info: TaskInfo,
@@ -234,6 +240,8 @@ impl Handle {
             sandbox_unavailable: watch::channel(false).0,
             changes: watch::channel(ChangedFiles::default()).0,
             baselines: None,
+            compared: None,
+            dropped: None,
             approval_channel: true,
             info: TaskInfo {
                 folder: "/w".into(),
@@ -305,6 +313,8 @@ impl Handle {
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
+    let compared = watch.as_ref().map(|w| w.compared.clone());
+    let dropped = watch.as_ref().map(|w| w.dropped.clone());
     let counts = counts_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
@@ -338,6 +348,8 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
         sandbox_unavailable,
         changes,
         baselines,
+        compared,
+        dropped,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         info,
         counts,
@@ -369,6 +381,9 @@ struct FolderWatch {
     pin: std::sync::Arc<crate::snapshot::Pin>,
     /// Counts resolved baselines (see [`Handle::baselines`]); nobody need be listening.
     resolved: watch::Sender<u64>,
+    /// Test hooks (see [`Handle::compared`], [`Handle::dropped`]); nobody need be listening.
+    compared: watch::Sender<u64>,
+    dropped: watch::Sender<u64>,
 }
 
 /// Both walks run beside the driver, which never waits for one.
@@ -400,6 +415,8 @@ impl FolderWatch {
         Some(Self {
             pin: std::sync::Arc::new(crate::snapshot::Pin::of(folder)?),
             resolved: watch::channel(0).0,
+            compared: watch::channel(0).0,
+            dropped: watch::channel(0).0,
         })
     }
 
@@ -454,6 +471,19 @@ struct Open {
 struct Sent {
     id: String,
     before: Option<Baseline>,
+}
+
+/// The most prompts kept waiting for their turn; past it the oldest is forgotten.
+const MAX_SENT: usize = 64;
+
+/// Adds a prompt waiting for its turn. Bounded: chela may read prompts and never start a turn
+/// or reject one, so past [`MAX_SENT`] the oldest is forgotten. That prompt only gets no
+/// comparison (no rows); nothing here clears `unlisted` or adds rows.
+fn remember(sent: &mut Vec<Sent>, entry: Sent) {
+    if sent.len() >= MAX_SENT {
+        sent.remove(0);
+    }
+    sent.push(entry);
 }
 
 /// What a turn start takes from the prompts waiting: the baseline of the one prompt it can be
@@ -643,7 +673,11 @@ async fn drive(
                     && event["status"] != "accepted"
                     && let Some(id) = event["input_id"].as_str()
                 {
+                    let held = sent.len();
                     sent.retain(|s| s.id != id);
+                    if sent.len() != held && let Some(watch) = &state.watch {
+                        watch.dropped.send_modify(|n| *n += 1);
+                    }
                 }
                 for ui in session.on_event(&event) {
                     if matches!(ui, UiEvent::ApprovalAutoDenied { .. }) {
@@ -692,6 +726,9 @@ async fn drive(
                     session.apply_snapshot(changed.as_deref());
                     publish(&session);
                 }
+                if let Some(watch) = &state.watch {
+                    watch.compared.send_modify(|n| *n += 1);
+                }
             }
             command = commands.recv() => {
                 let Some(command) = command else { break };
@@ -717,7 +754,7 @@ async fn drive(
                                 }
                                 (None, false) => None,
                             };
-                            sent.push(Sent { id: id.clone(), before });
+                            remember(&mut sent, Sent { id: id.clone(), before });
                         }
                         let result = input.send_claimed(claim, "prompt", Some(&id), json!({"text": text})).await;
                         if result.is_err() {
@@ -969,6 +1006,8 @@ mod tests {
             watch: Some(FolderWatch {
                 pin,
                 resolved: watch::channel(0).0,
+                compared: watch::channel(0).0,
+                dropped: watch::channel(0).0,
             }),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
@@ -1384,6 +1423,8 @@ mod tests {
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
                 baselines: None,
+                compared: None,
+                dropped: None,
                 approval_channel: true,
                 info: TaskInfo {
                     folder: "/w".into(),
@@ -1469,6 +1510,19 @@ mod watch_tests {
                 rx
             }),
         }
+    }
+
+    #[test]
+    fn the_prompts_waiting_are_bounded_and_the_oldest_is_forgotten() {
+        let mut waiting = Vec::new();
+        for n in 0..MAX_SENT * 3 {
+            remember(&mut waiting, sent(&n.to_string(), n == 0));
+            assert!(waiting.len() <= MAX_SENT);
+        }
+        assert_eq!(waiting.len(), MAX_SENT);
+        assert_eq!(waiting[0].id, (MAX_SENT * 2).to_string());
+        // The forgotten one's baseline is gone with it: a turn takes no rows.
+        assert!(claim_before(&mut waiting).is_none());
     }
 
     #[test]

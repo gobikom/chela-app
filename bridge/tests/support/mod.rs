@@ -182,6 +182,28 @@ impl Rig {
         .unwrap();
     }
 
+    /// Resolves once the driver has taken in `n` finished comparisons (its rows are published
+    /// by then). At once where the folder is not compared; panics after 10 s.
+    pub async fn compared(&self, n: u64) {
+        wait_count(
+            self._handle.compared.as_ref(),
+            n,
+            "the comparison never landed",
+        )
+        .await;
+    }
+
+    /// Resolves once `n` prompts have been dropped by a rejecting ack. At once where the
+    /// folder is not compared; panics after 10 s.
+    pub async fn dropped(&self, n: u64) {
+        wait_count(
+            self._handle.dropped.as_ref(),
+            n,
+            "the ack was never taken in",
+        )
+        .await;
+    }
+
     /// The real driver's changed-files watch (item 5), for lag tests.
     pub fn changes(&self) -> &tokio::sync::watch::Sender<chela_bridge::changes::ChangedFiles> {
         &self._handle.changes
@@ -305,4 +327,16 @@ pub async fn ask(ws: &mut Ws, text: &str) -> Value {
 
 pub fn err(code: &str) -> Value {
     serde_json::json!({"type":"error","code":code})
+}
+
+async fn wait_count(counter: Option<&tokio::sync::watch::Sender<u64>>, n: u64, what: &str) {
+    let Some(counter) = counter else { return };
+    let mut seen = counter.subscribe();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        seen.wait_for(|done| *done >= n),
+    )
+    .await
+    .expect(what)
+    .unwrap();
 }

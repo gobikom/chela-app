@@ -379,11 +379,14 @@ async fn take_counted(
     let spawned = std::thread::Builder::new()
         .name("chela-snapshot".into())
         .spawn(move || {
-            let _slot = slot;
             #[cfg(test)]
             stall(&pin);
+            let snapshot = take(&pin, budget);
+            // The walk is over: free its slot before the result is delivered, so a caller
+            // that has its result never finds the slot still held.
+            drop(slot);
             // The receiver is gone when the caller stopped waiting.
-            let _ = tx.send(take(&pin, budget));
+            let _ = tx.send(snapshot);
         });
     // The handle is dropped on purpose (detached). If no thread started, the closure, and so
     // the slot, was dropped with the error.
@@ -843,12 +846,22 @@ mod tests {
         let held: Vec<_> = (0..MAX_WALKS)
             .map(|_| Slot::take(&LOCAL).unwrap())
             .collect();
+        // The walk thread drops its slot just after the result is sent: wait for the count.
+        async fn slots_are(local: &AtomicUsize, want: usize) {
+            let end = Instant::now() + Duration::from_secs(10);
+            while local.load(Ordering::Acquire) != want {
+                assert!(Instant::now() < end, "the slots never reached {want}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         let over = take_counted(&LOCAL, p.clone(), BUDGET, Duration::from_secs(2)).await;
         assert!(!over.complete);
+        slots_are(&LOCAL, MAX_WALKS).await;
         drop(held);
+        slots_are(&LOCAL, 0).await;
         let ok = take_counted(&LOCAL, p, BUDGET, Duration::from_secs(2)).await;
         assert!(ok.complete);
-        assert_eq!(LOCAL.load(Ordering::Acquire), 0, "the slot is released");
+        slots_are(&LOCAL, 0).await; // the slot is released
     }
 
     #[test]

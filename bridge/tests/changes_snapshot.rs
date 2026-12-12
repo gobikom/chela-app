@@ -67,17 +67,17 @@ async fn run(rig: &Rig) -> ChangedFiles {
             break;
         }
     }
-    // The comparison lands just after the turn: wait until the list holds still.
-    let mut last = rig.changes().borrow().clone();
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let now = rig.changes().borrow().clone();
-        if now == last && now.unlisted {
-            break;
-        }
-        last = now;
+    // The comparison lands just after the turn: wait for the driver to take it in. Where no
+    // folder is compared there is none; the bash call's `unlisted` line is the signal then.
+    rig.compared(1).await;
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !rig.changes().borrow().unlisted {
+        assert!(
+            tokio::time::Instant::now() < end,
+            "the bash call never listed"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    tokio::time::sleep(Duration::from_millis(200)).await;
     rig.changes().borrow().clone()
 }
 
@@ -374,8 +374,8 @@ async fn a_rejected_ack_for_the_prompt_drops_its_baseline() {
     let rig = rig_task(&body, wire::WRITE_TIMEOUT, None, wire::DEFAULT_SANDBOX).await;
     let mut ws = rig.connect().await;
     send(&mut ws, PROMPT).await;
-    // The ack is answered at once; give the bridge time to take it in.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The ack is answered at once; wait for the bridge to take it in.
+    rig.dropped(1).await;
     std::fs::write(rig.work().join("between.txt"), "x").unwrap();
     send(&mut ws, PROMPT).await;
     release(&rig, 2).await;
