@@ -448,7 +448,7 @@
   "approval.hidden_chars_one": "… 1 character hidden here …",
   "approval.hidden_chars_other": "… {{count}} characters hidden here …",
   "approval.masked_note": "chela hides secrets, such as passwords and keys, in this text.",
-  "approval.no_details": "chela didn't send a version of this request that's safe to show, so this app can't show the details. If you're not sure, choose Deny.",
+  "approval.raw_note": "This is the exact command chela asked to run.",
   "approval.stopping": "You pressed Stop. Waiting for chela to stop…",
   "approval.deny_hint": "Deny skips only this step, and chela may keep working. Stop ends the whole reply.",
   "approval.announce_next": "Next request, {{index}} of {{total}}: {{title}}.",

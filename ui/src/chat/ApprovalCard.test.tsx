@@ -81,7 +81,7 @@ describe("ApprovalCard", () => {
     expect(screen.queryByText(/of \d/)).toBeNull();
   });
 
-  describe("details (Q1 = B: only chela's masked text, behind the disclosure)", () => {
+  describe("details (Q1 = A: masked or unmasked, behind the disclosure)", () => {
     it("keeps the action out of the page until Show, then shows it as text in a pre, with the masking note", async () => {
       withDetails();
       const toggle = screen.getByRole("button", { name: "Show the actual command" });
@@ -96,16 +96,34 @@ describe("ApprovalCard", () => {
       expect(screen.getByText("mkdir -p 2026-01").closest("bdi")).toHaveAttribute("dir", "ltr");
       expect(pre).toHaveClass("font-mono", "whitespace-pre-wrap", "[overflow-wrap:anywhere]");
       expect(screen.getByText("chela hides secrets, such as passwords and keys, in this text.")).toBeInTheDocument();
+      expect(screen.queryByText("This is the exact command chela asked to run.")).toBeNull();
       await userEvent.click(hide);
       expect(document.body.textContent).not.toContain("mkdir");
     });
 
-    it("never shows an action the bridge did not flag as masked: no control, no text, a fixed note instead", async () => {
-      withDetails(ask({ masked: false, action: "curl -H 'Authorization: secret-token' x" }));
-      expect(screen.queryByRole("button", { name: /actual command/i })).toBeNull();
-      expect(document.body.textContent).not.toMatch(/secret-token|curl/);
-      expect(screen.getByText("chela didn't send a version of this request that's safe to show, so this app can't show the details. If you're not sure, choose Deny.")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+    it("shows an unmasked action behind Show, whole, in pre/bdi, with the raw note; reason and tool never appear", async () => {
+      // The card is handed extra reason/tool fields on purpose: it must never render them.
+      withDetails(Object.assign(ask({ masked: false, action: "ls -la" }), { reason: "R-SECRET", tool: "T-SECRET" }));
+      expect(document.body.textContent).not.toContain("ls -la");
+      await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
+      const pre = screen.getByText("ls -la").closest("pre");
+      expect(pre).not.toBeNull();
+      expect(screen.getByText("ls -la").closest("bdi")).toHaveAttribute("dir", "ltr");
+      expect(screen.getByText("This is the exact command chela asked to run.")).toBeInTheDocument();
+      expect(screen.queryByText(/hides secrets/)).toBeNull();
+      expect(document.body.textContent).not.toMatch(/R-SECRET|T-SECRET/);
+      expect(screen.getByRole("button", { name: "Allow" })).toHaveAttribute("aria-keyshortcuts");
+    });
+
+    it("an unmasked action with a bidi override or newline is withheld whole: its text never reaches the page", async () => {
+      for (const action of ["rm\u202ex", "ls\nrm -rf ~"]) {
+        const { unmount } = withDetails(ask({ masked: false, action }));
+        await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
+        expect(document.body.textContent).not.toMatch(/\u202e|rm -rf/);
+        expect(document.querySelector("pre")).toBeNull();
+        unmount();
+        store.setState(store.getInitialState(), true);
+      }
     });
 
     it("renders markup in the action as plain text", async () => {
@@ -321,14 +339,15 @@ describe("ApprovalCard", () => {
     };
     afterEach(() => { document.body.querySelectorAll("textarea").forEach((n) => n.remove()); });
 
-    // ⌘⏎ / Ctrl+⏎ allow only when the action is shown whole, which needs details on (approval-details.ts); with
-    // details off, the same keys send nothing and Esc still denies.
+    // ⌘⏎ / Ctrl+⏎ allow only when the whole action is on screen (details open); with details closed or off, the
+    // same keys send nothing and Esc still denies.
     it.each([
       ["{Control>}{Enter}{/Control}", SHOW_APPROVAL_DETAILS ? "once" : null],
       ["{Meta>}{Enter}{/Meta}", SHOW_APPROVAL_DETAILS ? "once" : null],
       ["{Escape}", "reject"],
     ] as const)("%s on a focused card control sends %s once", async (keys, decision) => {
       show();
+      if (SHOW_APPROVAL_DETAILS) await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
       screen.getByRole("button", { name: "Deny" }).focus();
       await userEvent.keyboard(keys);
       await userEvent.keyboard(keys);
@@ -352,7 +371,8 @@ describe("ApprovalCard", () => {
     it.each([
       ["withheld (multi-line)", ask({ action: "ls\nrm -rf ~" }), true, /can't be shown safely/],
       ["cut (head and tail)", ask({ action: "x".repeat(ACTION_LIMIT + 1) }), true, /Part of this command/],
-      ["unmasked (all current chela asks)", ask({ masked: false }), true, /can't show the details\. If you're not sure, choose Deny\./],
+      ["unmasked multi-line", ask({ masked: false, action: "ls\nrm -rf ~" }), true, /can't be shown safely/],
+      ["unmasked cut", ask({ masked: false, action: "x".repeat(ACTION_LIMIT + 1) }), true, /Part of this command/],
       ["blank", ask({ action: "  " }), true, /doesn't show what chela will do/],
       ["F1 fallback (showDetails=false)", ask(), false, /doesn't show what chela will do/],
     ] as const)("%s: no ⌘⏎ (handler, aria-keyshortcuts, hint), Allow is click-only and described by the Deny line", async (_name, a, details, line) => {
@@ -429,8 +449,32 @@ describe("ApprovalCard", () => {
       expect(seen).not.toHaveBeenCalled();
     });
 
-    it("names the shortcuts for assistive tech and shows this platform's keys", () => {
+    it("closed details: Allow has no shortcut (aria-keyshortcuts, hint, ⌘⏎); after Show the shortcut works", async () => {
+      withDetails();
+      const allow = screen.getByRole("button", { name: "Allow" });
+      expect(allow).not.toHaveAttribute("aria-keyshortcuts");
+      expect(allow.querySelector("kbd")).toBeNull();
+      screen.getByRole("button", { name: "Deny" }).focus();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+      expect(send).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
+      expect(allow).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
+      expect(allow.querySelector("kbd")).not.toBeNull();
+      screen.getByRole("button", { name: "Deny" }).focus();
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      expect(send.mock.calls).toEqual([[reply("once")]]);
+    });
+
+    it("closed details: clicking Allow still answers", async () => {
+      withDetails();
+      await userEvent.click(screen.getByRole("button", { name: "Allow" }));
+      expect(send.mock.calls).toEqual([[reply("once")]]);
+    });
+
+    it("names the shortcuts for assistive tech and shows this platform's keys", async () => {
       show();
+      if (SHOW_APPROVAL_DETAILS) await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
       expect(screen.getByRole("button", { name: "Allow" })).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
       expect(screen.getByRole("button", { name: "Deny" })).toHaveAttribute("aria-keyshortcuts", "Escape");
       // jsdom reports no Mac platform: Linux is where chela asks, so Ctrl.
@@ -438,6 +482,7 @@ describe("ApprovalCard", () => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
       cleanup();
       show();
+      if (SHOW_APPROVAL_DETAILS) await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
       expect(screen.getByRole("button", { name: "Allow" })).toHaveTextContent("Allow ⌘⏎");
     });
   });

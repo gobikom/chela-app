@@ -2439,7 +2439,7 @@ mod tests {
             r#"#!/bin/sh
 read -r _init
 read -r _probe
-printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
+printf '%s\n' '{"type":"process_start","seq":0,"version":"1.50.0"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 exec sleep 60
 "#,
@@ -2773,15 +2773,15 @@ exec sleep 60
                 "failed:readiness_timeout",
             ),
             (
-                "unsupported chela version (found 0.0.0; need >=1.49.1, <2.0.0)",
+                "unsupported chela version (found 0.0.0; need >=1.50.0, <2.0.0)",
                 "failed:chela_version",
             ),
             (
-                "unsupported chela version (found unreadable; need >=1.49.1, <2.0.0)",
+                "unsupported chela version (found unreadable; need >=1.50.0, <2.0.0)",
                 "failed:chela_version",
             ),
             (
-                "unsupported chela version (found missing; need >=1.49.1, <2.0.0)",
+                "unsupported chela version (found missing; need >=1.50.0, <2.0.0)",
                 "failed:chela_version",
             ),
             (
@@ -2941,7 +2941,7 @@ exec sleep 60
     fn a_chela_that_cannot_sign_in_reaches_setup_as_a_sign_in_failure() {
         use crate::setup_cmd::{Failure, failure_for};
         use std::os::unix::fs::PermissionsExt;
-        let start = r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#;
+        let start = r#"{"type":"process_start","seq":0,"version":"1.50.0"}"#;
         let fatal = |code: &str| format!(r#"{{"type":"error","fatal":true,"code":"{code}"}}"#);
         let end = r#"{"type":"process_end","reason":"x"}"#;
         let cases = [

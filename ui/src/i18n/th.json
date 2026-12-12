@@ -448,7 +448,7 @@
   "approval.hidden_chars_one": "… ซ่อนไว้ 1 ตัวอักษร …",
   "approval.hidden_chars_other": "… ซ่อนไว้ {{count}} ตัวอักษร …",
   "approval.masked_note": "chela ซ่อนข้อมูลลับ เช่น รหัสผ่านและคีย์ ไว้ในข้อความนี้แล้ว",
-  "approval.no_details": "chela ไม่ได้ส่งคำขอในแบบที่แสดงได้อย่างปลอดภัย แอปนี้จึงแสดงรายละเอียดไม่ได้ ถ้าไม่แน่ใจ ให้เลือก \"ไม่อนุญาต\"",
+  "approval.raw_note": "นี่คือคำสั่งที่ chela ขอรันจริง",
   "approval.stopping": "คุณกดหยุดแล้ว กำลังรอให้ chela หยุด…",
   "approval.deny_hint": "\"ไม่อนุญาต\" ข้ามแค่ขั้นนี้ chela อาจทำงานต่อ ส่วน \"หยุด\" จะหยุดคำตอบทั้งหมด",
   "approval.announce_next": "คำขอถัดไป {{index}} จาก {{total}}: {{title}}",

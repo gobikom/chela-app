@@ -68,7 +68,7 @@ const pre = "m-0 whitespace-pre-wrap rounded-[12px] border border-line bg-bg px-
 /**
  * The oldest open ask (v6 `.apv.r-low` for every kind: D6 has no risk levels, so no red or medium variant). Only one
  * card is ever shown; `index` / `total` say how many wait behind it. Never logs or renders `reason`, the tool string,
- * raw ack text, or an action the bridge did not flag as chela's masked copy. No autofocus: the user may be typing in
+ * or raw ack text; the action is shown masked or not (Q1 = A, #260). No autofocus: the user may be typing in
  * the composer, so Chat announces the card and it never takes focus. ⌘⏎ / Ctrl+⏎ allows and Esc denies only while
  * focus is inside the card (Q9), so they can never fire from the composer, the palette or a dialog.
  */
@@ -127,12 +127,14 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   };
 
   const text = ask.action;
-  const visible = showDetails && ask.masked && text.trim() !== "";
+  const visible = showDetails && text.trim() !== "";
   const view = visible ? actionView(text) : null;
-  // The action cannot be read in full (not shown at all: unmasked, blank, or the F1 fallback; withheld; or cut): steer
+  // The action cannot be read in full (not shown at all: blank or the F1 fallback; withheld; or cut): steer
   // to Deny, and only a deliberate click (no shortcut) allows it.
   const notWhole = view === null || view.kind !== "whole";
-  const warning = view === null ? (showDetails && !ask.masked ? "approval.no_details" : "approval.not_shown")
+  // The Allow shortcut is offered only once the whole command is on screen (details open); a click is always possible.
+  const shortcut = !notWhole && open;
+  const warning = view === null ? "approval.not_shown"
     : view.kind === "unsafe" ? "approval.unsafe_details" : "approval.partial";
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -143,7 +145,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
     if (!deny && !allow) return;
     event.preventDefault();
     event.stopPropagation();
-    if (allow && notWhole) return;
+    if (allow && !shortcut) return;
     answer(allow ? "once" : "reject");
   };
 
@@ -187,7 +189,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
                       <pre className={pre}><bdi dir="ltr">{view.tail}</bdi></pre>
                     </>
                   )}
-                  <p className="m-0 text-xs text-muted">{t("approval.masked_note")}</p>
+                  <p className="m-0 text-xs text-muted">{t(ask.masked ? "approval.masked_note" : "approval.raw_note")}</p>
                 </>
               )}
             </div>
@@ -196,11 +198,11 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       )}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" aria-disabled={blocked || undefined}
-          aria-keyshortcuts={notWhole ? undefined : "Meta+Enter Control+Enter"}
+          aria-keyshortcuts={shortcut ? "Meta+Enter Control+Enter" : undefined}
           aria-describedby={notWhole ? partial : undefined}
           onClick={() => answer("once")}
           className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
-          {t("approval.allow")} {!notWhole && <Kbd>{allowKeys()}</Kbd>}
+          {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
         </button>
         {sending && <span role="status" className="text-[13px] text-muted">{t("approval.sending")}</span>}
         {stopping && !sending && <span role="status" className="text-[13px] text-muted">{t("approval.stopping")}</span>}

@@ -31,7 +31,7 @@ fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
             r#"#!/bin/sh
 printf '%s\n' "$*" >> '{}'
 read -r _init && read -r _probe || exit 1
-printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.49.1"}}'
+printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.50.0"}}'
 printf '%s\n' '{{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}}'
 while read -r _; do :; done
 "#,

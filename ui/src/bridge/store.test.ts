@@ -182,9 +182,10 @@ describe("approval asks", () => {
     useStore.getState().apply(ask("a"));
     useStore.getState().apply(ask("b", "secret-tool", "raw-unmasked-text", false));
     const s = useStore.getState();
-    expect(s.asks).toEqual([{ id: "a", kind: "connector", action: "do it", masked: true }, { id: "b", kind: "other", action: "", masked: false }]);
-    // An unmasked action may be chela's raw text: never kept, not even unrendered.
-    expect(JSON.stringify(s)).not.toContain("raw-unmasked-text");
+    expect(s.asks).toEqual([{ id: "a", kind: "connector", action: "do it", masked: true }, { id: "b", kind: "other", action: "raw-unmasked-text", masked: false }]);
+    // Q1 = A (#260): an unmasked action is kept to be shown; the tool string never is.
+    expect(JSON.stringify(s)).not.toContain("secret-tool");
+    expect(JSON.stringify(s)).not.toContain("secret-reason");
     expect(s.pendingApprovals).toEqual(["a", "b"]);
     expect(JSON.stringify(s.asks)).not.toMatch(/secret|srv__do/);
   });

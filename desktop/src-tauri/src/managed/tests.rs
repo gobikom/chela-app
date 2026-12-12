@@ -63,7 +63,7 @@ async fn watches_the_exact_natural_exit_and_keeps_the_peer_routed() {
 for cwd do :; done
 cd "$cwd" || exit 1
 read -r _init && read -r _probe || exit 1
-printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
+printf '%s\n' '{"type":"process_start","seq":0,"version":"1.50.0"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 # Atomically distinguish the first instance. It exits only when the test releases it.
 if mkdir first 2>/dev/null; then
@@ -282,7 +282,7 @@ async fn a_create_with_a_folder_spawns_there_and_becomes_the_most_recent() {
 for cwd do :; done
 printf '%s %s\n' "$cwd" "$(cd "$cwd" && pwd -P)" >> '{}'
 read -r _init && read -r _probe || exit 1
-printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.49.1"}}'
+printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.50.0"}}'
 printf '%s\n' '{{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}}'
 while read -r _; do :; done
 "#,

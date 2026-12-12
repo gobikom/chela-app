@@ -74,7 +74,8 @@ export type UiEvent =
   | { type: "tool_finished"; id: string; ok: boolean; output: string }
   /**
    * `nonce`: the bridge's unguessable card nonce (#251), echoed in `approval_reply`. `action_masked`: `action` is
-   * chela's own masked `action_display`; when false it is chela's raw action text, which the UI never renders.
+   * chela's own masked `action_display`; when false it is chela's raw action text, which the UI shows only because
+   * chela >= 1.50.0 denies an ask it cannot show in full (Q1 = A, #260).
    */
   | { type: "approval_asked"; id: string; nonce: string; tool: string; action: string; action_masked: boolean; reason: string }
   | { type: "approval_resolved"; id: string; decision: string; error: string | null }

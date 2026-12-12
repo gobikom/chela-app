@@ -658,7 +658,7 @@ mod count_tests {
             let counts = counts_from_start(&start);
             assert_eq!((counts.skills, counts.connectors), (want, want), "{value}");
         }
-        let missing = json!({"type":"process_start","seq":0,"version":"1.49.1"});
+        let missing = json!({"type":"process_start","seq":0,"version":"1.50.0"});
         assert_eq!(counts_from_start(&missing), Counts::default());
         let split = json!({"skill_count":2,"mcp_server_count":"x"});
         let want = Counts {

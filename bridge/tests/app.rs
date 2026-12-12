@@ -377,7 +377,7 @@ async fn task_info_for(start: &str) -> serde_json::Value {
 async fn task_info_carries_chela_s_skill_and_connector_counts() {
     use serde_json::json;
     let counted = task_info_for(concat!(
-        r#"{"type":"process_start","seq":0,"version":"1.49.1","skill_count":3,"#,
+        r#"{"type":"process_start","seq":0,"version":"1.50.0","skill_count":3,"#,
         r#""mcp_server_count":70000,"cwd":"/private-cwd","model":"x/leak"}"#
     ))
     .await;
@@ -402,7 +402,7 @@ async fn task_info_carries_chela_s_skill_and_connector_counts() {
         "{text}"
     );
     let bad = task_info_for(concat!(
-        r#"{"type":"process_start","seq":0,"version":"1.49.1","skill_count":"3","#,
+        r#"{"type":"process_start","seq":0,"version":"1.50.0","skill_count":"3","#,
         r#""mcp_server_count":-1}"#
     ))
     .await;

@@ -85,7 +85,9 @@ pub const SANDBOX_REFUSED: &str =
     "chela refused its sandbox setting on this computer; update chela to 1.49.2 or later";
 
 /// I-V: outside this range the bridge refuses to serve (fails closed).
-pub const SUPPORTED: &str = ">=1.49.1, <2.0.0";
+/// 1.50.0: chela#1253 denies any approval it cannot show in full, which the approval card
+/// relies on to show the actual command (chela-app#260).
+pub const SUPPORTED: &str = ">=1.50.0, <2.0.0";
 
 /// The one version rule (I-V): a semver inside [`SUPPORTED`].
 fn supports(v: &Version) -> bool {
@@ -1039,7 +1041,7 @@ pwd -P > ran
         std::fs::write(
             &exe,
             format!(
-                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{{\"type\":\"process_start\",\"seq\":0,\"version\":\"1.49.1\"}}' '{{\"type\":\"input_ack\",\"input_id\":\"probe-0\",\"status\":\"rejected\",\"reason\":\"no_turn_running\"}}'\nexec cat > /dev/null\n",
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{{\"type\":\"process_start\",\"seq\":0,\"version\":\"1.50.0\"}}' '{{\"type\":\"input_ack\",\"input_id\":\"probe-0\",\"status\":\"rejected\",\"reason\":\"no_turn_running\"}}'\nexec cat > /dev/null\n",
                 grandchild.display()
             ),
         )
@@ -1189,7 +1191,7 @@ pwd -P > ran
                 .unwrap_err()
                 .to_string()
         };
-        assert!(check_version(&json!({"version":"1.49.1"})).is_ok());
+        assert!(check_version(&json!({"version":"1.50.0"})).is_ok());
         assert_eq!(
             err(json!("ac21_marker")),
             format!("unsupported chela version (found unreadable; need {SUPPORTED})")
@@ -1198,7 +1200,11 @@ pwd -P > ran
             err(json!("1.48.9-acmarker+acmarker")),
             format!("unsupported chela version (found 1.48.9; need {SUPPORTED})")
         );
-        for missing in [json!(null), json!(149), json!(["1.49.1"])] {
+        assert_eq!(
+            err(json!("1.49.9")),
+            "unsupported chela version (found 1.49.9; need >=1.50.0, <2.0.0)"
+        );
+        for missing in [json!(null), json!(149), json!(["1.50.0"])] {
             assert_eq!(
                 err(missing),
                 format!("unsupported chela version (found missing; need {SUPPORTED})")
@@ -1232,7 +1238,7 @@ pwd -P > ran
     /// still read, and a fatal sign-in cause survives; nothing else changes the write's error.
     #[tokio::test]
     async fn a_failed_probe_write_keeps_a_sign_in_cause_chela_already_wrote() {
-        let start = r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#;
+        let start = r#"{"type":"process_start","seq":0,"version":"1.50.0"}"#;
         let end = r#"{"type":"process_end","reason":"secret_reason"}"#;
         let cases = [
             (
