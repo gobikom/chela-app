@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changed:
-    # Nightly gate: on schedule, run only if the watched paths differ from the last commit
-    # that a scheduled run of this workflow completed successfully on main.
+    # Nightly gate: on schedule, run only if the repository tree differs from the tree of the
+    # last commit that a scheduled run of this workflow completed successfully on main.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -32,13 +32,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Invariant: a scheduled run is skipped ONLY if the watched paths at the checked-out commit ($GITHUB_SHA) are
-          # byte-identical to a commit that an earlier scheduled run of THIS workflow completed
-          # with conclusion success. No clock or commit date is involved, so backdated commits
+          # Invariant: a scheduled run is skipped ONLY if the entire repository tree at the checked-out
+          # commit ($GITHUB_SHA) is identical to one an earlier scheduled run of THIS workflow
+          # passed (completed with conclusion success). No path lists are used on purpose: lists of
+          # watched paths keep missing real inputs (fixtures, include_str! files), so any change
+          # anywhere in the tree makes the nightly run. No clock or commit date is involved, so backdated commits
           # and delayed cron starts cannot cause a false skip.
           # A run whose jobs were skipped still concludes success; that is fine because it was
           # skipped only when identical to an earlier tested SHA (transitive). A revert back to
-          # tested content correctly skips: identical content was already tested.
+          # a tested tree correctly skips: identical content was already tested.
           # The diff target is the exact commit this run checked out and tests ($GITHUB_SHA; for
           # schedule events the default-branch tip), never a branch/tag name, so a tag named
           # origin/main cannot shadow it.
@@ -68,7 +70,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --quiet "$sha^{commit}" "$GITHUB_SHA^{commit}" -- 'ui/**' 'desktop/setup/**' '.github/workflows/ui.yml'; then
+          if git diff --quiet "$sha^{commit}" "$GITHUB_SHA^{commit}"; then
             rc=0
           else
             rc=$?
