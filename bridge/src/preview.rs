@@ -355,6 +355,17 @@ impl Drop for Held {
 pub(crate) struct Source {
     pub(crate) pin: Arc<Pin>,
     pub(crate) slots: &'static AtomicUsize,
+    /// The launch folder's own path, as text: its components count for the denylist too (a task
+    /// started inside `.git` or `.ssh` lists `config` and `id_rsa` as plain names).
+    pub(crate) root: Arc<str>,
+}
+
+impl Source {
+    /// Whether the listed name `rel`, read below the launch folder, is a secret: by its own path
+    /// or by the path of the folder it is read in.
+    pub(crate) fn secret(&self, rel: &str) -> bool {
+        secret_name(rel) || secret_name(&format!("{}/{rel}", self.root))
+    }
 }
 
 /// The counter every task shares in the product.
@@ -389,6 +400,9 @@ pub(crate) fn start(
     rel: String,
     task: &Arc<AtomicBool>,
 ) -> Result<Pending, Refusal> {
+    if source.secret(&rel) {
+        return Err(Refusal::Secret);
+    }
     start_counted(source.slots, source.pin.clone(), rel, task, READ_WAIT)
 }
 

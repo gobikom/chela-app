@@ -407,7 +407,8 @@ fn preview_pin(
         return None;
     }
     let pin = Arc::new(crate::snapshot::Pin::of(folder)?);
-    Some(crate::preview::Source { pin, slots })
+    let root = folder.path().to_string_lossy().into();
+    Some(crate::preview::Source { pin, slots, root })
 }
 
 /// Answers one `preview` command (#214) without waiting for the read: the reply is sent from its
@@ -450,7 +451,7 @@ fn preview_request(
     if !state.changes.borrow().files.contains(&path) {
         return reply(out, String::new(), Err(Refusal::NotListed));
     }
-    if preview::secret_name(&path) {
+    if source.secret(&path) {
         return reply(out, path, Err(Refusal::Secret));
     }
     // Started here, in request order: a second request while one is in flight is `busy`.
@@ -459,6 +460,7 @@ fn preview_request(
         Err(refusal) => return reply(out, path, Err(refusal)),
     };
     let (out, changes) = (out.clone(), state.changes.clone());
+    let source = source.clone();
     tokio::spawn(async move {
         let result = pending.result().await;
         // The read took time: the list may have moved on (the row evicted, the task changed)
@@ -468,7 +470,7 @@ fn preview_request(
         // broadcast send, and across no await.
         let listed = changes.borrow();
         let result = match result {
-            Ok(_) if !listed.files.contains(&path) || preview::secret_name(&path) => {
+            Ok(_) if !listed.files.contains(&path) || source.secret(&path) => {
                 Err(Refusal::NotListed)
             }
             other => other,
@@ -1137,6 +1139,7 @@ mod tests {
                 pin: Arc::new(crate::snapshot::Pin::at(root).unwrap()),
                 // Its own counter: tests running side by side never take each other's slots.
                 slots: Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0))),
+                root: root.to_string_lossy().into(),
             }),
         }
     }
@@ -1236,6 +1239,40 @@ mod tests {
             reply_of(&mut events).await,
             preview_event("", None, Some("unavailable"))
         );
+    }
+
+    /// A task started inside `.git`, `.ssh`, `.gnupg` or `.docker` (or below one) lists `config`,
+    /// `id_rsa` and the like as plain names: the folder's own path counts for the denylist.
+    #[tokio::test]
+    async fn preview_in_a_secret_launch_folder_is_hidden() {
+        let base = tempfile::tempdir().unwrap();
+        let cases = [
+            (".git", "config", "secret"),
+            ("repo/.GIT", "config", "secret"),
+            (".git/hooks", "pre-commit", "secret"),
+            (".ssh", "known_hosts", "secret"),
+            ("home/.gnupg", "notes.txt", "secret"),
+            (".docker", "config.json", "secret"),
+            // Plain folders (a look-alike name, a folder that merely holds a secret-named one).
+            (".github", "config", "ok"),
+            ("repo", "config", "ok"),
+            (".docker", "compose.yml", "ok"),
+        ];
+        for (n, (folder, file, want)) in cases.into_iter().enumerate() {
+            let root = base.path().join(n.to_string()).join(folder);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(file), "content").unwrap();
+            let state = preview_state(&root, &[file], true);
+            let (out, mut events) = broadcast::channel(8);
+            preview_request(&state, &Arc::new(AtomicBool::new(false)), &out, file.into());
+            let event = reply_of(&mut events).await;
+            let want = if want == "ok" {
+                preview_event(file, Some("content"), None)
+            } else {
+                preview_event(file, None, Some("secret"))
+            };
+            assert_eq!(event, want, "{folder}/{file}");
+        }
     }
 
     /// #214 / rule #21: whatever a request names and whatever a file holds, only fixed codes

@@ -4,11 +4,17 @@ use serde::{Deserialize, Serialize};
 /// Longest accepted prompt text (B5).
 pub const MAX_TEXT: usize = 64 * 1024;
 
-/// Longest `preview` path accepted, in bytes. A listed path is never longer than the tool input
-/// it came from, which `changes::classify` refuses past `MAX_INPUT_PATH` bytes (it counts a longer
-/// one as unshown), whatever the 300-character row limit would allow in 4-byte characters; so
-/// every path the list can hold fits.
-pub const MAX_PREVIEW_PATH: usize = crate::changes::MAX_INPUT_PATH;
+/// Longest `preview` path accepted, in bytes: every path the list can hold. A file tool's path
+/// is listed up to `MAX_INPUT_PATH` bytes; a folder comparison's row up to `MAX_SHOWN_CHARS`
+/// characters of at most 4 bytes each (separators included), which is more.
+pub const MAX_PREVIEW_PATH: usize = {
+    let rows = crate::changes::MAX_SHOWN_CHARS * 4;
+    if rows > crate::changes::MAX_INPUT_PATH {
+        rows
+    } else {
+        crate::changes::MAX_INPUT_PATH
+    }
+};
 
 pub(crate) fn valid_prompt(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_TEXT

@@ -327,29 +327,93 @@ async fn preview_command_is_closed_and_bounded() {
     assert_eq!(ask(&mut ws, "a.txt").await["text"], "a");
 }
 
-/// The longest path the list can hold is 1024 bytes (the file tool's own input limit, which a
-/// 300-character row of 4-byte characters would exceed: that row is counted as unshown, never
-/// listed). Its preview request is accepted and answered for that very path (the file need not
-/// exist: the reply is `not_found`, not `bad_command`); one byte more is a bad command.
+/// A path of up to `MAX_PREVIEW_PATH` bytes is a command, not a bad one: a file tool's path is
+/// listed up to 1024 bytes, a folder comparison's row up to 300 characters (1200 bytes of 4-byte
+/// ones). The longest file-tool path is listed and answered for that very path (the file need
+/// not exist: `not_found`); an unlisted one of 300 characters is `not_listed`; one byte past
+/// what any row can be is a bad command.
 #[tokio::test]
 async fn preview_accepts_every_listable_path_length() {
+    assert_eq!(chela_bridge::protocol::MAX_PREVIEW_PATH, 1200);
     // Four folders of 63 four-byte characters (252 bytes, under a name's 255), then 3: 1024 bytes.
     let part = |n: usize| "\u{1D400}".repeat(n);
     let longest = [part(63), part(63), part(63), part(63), part(3)].join("/");
     assert_eq!(longest.len(), 1024);
-    // 300 characters of 4 bytes: past what a tool input may hold, so never listed.
-    let too_long = [part(63), part(63), part(63), part(63), part(44)].join("/");
-    assert_eq!(too_long.chars().count(), 300);
+    let rows = [part(63), part(63), part(63), part(63), part(44)].join("/");
+    assert_eq!((rows.chars().count(), rows.len()), (300, 1188));
+    // A file tool's input of that length is not listed (past `MAX_INPUT_PATH`).
     let input = |p: &str| json!({"path": p, "content": "x"}).to_string();
     assert_eq!(
-        chela_bridge::changes::classify(None, &input(&too_long)),
+        chela_bridge::changes::classify(None, &input(&rows)),
         chela_bridge::changes::Classified::Unshown
     );
     let (_rig, mut ws, _) = listed(&[longest.as_str()], NONE, ":", |_| {}).await;
     assert_eq!(ask(&mut ws, &longest).await, refused(&longest, "not_found"));
-    let past = format!("{longest}a");
+    assert_eq!(ask(&mut ws, &rows).await, refused("", "not_listed"));
+    let past = part(301);
     send(&mut ws, &json!({"type":"preview","path":past}).to_string()).await;
     assert_eq!(frame_of(&mut ws, "error").await["code"], "bad_command");
+}
+
+/// A folder comparison lists a row of 1028 bytes (under 300 characters) that a file tool's path
+/// could not; it can be previewed. The files are made by a command, one folder at a time (a
+/// path this long cannot be named in one call).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn preview_reads_a_snapshot_row_longer_than_a_tool_path() {
+    let part = "\u{1D400}".repeat(63);
+    let file = "\u{1D400}".repeat(4);
+    let long = format!("{part}/{part}/{part}/{part}/{file}");
+    assert!(
+        long.len() > 1024 && long.chars().count() <= 300,
+        "{}",
+        long.len()
+    );
+    let commands = format!(
+        "cd \"$W\"\nfor d in {part} {part} {part} {part}; do mkdir \"$d\"; cd \"$d\"; done\necho made > {file}"
+    );
+    let lines = [
+        r#"{"type":"turn_start"}"#,
+        r#"{"type":"tool_call","id":"b1","name":"bash","input":"{\"command\":\"x\"}"}"#,
+    ];
+    let end = [
+        r#"{"type":"tool_result","id":"b1","output":"","is_error":false}"#,
+        r#"{"type":"turn_end","stop_reason":"end_turn"}"#,
+    ];
+    let quote = |ls: &[&str]| {
+        ls.iter()
+            .map(|l| format!("'{l}'"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // The fake holds still until the baseline walk is taken: the files cannot land inside it.
+    let script = format!(
+        "W=\"$(dirname \"$REC\")/work\"\nread -r go\nuntil [ -e \"$(dirname \"$REC\")/go1\" ]; do sleep 0.01; done\nprintf '%s\\n' {}\n{commands}\nprintf '%s\\n' {}\ncat >> \"$REC\"",
+        quote(&lines),
+        quote(&end)
+    );
+    let rig = rig_task_between(
+        &script,
+        wire::WRITE_TIMEOUT,
+        None,
+        wire::DEFAULT_SANDBOX,
+        |_| {},
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    rig.baseline_resolved(1).await;
+    std::fs::write(rig.work().with_file_name("go1"), "").unwrap();
+    rig.compared(1).await;
+    assert_eq!(
+        rig.changes().borrow().files,
+        std::slice::from_ref(&long),
+        "the comparison lists it"
+    );
+    assert_eq!(
+        ask(&mut ws, &long).await,
+        json!({"type":"preview","path":long,"text":"made\n"})
+    );
 }
 
 /// B8: a file of another task is never reachable from this task's socket, even when it is
