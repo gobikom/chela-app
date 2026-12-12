@@ -1097,6 +1097,7 @@ mod tests {
     #[test]
     fn the_largest_reply_is_a_bounded_frame() {
         let worst = crate::protocol::UiEvent::Preview {
+            id: "x".repeat(crate::protocol::MAX_PREVIEW_ID),
             path: "ก".repeat(crate::changes::MAX_SHOWN_CHARS),
             text: Some("\u{1}".repeat(MAX_PREVIEW_BYTES)),
             refused: None,

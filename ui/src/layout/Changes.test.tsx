@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { AppShell, useChangesRegistry } from "./AppShell";
 import { Changes } from "./Changes";
@@ -11,7 +11,7 @@ const none = { files: [] as string[], more: 0, outside: 0, unshown: 0, unlisted:
 type Over = Partial<Omit<ChangesGroup, "changes">> & { changes?: Partial<typeof none> | null };
 const g = (id: string, number: number, over: Over = {}): ChangesGroup => {
   const { changes, ...rest } = over;
-  return { id, number, folder: "shop", state: "done", readOnly: false, changes: changes === null ? null : { ...none, ...changes }, ...rest };
+  return { id, number, folder: "shop", state: "done", readOnly: false, preview: null, openPreview: () => {}, changes: changes === null ? null : { ...none, ...changes }, ...rest };
 };
 
 function Registry({ groups }: { groups: ChangesGroup[] }) {
@@ -130,7 +130,7 @@ it("fixed lines: unlisted, outside, unshown, and 'nothing yet' only when nothing
   expect(screen.getByRole("heading", { level: 2, name: /^Task 3,/ })).toBeVisible();
 });
 
-it("Undo all is disabled but focusable, with its reason described; Preview says it needs a chela update", async () => {
+it("Undo all is disabled but focusable, with its reason described; Preview invites a pick", async () => {
   const { user } = await open(TWO);
   const undo = screen.getAllByRole("button", { name: "Undo all from this task" });
   expect(undo).toHaveLength(2);
@@ -140,7 +140,7 @@ it("Undo all is disabled but focusable, with its reason described; Preview says 
     await user.click(button);
   }
   const preview = within(screen.getByRole("complementary", { name: "Preview" }));
-  expect(preview.getByText("Preview needs a chela update")).toBeInTheDocument();
+  expect(preview.getByText("Select a file to preview it.")).toBeInTheDocument();
   const main = screen.getByRole("main");
   for (const name of [/^undo$/i, /^redo/i, /quick look/i, /diff/i, /reveal/i]) expect(within(main).queryByRole("button", { name })).toBeNull();
   expect(main).not.toHaveTextContent(/can be undone|can't be undone/);
@@ -261,4 +261,116 @@ it("a long task folder is truncated in its header with the full title", async ()
   const h2 = screen.getByRole("heading", { level: 2 });
   expect(h2).toHaveAttribute("title", `Task 1 · ${folder}`);
   expect(h2.className).toContain("truncate");
+});
+
+// ---- file preview (#214) ----
+const previewTree = (groups: ChangesGroup[]) => tree(groups);
+const pane = () => within(screen.getByRole("complementary", { name: i18n.t("changes.preview_label") }));
+
+it("rows are buttons: focusable, Enter and Space ask for that file, and the picked row is marked", async () => {
+  const openPreview = vi.fn();
+  const { user } = await open([g("a", 1, { changes: { files: ["menu.txt", "docs/a.md"] }, openPreview })]);
+  const row = screen.getByRole("button", { name: /^menu\.txt/ });
+  row.focus();
+  await user.keyboard("{Enter}");
+  expect(openPreview).toHaveBeenLastCalledWith("menu.txt");
+  expect(row).toHaveAttribute("aria-current", "true");
+  const other = screen.getByRole("button", { name: /^a\.md/ });
+  other.focus();
+  await user.keyboard(" ");
+  expect(openPreview).toHaveBeenLastCalledWith("docs/a.md");
+  expect(other).toHaveAttribute("aria-current", "true");
+  expect(row).not.toHaveAttribute("aria-current");
+  expect(openPreview).toHaveBeenCalledTimes(2);
+});
+
+it("picking a file again asks again, except while its answer is still loading", async () => {
+  const openPreview = vi.fn();
+  const files = ["menu.txt"];
+  const { view, user } = await open([g("a", 1, { changes: { files }, openPreview, preview: { path: "menu.txt", status: "loading" } })]);
+  await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+  expect(openPreview).not.toHaveBeenCalled();
+  view.rerender(previewTree([g("a", 1, { changes: { files }, openPreview, preview: { path: "menu.txt", status: "text", text: "hi" } })]));
+  await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+  expect(openPreview).toHaveBeenCalledTimes(1);
+});
+
+it("the pane has an accessible label, invites a pick, then shows loading", async () => {
+  const { view, user } = await open([g("a", 1, { changes: { files: ["menu.txt"] } })]);
+  expect(screen.getByRole("complementary", { name: "Preview" })).toBeInTheDocument();
+  expect(pane().getByText("Select a file to preview it.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+  expect(pane().getByRole("status")).toHaveTextContent("Loading the preview…");
+  view.unmount();
+});
+
+it("Must 1: the text is a plain text node: no markup, no link, no image, no raw bidi character", async () => {
+  const html = '<img src=x onerror="alert(1)"><a href="https://example.com">link</a> **bold** [m](http://e.com)';
+  const text = html + "\n\u202Eoverride\u200B\u0007";
+  const { user } = await open([g("a", 1, { changes: { files: ["menu.txt"] }, preview: { path: "menu.txt", status: "text", text } })]);
+  await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+  const region = pane().getByRole("region");
+  const pre = region.querySelector("pre")!;
+  expect(pre.querySelector("img, a, b, strong, script")).toBeNull();
+  expect([...pre.querySelectorAll("*")].every((el) => el.tagName === "SPAN")).toBe(true);
+  expect(pre.textContent).toBe(html + "\n⟨U+202E⟩override⟨U+200B⟩⟨U+0007⟩");
+  for (const raw of ["\u202E", "\u200B", "\u0007"]) expect(pre.textContent).not.toContain(raw);
+  expect(screen.getByRole("complementary").querySelector("a, img, script")).toBeNull();
+  expect(pre.className).toMatch(/whitespace-pre-wrap/);
+  expect(pre.className).toMatch(/font-mono/);
+  expect(pane().getByText("Showing the file as it is now.")).toBeInTheDocument();
+});
+
+it("an empty file says so, and a name that is not listed any more drops the pick", async () => {
+  const { view, user } = await open([g("a", 1, { changes: { files: ["menu.txt"] }, preview: { path: "menu.txt", status: "text", text: "" } })]);
+  await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+  expect(pane().getByText("This file is empty.")).toBeInTheDocument();
+  view.rerender(previewTree([g("a", 1, { changes: { files: ["other.txt"] }, preview: { path: "menu.txt", status: "text", text: "kept?" } })]));
+  expect(pane().getByText("Select a file to preview it.")).toBeInTheDocument();
+  expect(screen.queryByText("kept?")).toBeNull();
+  // The name coming back later does not bring the old pick back.
+  view.rerender(previewTree([g("a", 1, { changes: { files: ["menu.txt"] }, preview: null })]));
+  expect(pane().getByText("Select a file to preview it.")).toBeInTheDocument();
+});
+
+const REASONS = {
+  too_large: ["This file is over 64 KB, too large to preview.", "ไฟล์นี้ใหญ่เกิน 64 KB จึงแสดงตัวอย่างไม่ได้"],
+  binary: ["This file isn't text, so it can't be previewed.", "ไฟล์นี้ไม่ใช่ข้อความ จึงแสดงตัวอย่างไม่ได้"],
+  secret: ["Hidden for safety. This file may contain passwords or keys.", "ซ่อนไว้เพื่อความปลอดภัย ไฟล์นี้อาจมีรหัสผ่านหรือคีย์"],
+  not_found: ["This file has moved or was deleted.", "ไฟล์นี้ถูกย้ายหรือลบไปแล้ว"],
+  not_listed: ["This file is no longer in the list.", "ไฟล์นี้ไม่อยู่ในรายการแล้ว"],
+  busy: ["Still loading another preview. Try again in a moment.", "กำลังโหลดตัวอย่างอื่นอยู่ ลองใหม่อีกสักครู่"],
+  unavailable: ["Couldn't load a preview of this file. Try again later.", "โหลดตัวอย่างไฟล์นี้ไม่ได้ ลองใหม่ภายหลัง"],
+  agent_stopped: ["Previews aren't available after chela stops.", "ดูตัวอย่างไฟล์ไม่ได้หลัง chela หยุดทำงานแล้ว"],
+} as const;
+
+for (const [code, [en, th]] of Object.entries(REASONS)) {
+  it("reason " + code + ": the reviewed words in English and Thai, from a fixed key", async () => {
+    const group = g("a", 1, { changes: { files: ["menu.txt"] }, preview: { path: "menu.txt", status: "refused", code: code as keyof typeof REASONS } });
+    const { view, user } = await open([group]);
+    await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+    expect(pane().getByRole("status")).toHaveTextContent(en);
+    expect(pane().queryByRole("region")).toBeNull();
+    await act(async () => { await i18n.changeLanguage("th"); });
+    expect(pane().getByRole("status")).toHaveTextContent(th);
+    view.unmount();
+  });
+}
+
+it("the header note is the reviewed words in both languages", async () => {
+  const { user } = await open([g("a", 1, { changes: { files: ["menu.txt"] }, preview: { path: "menu.txt", status: "text", text: "x" } })]);
+  await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+  expect(pane().getByText("Showing the file as it is now.")).toBeInTheDocument();
+  await act(async () => { await i18n.changeLanguage("th"); });
+  expect(screen.getByText("แสดงไฟล์ตามที่เป็นอยู่ตอนนี้")).toBeInTheDocument();
+});
+
+it("a pick follows its own task: another task's preview is not shown for it", async () => {
+  const { user } = await open([
+    g("a", 1, { changes: { files: ["same.txt"] }, preview: { path: "same.txt", status: "text", text: "from A" } }),
+    g("b", 2, { folder: "blog", changes: { files: ["same.txt"] }, preview: null }),
+  ]);
+  await user.click(screen.getAllByRole("button", { name: /^same\.txt/ })[1]!);
+  expect(screen.queryByText("from A")).toBeNull();
+  expect(pane().getByRole("status")).toHaveTextContent("Loading the preview…");
 });

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use support::{Rig, Ws, rig_task_between, send};
@@ -114,9 +115,21 @@ async fn listed(
     }
 }
 
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// One request with a fresh id; the reply must echo that id. It is returned without it, so a test
+/// states only what the reply says about the file.
 async fn ask(ws: &mut Ws, path: &str) -> Value {
-    send(ws, &json!({"type":"preview","path":path}).to_string()).await;
-    frame_of(ws, "preview").await
+    let id = format!("t-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
+    send(
+        ws,
+        &json!({"type":"preview","id":id,"path":path}).to_string(),
+    )
+    .await;
+    let mut reply = frame_of(ws, "preview").await;
+    let echoed = reply.as_object_mut().unwrap().remove("id");
+    assert_eq!(echoed, Some(json!(id)), "the reply echoes the request's id");
+    reply
 }
 
 fn put(root: &Path, rel: &str, bytes: &[u8]) {
@@ -310,12 +323,20 @@ async fn preview_refuses_unlisted() {
 async fn preview_command_is_closed_and_bounded() {
     let (_rig, mut ws, _) = listed(&["a.txt"], NONE, ":", |work| put(work, "a.txt", b"a")).await;
     let long = "a".repeat(chela_bridge::protocol::MAX_PREVIEW_PATH + 1);
+    let long_id = "i".repeat(33);
     for bad in [
-        json!({"type":"preview","path":""}),
-        json!({"type":"preview","path":long}),
-        json!({"type":"preview"}),
-        json!({"type":"preview","path":"a.txt","extra":1}),
-        json!({"type":"preview","path":7}),
+        json!({"type":"preview","id":"r1","path":""}),
+        json!({"type":"preview","id":"r1","path":long}),
+        json!({"type":"preview","id":"r1"}),
+        json!({"type":"preview","path":"a.txt"}),
+        json!({"type":"preview","id":"r1","path":"a.txt","extra":1}),
+        json!({"type":"preview","id":"r1","path":7}),
+        json!({"type":"preview","id":"","path":"a.txt"}),
+        json!({"type":"preview","id":long_id,"path":"a.txt"}),
+        json!({"type":"preview","id":"a b","path":"a.txt"}),
+        json!({"type":"preview","id":"a/b","path":"a.txt"}),
+        json!({"type":"preview","id":"é","path":"a.txt"}),
+        json!({"type":"preview","id":7,"path":"a.txt"}),
     ] {
         send(&mut ws, &bad.to_string()).await;
         assert_eq!(
@@ -323,6 +344,17 @@ async fn preview_command_is_closed_and_bounded() {
             "bad_command",
             "{bad}"
         );
+    }
+    // The longest id of valid characters is a command.
+    let longest = format!("{}_-", "Az09".repeat(7));
+    assert_eq!(longest.len(), 30);
+    for id in [longest.as_str(), "x", &"y".repeat(32)] {
+        send(
+            &mut ws,
+            &json!({"type":"preview","id":id,"path":"a.txt"}).to_string(),
+        )
+        .await;
+        assert_eq!(frame_of(&mut ws, "preview").await["id"], id);
     }
     assert_eq!(ask(&mut ws, "a.txt").await["text"], "a");
 }
@@ -351,8 +383,16 @@ async fn preview_accepts_every_listable_path_length() {
     assert_eq!(ask(&mut ws, &longest).await, refused(&longest, "not_found"));
     assert_eq!(ask(&mut ws, &rows).await, refused("", "not_listed"));
     let past = part(301);
-    send(&mut ws, &json!({"type":"preview","path":past}).to_string()).await;
-    assert_eq!(frame_of(&mut ws, "error").await["code"], "bad_command");
+    send(
+        &mut ws,
+        &json!({"type":"preview","id":"r-past","path":past}).to_string(),
+    )
+    .await;
+    // The refusal is tied to the request that caused it: it carries its id (and never its path).
+    let error = frame_of(&mut ws, "error").await;
+    assert_eq!(error["code"], "bad_command");
+    assert_eq!(error["id"], "r-past");
+    assert!(error.get("path").is_none());
 }
 
 /// A folder comparison lists a row of 1028 bytes (under 300 characters) that a file tool's path
@@ -461,13 +501,19 @@ async fn preview_refuses_env() {
     })
     .await;
     for name in names {
-        send(&mut ws, &json!({"type":"preview","path":name}).to_string()).await;
-        let raw = loop {
+        send(
+            &mut ws,
+            &json!({"type":"preview","id":"r-secret","path":name}).to_string(),
+        )
+        .await;
+        let mut raw = loop {
             let next = frame(&mut ws).await;
             if next["type"] == "preview" {
                 break next;
             }
         };
+        assert_eq!(raw["id"], "r-secret");
+        raw.as_object_mut().unwrap().remove("id");
         assert_eq!(raw, refused(name, "secret"), "{name}");
         assert!(!raw.to_string().contains(MARKER));
     }
@@ -552,10 +598,15 @@ async fn preview_after_chela_has_ended_gets_the_stop_error() {
     }
     send(
         &mut ws,
-        &json!({"type":"preview","path":"a.txt"}).to_string(),
+        &json!({"type":"preview","id":"r-stopped","path":"a.txt"}).to_string(),
     )
     .await;
-    assert_eq!(frame_of(&mut ws, "error").await["code"], "agent_stopped");
+    let error = frame_of(&mut ws, "error").await;
+    assert_eq!(error["code"], "agent_stopped");
+    assert_eq!(
+        error["id"], "r-stopped",
+        "the stop error is tied to its request"
+    );
 }
 
 /// The shared wire fixtures (also read by the UI tests) are exactly what the bridge sends and
@@ -565,6 +616,7 @@ fn preview_matches_its_contract_fixtures() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contract/fixtures/task");
     let golden = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
     let ok = UiEvent::Preview {
+        id: "r1".into(),
         path: "notes/todo.md".into(),
         text: Some("# Todo\n- one\n".into()),
         refused: None,
@@ -574,6 +626,7 @@ fn preview_matches_its_contract_fixtures() {
         golden("preview_ok.json").trim_end()
     );
     let refusal = UiEvent::Preview {
+        id: "r2".into(),
         path: ".env".into(),
         text: None,
         refused: Some("secret"),
@@ -586,6 +639,7 @@ fn preview_matches_its_contract_fixtures() {
     assert_eq!(
         command,
         Ok(chela_bridge::protocol::UiCommand::Preview {
+            id: "r1".into(),
             path: "notes/todo.md".into()
         })
     );

@@ -32,7 +32,7 @@ export function App({ store: given, token, open }: Props) {
     <TaskOwner store={store}>
       <AppShell>
         <SafetyModeProvider mode="fixed">
-        <TaskTabs />
+        <TaskTabs client={client} />
         <TaskView panel={{ id: CLI_PANEL, labelledBy: CLI_TAB }} className="flex min-h-0 flex-1 flex-col">
           <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5"><FolderBar /></div>
           <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">

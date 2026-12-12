@@ -16,6 +16,17 @@ pub const MAX_PREVIEW_PATH: usize = {
     }
 };
 
+/// Longest `preview` request id, in bytes.
+pub const MAX_PREVIEW_ID: usize = 32;
+
+/// A preview request id: 1 to 32 characters of `[A-Za-z0-9_-]`. It is opaque to the bridge, only echoed.
+pub fn valid_preview_id(id: &str) -> bool {
+    (1..=MAX_PREVIEW_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 pub(crate) fn valid_prompt(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_TEXT
 }
@@ -39,6 +50,9 @@ pub enum UiCommand {
     /// Read one file of the changed-files list as text (#214). `path` is a listed name,
     /// `/`-separated; the bridge checks it against its own list before touching the disk.
     Preview {
+        /// Names this request: every reply to it (text, a refusal, or an error that can be tied to it)
+        /// carries the same `id`, so a reply is never matched to a request by guessing.
+        id: String,
         path: String,
     },
 }
@@ -52,7 +66,9 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         UiCommand::ApprovalReply { id, nonce, .. } if id.trim().is_empty() || nonce.is_empty() => {
             Err("bad_command")
         }
-        UiCommand::Preview { path } if path.is_empty() || path.len() > MAX_PREVIEW_PATH => {
+        UiCommand::Preview { id, path }
+            if !valid_preview_id(id) || path.is_empty() || path.len() > MAX_PREVIEW_PATH =>
+        {
             Err("bad_command")
         }
         _ => Ok(command),
@@ -241,15 +257,95 @@ pub enum UiEvent {
     /// at most 64 KiB of text) or `refused`, a fixed code: `too_large`, `binary`, `secret`,
     /// `not_found`, `not_listed`, `busy` or `unavailable`. `path` is the listed name the reply
     /// is for; it is empty when the request named nothing in the list (`not_listed`) or the task
-    /// has no preview (`unavailable`), so a request's own text is never echoed.
+    /// has no preview (`unavailable`), so a request's own text is never echoed. `id` is the
+    /// request's own id, echoed on every reply (the path rule above is unchanged).
     Preview {
+        id: String,
         path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         text: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         refused: Option<&'static str>,
     },
+    /// `id`: set only when the error answers a `preview` command (it carries that command's id).
     Error {
         code: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_id_is_one_to_32_of_letters_digits_underscore_and_dash() {
+        for ok in ["a", "Z9_-", &"x".repeat(32), "r-1_A"] {
+            assert!(valid_preview_id(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            &"x".repeat(33),
+            "a b",
+            "a/b",
+            "a.b",
+            "é",
+            "a\n",
+            "a\u{0}",
+            "ก",
+        ] {
+            assert!(!valid_preview_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_preview_command_needs_a_valid_id_and_path() {
+        assert_eq!(
+            parse_command(r#"{"type":"preview","id":"r1","path":"a.txt"}"#),
+            Ok(UiCommand::Preview {
+                id: "r1".into(),
+                path: "a.txt".into()
+            })
+        );
+        for bad in [
+            r#"{"type":"preview","path":"a.txt"}"#,
+            r#"{"type":"preview","id":"","path":"a.txt"}"#,
+            r#"{"type":"preview","id":"a b","path":"a.txt"}"#,
+            r#"{"type":"preview","id":"r1","path":""}"#,
+            r#"{"type":"preview","id":"r1","path":"a.txt","x":1}"#,
+        ] {
+            assert_eq!(parse_command(bad), Err("bad_command"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn replies_carry_the_request_id_and_an_error_only_when_tied() {
+        let reply = UiEvent::Preview {
+            id: "r1".into(),
+            path: String::new(),
+            text: None,
+            refused: Some("not_listed"),
+        };
+        assert_eq!(
+            serde_json::to_string(&reply).unwrap(),
+            r#"{"type":"preview","id":"r1","path":"","refused":"not_listed"}"#
+        );
+        let tied = UiEvent::Error {
+            code: "agent_stopped".into(),
+            id: Some("r1".into()),
+        };
+        assert_eq!(
+            serde_json::to_string(&tied).unwrap(),
+            r#"{"type":"error","code":"agent_stopped","id":"r1"}"#
+        );
+        let plain = UiEvent::Error {
+            code: "bad_command".into(),
+            id: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"type":"error","code":"bad_command"}"#
+        );
+    }
 }

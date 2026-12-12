@@ -475,6 +475,11 @@ async fn serve_controller<S, E>(
                     if route.managed() && route.rejects(&slot.0) => vec![],
                 Some(Ok(Message::Text(raw))) => match parse_controller_command(raw.as_str(), route) {
                     Ok((command, receipt)) => {
+                        // A `preview` carries its own id: an error that answers it echoes it.
+                        let tie = match &command {
+                            UiCommand::Preview { id, .. } => Some(id.as_str()),
+                            _ => None,
+                        };
                         let permit = tokio::select! {
                             biased;
                             () = wait_for_admission_end(&slot.0, route), if route.managed() => continue,
@@ -484,7 +489,7 @@ async fn serve_controller<S, E>(
                             Ok(_) if !route.managed()
                                 && !route.rejects(&slot.0)
                                 && slot.0.retired_for_commands() =>
-                                vec![error_json("agent_stopped")],
+                                vec![error_json_for("agent_stopped", tie)],
                             Ok(permit) if !route.rejects(&slot.0) => {
                                 permit.send(command);
                                 // Queue admission only. The driver makes its own dispatch claim.
@@ -494,10 +499,10 @@ async fn serve_controller<S, E>(
                             },
                             _ if route.managed() => vec![],
                             Ok(_) => break,
-                            Err(_) => vec![error_json("agent_stopped")], // the driver is gone
+                            Err(_) => vec![error_json_for("agent_stopped", tie)], // the driver is gone
                         }
                     }
-                    Err(code) => vec![error_json(code)],
+                    Err(code) => vec![error_json_for(code, preview_id_of(raw.as_str()).as_deref())],
                 },
                 Some(Ok(Message::Binary(_))) => vec![error_json("bad_command")],
                 Some(Ok(Message::Close(_))) | None => break,
@@ -570,6 +575,25 @@ fn to_json(event: &UiEvent) -> String {
 
 fn error_json(code: &str) -> String {
     serde_json::json!({"type":"error","code":code}).to_string()
+}
+
+/// An error that answers a `preview` command carries that command's id.
+fn error_json_for(code: &str, id: Option<&str>) -> String {
+    match id {
+        Some(id) => serde_json::json!({"type":"error","code":code,"id":id}).to_string(),
+        None => error_json(code),
+    }
+}
+
+/// The id of a frame that is a `preview` command whose id is valid, for tying a refusal to it
+/// (for example its path was refused). Nothing else of the frame is read or echoed.
+fn preview_id_of(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if value.get("type")?.as_str()? != "preview" {
+        return None;
+    }
+    let id = value.get("id")?.as_str()?;
+    crate::protocol::valid_preview_id(id).then(|| id.to_owned())
 }
 
 mod headers;

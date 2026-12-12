@@ -110,6 +110,17 @@ export function connect({
     }
   };
 
+  // One preview request is in flight at a time: when it settles, only the latest waiting pick is sent (with its own id).
+  const pumpPreview = (socket: WebSocket) => {
+    const next = store().previewDue();
+    if (next === null) return;
+    try {
+      socket.send(JSON.stringify({ type: "preview", id: next.id, path: next.path }));
+    } catch {
+      store().previewFailed(next.path, "unavailable");
+    }
+  };
+
   const dial = () => {
     if (closed || retired) return;
     store().setConnection("connecting");
@@ -165,6 +176,7 @@ export function connect({
           console.warn("chela-app: approval request without an active turn");
         }
         store().apply(frame.event);
+        pumpPreview(current);
         if (stopReconnectOnAgentStop && type === "agent_stopped") drain();
         return;
       }
@@ -187,6 +199,17 @@ export function connect({
       }
       const reason = describeDrop(frame);
       console.warn("chela-app: dropped frame", reason);
+      // An unreadable reply that names the request in flight settles it (so the queue never sticks); it is not a chat error.
+      // Any frame type counts, if it carries that id. A preview-shaped frame with another id is ignored; any other
+      // malformed frame with another id is still a dropped frame.
+      if (frame?.kind === "malformed" && frame.previewId !== undefined) {
+        const inFlight = store().previewOut?.id === frame.previewId;
+        if (inFlight) store().previewUnreadable(frame.previewId);
+        if (inFlight || frame.cause.startsWith("preview.")) {
+          pumpPreview(current);
+          return;
+        }
+      }
       store().drop(reason);
     };
     current.onclose = (event?: CloseEvent) => {

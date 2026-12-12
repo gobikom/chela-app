@@ -15,7 +15,7 @@ beforeEach(async () => {
 /** Registers one open task with `count` changed files (nothing listed), as the deck does for each task. */
 function Badge({ count }: { count: number }) {
   useChangesRegistry(useMemo(() => [{
-    id: "t", number: 1, folder: "shop", state: "done" as const, readOnly: false,
+    id: "t", number: 1, folder: "shop", state: "done" as const, readOnly: false, preview: null, openPreview: () => {},
     changes: { files: [], more: count, outside: 0, unshown: 0, unlisted: false },
   }], [count]));
   return null;

@@ -24,6 +24,8 @@ import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
+/** A task that has not reported yet cannot be asked for a preview (its rows are not listed either). */
+const noPreview = () => {};
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
 
 /** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
@@ -113,7 +115,7 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
     >
       <TaskOwner store={store}>
         <TaskReporter id={task.task} visible={selected && section === "tasks"} phase={task.phase}
-          interactive={ready && client !== null} onReport={onReport} />
+          interactive={ready && client !== null} client={ready ? client : null} onReport={onReport} />
         {/* The task's own header row: where it works and how much it may change, plus Close. */}
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
@@ -224,7 +226,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.data === next.data && now.readOnly === next.readOnly) return all;
+      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.data === next.data && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
   }, []);
@@ -235,7 +237,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   // Each open task's changed files, in tab order: the rail badge and the Changes screen read this one registry.
   useChangesRegistry(useMemo(() => tasks.map((task, index) => {
     const report = reports[task.task];
-    return { id: task.task, number: index + 1, folder: report?.folder ?? null, state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false };
+    return { id: task.task, number: index + 1, folder: report?.folder ?? null, state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
   }), [tasks, reports]));
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested) ?? tasks[0];

@@ -15,6 +15,8 @@ export const REPLY = "I made a short plan for your folder.";
 const snapshot = json("management/snapshot_options.json");
 const taskInfo = json("task/task_info.json");
 const changedFiles = json("task/changed_files.json");
+const previewOk = json("task/preview_ok.json");
+const previewRefused = json("task/preview_refused.json");
 
 /** What a test can do to the fake once it is installed. */
 export type FakeBridge = {
@@ -27,6 +29,14 @@ export type FakeBridge = {
   /** While true, a `create` is not answered (the create stays in flight) until `release()`. */
   hold: boolean;
   release: () => void;
+  /**
+   * What a `preview` command is answered with, by listed path: the file's text, or `{ refused }`. A path not in the map
+   * is answered like the bridge does for an unlisted one (`not_listed`, no path).
+   */
+  previews: Map<string, string | { refused: string }>;
+  /** While true, a `preview` is not answered (the pane keeps loading) until `releasePreviews()`. */
+  holdPreviews: boolean;
+  releasePreviews: () => void;
 };
 type Options = {
   /** Desktop first launch: the snapshot carries `preferences.first_run: true` and the launch task is already open. */
@@ -53,7 +63,12 @@ const CATALOG = [
  */
 export async function installFakeBridge(page: Page, { firstRun = false, savedPreferences = false, catalog = false, models }: Options = {}): Promise<FakeBridge> {
   const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
-  const bridge: FakeBridge = { sent: [], push: () => {}, managed: [], hold: false, release: () => {} };
+  const bridge: FakeBridge = {
+    sent: [], push: () => {}, managed: [], hold: false, release: () => {},
+    // The bridge's own preview fixtures, so the e2e replays what the bridge tests use.
+    previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
+    holdPreviews: false, releasePreviews: () => {},
+  };
   const created: string[] = [];
   const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
@@ -97,6 +112,15 @@ export async function installFakeBridge(page: Page, { firstRun = false, savedPre
         ws.send(JSON.stringify({ type: "turn_started" }));
         ws.send(JSON.stringify({ type: "text", text: REPLY }));
         ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
+      }
+      if (command.type === "preview") {
+        const answer = () => {
+          const known = bridge.previews.get(String(command.path));
+          if (known === undefined) ws.send(JSON.stringify({ type: "preview", id: command.id, path: "", refused: "not_listed" }));
+          else ws.send(JSON.stringify(typeof known === "string" ? { type: "preview", id: command.id, path: command.path, text: known } : { type: "preview", id: command.id, path: command.path, refused: known.refused }));
+        };
+        if (bridge.holdPreviews) bridge.releasePreviews = () => { bridge.holdPreviews = false; answer(); };
+        else answer();
       }
     });
   });
