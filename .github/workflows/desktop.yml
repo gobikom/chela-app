@@ -1,15 +1,93 @@
 name: desktop
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml", ".github/smoke/**"]
-  push:
-    branches: [main]
-    paths: ["desktop/**", "bridge/**", "ui/**", ".github/workflows/desktop.yml", ".github/smoke/**"]
+  schedule:
+    - cron: "0 19 * * *" # 02:00 Asia/Bangkok
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  changed:
+    # Nightly gate: on schedule, run only if the repository tree differs from the tree of the
+    # last commit that a scheduled run of this workflow completed successfully on main.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'schedule'
+        with:
+          fetch-depth: 0
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Invariant: a scheduled run is skipped ONLY if the entire repository tree at the checked-out
+          # commit ($GITHUB_SHA) is identical to one an earlier scheduled run of THIS workflow
+          # passed (completed with conclusion success). No path lists are used on purpose: lists of
+          # watched paths keep missing real inputs (fixtures, include_str! files), so any change
+          # anywhere in the tree makes the nightly run. No clock or commit date is involved, so backdated commits
+          # and delayed cron starts cannot cause a false skip.
+          # A run whose jobs were skipped still concludes success; that is fine because it was
+          # skipped only when identical to an earlier tested SHA (transitive). A revert back to
+          # a tested tree correctly skips: identical content was already tested.
+          # The compared trees are those of the exact commit this run checked out and tests ($GITHUB_SHA; for
+          # schedule events the default-branch tip), never a branch/tag name, so a tag named
+          # origin/main cannot shadow it.
+          # Fail OPEN: any doubt (gh error, empty/invalid sha, invalid GITHUB_SHA, sha not in
+          # fetched history, tree id unresolvable) sets run=true. A wasted nightly run is cheaper than a silently skipped one.
+          if [ "$EVENT" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! sha=$(gh run list -R "$GITHUB_REPOSITORY" --workflow desktop.yml --event schedule --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty' 2>/dev/null); then
+            echo "gate could not list previous runs; failing open" >&2
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "gate found no valid last-success sha; failing open" >&2
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+            echo "gate last-success sha not in fetched history; failing open" >&2
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! printf '%s' "$GITHUB_SHA" | grep -Eq '^[0-9a-f]{40}$' || ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
+            echo "gate GITHUB_SHA invalid or not in fetched history; failing open" >&2
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Exact tree-id comparison (not git diff: diff honours .gitmodules ignore=all, so a
+          # submodule gitlink-only change would compare equal and wrongly skip).
+          t1=$(git rev-parse --verify --quiet "$sha^{tree}") || t1=""
+          t2=$(git rev-parse --verify --quiet "$GITHUB_SHA^{tree}") || t2=""
+          if ! printf '%s' "$t1" | grep -Eq '^[0-9a-f]{40}$' || ! printf '%s' "$t2" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "gate could not resolve tree ids; failing open" >&2
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$t1" = "$t2" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
   test:
+    needs: changed
+    if: needs.changed.outputs.run == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     strategy:
       fail-fast: false
       matrix:
@@ -22,6 +100,9 @@ jobs:
         working-directory: desktop/src-tauri
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
       - name: Linux webview packages
         if: runner.os == 'Linux'
         working-directory: .
