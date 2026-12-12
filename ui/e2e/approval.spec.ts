@@ -191,7 +191,16 @@ for (const lang of ["en", "th"] as const) {
       ask(bridge, "ap2", "edit_file", "edit_file ~/Downloads/menu.txt (5 lines)");
       await expect(page.getByRole("group")).toBeVisible();
       await expect(page.getByRole("group")).toHaveAttribute("data-armed");
-      await page.getByRole("group").getByRole("button", { name: w.allow, exact: true }).focus();
+      // The shortcut is offered only once the command is open (closed: no hint, no key).
+      const allowBtn = page.getByRole("group").getByRole("button", { name: w.allow, exact: true });
+      await expect(allowBtn).not.toHaveAttribute("aria-keyshortcuts");
+      await allowBtn.focus();
+      await page.keyboard.press("Control+Enter");
+      await page.waitForTimeout(300);
+      expect(bridge.sent.filter((c) => c.type === "approval_reply" && c.id === "ap2")).toEqual([]);
+      await page.getByRole("group").getByRole("button", { name: w.show }).click();
+      await expect(allowBtn).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
+      await allowBtn.focus();
       await page.keyboard.press("Control+Enter");
       await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply").at(-1)).toEqual({ type: "approval_reply", id: "ap2", nonce: "n-ap2", decision: "once" });
       bridge.push({ type: "approval_resolved", id: "ap2", decision: "once", error: null });
@@ -257,23 +266,35 @@ test("several asks: one card at a time (1 of 2), a double-click answers only the
   await expect(page.locator("[aria-live=polite]").filter({ hasText: "Next request, 1 of 1: chela wants to run a command." })).toHaveCount(1);
 });
 
-test("an unmasked ask shows only the fixed note; a long masked one shows its head and tail; a multi-line one is withheld", async ({ page }) => {
+test("an unmasked ask shows its command behind Show with the raw note; a long one shows its head and tail; unsafe and multi-line ones are withheld", async ({ page }) => {
   test.skip(!SHOW_APPROVAL_DETAILS, "details are off (fallback F1)");
   await page.setViewportSize({ width: 960, height: 640 });
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTask(page);
   bridge.push({ type: "turn_started" });
-  bridge.push({ type: "approval_asked", id: "u1", nonce: "n-u1", tool: "bash", action: "curl -H secret-token-raw x", action_masked: false, reason: "r" });
-  await expect(page.getByText("chela didn't send a version of this request that's safe to show, so this app can't show the details. If you're not sure, choose Deny.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Allow", exact: true })).not.toHaveAttribute("aria-keyshortcuts");
-  await expect(page.getByRole("button", { name: "Show the actual command" })).toHaveCount(0);
+  bridge.push({ type: "approval_asked", id: "u1", nonce: "n-u1", tool: "bash", action: "curl -H secret-token-raw x", action_masked: false, reason: "r-never-shown" });
+  await expect(page.getByRole("group")).toHaveAttribute("data-armed");
   await expect(page.locator("body")).not.toContainText("secret-token-raw");
+  await expect(page.getByRole("button", { name: "Allow", exact: true })).not.toHaveAttribute("aria-keyshortcuts");
+  await page.getByRole("button", { name: "Show the actual command" }).click();
+  await expect(page.locator("[data-approval-card] pre")).toContainText("curl -H secret-token-raw x");
+  await expect(page.getByText("This is the exact command chela asked to run.")).toBeVisible();
+  await expect(page.getByText(/hides secrets/)).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("r-never-shown");
+  await expect(page.getByRole("button", { name: "Allow", exact: true })).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
   await expectAxeClean(page, "unmasked");
   bridge.push({ type: "approval_resolved", id: "u1", decision: "reject", error: null });
 
+  bridge.push({ type: "approval_asked", id: "b1", nonce: "n-b1", tool: "bash", action: "rm\u202ex", action_masked: false, reason: "r" });
+  await page.getByRole("button", { name: "Show the actual command" }).click();
+  await expect(page.locator("[data-approval-card] pre")).toHaveCount(0);
+  await expect(page.locator("[data-approval-card]").getByText("can't be shown safely").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Allow", exact: true })).not.toHaveAttribute("aria-keyshortcuts");
+  bridge.push({ type: "approval_resolved", id: "b1", decision: "reject", error: null });
+
   const long = "echo start && " + "a".repeat(3000) + " && rm -rf ~/the-tail";
-  bridge.push({ type: "approval_asked", id: "l1", nonce: "n-l1", tool: "bash", action: long, action_masked: true, reason: "r" });
+  bridge.push({ type: "approval_asked", id: "l1", nonce: "n-l1", tool: "bash", action: long, action_masked: false, reason: "r" });
   await expect(page.getByText("Part of this command can't be shown here. If you're not sure, choose Deny.")).toBeVisible();
   await page.getByRole("button", { name: "Show the actual command" }).click();
   await expect(page.locator("[data-approval-card] pre")).toHaveCount(2);
@@ -284,7 +305,7 @@ test("an unmasked ask shows only the fixed note; a long masked one shows its hea
   await expectNoHorizontalScroll(page, "head and tail");
   bridge.push({ type: "approval_resolved", id: "l1", decision: "reject", error: null });
 
-  bridge.push({ type: "approval_asked", id: "m1", nonce: "n-m1", tool: "bash", action: "ls\nrm -rf ~", action_masked: true, reason: "r" });
+  bridge.push({ type: "approval_asked", id: "m1", nonce: "n-m1", tool: "bash", action: "ls\nrm -rf ~", action_masked: false, reason: "r" });
   await page.getByRole("button", { name: "Show the actual command" }).click();
   await expect(page.locator("[data-approval-card] pre")).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("rm -rf ~");
