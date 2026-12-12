@@ -359,6 +359,8 @@ async fn preview_refuses_env() {
         ".aws/credentials",
         ".ssh/config",
         ".netrc",
+        ".git/config",
+        ".git/hooks/pre-commit",
     ];
     let (_rig, mut ws, _) = listed(&names, NONE, ":", |work| {
         for name in names {

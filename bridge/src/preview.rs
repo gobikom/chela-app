@@ -75,14 +75,15 @@ impl Refusal {
 ///
 /// Names: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `id_rsa*`, `id_ed25519*`,
 /// `id_ecdsa*`, `credentials*` (so `.aws/credentials` too), `.netrc`, `.npmrc`, `.pypirc`,
-/// `.git-credentials`; and anything under a `.ssh` folder.
+/// `.git-credentials`; anything under a `.ssh` folder; and anything under the folder's own
+/// top-level `.git` (its config can hold tokens).
 pub(crate) fn secret_name(rel: &str) -> bool {
     let lower = rel.to_lowercase();
     let mut parts = lower.split('/');
     let Some(name) = parts.next_back() else {
         return false;
     };
-    if parts.any(|dir| dir == ".ssh") {
+    if lower.split('/').next() == Some(".git") || parts.any(|dir| dir == ".ssh") {
         return true;
     }
     const PREFIXES: [&str; 6] = [
@@ -404,6 +405,10 @@ mod tests {
             ".ssh/config",
             "home/.ssh/known_hosts",
             ".SSH/anything",
+            ".git/config",
+            ".GIT/hooks/pre-commit",
+            ".git/refs/heads/main",
+            ".git",
         ];
         for name in secret {
             assert!(secret_name(name), "{name} must be hidden");
@@ -418,6 +423,9 @@ mod tests {
             "pem.txt",
             "my-credentials-guide.md",
             "ssh/readme.md",
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "docs/.git-notes.md",
             "id_rs.txt",
             "report.docx",
         ];
