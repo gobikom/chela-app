@@ -4,6 +4,18 @@ use serde::{Deserialize, Serialize};
 /// Longest accepted prompt text (B5).
 pub const MAX_TEXT: usize = 64 * 1024;
 
+/// Longest `preview` path accepted, in bytes: every path the list can hold. A file tool's path
+/// is listed up to `MAX_INPUT_PATH` bytes; a folder comparison's row up to `MAX_SHOWN_CHARS`
+/// characters of at most 4 bytes each (separators included), which is more.
+pub const MAX_PREVIEW_PATH: usize = {
+    let rows = crate::changes::MAX_SHOWN_CHARS * 4;
+    if rows > crate::changes::MAX_INPUT_PATH {
+        rows
+    } else {
+        crate::changes::MAX_INPUT_PATH
+    }
+};
+
 pub(crate) fn valid_prompt(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_TEXT
 }
@@ -24,6 +36,11 @@ pub enum UiCommand {
         decision: String,
     },
     Interrupt {},
+    /// Read one file of the changed-files list as text (#214). `path` is a listed name,
+    /// `/`-separated; the bridge checks it against its own list before touching the disk.
+    Preview {
+        path: String,
+    },
 }
 
 /// Parse one UI text frame; any failure is `bad_command` (B5, B6). The decision
@@ -33,6 +50,9 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
     match &command {
         UiCommand::Prompt { text } if !valid_prompt(text) => Err("bad_command"),
         UiCommand::ApprovalReply { id, nonce, .. } if id.trim().is_empty() || nonce.is_empty() => {
+            Err("bad_command")
+        }
+        UiCommand::Preview { path } if path.is_empty() || path.len() > MAX_PREVIEW_PATH => {
             Err("bad_command")
         }
         _ => Ok(command),
@@ -216,6 +236,18 @@ pub enum UiEvent {
         outside: u32,
         unshown: u32,
         unlisted: bool,
+    },
+    /// The answer to a `preview` command (#214): exactly one of `text` (the file as it is now,
+    /// at most 64 KiB of text) or `refused`, a fixed code: `too_large`, `binary`, `secret`,
+    /// `not_found`, `not_listed`, `busy` or `unavailable`. `path` is the listed name the reply
+    /// is for; it is empty when the request named nothing in the list (`not_listed`) or the task
+    /// has no preview (`unavailable`), so a request's own text is never echoed.
+    Preview {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<&'static str>,
     },
     Error {
         code: String,
