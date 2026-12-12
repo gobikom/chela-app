@@ -21,6 +21,7 @@ pub mod manager_receipt;
 pub mod models;
 mod name_chars;
 pub mod preferences;
+mod preview;
 pub mod protocol;
 pub mod server;
 pub mod session;

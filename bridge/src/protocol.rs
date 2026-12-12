@@ -24,6 +24,11 @@ pub enum UiCommand {
         decision: String,
     },
     Interrupt {},
+    /// Read one file of the changed-files list as text (#214). `path` is a listed name,
+    /// `/`-separated; the bridge checks it against its own list before touching the disk.
+    Preview {
+        path: String,
+    },
 }
 
 /// Parse one UI text frame; any failure is `bad_command` (B5, B6). The decision
@@ -33,6 +38,11 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
     match &command {
         UiCommand::Prompt { text } if !valid_prompt(text) => Err("bad_command"),
         UiCommand::ApprovalReply { id, nonce, .. } if id.trim().is_empty() || nonce.is_empty() => {
+            Err("bad_command")
+        }
+        UiCommand::Preview { path }
+            if path.is_empty() || path.len() > crate::changes::MAX_INPUT_PATH =>
+        {
             Err("bad_command")
         }
         _ => Ok(command),
@@ -216,6 +226,18 @@ pub enum UiEvent {
         outside: u32,
         unshown: u32,
         unlisted: bool,
+    },
+    /// The answer to a `preview` command (#214): exactly one of `text` (the file as it is now,
+    /// at most 64 KiB of text) or `refused`, a fixed code: `too_large`, `binary`, `secret`,
+    /// `not_found`, `not_listed`, `busy` or `unavailable`. `path` is the listed name the reply
+    /// is for; it is empty when the request named nothing in the list (`not_listed`) or the task
+    /// has no preview (`unavailable`), so a request's own text is never echoed.
+    Preview {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<&'static str>,
     },
     Error {
         code: String,

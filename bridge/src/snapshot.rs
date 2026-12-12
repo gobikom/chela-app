@@ -15,7 +15,7 @@
 //! concurrency slot is released when its walk thread really ends (a detached `std` thread, never
 //! a runtime blocking-pool task, so a stalled walk cannot hold up runtime shutdown). When a walk cannot finish
 //! the snapshot is incomplete and [`diff`] reports nothing, so a partial walk adds no rows.
-//! Nothing is logged here. Names leave this module as text only; the name rule is applied by
+//! File content is read by `preview.rs` alone, from the same pin and with the same descent. Nothing is logged here. Names leave this module as text only; the name rule is applied by
 //! `changes.rs` (`ChangeSet::add_relative`). Only Unix has handles to pin: elsewhere there is
 //! no snapshot (the Changed files list is then what it was before #215).
 use std::{
@@ -124,21 +124,21 @@ impl Pin {
     /// A fresh open directory (its own file offset, close-on-exec) of the pinned folder,
     /// which must still have the launch identity. Filesystem calls: walk threads only.
     #[cfg(unix)]
-    fn fresh_root(&self) -> Option<OwnedFd> {
+    pub(crate) fn fresh_root(&self) -> Option<OwnedFd> {
         let fd = openat(&self.fd, c".", dir_flags(), Mode::empty()).ok()?;
         (ids(&fstat(&fd).ok()?) == self.id).then_some(fd)
     }
 }
 
 #[cfg(unix)]
-fn dir_flags() -> OFlags {
+pub(crate) fn dir_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
 /// `st_dev` and `st_ino` are different widths on different Unixes: the cast is the point.
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
-fn ids(st: &Stat) -> RootId {
+pub(crate) fn ids(st: &Stat) -> RootId {
     (st.st_dev as u64, st.st_ino as u64)
 }
 

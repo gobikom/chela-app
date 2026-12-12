@@ -317,6 +317,7 @@ impl Handle {
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
+    let preview = preview_pin(&wire.folder, info.sandbox);
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let compared = watch.as_ref().map(|w| w.compared.clone());
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
@@ -344,6 +345,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
             changes: changes.clone(),
             root,
             watch,
+            preview,
         },
     ));
     Handle {
@@ -377,6 +379,73 @@ struct Shared {
     root: Option<PathBuf>,
     /// Set when the folder is compared before and after each turn (#215).
     watch: Option<FolderWatch>,
+    /// The launch-pinned folder a file preview reads from (#214); `None`: no preview.
+    preview: Option<Arc<crate::snapshot::Pin>>,
+}
+
+/// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
+/// confines (a read follows no link and holds the handle, so it needs no confinement), but not
+/// for a read-only task (nothing in it can have changed), and not where there are no handles.
+fn preview_pin(
+    folder: &crate::folder::Pinned,
+    sandbox: Option<crate::wire::SandboxPreset>,
+) -> Option<Arc<crate::snapshot::Pin>> {
+    if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
+        return None;
+    }
+    crate::snapshot::Pin::of(folder).map(Arc::new)
+}
+
+/// Answers one `preview` command (#214) without waiting for the read: the reply is sent from its
+/// own task. Refusals are decided from the bridge's own list and name rule before any
+/// filesystem call. Only a fixed code is ever logged, never a path or content (rule #21).
+fn preview_request(
+    state: &Shared,
+    busy: &Arc<AtomicBool>,
+    out: &broadcast::Sender<UiEvent>,
+    path: String,
+) {
+    use crate::preview::{self, Refusal};
+    fn reply(out: &broadcast::Sender<UiEvent>, path: String, result: Result<String, Refusal>) {
+        let event = match result {
+            Ok(text) => UiEvent::Preview {
+                path,
+                text: Some(text),
+                refused: None,
+            },
+            Err(refusal) => {
+                tracing::debug!(code = refusal.as_str(), "preview refused");
+                // A request that named nothing in the list is not echoed.
+                let path = if refusal == Refusal::NotListed {
+                    String::new()
+                } else {
+                    path
+                };
+                UiEvent::Preview {
+                    path,
+                    text: None,
+                    refused: Some(refusal.as_str()),
+                }
+            }
+        };
+        let _ = out.send(event); // no listener = no controller connected
+    }
+    let Some(pin) = state.preview.clone() else {
+        return reply(out, String::new(), Err(Refusal::Unavailable));
+    };
+    if !state.changes.borrow().files.contains(&path) {
+        return reply(out, String::new(), Err(Refusal::NotListed));
+    }
+    if preview::secret_name(&path) {
+        return reply(out, path, Err(Refusal::Secret));
+    }
+    // Started here, in request order: a second request while one is in flight is `busy`.
+    let pending = match preview::start(pin, path.clone(), busy) {
+        Ok(pending) => pending,
+        Err(refusal) => return reply(out, path, Err(refusal)),
+    };
+    let out = out.clone();
+    tokio::spawn(async move { reply(&out, path, pending.result().await) });
 }
 
 /// The folder a task is compared in, before a prompt and after its turn (#215). The bridge reads
@@ -627,6 +696,8 @@ async fn drive(
         });
     };
     let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
+    // One preview read in flight per task (#214); held by the read's thread until it ends.
+    let previewing = Arc::new(AtomicBool::new(false));
     loop {
         tokio::select! {
             event = lines.recv(), if !reader_done && !stopped => {
@@ -751,6 +822,14 @@ async fn drive(
             }
             command = commands.recv() => {
                 let Some(command) = command else { break };
+                // A preview only reads the folder and writes nothing to chela, so it takes no claim.
+                let command = match command {
+                    UiCommand::Preview { path } => {
+                        preview_request(&state, &previewing, &out, path);
+                        continue;
+                    }
+                    other => other,
+                };
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
                     fail("agent_stopped");
                     continue;
@@ -783,6 +862,8 @@ async fn drive(
                         result
                     }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
+                    // Answered above, before any claim: nothing is written to chela for it.
+                    UiCommand::Preview { .. } => Ok(()),
                     UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
                         Ok(body) => {
                             let frame = format!("bridge-answer-{n}");
@@ -984,6 +1065,7 @@ mod tests {
             changes: watch::channel(ChangedFiles::default()).0,
             root: None,
             watch: None,
+            preview: None,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1001,6 +1083,216 @@ mod tests {
         assert_eq!(event, SANDBOX_NOTICE);
         assert!(*flag.borrow());
         drop((send, driver, pipe));
+    }
+
+    /// The state a preview request reads: a listed set of files and a pin on `root`.
+    fn preview_state(root: &std::path::Path, files: &[&str], pinned: bool) -> Shared {
+        Shared {
+            stopped: watch::channel(None).0,
+            approval: watch::channel(false).0,
+            sandbox_unavailable: watch::channel(false).0,
+            changes: watch::channel(ChangedFiles {
+                files: files.iter().map(|f| (*f).to_owned()).collect(),
+                ..ChangedFiles::default()
+            })
+            .0,
+            root: None,
+            watch: None,
+            preview: pinned.then(|| Arc::new(crate::snapshot::Pin::at(root).unwrap())),
+        }
+    }
+
+    async fn reply_of(events: &mut broadcast::Receiver<UiEvent>) -> UiEvent {
+        timeout(Duration::from_secs(30), events.recv())
+            .await
+            .expect("no preview reply")
+            .unwrap()
+    }
+
+    fn preview_event(path: &str, text: Option<&str>, refused: Option<&'static str>) -> UiEvent {
+        UiEvent::Preview {
+            path: path.into(),
+            text: text.map(Into::into),
+            refused,
+        }
+    }
+
+    /// #214: the driver answers from its own list, in a fixed order of checks, and a read in
+    /// flight makes the next one `busy` until its thread ends.
+    #[tokio::test]
+    async fn preview_requests_are_answered_from_the_list_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+        std::fs::write(dir.path().join(".env"), "TOKEN=1").unwrap();
+        std::fs::write(dir.path().join("unlisted.txt"), "x").unwrap();
+        let listed = ["a.txt", ".env", "gone.txt", "driver-slow.txt"];
+        let state = preview_state(dir.path(), &listed, true);
+        let (out, mut events) = broadcast::channel(16);
+        let busy = Arc::new(AtomicBool::new(false));
+        let ask = |path: &str| preview_request(&state, &busy, &out, path.to_owned());
+        ask("a.txt");
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event("a.txt", Some("alpha"), None)
+        );
+        // Hidden before any read; listed but never read.
+        ask(".env");
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event(".env", None, Some("secret"))
+        );
+        // Not in the list: refused whatever is on disk, and the request is not echoed.
+        for path in ["unlisted.txt", "../a.txt", "/etc/passwd", "a.txt/"] {
+            ask(path);
+            assert_eq!(
+                reply_of(&mut events).await,
+                preview_event("", None, Some("not_listed")),
+                "{path}"
+            );
+        }
+        ask("gone.txt");
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event("gone.txt", None, Some("not_found"))
+        );
+        // A read in flight: the next request is busy at once; the first one then still answers.
+        std::fs::write(dir.path().join("driver-slow.txt"), "slow").unwrap();
+        let hold = crate::preview::stall_reads_of("driver-slow.txt");
+        ask("driver-slow.txt");
+        ask("a.txt");
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event("a.txt", None, Some("busy"))
+        );
+        drop(hold);
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event("driver-slow.txt", Some("slow"), None)
+        );
+        // The thread freed its mark before it answered: the task can read again.
+        ask("a.txt");
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event("a.txt", Some("alpha"), None)
+        );
+        // No pin (read-only, or no handles): unavailable, and nothing echoed.
+        let none = preview_state(dir.path(), &listed, false);
+        preview_request(&none, &busy, &out, "a.txt".into());
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event("", None, Some("unavailable"))
+        );
+    }
+
+    /// #214 / rule #21: whatever a request names and whatever a file holds, only fixed codes
+    /// are logged, at any level.
+    #[test]
+    fn preview_logs_fixed_text_only() {
+        use std::sync::Mutex;
+        use tracing::{
+            Event, Subscriber,
+            field::{Field, Visit},
+        };
+        use tracing_subscriber::{
+            layer::{Context, Layer, SubscriberExt},
+            registry,
+        };
+
+        #[derive(Clone, Default)]
+        struct All(Arc<Mutex<Vec<String>>>);
+        struct Fields(String);
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0 += &format!("{}={value:?};", field.name());
+            }
+        }
+        impl<S: Subscriber> Layer<S> for All {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                let mut fields = Fields(event.metadata().name().to_owned());
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.0);
+            }
+        }
+
+        const NAME: &str = "marker_name_9f3a";
+        const BODY: &str = "marker_body_9f3a";
+        let dir = tempfile::tempdir().unwrap();
+        for file in [
+            format!("{NAME}.txt"),
+            format!("{NAME}.key"),
+            format!("{NAME}_big.txt"),
+        ] {
+            std::fs::write(dir.path().join(file), BODY).unwrap();
+        }
+        std::fs::write(
+            dir.path().join(format!("{NAME}_big.txt")),
+            vec![b'x'; 70_000],
+        )
+        .unwrap();
+        std::fs::write(dir.path().join(format!("{NAME}_bin.txt")), [0u8; 4]).unwrap();
+        let listed = [
+            format!("{NAME}.txt"),
+            format!("{NAME}.key"),
+            format!("{NAME}_big.txt"),
+            format!("{NAME}_bin.txt"),
+            format!("{NAME}_gone.txt"),
+        ];
+        let state = preview_state(
+            dir.path(),
+            &listed.iter().map(String::as_str).collect::<Vec<_>>(),
+            true,
+        );
+        // A subscriber for the whole test binary, set once: a scoped one races with call sites
+        // other tests met first. It sees every thread's events, which can only add to what must
+        // not hold a name or a byte of content.
+        static SEEN: std::sync::OnceLock<All> = std::sync::OnceLock::new();
+        let seen = SEEN.get_or_init(|| {
+            let seen = All::default();
+            tracing::subscriber::set_global_default(registry().with(seen.clone()))
+                .expect("no other test sets a global subscriber");
+            seen
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let got = runtime.block_on(async {
+            let (out, mut events) = broadcast::channel(16);
+            let busy = Arc::new(AtomicBool::new(false));
+            let mut codes = Vec::new();
+            let asks = listed.iter().cloned().chain([format!("{NAME}_nope.txt")]);
+            for path in asks {
+                preview_request(&state, &busy, &out, path);
+                let UiEvent::Preview { text, refused, .. } = reply_of(&mut events).await else {
+                    panic!("a preview reply")
+                };
+                codes.push(refused.or(text.as_deref().map(|_| "ok")).unwrap());
+            }
+            codes
+        });
+        assert_eq!(
+            got,
+            [
+                "ok",
+                "secret",
+                "too_large",
+                "binary",
+                "not_found",
+                "not_listed"
+            ]
+        );
+        let logged = seen.0.lock().unwrap().join("\n");
+        // Positive controls: this test's own refusals (no other test reads a file that large).
+        for code in ["too_large", "binary", "not_found", "secret"] {
+            assert!(
+                logged.contains(&format!("code=\"{code}\"")),
+                "{code} was never logged: {logged}"
+            );
+        }
+        assert!(
+            !logged.contains("marker_"),
+            "a name or content was logged: {logged}"
+        );
     }
 
     /// #215: a stalled before-walk never holds up the prompt or chela's events.
@@ -1030,6 +1322,7 @@ mod tests {
                 dropped: watch::channel(0).0,
                 skipped: skipped.clone(),
             }),
+            preview: None,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1085,6 +1378,7 @@ mod tests {
                 changes: watch::channel(ChangedFiles::default()).0,
                 root: None,
                 watch: None,
+                preview: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -1165,6 +1459,7 @@ mod tests {
                 changes: watch::channel(ChangedFiles::default()).0,
                 root: None,
                 watch: None,
+                preview: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
