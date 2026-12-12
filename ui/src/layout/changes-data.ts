@@ -63,11 +63,24 @@ export type PreviewPart = { text: string; marker: boolean };
  * (Zl, Zp) and default-ignorable code point (invisible fillers such as U+3164 and U+FFA0, variation selectors, U+034F).
  * Any of them could reorder, hide or fake text. Also the blank glyphs the bridge's name rule treats as invisible
  * (scripts/name-chars.json "invisible": U+2800 braille blank, U+FFFC, which WebKit and Blink draw with zero width,
- * U+303F, U+16FE4, U+1D159); changes-visible.test.ts checks every range of that list.
+ * U+303F, U+16FE4, U+1D159) and its overlay combining marks; changes-visible.test.ts checks every range of both lists.
  */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 const BLANK = new Set([0x2800, 0x303f, 0xfffc, 0x16fe4, 0x1d159]);
-const hidden = (char: string) => char !== "\n" && char !== "\t" && (HIDDEN.test(char) || BLANK.has(char.codePointAt(0) ?? 0));
+/**
+ * Combining marks that draw over the previous character and can change what it reads as (an "=" plus U+0338 draws "≠"):
+ * the "overlay_marks" ranges of scripts/name-chars.json (canonical combining class 1). Ordinary marks, such as Thai
+ * vowels and tone marks or Latin accents, are not listed and are drawn as they are.
+ */
+const OVERLAYS: readonly (readonly [number, number])[] = [
+  [0x334, 0x338], [0x1cd4, 0x1cd4], [0x1ce2, 0x1ce8], [0x20d2, 0x20d3], [0x20d8, 0x20da], [0x20e5, 0x20e6], [0x20ea, 0x20eb],
+  [0x10a39, 0x10a39], [0x16af0, 0x16af4], [0x1bc9e, 0x1bc9e], [0x1d167, 0x1d169],
+];
+const hidden = (char: string) => {
+  if (char === "\n" || char === "\t") return false;
+  const cp = char.codePointAt(0) ?? 0;
+  return HIDDEN.test(char) || BLANK.has(cp) || OVERLAYS.some(([from, to]) => cp >= from && cp <= to);
+};
 
 /** The stand-in for one hidden character, such as "⟨U+202E⟩". */
 const token = (cp: number) => `⟨U+${cp.toString(16).toUpperCase().padStart(4, "0")}⟩`;

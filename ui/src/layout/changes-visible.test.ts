@@ -95,6 +95,29 @@ describe("visible(): hidden characters are shown, never drawn raw (B15)", () => 
     expect(missed).toEqual([]);
   });
 
+  it("marks overlay combining marks, which can change what the previous character reads as: = plus U+0338", () => {
+    expect(visible("a=\u0338b").map((part) => part.text)).toEqual(["a=", "⟨U+0338⟩", "b"]);
+    expect(visible("x\u0334y").some((part) => part.marker)).toBe(true);
+  });
+
+  it("covers every range of the bridge's shared 'overlay_marks' list (scripts/name-chars.json)", () => {
+    const shared = JSON.parse(readFileSync(resolve(process.cwd(), "../scripts/name-chars.json"), "utf8")) as { overlay_marks: [string, string][] };
+    expect(shared.overlay_marks.length).toBeGreaterThan(5);
+    const missed: string[] = [];
+    for (const [from, to] of shared.overlay_marks) {
+      for (let cp = parseInt(from.slice(2), 16); cp <= parseInt(to.slice(2), 16); cp++) {
+        if (visible("a" + String.fromCodePoint(cp)).length !== 2) missed.push("U+" + cp.toString(16));
+      }
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it("ordinary combining marks stay unmarked: Thai vowels and tone marks, Latin accents", () => {
+    for (const text of ["ภาษาไทย น้ำ", "ที่นี่ ก็ได้ เสร็จ เดี๋ยว", "cafe\u0301 n\u0303 \u00E9"]) {
+      expect(visible(text), text).toEqual([{ text, marker: false }]);
+    }
+  });
+
   it("leaves visible code points alone: emoji, astral, spaces, Thai and accents", () => {
     const text = "\u{1F600}\u{10FFFF}\u00A0\u2003 \u00E9 \u0E01\u0E31 \u2588";
     expect(visible(text)).toEqual([{ text, marker: false }]);

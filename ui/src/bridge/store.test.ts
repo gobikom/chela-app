@@ -400,171 +400,218 @@ describe("Stopped by you", () => {
   });
 });
 
-describe("file preview (#214)", () => {
-  const list = (files: string[]) => useStore.getState().apply({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false });
-  const ask = (path: string) => useStore.getState().previewAsked(path);
-  const reply = (event: { path: string; text: string } | { path: string; refused: "busy" | "not_listed" | "secret" | "unavailable" }) =>
-    useStore.getState().apply({ type: "preview", ...event });
+describe("file preview (#214): one request in flight", () => {
+  const st = () => useStore.getState();
+  const list = (files: string[]) => st().apply({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false });
+  /** What the UI does on a pick: ask, and "send" when the store says nothing is in flight. */
+  const pick = (path: string) => st().previewAsk(path);
+  const reply = (event: { path: string; text: string } | { path: string; refused: "busy" | "not_listed" | "secret" | "unavailable" | "not_found" }) =>
+    st().apply({ type: "preview", ...event });
 
-  it("asking shows loading; the named reply fills it in as text or as a fixed refusal", () => {
+  it("a pick with nothing in flight is sent now and shows loading; its named reply fills it in", () => {
     list(["a.txt", ".env"]);
-    ask("a.txt");
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(pick("a.txt")).toBe(true);
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(st().previewOut).toBe("a.txt");
     reply({ path: "a.txt", text: "hello" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
-    ask(".env");
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
+    expect(st().previewOut).toBeNull();
+    expect(pick(".env")).toBe(true);
     reply({ path: ".env", refused: "secret" });
-    expect(useStore.getState().preview).toEqual({ path: ".env", status: "refused", code: "secret" });
-    expect(useStore.getState().previewsOut).toEqual([]);
+    expect(st().preview).toEqual({ path: ".env", status: "refused", code: "secret" });
   });
 
-  it("an unnamed refusal answers the newest request: the older read stays out and its text is not swallowed", () => {
-    list(["a.txt", "b.txt"]);
-    ask("a.txt"); // its read is in flight
-    ask("b.txt");
-    reply({ path: "", refused: "not_listed" }); // sent at once, before any read: it is b.txt's
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "not_listed" });
-    expect(useStore.getState().previewsOut).toEqual(["a.txt"]);
-    reply({ path: "a.txt", text: "alpha" }); // a.txt's own answer is its read finishing: it settles its request
-    expect(useStore.getState().previewsOut).toEqual([]);
-    // picking a.txt again shows its text
-    ask("a.txt");
-    reply({ path: "a.txt", text: "alpha" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "alpha" });
-  });
-
-  it("an unnamed refusal for the only request out answers it", () => {
+  it("an unnamed refusal is the in-flight request's own answer", () => {
     list(["a.txt"]);
-    ask("a.txt");
+    pick("a.txt");
     reply({ path: "", refused: "unavailable" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    expect(st().previewOut).toBeNull();
   });
 
-  it("an answer for a file that is not on screen, or after the request was dropped, is ignored", () => {
+  it("codex round 3: A is evicted mid-read, B is picked; A's unnamed refusal never becomes B's answer, B is sent after it", () => {
     list(["a.txt", "b.txt"]);
-    ask("a.txt");
-    ask("b.txt");
-    reply({ path: "a.txt", text: "late" });
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+    expect(pick("a.txt")).toBe(true);
+    list(["b.txt"]); // A leaves the list while its read is in flight
+    expect(st().preview).toBeNull();
+    expect(pick("b.txt")).toBe(false); // waits: one request at a time
+    expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
+    reply({ path: "", refused: "not_listed" }); // A's answer
+    expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
+    expect(st().previewOut).toBeNull();
+    expect(st().previewDue()).toBe("b.txt");
+    expect(st().previewOut).toBe("b.txt");
     reply({ path: "b.txt", text: "bee" });
-    reply({ path: "b.txt", text: "again" }); // nothing is waiting for it
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
+    expect(st().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
   });
 
-  it("Must 4: a preview, or a pending reply, whose path leaves the list is dropped", () => {
+  it("codex round 3: relist A and retry it while B is reading; A's busy is its own answer, not swallowed", () => {
+    list(["b.txt"]);
+    pick("b.txt"); // in flight
+    list(["a.txt", "b.txt"]); // A is listed again
+    expect(pick("a.txt")).toBe(false);
+    reply({ path: "b.txt", text: "bee" }); // B settles; the screen is on A
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(st().previewDue()).toBe("a.txt");
+    reply({ path: "a.txt", refused: "busy" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "busy" });
+    // and a retry of A works at once
+    expect(pick("a.txt")).toBe(true);
+    reply({ path: "a.txt", text: "alpha" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "alpha" });
+  });
+
+  it("rapid A, B, C picks: only A and then C are sent, B never is", () => {
+    list(["a.txt", "b.txt", "c.txt"]);
+    const sent: string[] = [];
+    if (pick("a.txt")) sent.push("a.txt");
+    if (pick("b.txt")) sent.push("b.txt");
+    if (pick("c.txt")) sent.push("c.txt");
+    expect(sent).toEqual(["a.txt"]);
+    expect(st().preview).toEqual({ path: "c.txt", status: "loading" });
+    reply({ path: "a.txt", text: "alpha" }); // A's reply never changes what is shown for C
+    expect(st().preview).toEqual({ path: "c.txt", status: "loading" });
+    const due = st().previewDue();
+    expect(due).toBe("c.txt");
+    expect(st().previewDue()).toBeNull(); // nothing else waits: B is gone
+    reply({ path: "c.txt", text: "sea" });
+    expect(st().preview).toEqual({ path: "c.txt", status: "text", text: "sea" });
+  });
+
+  it("picking the same path again while it is in flight waits, and is answered by a second read", () => {
     list(["a.txt", "b.txt"]);
-    ask("a.txt");
+    pick("a.txt");
+    pick("b.txt");
+    pick("a.txt");
+    reply({ path: "a.txt", text: "first" }); // the older read is not shown for the newer pick
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(st().previewDue()).toBe("a.txt");
+    reply({ path: "a.txt", text: "second" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "second" });
+  });
+
+  it("a reply for another path than the one in flight, or with nothing in flight, is ignored", () => {
+    list(["a.txt", "b.txt"]);
+    reply({ path: "a.txt", text: "stray" });
+    expect(st().preview).toBeNull();
+    pick("a.txt");
+    reply({ path: "b.txt", text: "stray" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(st().previewOut).toBe("a.txt");
+  });
+
+  it("Must 4: a preview whose path leaves the list is dropped; a late reply is not shown; a waiting pick that left is not sent", () => {
+    list(["a.txt", "b.txt"]);
+    pick("a.txt");
     reply({ path: "a.txt", text: "hello" });
     list(["b.txt"]);
-    expect(useStore.getState().preview).toBeNull();
-    ask("b.txt");
+    expect(st().preview).toBeNull();
+    pick("b.txt");
     list(["c.txt"]);
-    expect(useStore.getState().preview).toBeNull();
-    reply({ path: "b.txt", text: "late" }); // the reply that was pending is dropped too
-    expect(useStore.getState().preview).toBeNull();
-    // a reply naming a file the list no longer holds is never shown even if the request is still on screen
-    list(["b.txt"]);
-    ask("b.txt");
-    useStore.setState({ changes: { files: [], more: 0, outside: 0, unshown: 0, unlisted: false } });
+    expect(st().preview).toBeNull();
     reply({ path: "b.txt", text: "late" });
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+    expect(st().preview).toBeNull();
+    list(["a.txt", "b.txt"]);
+    pick("a.txt"); // in flight
+    pick("b.txt"); // waiting
+    list(["a.txt"]); // b leaves the list
+    reply({ path: "a.txt", text: "x" });
+    expect(st().previewDue()).toBeNull();
+    expect(st().previewNext).toBeNull();
   });
 
-  it("keeps the list-kept preview when the same name is still listed", () => {
+  it("keeps a shown preview when the same name is still listed", () => {
     list(["a.txt"]);
-    ask("a.txt");
+    pick("a.txt");
     reply({ path: "a.txt", text: "hello" });
     list(["a.txt", "b.txt"]);
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
   });
 
-  it("a new socket clears the preview and the count of requests out", () => {
-    list(["a.txt"]);
-    ask("a.txt");
-    useStore.getState().setConnection("closed");
-    expect(useStore.getState().preview).toBeNull();
-    expect(useStore.getState().previewsOut).toEqual([]);
+  it("a new socket clears the preview, the request in flight and the waiting pick", () => {
+    list(["a.txt", "b.txt"]);
+    pick("a.txt");
+    pick("b.txt");
+    st().setConnection("closed");
+    expect(st().preview).toBeNull();
+    expect(st().previewOut).toBeNull();
+    expect(st().previewNext).toBeNull();
   });
 
-  it("chela ending answers a loading preview with agent_stopped, from the stop or from the command error", () => {
+  it("events_lost settles the request in flight as unavailable and a retry works", () => {
     list(["a.txt"]);
-    ask("a.txt");
-    useStore.getState().apply({ type: "error", code: "agent_stopped" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "agent_stopped" });
-    ask("a.txt");
-    useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "agent_stopped" });
-    // a shown text stays as it was
-    useStore.setState({ preview: { path: "a.txt", status: "text", text: "kept" } });
-    useStore.getState().apply({ type: "error", code: "agent_stopped" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
-  });
-
-  it("events_lost ends a loading preview as unavailable, clears the requests out, and a click can ask again", () => {
+    pick("a.txt");
+    st().apply({ type: "error", code: "events_lost" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    expect(st().previewOut).toBeNull();
     list(["a.txt"]);
-    ask("a.txt"); // its reply is lost
-    useStore.getState().apply({ type: "error", code: "events_lost" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
-    expect(useStore.getState().previewsOut).toEqual([]);
-    list(["a.txt"]); // the replayed list still names it
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
-    ask("a.txt");
+    expect(pick("a.txt")).toBe(true);
     reply({ path: "a.txt", text: "now" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "now" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "now" });
+  });
+
+  it("events_lost with a newer pick waiting leaves that pick loading, and it is sent next", () => {
+    list(["a.txt", "b.txt"]);
+    pick("a.txt");
+    pick("b.txt");
+    st().apply({ type: "error", code: "events_lost" });
+    expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
+    expect(st().previewDue()).toBe("b.txt");
   });
 
   it("events_lost keeps a text that is already shown", () => {
     list(["a.txt"]);
-    ask("a.txt");
+    pick("a.txt");
     reply({ path: "a.txt", text: "kept" });
-    useStore.getState().apply({ type: "error", code: "events_lost" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
+    st().apply({ type: "error", code: "events_lost" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
   });
 
-  it("a bad_command right after a preview answers the newest request; a loading preview then ends as unavailable", () => {
+  it("bad_command right after a preview settles it as unavailable; the waiting pick is sent next", () => {
     list(["a.txt", "b.txt"]);
-    ask("a.txt");
-    ask("b.txt");
-    useStore.getState().apply({ type: "error", code: "bad_command" });
-    expect(useStore.getState().previewsOut).toEqual(["a.txt"]);
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "unavailable" });
+    pick("a.txt");
+    st().apply({ type: "error", code: "bad_command" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    expect(st().previewOut).toBeNull();
+    pick("a.txt");
+    pick("b.txt");
+    st().apply({ type: "error", code: "bad_command" });
+    expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
+    expect(st().previewDue()).toBe("b.txt");
   });
 
   it("a bad_command after a newer non-preview command never settles a preview that is in flight", () => {
     list(["a.txt"]);
-    ask("a.txt");
-    useStore.getState().noteCommand(); // a prompt (or a stop, or an approval reply) was sent after it
-    useStore.getState().apply({ type: "error", code: "bad_command" });
-    expect(useStore.getState().previewsOut).toEqual(["a.txt"]);
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    pick("a.txt");
+    st().noteCommand();
+    st().apply({ type: "error", code: "bad_command" });
+    expect(st().previewOut).toBe("a.txt");
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
     reply({ path: "a.txt", text: "still comes" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "still comes" });
-    // asking again makes a preview the latest command again
-    ask("a.txt");
-    useStore.getState().apply({ type: "error", code: "bad_command" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "still comes" });
   });
 
-  it("a late named busy for a path asked again does not swallow the real reply", () => {
+  it("chela ending answers a loading preview and drops the waiting pick, from the error or from the stop", () => {
     list(["a.txt", "b.txt"]);
-    ask("a.txt");
-    ask("b.txt");
-    ask("a.txt"); // the bridge answers this ask with busy while the first one is still being read
-    reply({ path: "a.txt", refused: "busy" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
-    expect(useStore.getState().previewsOut).toEqual(["b.txt", "a.txt"]);
-    reply({ path: "a.txt", text: "real" });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "real" });
+    pick("a.txt");
+    pick("b.txt");
+    st().apply({ type: "error", code: "agent_stopped" });
+    expect(st().preview).toEqual({ path: "b.txt", status: "refused", code: "agent_stopped" });
+    expect([st().previewOut, st().previewNext]).toEqual([null, null]);
+    pick("a.txt");
+    st().apply({ type: "agent_stopped", reason: "chela_ended" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "agent_stopped" });
+    st().apply({ type: "error", code: "agent_stopped" }); // nothing loading: a shown text stays
+    useStore.setState({ preview: { path: "a.txt", status: "text", text: "kept" } });
+    st().apply({ type: "error", code: "agent_stopped" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
   });
 
-  it("a busy for a path asked only once is the answer", () => {
-    list(["a.txt", "b.txt"]);
-    ask("a.txt");
-    ask("b.txt");
-    reply({ path: "b.txt", refused: "busy" });
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "busy" });
-    reply({ path: "a.txt", text: "x" }); // not on screen any more
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "busy" });
-    expect(useStore.getState().previewsOut).toEqual([]);
+  it("a request that could not be written is no longer in flight", () => {
+    list(["a.txt"]);
+    pick("a.txt");
+    st().previewFailed("a.txt", "unavailable");
+    expect(st().previewOut).toBeNull();
+    expect(pick("a.txt")).toBe(true);
   });
 });

@@ -18,14 +18,14 @@ it("sends the closed preview command and shows loading once the socket took it",
   open("notes/a.md");
   expect(send).toHaveBeenCalledWith({ type: "preview", path: "notes/a.md" });
   expect(store.getState().preview).toEqual({ path: "notes/a.md", status: "loading" });
-  expect(store.getState().previewsOut).toEqual(["notes/a.md"]);
+  expect(store.getState().previewOut).toBe("notes/a.md");
 });
 
 it("a socket that cannot take it reads as unavailable, and nothing is left loading", () => {
   const { store, open } = setup(() => false);
   open("a.md");
   expect(store.getState().preview).toEqual({ path: "a.md", status: "refused", code: "unavailable" });
-  expect(store.getState().previewsOut).toEqual([]);
+  expect(store.getState().previewOut).toBeNull();
 });
 
 it("after chela stopped nothing is sent: the reason is agent_stopped", () => {
@@ -43,4 +43,16 @@ it("with no client at all it reads as unavailable", () => {
   const { result } = renderHook(() => usePreviewOpener(null), { wrapper });
   result.current("a.md");
   expect(store.getState().preview).toEqual({ path: "a.md", status: "refused", code: "unavailable" });
+});
+
+it("a pick made while a request is in flight is not sent; the latest one waits", () => {
+  const send = vi.fn(() => true);
+  const { store, open } = setup(send);
+  open("a.md");
+  open("b.md");
+  open("c.md");
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith({ type: "preview", path: "a.md" });
+  expect(store.getState().preview).toEqual({ path: "c.md", status: "loading" });
+  expect(store.getState().previewNext).toBe("c.md");
 });

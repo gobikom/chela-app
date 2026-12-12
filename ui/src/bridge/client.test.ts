@@ -715,7 +715,7 @@ describe("file preview over the socket (#214)", () => {
     list(socket, ["big.txt"]);
     expect(client.send({ type: "preview", path: "big.txt" })).toBe(true);
     expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "preview", path: "big.txt" });
-    useStore.getState().previewAsked("big.txt");
+    useStore.getState().previewAsk("big.txt");
     // 64 KiB of characters that JSON escapes to 6 bytes each, plus the frame around it.
     const text = "\u0001".repeat(64 * 1024);
     const frame = JSON.stringify({ type: "preview", path: "big.txt", text });
@@ -725,11 +725,44 @@ describe("file preview over the socket (#214)", () => {
     client.close();
   });
 
+  it("rapid A, B, C picks send A, then only C when A's reply arrives (B is never sent)", () => {
+    const { socket, client } = open();
+    list(socket, ["a.txt", "b.txt", "c.txt"]);
+    for (const path of ["a.txt", "b.txt", "c.txt"]) {
+      if (useStore.getState().previewAsk(path)) client.send({ type: "preview", path });
+    }
+    expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([{ type: "preview", path: "a.txt" }]);
+    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "a.txt", text: "alpha" }) });
+    expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([{ type: "preview", path: "a.txt" }, { type: "preview", path: "c.txt" }]);
+    expect(useStore.getState().preview).toEqual({ path: "c.txt", status: "loading" });
+    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "c.txt", text: "sea" }) });
+    expect(useStore.getState().preview).toEqual({ path: "c.txt", status: "text", text: "sea" });
+    expect(socket.sent).toHaveLength(2);
+    client.close();
+  });
+
+  it("a waiting pick is also sent when the request in flight is settled by events_lost or an unnamed refusal", () => {
+    const { socket, client } = open();
+    list(socket, ["a.txt", "b.txt"]);
+    for (const [first, kind] of [["a.txt", "events_lost"], ["a.txt", "unnamed"]] as const) {
+      socket.sent.length = 0;
+      useStore.getState().previewAsk(first);
+      client.send({ type: "preview", path: first });
+      if (useStore.getState().previewAsk("b.txt")) client.send({ type: "preview", path: "b.txt" });
+      expect(socket.sent).toHaveLength(1);
+      socket.onmessage!({ data: JSON.stringify(kind === "events_lost" ? { type: "error", code: "events_lost" } : { type: "preview", path: "", refused: "not_listed" }) });
+      expect(socket.sent.map((frame) => JSON.parse(frame)).at(-1)).toEqual({ type: "preview", path: "b.txt" });
+      socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "b.txt", text: "bee" }) });
+      expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
+    }
+    client.close();
+  });
+
   it("any other command sent after a preview ends the preview's claim on a bad_command", () => {
     const { socket, client } = open();
     list(socket, ["a.txt"]);
     client.send({ type: "preview", path: "a.txt" });
-    useStore.getState().previewAsked("a.txt");
+    useStore.getState().previewAsk("a.txt");
     expect(useStore.getState().previewLast).toBe(true);
     client.send({ type: "interrupt" });
     expect(useStore.getState().previewLast).toBe(false);
@@ -742,9 +775,9 @@ describe("file preview over the socket (#214)", () => {
     const spies = (["info", "warn", "error", "log", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
     const { socket, client } = open();
     list(socket, ["SYNTHETIC_name.txt"]);
-    useStore.getState().previewAsked("SYNTHETIC_name.txt");
+    useStore.getState().previewAsk("SYNTHETIC_name.txt");
     socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "SYNTHETIC_name.txt", text: "SYNTHETIC_secret" }) });
-    useStore.getState().previewAsked("SYNTHETIC_name.txt");
+    useStore.getState().previewAsk("SYNTHETIC_name.txt");
     socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "SYNTHETIC_name.txt", refused: "secret" }) });
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
     client.close();

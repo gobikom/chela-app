@@ -165,6 +165,17 @@ export function connect({
           console.warn("chela-app: approval request without an active turn");
         }
         store().apply(frame.event);
+        // One preview request is in flight at a time: when it settles, only the latest waiting pick is sent.
+        if (type === "preview" || type === "error" || type === "agent_stopped" || type === "changed_files") {
+          const next = store().previewDue();
+          if (next !== null) {
+            try {
+              current.send(JSON.stringify({ type: "preview", path: next }));
+            } catch {
+              store().previewFailed(next, "unavailable");
+            }
+          }
+        }
         if (stopReconnectOnAgentStop && type === "agent_stopped") drain();
         return;
       }
