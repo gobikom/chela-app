@@ -318,6 +318,12 @@ pub struct ChangeSet {
     /// (a tool row and the folder comparison name the same file). At most [`MAX_EVICTED`]; past
     /// that an evicted path is only counted, and may be counted again if it comes back.
     evicted: HashSet<u64>,
+    /// Folded hashes of the rows in `snapshot.files` (at most [`MAX_FILES`]), so a name that is
+    /// already listed, as written or as a case alias, is found in O(1) without folding the rows.
+    listed: HashSet<u64>,
+    /// The same hashes in row order (parallel to `snapshot.files`), so an evicted row is not
+    /// folded again.
+    row_keys: VecDeque<u64>,
     /// Hashes of the names counted in `unshown`, so one unsafe name is counted once across tool
     /// rows and folder rows. Never the name. At most [`MAX_EVICTED`]; past that a name is only
     /// counted.
@@ -333,6 +339,10 @@ const MAX_EVICTED: usize = 20_000;
 #[cfg(target_os = "macos")]
 fn fold(name: &str) -> Cow<'_, str> {
     use unicode_normalization::UnicodeNormalization;
+    if name.is_ascii() {
+        // NFC changes nothing in ASCII: skip the normalizer (slow in a debug build).
+        return Cow::Owned(name.to_ascii_lowercase());
+    }
     Cow::Owned(name.nfc().collect::<String>().to_lowercase())
 }
 
@@ -379,20 +389,13 @@ impl ChangeSet {
             self.add_keyed(Classified::Unshown, Some(name_key(&shown)));
             return;
         }
-        // Already counted: an evicted path is in `more`, and a listed name that differs only in
-        // case is the same file (a tool row names it as chela wrote it, the folder as it is on
-        // disk). An identical listed name only moves to the front.
-        let folded = fold(&shown);
-        if self.evicted.contains(&path_key(&shown))
-            || self
-                .snapshot
-                .files
-                .iter()
-                .any(|f| *f != shown && fold(f) == folded)
-        {
+        // Already counted: an evicted path is in `more` (a case alias of it too: `path_key`
+        // folds). A listed name or its alias only moves to the front, in `add_shown`.
+        let key = path_key(&shown);
+        if self.evicted.contains(&key) {
             return;
         }
-        self.add(Classified::Shown(shown));
+        self.add_shown(shown, key);
     }
 
     /// A `tool_call`: classify now, so the raw input is never kept. An id over [`MAX_CALL_ID`]
@@ -490,21 +493,43 @@ impl ChangeSet {
             Classified::Outside => snap.outside = snap.outside.saturating_add(1),
             Classified::Unshown => snap.unshown = snap.unshown.saturating_add(1),
             Classified::Shown(path) => {
-                if let Some(at) = snap.files.iter().position(|f| *f == path) {
-                    snap.files.remove(at);
-                } else if self.evicted.remove(&path_key(&path)) {
-                    // Listed again: it stops being part of `more`.
-                    snap.more = snap.more.saturating_sub(1);
-                }
-                snap.files.insert(0, path);
-                if snap.files.len() > MAX_FILES
-                    && let Some(old) = snap.files.pop()
-                {
-                    snap.more = snap.more.saturating_add(1);
-                    if self.evicted.len() < MAX_EVICTED {
-                        self.evicted.insert(path_key(&old));
-                    }
-                }
+                let key = path_key(&path);
+                self.add_shown(path, key);
+            }
+        }
+    }
+
+    /// List `path` (folded hash `key`) at the front. A listed row with the same folded name is
+    /// the same file: that row keeps its spelling, moves to the front and counts nothing. Folding happens once
+    /// per name; the rows are only walked when the name is already listed.
+    fn add_shown(&mut self, path: String, key: u64) {
+        let snap = &mut self.snapshot;
+        let mut path = path;
+        if self.listed.contains(&key) {
+            let folded = fold(&path);
+            if let Some(at) = snap
+                .files
+                .iter()
+                .position(|f| *f == path || fold(f) == folded)
+            {
+                path = snap.files.remove(at);
+                self.row_keys.remove(at);
+            }
+        } else if self.evicted.remove(&key) {
+            // Listed again: it stops being part of `more`.
+            snap.more = snap.more.saturating_sub(1);
+        }
+        self.listed.insert(key);
+        snap.files.insert(0, path);
+        self.row_keys.push_front(key);
+        if snap.files.len() > MAX_FILES
+            && snap.files.pop().is_some()
+            && let Some(old_key) = self.row_keys.pop_back()
+        {
+            self.listed.remove(&old_key);
+            snap.more = snap.more.saturating_add(1);
+            if self.evicted.len() < MAX_EVICTED {
+                self.evicted.insert(old_key);
             }
         }
     }
@@ -1174,6 +1199,38 @@ mod tests {
         s.add_relative(&[String::from("F0.txt")]);
         let snap = s.snapshot();
         assert_eq!(snap.files.len() + snap.more as usize, total);
+    }
+
+    #[test]
+    fn a_large_snapshot_is_applied_quickly() {
+        let mut s = set();
+        let start = std::time::Instant::now();
+        for i in 0..MAX_EVICTED {
+            s.add_relative(&[format!("{i:0>200}.txt")]);
+        }
+        let took = start.elapsed();
+        let snap = s.snapshot();
+        assert_eq!(snap.files.len() + snap.more as usize, MAX_EVICTED);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn case_aliases_are_one_file_in_either_order() {
+        for order in [["Notes.txt", "notes.txt"], ["notes.txt", "Notes.txt"]] {
+            // Snapshot row first, then a tool row, and the reverse.
+            let mut s = set();
+            s.add_relative(&parts(order[0]));
+            write(&mut s, "1", order[1], true);
+            let snap = s.snapshot();
+            assert_eq!(snap.files.len(), 1, "{order:?}");
+            assert_eq!(snap.files.len() + snap.more as usize, 1);
+            let mut s = set();
+            write(&mut s, "1", order[0], true);
+            s.add_relative(&parts(order[1]));
+            assert_eq!(s.snapshot().files.len(), 1, "{order:?}");
+            assert_eq!(s.snapshot().more, 0);
+        }
     }
 
     #[test]

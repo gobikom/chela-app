@@ -40,7 +40,7 @@ pub fn unsafe_part(part: &str) -> bool {
         || mark_policy(part)
         || part
             .chars()
-            .any(|c| !drawable(c) || LOOKALIKE_SYMBOLS.contains(&c))
+            .any(|c| !drawable(c) || (!c.is_ascii() && LOOKALIKE_SYMBOLS.contains(&c)))
         || slash_letter(part)
         || !unicode_normalization::is_nfc(part)
 }
@@ -54,6 +54,9 @@ pub const MAX_MARKS: usize = 4;
 /// Rule 4, the mark policy: a leading mark, a mark right after U+0020, a run of more than
 /// [`MAX_MARKS`] marks, or any Overlay mark (`src ̷main.rs` would read as `src/main.rs`).
 fn mark_policy(part: &str) -> bool {
+    if part.is_ascii() {
+        return false; // no mark is ASCII
+    }
     let mut run = 0;
     let mut previous = None;
     for c in part.chars() {
@@ -94,6 +97,9 @@ impl Home {
 /// before or after it) and every neighbour is a non-mark in its home set. A mark next to it is
 /// not skipped: it makes the part unsafe.
 fn slash_letter(part: &str) -> bool {
+    if part.is_ascii() {
+        return false; // every look-alike letter is outside ASCII
+    }
     let chars: Vec<char> = part.chars().collect();
     chars.iter().enumerate().any(|(i, c)| {
         let Some(&(_, home)) = LOOKALIKE_LETTERS.iter().find(|(letter, _)| letter == c) else {
