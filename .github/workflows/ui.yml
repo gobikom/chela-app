@@ -32,15 +32,18 @@ jobs:
           EVENT: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Invariant: a scheduled run is skipped ONLY if the watched paths at origin/main are
+          # Invariant: a scheduled run is skipped ONLY if the watched paths at the checked-out commit ($GITHUB_SHA) are
           # byte-identical to a commit that an earlier scheduled run of THIS workflow completed
           # with conclusion success. No clock or commit date is involved, so backdated commits
           # and delayed cron starts cannot cause a false skip.
           # A run whose jobs were skipped still concludes success; that is fine because it was
           # skipped only when identical to an earlier tested SHA (transitive). A revert back to
           # tested content correctly skips: identical content was already tested.
-          # Fail OPEN: any doubt (gh error, empty/invalid sha, sha not in fetched history, git
-          # diff error) sets run=true. A wasted nightly run is cheaper than a silently skipped one.
+          # The diff target is the exact commit this run checked out and tests ($GITHUB_SHA; for
+          # schedule events the default-branch tip), never a branch/tag name, so a tag named
+          # origin/main cannot shadow it.
+          # Fail OPEN: any doubt (gh error, empty/invalid sha, invalid GITHUB_SHA, sha not in
+          # fetched history, git diff error) sets run=true. A wasted nightly run is cheaper than a silently skipped one.
           if [ "$EVENT" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -60,7 +63,12 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --quiet "$sha" origin/main -- 'ui/**' 'desktop/setup/**' '.github/workflows/ui.yml'; then
+          if ! printf '%s' "$GITHUB_SHA" | grep -Eq '^[0-9a-f]{40}$' || ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
+            echo "gate GITHUB_SHA invalid or not in fetched history; failing open" >&2
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --quiet "$sha^{commit}" "$GITHUB_SHA^{commit}" -- 'ui/**' 'desktop/setup/**' '.github/workflows/ui.yml'; then
             rc=0
           else
             rc=$?
