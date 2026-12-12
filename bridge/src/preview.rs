@@ -38,9 +38,9 @@ const MAX_READS: usize = 2;
 static READS: AtomicUsize = AtomicUsize::new(0);
 /// How long a caller waits for one read before it answers `unavailable`.
 #[cfg(not(test))]
-const READ_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const READ_WAIT: Duration = Duration::from_secs(2);
 #[cfg(test)]
-const READ_WAIT: Duration = Duration::from_secs(600);
+pub(crate) const READ_WAIT: Duration = Duration::from_secs(600);
 
 /// Why no content is returned. A closed set; the wire spelling is [`Refusal::as_str`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +95,8 @@ fn fold(part: &str) -> String {
 /// Names: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, every `id_*` (SSH keys of any
 /// type, `.pub` too), `credentials*` (so `.aws/credentials` too), `.netrc`, `.npmrc`, `.pypirc`,
 /// `.git-credentials`, `*.ppk`, `*.jks`, `*.keystore`, `*.tfstate`, `*.tfstate.backup`, `.pgpass`,
-/// `.htpasswd`, `kubeconfig`, `.docker/config.json`; anything under a `.ssh` or `.gnupg` folder;
+/// `.htpasswd`, `kubeconfig`, `.docker/config.json`, `.aws/config`, `.kube/config`, anything under
+/// `.azure` or `.config/gcloud`; anything under a `.ssh` or `.gnupg` folder;
 /// and any path with a `.git` component (its config can hold tokens).
 pub(crate) fn secret_name(rel: &str) -> bool {
     let mut parts: Vec<String> = rel.split('/').map(fold).collect();
@@ -111,8 +112,21 @@ pub(crate) fn secret_name(rel: &str) -> bool {
     {
         return true;
     }
-    // Docker's client config holds registry credentials.
-    if name == "config.json" && parts.last().is_some_and(|dir| dir == ".docker") {
+    // Client configs that hold credentials, by the folder they sit directly in: Docker's registry
+    // logins, the AWS CLI's profiles (keys, SSO), kubectl's clusters and tokens.
+    let parent = parts.last().map(String::as_str);
+    if matches!(
+        (parent, name.as_str()),
+        (Some(".docker"), "config.json") | (Some(".aws" | ".kube"), "config")
+    ) {
+        return true;
+    }
+    // Azure CLI's folder, and Google Cloud's (`.config/gcloud`), at any depth.
+    if parts.iter().any(|dir| dir == ".azure")
+        || parts
+            .windows(2)
+            .any(|pair| pair[0] == ".config" && pair[1] == "gcloud")
+    {
         return true;
     }
     const PREFIXES: [&str; 4] = [".env", "id_", "credentials", ".git-credentials"];
@@ -355,6 +369,8 @@ impl Drop for Held {
 pub(crate) struct Source {
     pub(crate) pin: Arc<Pin>,
     pub(crate) slots: &'static AtomicUsize,
+    /// How long a request waits for its read before it answers `unavailable`.
+    pub(crate) wait: Duration,
     /// The launch folder's own path, as text: its components count for the denylist too (a task
     /// started inside `.git` or `.ssh` lists `config` and `id_rsa` as plain names).
     pub(crate) root: Arc<str>,
@@ -403,7 +419,7 @@ pub(crate) fn start(
     if source.secret(&rel) {
         return Err(Refusal::Secret);
     }
-    start_counted(source.slots, source.pin.clone(), rel, task, READ_WAIT)
+    start_counted(source.slots, source.pin.clone(), rel, task, source.wait)
 }
 
 fn start_counted(
@@ -568,6 +584,15 @@ mod tests {
             "KubeConfig",
             ".docker/config.json",
             "home/.DOCKER/config.json",
+            ".kube/config",
+            "home/.KUBE/config",
+            ".aws/config",
+            "x/.AWS/config",
+            ".azure/accessTokens.json",
+            "home/.azure/a/b.txt",
+            ".config/gcloud/credentials.db",
+            "home/.CONFIG/GCloud/legacy_credentials/x/adc.json",
+            ".config/gcloud/configurations/config_default",
             ".gnupg/pubring.kbx",
             "a/.gnupg/private-keys-v1.d/x.key",
             "terraform.tfstate",
@@ -604,6 +629,18 @@ mod tests {
             "tfstate.md",
             "gnupg/readme.md",
             ".docker/compose.yml",
+            ".kube/cache/notes.txt",
+            "kube/config",
+            ".kube.md",
+            ".aws/cli.md",
+            "aws/config",
+            ".aws-notes/config",
+            ".azure-pipelines/ci.yml",
+            "azure/config.json",
+            ".config/app/config.json",
+            ".config/gcloud",
+            "gcloud/config.json",
+            ".config/gcloudx/a.txt",
             "config.json",
             "docker/config.json",
             ".pgpass.md",

@@ -316,20 +316,29 @@ impl Handle {
 /// `root` is the canonical work folder chela runs in, used as text only to show changed files
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
-    spawn_with_preview_slots(wire, info, root, crate::preview::global_slots())
+    spawn_with_preview_limits(
+        wire,
+        info,
+        root,
+        crate::preview::global_slots(),
+        crate::preview::READ_WAIT,
+    )
 }
 
-/// [`spawn`] with the counter of preview reads in flight chosen: the product shares one among
-/// all tasks, a test gives its own so that tests running side by side never take each other's.
+/// [`spawn`] with the counter of preview reads in flight and how long a request waits for its
+/// read chosen: the product shares one counter among all tasks and waits 2 s; a test gives its own
+/// counter (so that tests running side by side never take each other's slots) and a long wait (so
+/// a slow runner cannot turn a read into `unavailable`).
 #[doc(hidden)]
-pub fn spawn_with_preview_slots(
+pub fn spawn_with_preview_limits(
     wire: Wire,
     info: TaskInfo,
     root: Option<PathBuf>,
     slots: &'static std::sync::atomic::AtomicUsize,
+    wait: Duration,
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
-    let preview = preview_pin(&wire.folder, info.sandbox, slots);
+    let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let compared = watch.as_ref().map(|w| w.compared.clone());
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
@@ -402,13 +411,19 @@ fn preview_pin(
     folder: &crate::folder::Pinned,
     sandbox: Option<crate::wire::SandboxPreset>,
     slots: &'static std::sync::atomic::AtomicUsize,
+    wait: Duration,
 ) -> Option<crate::preview::Source> {
     if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
         return None;
     }
     let pin = Arc::new(crate::snapshot::Pin::of(folder)?);
     let root = folder.path().to_string_lossy().into();
-    Some(crate::preview::Source { pin, slots, root })
+    Some(crate::preview::Source {
+        pin,
+        slots,
+        wait,
+        root,
+    })
 }
 
 /// Answers one `preview` command (#214) without waiting for the read: the reply is sent from its
@@ -1139,6 +1154,7 @@ mod tests {
                 pin: Arc::new(crate::snapshot::Pin::at(root).unwrap()),
                 // Its own counter: tests running side by side never take each other's slots.
                 slots: Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0))),
+                wait: crate::preview::READ_WAIT,
                 root: root.to_string_lossy().into(),
             }),
         }

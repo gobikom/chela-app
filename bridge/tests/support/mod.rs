@@ -107,7 +107,15 @@ pub async fn rig_task_between(
     };
     // Its own counter of preview reads: tests running side by side never share the two slots.
     let slots = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
-    let handle = lifecycle::spawn_with_preview_slots(wire, info, Some(work), slots);
+    let handle = lifecycle::spawn_with_preview_limits(
+        wire,
+        info,
+        Some(work),
+        slots,
+        // Long: a slow runner must not turn a read into `unavailable`; the wait's expiry is
+        // tested in `preview::tests` with its own short one.
+        Duration::from_secs(30),
+    );
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let token = auth::new_token().unwrap();
