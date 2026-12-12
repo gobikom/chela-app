@@ -90,7 +90,7 @@ jobs:
     if: ${{ !cancelled() && (
       (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
       || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'schedule' && (needs.changed.outputs.run == 'true' || needs.changed.result != 'success'))
+      || (github.event_name == 'schedule' && !(needs.changed.result == 'success' && needs.changed.outputs.run == 'false'))
       ) }}
     strategy:
       fail-fast: false

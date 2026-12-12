@@ -89,7 +89,7 @@ jobs:
     if: ${{ !cancelled() && (
       (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
       || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'schedule' && (needs.changed.outputs.run == 'true' || needs.changed.result != 'success'))
+      || (github.event_name == 'schedule' && !(needs.changed.result == 'success' && needs.changed.outputs.run == 'false'))
       ) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -106,23 +106,27 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: ui/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
+      - id: install
+        run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
       - id: playwright
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: browsers
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-      - if: steps.browsers.outputs.cache-hit != 'true'
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.browsers.outputs.cache-hit != 'true' }}
         run: pnpm exec playwright install --with-deps chromium
-      - if: steps.browsers.outputs.cache-hit == 'true'
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.browsers.outputs.cache-hit == 'true' }}
         run: pnpm exec playwright install-deps chromium
-      - run: pnpm e2e
+      - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm e2e
       - if: always()
         uses: actions/upload-artifact@v4
         with:
