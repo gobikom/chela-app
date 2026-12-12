@@ -15,7 +15,7 @@ jobs:
   changed:
     # Nightly gate: on schedule, run only if the repository tree differs from the tree of the
     # last commit that a scheduled run of this workflow completed successfully on main.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -87,7 +87,11 @@ jobs:
           fi
   test:
     needs: changed
-    if: needs.changed.outputs.run == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+      || github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'schedule' && !(needs.changed.result == 'success' && needs.changed.outputs.run == 'false'))
+      ) }}
     strategy:
       fail-fast: false
       matrix:
