@@ -35,7 +35,7 @@ const TWO = [
 it("shows the page title, intro, the Files/Folders control and no invented kinds", async () => {
   await open(TWO);
   expect(screen.getByRole("heading", { level: 1, name: "Changes" })).toBeVisible();
-  expect(screen.getByText("Files chela saved or edited with its file tools.")).toBeInTheDocument();
+  expect(screen.getByText("Files that changed in this folder while chela worked.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Files" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("button", { name: "Folders" })).toHaveAttribute("aria-pressed", "false");
   const main = screen.getByRole("main");

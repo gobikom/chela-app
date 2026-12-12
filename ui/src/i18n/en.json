@@ -25,7 +25,7 @@
   "settings.never_outside": "chela can create, edit and move files only in the folder you choose for a task.",
   "settings.lang_hint": "Changes every screen right away.",
   "changes.title": "Changes",
-  "changes.intro": "Files chela saved or edited with its file tools.",
+  "changes.intro": "Files that changed in this folder while chela worked.",
   "changes.total_one": "1 file changed in your open tasks.",
   "changes.total_other": "{{count}} files changed in your open tasks.",
   "changes.none": "No files changed yet.",
