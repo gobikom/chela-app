@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
@@ -125,10 +125,12 @@ function Group({ group, view, showPaths, picked, onOpen }: {
 function Preview({ path, state }: { path: string | null; state: ChangesGroup["preview"] }) {
   const { t } = useTranslation();
   const nameId = useId();
+  const text = path !== null && state?.path === path && state.status === "text" ? state.text : null;
+  // Mapping up to 64 KiB is done once per text, not on every render.
+  const parts: PreviewPart[] = useMemo(() => (text === null ? [] : visible(text)), [text]);
   if (path === null) return <p className="m-6 rounded-[14px] border border-dashed border-line2 p-[22px] text-center text-[13px] text-muted">{t("changes.preview.pick")}</p>;
   const { name } = splitPath(path);
   const shown = state?.path === path ? state : null;
-  const parts: PreviewPart[] = shown?.status === "text" ? visible(shown.text) : [];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-line px-4 py-3"><Path text={name} className="text-sm font-semibold" /></div>

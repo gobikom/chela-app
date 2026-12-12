@@ -261,7 +261,8 @@ export function classifyEvent(raw: string): Classified {
   // `refused` code; an odd or newer code reads as "unavailable", so no frame text becomes a reason.
   if (type === "preview") {
     const { path, text, refused } = record as { path: string; text?: string; refused?: string };
-    if (typeof text === "string") return { kind: "known", event: { type, path, text } };
+    // An unnamed reply (nothing listed was asked for) can only be a refusal: text with no path is not a contract frame.
+    if (typeof text === "string") return path === "" ? { kind: "malformed", cause: "preview.path" } : { kind: "known", event: { type, path, text } };
     if (typeof refused !== "string") return { kind: "malformed", cause: "preview.refused" };
     return { kind: "known", event: { type, path, refused: PREVIEW_REFUSALS.find((allowed) => allowed === refused) ?? "unavailable" } };
   }

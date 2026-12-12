@@ -42,7 +42,7 @@
   "changes.no_tasks": "เปิดงานขึ้นมา แล้วไฟล์ที่ chela เปลี่ยนจะแสดงที่นี่",
   "changes.preview_label": "ตัวอย่าง",
   "changes.preview.note": "แสดงไฟล์ตามที่เป็นอยู่ตอนนี้",
-  "changes.preview.pick": "เลือกไฟล์เพื่อดูว่าข้างในมีอะไร",
+  "changes.preview.pick": "เลือกไฟล์เพื่อดูตัวอย่าง",
   "changes.preview.loading": "กำลังโหลดตัวอย่าง…",
   "changes.preview.empty": "ไฟล์นี้ว่างเปล่า",
   "changes.preview.too_large": "ไฟล์นี้ใหญ่เกิน 64 KB จึงแสดงตัวอย่างไม่ได้",

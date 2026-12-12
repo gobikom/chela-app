@@ -140,7 +140,7 @@ it("Undo all is disabled but focusable, with its reason described; Preview invit
     await user.click(button);
   }
   const preview = within(screen.getByRole("complementary", { name: "Preview" }));
-  expect(preview.getByText("Pick a file to see what is in it.")).toBeInTheDocument();
+  expect(preview.getByText("Select a file to preview it.")).toBeInTheDocument();
   const main = screen.getByRole("main");
   for (const name of [/^undo$/i, /^redo/i, /quick look/i, /diff/i, /reveal/i]) expect(within(main).queryByRole("button", { name })).toBeNull();
   expect(main).not.toHaveTextContent(/can be undone|can't be undone/);
@@ -298,7 +298,7 @@ it("picking a file again asks again, except while its answer is still loading", 
 it("the pane has an accessible label, invites a pick, then shows loading", async () => {
   const { view, user } = await open([g("a", 1, { changes: { files: ["menu.txt"] } })]);
   expect(screen.getByRole("complementary", { name: "Preview" })).toBeInTheDocument();
-  expect(pane().getByText("Pick a file to see what is in it.")).toBeInTheDocument();
+  expect(pane().getByText("Select a file to preview it.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
   expect(pane().getByRole("status")).toHaveTextContent("Loading the preview…");
   view.unmount();
@@ -326,11 +326,11 @@ it("an empty file says so, and a name that is not listed any more drops the pick
   await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
   expect(pane().getByText("This file is empty.")).toBeInTheDocument();
   view.rerender(previewTree([g("a", 1, { changes: { files: ["other.txt"] }, preview: { path: "menu.txt", status: "text", text: "kept?" } })]));
-  expect(pane().getByText("Pick a file to see what is in it.")).toBeInTheDocument();
+  expect(pane().getByText("Select a file to preview it.")).toBeInTheDocument();
   expect(screen.queryByText("kept?")).toBeNull();
   // The name coming back later does not bring the old pick back.
   view.rerender(previewTree([g("a", 1, { changes: { files: ["menu.txt"] }, preview: null })]));
-  expect(pane().getByText("Pick a file to see what is in it.")).toBeInTheDocument();
+  expect(pane().getByText("Select a file to preview it.")).toBeInTheDocument();
 });
 
 const REASONS = {

@@ -58,16 +58,14 @@ export function byFolder(files: readonly string[]): { dir: string; count: number
 export type PreviewPart = { text: string; marker: boolean };
 
 /**
- * Code points a preview must show, not draw (B15): C0 controls except \n and \t, DEL, C1, soft hyphen, the Arabic letter
- * mark, bidi controls and isolates, zero-width characters, the word joiner, BOM, line and paragraph separators, the
- * interlinear annotation marks and the tag characters. Any of them could reorder, hide or fake text.
+ * What a preview must show, not draw (B15): every control (Cc, except newline and tab), format (Cf: bidi controls and
+ * isolates, zero-width characters, the soft hyphen, the Arabic letter mark, BOM, tags), line and paragraph separator
+ * (Zl, Zp) and default-ignorable code point (invisible fillers such as U+3164 and U+FFA0, variation selectors, U+034F).
+ * Any of them could reorder, hide or fake text. A braille blank (U+2800) and the object replacement character (U+FFFC)
+ * draw something, so they stay.
  */
-function hidden(cp: number): boolean {
-  if (cp === 0x0a || cp === 0x09) return false;
-  return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0xad || cp === 0x61c || cp === 0x180e
-    || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) || cp === 0x2060 || (cp >= 0x2066 && cp <= 0x2069)
-    || cp === 0xfeff || (cp >= 0xfff9 && cp <= 0xfffb) || (cp >= 0xe0000 && cp <= 0xe007f);
-}
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
+const hidden = (char: string) => char !== "\n" && char !== "\t" && HIDDEN.test(char);
 
 /** The stand-in for one hidden character, such as "⟨U+202E⟩". */
 const token = (cp: number) => `⟨U+${cp.toString(16).toUpperCase().padStart(4, "0")}⟩`;
@@ -80,9 +78,12 @@ export function visible(text: string): PreviewPart[] {
   const parts: PreviewPart[] = [];
   let plain = "";
   let marks = "";
-  for (const char of text) {
+  const chars = Array.from(text);
+  chars.forEach((char, index) => {
+    // CRLF is an ordinary line break and gets no marker (it is kept as a plain newline); a lone CR is marked.
+    if (char === "\r" && chars[index + 1] === "\n") return;
     const cp = char.codePointAt(0) ?? 0;
-    if (hidden(cp)) {
+    if (hidden(char)) {
       if (plain) parts.push({ text: plain, marker: false });
       plain = "";
       marks += token(cp);
@@ -91,7 +92,7 @@ export function visible(text: string): PreviewPart[] {
       marks = "";
       plain += char;
     }
-  }
+  });
   if (plain) parts.push({ text: plain, marker: false });
   if (marks) parts.push({ text: marks, marker: true });
   return parts;

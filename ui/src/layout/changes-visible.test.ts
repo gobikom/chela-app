@@ -22,6 +22,7 @@ describe("visible(): hidden characters are shown, never drawn raw (B15)", () => 
     ["zero-width characters", [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff]],
     ["line and paragraph separators", [0x2028, 0x2029]],
     ["other invisibles: soft hyphen, Mongolian vowel separator, interlinear marks, tag characters", [0xad, 0x180e, 0xfff9, 0xfffa, 0xfffb, 0xe0001, 0xe0020, 0xe007f]],
+    ["invisible fillers, variation selectors and joiners (Default_Ignorable_Code_Point)", [0x3164, 0xffa0, 0x115f, 0x1160, 0xe0100, 0xfe00, 0xfe0f, 0x180b, 0x034f, 0x17b4, 0x2061]],
   ];
   for (const [name, points] of classes) {
     it("shows " + name, () => {
@@ -58,12 +59,24 @@ describe("visible(): hidden characters are shown, never drawn raw (B15)", () => 
     expect(visible("\u200B\u200C\u200D")).toEqual([{ text: "⟨U+200B⟩⟨U+200C⟩⟨U+200D⟩", marker: true }]);
   });
 
-  it("shows CRLF line ends as the carriage return plus the kept newline", () => {
-    expect(visible("a\r\nb").map((part) => part.text)).toEqual(["a", "⟨U+000D⟩", "\nb"]);
+  it("CRLF is an ordinary line break with no marker; only a lone CR is marked", () => {
+    expect(visible("a\r\nb\r\n")).toEqual([{ text: "a\nb\n", marker: false }]);
+    expect(visible("a\rb")).toEqual([{ text: "a", marker: false }, { text: "⟨U+000D⟩", marker: true }, { text: "b", marker: false }]);
+    expect(visible("a\r\r\nb").map((part) => part.text)).toEqual(["a", "⟨U+000D⟩", "\nb"]);
+    expect(visible("a\n\r")).toEqual([{ text: "a\n", marker: false }, { text: "⟨U+000D⟩", marker: true }]);
   });
 
-  it("leaves every other code point alone, astral ones included", () => {
-    const text = "\u{1F600}\u{10FFFF}  ️ é";
+  it("an invisible backdoor shows: a Hangul filler inside a destructuring pattern is marked", () => {
+    const text = "const { timeout,\u3164} = req.query;";
+    expect(visible(text)).toEqual([
+      { text: "const { timeout,", marker: false },
+      { text: "⟨U+3164⟩", marker: true },
+      { text: "} = req.query;", marker: false },
+    ]);
+  });
+
+  it("leaves visible code points alone: braille blank, object replacement, emoji, astral, spaces", () => {
+    const text = "\u2800\uFFFC\u{1F600}\u{10FFFF}\u00A0\u2003 \u00E9 \u0E01\u0E31";
     expect(visible(text)).toEqual([{ text, marker: false }]);
   });
 

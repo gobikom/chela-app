@@ -403,6 +403,11 @@ describe("preview frames (#214)", () => {
     expect(classifyEvent(JSON.stringify({ type: "preview", path: "a" }))).toEqual({ kind: "malformed", cause: "preview.refused" });
     expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", text: 3 }))).toEqual({ kind: "malformed", cause: "preview.text" });
   });
+  it("an unnamed reply may only be a refusal: text with no path is malformed", () => {
+    expect(classifyEvent(JSON.stringify({ type: "preview", path: "", text: "SYNTHETIC_secret" }))).toEqual({ kind: "malformed", cause: "preview.path" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", path: "", refused: "not_listed" })))
+      .toEqual({ kind: "known", event: { type: "preview", path: "", refused: "not_listed" } });
+  });
   it("accepts a frame of about 400 KB: the UI sets no frame limit of its own (Must 3)", () => {
     const text = "\u0001".repeat(64 * 1024);
     const frame = JSON.stringify({ type: "preview", path: "a", text });

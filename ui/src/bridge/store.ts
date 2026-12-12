@@ -119,8 +119,11 @@ export type State = {
   changes: ChangedFiles | null;
   /** The file preview being shown for this task, or null. Per socket, like `changes`. */
   preview: PreviewState | null;
-  /** Preview requests sent on this socket that have no reply yet: an unnamed reply (empty path) is only attributable when one is out. */
-  previewsOut: number;
+  /**
+   * The paths of preview requests sent on this socket that have no reply yet, oldest first. An unnamed reply (empty
+   * path) is only attributable when one is out, and a `busy` for a path that is asked again does not end the earlier ask.
+   */
+  previewsOut: string[];
   /**
    * The folder (the bridge's display form, home as `~`) and sandbox preset this task was started with, from its
    * `task_info` frame; null until that frame arrives. Read-only, kept across reconnects (a task never changes them);
@@ -249,7 +252,7 @@ export function createTaskStore(): TaskStore {
     approvalStatus: null,
     changes: null,
     preview: null,
-    previewsOut: 0,
+    previewsOut: [],
     taskInfo: null,
     stopped: null,
     error: null,
@@ -264,7 +267,7 @@ export function createTaskStore(): TaskStore {
         approvalStatus: null,
         changes: null,
         preview: null,
-        previewsOut: 0,
+        previewsOut: [],
         ...(connection === "open" ? { error: null } : endTurn(s, false)),
       })),
     addUser: (text, promptStatus) => {
@@ -280,7 +283,7 @@ export function createTaskStore(): TaskStore {
         : message),
     })),
     fail: (code) => set({ error: code }),
-    previewAsked: (path) => set((s) => ({ preview: { path, status: "loading" }, previewsOut: s.previewsOut + 1 })),
+    previewAsked: (path) => set((s) => ({ preview: { path, status: "loading" }, previewsOut: [...s.previewsOut, path] })),
     previewFailed: (path, code) => set({ preview: { path, status: "refused", code } }),
     noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
@@ -326,7 +329,7 @@ export function createTaskStore(): TaskStore {
             return {
               ...endTurn(s, false),
               stopped: event.reason,
-              ...(s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "agent_stopped" as const }, previewsOut: 0 }),
+              ...(s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "agent_stopped" as const }, previewsOut: [] }),
             };
           case "error":
             // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
@@ -334,7 +337,15 @@ export function createTaskStore(): TaskStore {
             return {
               error: event.code,
               // A preview asked after chela ended is answered by this error (no preview event): say so, once.
-              ...(event.code === "agent_stopped" && s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "agent_stopped" as const }, previewsOut: 0 }),
+              ...(event.code === "agent_stopped" && s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "agent_stopped" as const }, previewsOut: [] }),
+              // Replies may have been lost with the events (or the command was refused): nothing is still coming, so a
+              // loading preview ends as unavailable (a click asks again) and no request counts as out.
+              ...(event.code === "events_lost" && { previewsOut: [], ...(s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "unavailable" as const } }) }),
+              // A refused command answers the oldest request out; with none left, a loading preview can never be answered.
+              ...(event.code === "bad_command" && s.previewsOut.length > 0 && {
+                previewsOut: s.previewsOut.slice(1),
+                ...(s.previewsOut.length === 1 && s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "unavailable" as const } }),
+              }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
               ...(event.code === "events_lost" ? endTurn(s, false) : {}),
             };
@@ -348,12 +359,16 @@ export function createTaskStore(): TaskStore {
             return { changes: { files, more, outside, unshown, unlisted }, ...(s.preview && !files.includes(s.preview.path) && { preview: null }) };
           }
           case "preview": {
-            const out = Math.max(0, s.previewsOut - 1);
+            const named = event.path !== "";
+            // The reply answers the request for that path (an unnamed one, the oldest).
+            const at = named ? s.previewsOut.indexOf(event.path) : 0;
+            const out = at < 0 ? s.previewsOut : s.previewsOut.filter((_, index) => index !== at);
             const asked = s.preview;
+            // A `busy` for a path that was asked again answers the later ask only: the earlier one is still being read.
+            if ("refused" in event && event.refused === "busy" && named && out.includes(event.path)) return { previewsOut: out };
             // Only an answer to the request on screen counts, and only for a file still listed. An unnamed answer
             // (not_listed / unavailable) belongs to the open request only when no other one is out.
-            const named = event.path !== "";
-            const mine = asked?.status === "loading" && (named ? event.path === asked.path : s.previewsOut === 1);
+            const mine = asked?.status === "loading" && (named ? event.path === asked.path : s.previewsOut.length === 1);
             if (!asked || !mine || (named && !s.changes?.files.includes(event.path))) return { previewsOut: out };
             return {
               previewsOut: out,

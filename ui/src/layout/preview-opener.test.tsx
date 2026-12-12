@@ -18,14 +18,14 @@ it("sends the closed preview command and shows loading once the socket took it",
   open("notes/a.md");
   expect(send).toHaveBeenCalledWith({ type: "preview", path: "notes/a.md" });
   expect(store.getState().preview).toEqual({ path: "notes/a.md", status: "loading" });
-  expect(store.getState().previewsOut).toBe(1);
+  expect(store.getState().previewsOut).toEqual(["notes/a.md"]);
 });
 
 it("a socket that cannot take it reads as unavailable, and nothing is left loading", () => {
   const { store, open } = setup(() => false);
   open("a.md");
   expect(store.getState().preview).toEqual({ path: "a.md", status: "refused", code: "unavailable" });
-  expect(store.getState().previewsOut).toBe(0);
+  expect(store.getState().previewsOut).toEqual([]);
 });
 
 it("after chela stopped nothing is sent: the reason is agent_stopped", () => {

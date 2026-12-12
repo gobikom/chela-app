@@ -755,8 +755,8 @@ for (const lang of ["en", "th"] as const) {
     bridge.push({ type: "changed_files", files: ["notes/todo.md", ".env", "wide.txt", "big.log", "gone.txt"], more: 0, outside: 0, unshown: 0, unlisted: false });
     if (lang === "th") await useThai(page);
     const words = lang === "en"
-      ? { preview: "Preview", pick: "Pick a file to see what is in it.", loading: "Loading the preview…", note: "Showing the file as it is now.", secret: "Hidden for safety. This file may contain passwords or keys.", large: "This file is over 64 KB, too large to preview.", unlisted: "This file is no longer in the list." }
-      : { preview: "ตัวอย่าง", pick: "เลือกไฟล์เพื่อดูว่าข้างในมีอะไร", loading: "กำลังโหลดตัวอย่าง…", note: "แสดงไฟล์ตามที่เป็นอยู่ตอนนี้", secret: "ซ่อนไว้เพื่อความปลอดภัย ไฟล์นี้อาจมีรหัสผ่านหรือคีย์", large: "ไฟล์นี้ใหญ่เกิน 64 KB จึงแสดงตัวอย่างไม่ได้", unlisted: "ไฟล์นี้ไม่อยู่ในรายการแล้ว" };
+      ? { preview: "Preview", pick: "Select a file to preview it.", loading: "Loading the preview…", note: "Showing the file as it is now.", secret: "Hidden for safety. This file may contain passwords or keys.", large: "This file is over 64 KB, too large to preview.", unlisted: "This file is no longer in the list." }
+      : { preview: "ตัวอย่าง", pick: "เลือกไฟล์เพื่อดูตัวอย่าง", loading: "กำลังโหลดตัวอย่าง…", note: "แสดงไฟล์ตามที่เป็นอยู่ตอนนี้", secret: "ซ่อนไว้เพื่อความปลอดภัย ไฟล์นี้อาจมีรหัสผ่านหรือคีย์", large: "ไฟล์นี้ใหญ่เกิน 64 KB จึงแสดงตัวอย่างไม่ได้", unlisted: "ไฟล์นี้ไม่อยู่ในรายการแล้ว" };
     await page.locator('[data-rail="changes"]').click();
     const pane = page.getByRole("complementary", { name: words.preview });
     await expect(pane.getByText(words.pick)).toBeVisible();

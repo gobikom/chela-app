@@ -415,7 +415,7 @@ describe("file preview (#214)", () => {
     ask(".env");
     reply({ path: ".env", refused: "secret" });
     expect(useStore.getState().preview).toEqual({ path: ".env", status: "refused", code: "secret" });
-    expect(useStore.getState().previewsOut).toBe(0);
+    expect(useStore.getState().previewsOut).toEqual([]);
   });
 
   it("an unnamed refusal belongs to the open request only when it is the only one out", () => {
@@ -474,7 +474,7 @@ describe("file preview (#214)", () => {
     ask("a.txt");
     useStore.getState().setConnection("closed");
     expect(useStore.getState().preview).toBeNull();
-    expect(useStore.getState().previewsOut).toBe(0);
+    expect(useStore.getState().previewsOut).toEqual([]);
   });
 
   it("chela ending answers a loading preview with agent_stopped, from the stop or from the command error", () => {
@@ -489,5 +489,61 @@ describe("file preview (#214)", () => {
     useStore.setState({ preview: { path: "a.txt", status: "text", text: "kept" } });
     useStore.getState().apply({ type: "error", code: "agent_stopped" });
     expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
+  });
+
+  it("events_lost ends a loading preview as unavailable, clears the requests out, and a click can ask again", () => {
+    list(["a.txt"]);
+    ask("a.txt"); // its reply is lost
+    useStore.getState().apply({ type: "error", code: "events_lost" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    expect(useStore.getState().previewsOut).toEqual([]);
+    list(["a.txt"]); // the replayed list still names it
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    ask("a.txt");
+    reply({ path: "a.txt", text: "now" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "now" });
+  });
+
+  it("events_lost keeps a text that is already shown", () => {
+    list(["a.txt"]);
+    ask("a.txt");
+    reply({ path: "a.txt", text: "kept" });
+    useStore.getState().apply({ type: "error", code: "events_lost" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
+  });
+
+  it("a command refused with bad_command answers the oldest request out; the last one ends a loading preview", () => {
+    list(["a.txt", "b.txt"]);
+    ask("a.txt");
+    ask("b.txt");
+    useStore.getState().apply({ type: "error", code: "bad_command" });
+    expect(useStore.getState().previewsOut).toEqual(["b.txt"]);
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+    useStore.getState().apply({ type: "error", code: "bad_command" });
+    expect(useStore.getState().previewsOut).toEqual([]);
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "unavailable" });
+  });
+
+  it("a late named busy for a path asked again does not swallow the real reply", () => {
+    list(["a.txt", "b.txt"]);
+    ask("a.txt");
+    ask("b.txt");
+    ask("a.txt"); // the bridge answers this ask with busy while the first one is still being read
+    reply({ path: "a.txt", refused: "busy" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(useStore.getState().previewsOut).toEqual(["b.txt", "a.txt"]);
+    reply({ path: "a.txt", text: "real" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "real" });
+  });
+
+  it("a busy for a path asked only once is the answer", () => {
+    list(["a.txt", "b.txt"]);
+    ask("a.txt");
+    ask("b.txt");
+    reply({ path: "b.txt", refused: "busy" });
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "busy" });
+    reply({ path: "a.txt", text: "x" }); // not on screen any more
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "busy" });
+    expect(useStore.getState().previewsOut).toEqual([]);
   });
 });

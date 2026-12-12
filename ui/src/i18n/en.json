@@ -42,7 +42,7 @@
   "changes.no_tasks": "Open a task and the files chela changes will show up here.",
   "changes.preview_label": "Preview",
   "changes.preview.note": "Showing the file as it is now.",
-  "changes.preview.pick": "Pick a file to see what is in it.",
+  "changes.preview.pick": "Select a file to preview it.",
   "changes.preview.loading": "Loading the preview…",
   "changes.preview.empty": "This file is empty.",
   "changes.preview.too_large": "This file is over 64 KB, too large to preview.",
