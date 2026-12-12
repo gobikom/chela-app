@@ -3,8 +3,10 @@
 //! ever ADDS rows to that list: it makes no claim that the list is complete.
 //!
 //! Invariant: a snapshot never executes anything (no process, no `git`) and never opens a file
-//! to read its content. The folder is pinned once, when the task starts: a directory handle
-//! opened without following a link. Every walk starts from that handle and descends with
+//! to read its content. The folder is pinned once, when the task starts, from the very directory
+//! handle chela was started in (the verified one, never its path opened again): a duplicate of
+//! it, close-on-exec, whose device and inode must still equal the launch identity. Every walk
+//! starts from a fresh handle opened relative to that pin and descends with
 //! handle-relative calls only (`openat` and `fstatat` that never follow a link, then the opened
 //! handle's device and inode must equal what the entry showed), so a folder or link swapped in
 //! while a walk runs can make the walk incomplete but can never make it read outside the
@@ -17,7 +19,6 @@
 //! no snapshot (the Changed files list is then what it was before #215).
 use std::{
     collections::BTreeMap,
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -27,8 +28,9 @@ use std::{
 
 #[cfg(unix)]
 use rustix::{
-    fd::{AsFd, BorrowedFd, OwnedFd},
-    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat},
+    fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+    fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat},
+    io::fcntl_dupfd_cloexec,
 };
 
 /// Most directory entries one walk visits (files, folders, links, skipped and failed ones
@@ -77,28 +79,49 @@ pub(crate) struct Snapshot {
     complete: bool,
 }
 
-/// The task folder, pinned: an open directory handle that never followed a link. Shared by the
-/// before and after walks of every turn; nothing re-resolves its path.
+/// The task folder, pinned: a close-on-exec duplicate of the directory handle chela was
+/// started in. Shared by the before and after walks of every turn; nothing re-resolves a path.
 pub(crate) struct Pin {
     #[cfg(unix)]
     fd: OwnedFd,
-    #[allow(dead_code)]
+    #[cfg_attr(not(unix), allow(dead_code))]
     id: RootId,
 }
 
 impl Pin {
-    /// Pins `root` if it is a folder itself (not a symlink to one).
+    /// Pins the directory chela was started in: duplicates its verified handle and requires the
+    /// duplicate to still have the identity recorded at launch. `None` without a handle (no
+    /// snapshot: the Changed files list is then what it was before #215).
     #[cfg(unix)]
-    pub(crate) fn at(root: &Path) -> Option<Self> {
-        let fd = openat(CWD, root, dir_flags(), Mode::empty()).ok()?;
+    pub(crate) fn of(folder: &crate::folder::Pinned) -> Option<Self> {
+        let held = folder.dir()?;
+        let want = folder.id()?;
+        let fd = fcntl_dupfd_cloexec(held.as_fd(), 3).ok()?;
         let id = ids(&fstat(&fd).ok()?);
-        Some(Self { fd, id })
+        (id == (want.dev, want.ino)).then_some(Self { fd, id })
     }
 
     /// No handles to pin: no snapshot.
     #[cfg(not(unix))]
-    pub(crate) fn at(_: &Path) -> Option<Self> {
+    pub(crate) fn of(_: &crate::folder::Pinned) -> Option<Self> {
         None
+    }
+
+    /// Pins `root` by path if it is a folder itself (not a symlink to one). Tests only: the
+    /// product pins the launch handle with [`Pin::of`].
+    #[cfg(all(test, unix))]
+    pub(crate) fn at(root: &std::path::Path) -> Option<Self> {
+        let fd = openat(rustix::fs::CWD, root, dir_flags(), Mode::empty()).ok()?;
+        let id = ids(&fstat(&fd).ok()?);
+        Some(Self { fd, id })
+    }
+
+    /// A fresh open directory (its own file offset, close-on-exec) of the pinned folder,
+    /// which must still be the pinned one.
+    #[cfg(unix)]
+    fn fresh_root(&self) -> Option<OwnedFd> {
+        let fd = openat(&self.fd, c".", dir_flags(), Mode::empty()).ok()?;
+        (ids(&fstat(&fd).ok()?) == self.id).then_some(fd)
     }
 }
 
@@ -173,7 +196,15 @@ fn walk(pin: &Pin, deadline: Instant, limits: Limits) -> Snapshot {
         visited: 0,
         name_bytes: 0,
     };
-    walker.dir(pin.fd.as_fd(), "", 0);
+    match pin.fresh_root() {
+        Some(root) => walker.dir(root, "", 0),
+        None => walker.fail(),
+    }
+    // The deadline binds the walk as a whole: one that ran out of time on its last entry (a
+    // slow stat, then the end of the folder) is not complete.
+    if Instant::now() >= deadline {
+        walker.fail();
+    }
     walker.snap
 }
 
@@ -212,10 +243,19 @@ impl Walker {
 
     /// Reads the folder behind `fd` (`prefix` names it, `depth` names deep). Any failure or
     /// bound ends the whole walk: a partial walk adds no rows anyway.
-    fn dir(&mut self, fd: BorrowedFd<'_>, prefix: &str, depth: usize) {
-        let Ok(mut dir) = Dir::read_from(fd) else {
+    ///
+    /// One descriptor per level: `owned` (its own file offset, close-on-exec) is read directly
+    /// by the directory stream, never duplicated again.
+    fn dir(&mut self, owned: OwnedFd, prefix: &str, depth: usize) {
+        let Ok(mut dir) = Dir::new(owned) else {
             return self.fail();
         };
+        let Ok(raw) = dir.fd().map(|fd| fd.as_raw_fd()) else {
+            return self.fail();
+        };
+        // SAFETY: `raw` is the descriptor `dir` owns, and `dir` outlives every use of `fd`
+        // below (it is dropped at the end of this function); nothing here closes it.
+        let fd = unsafe { BorrowedFd::borrow_raw(raw) };
         while let Some(item) = dir.read() {
             if !self.snap.complete {
                 return;
@@ -266,7 +306,7 @@ impl Walker {
                 Ok(opened) if ids(&opened) == ids(&st) => {}
                 _ => return self.fail(),
             }
-            self.dir(child.as_fd(), &key, depth + 1);
+            self.dir(child, &key, depth + 1);
         }
     }
 }
@@ -353,6 +393,7 @@ mod tests {
     use super::*;
     use std::fs::{self, File};
     use std::io::Write;
+    use std::path::Path;
     use tempfile::TempDir;
 
     const BUDGET: Duration = Duration::from_secs(5);
@@ -641,6 +682,71 @@ mod tests {
         // A pin of the new folder is another folder: the two never diff.
         let other = take(&pin(&root), BUDGET);
         assert_eq!(diff(&before, &other), None);
+    }
+
+    #[test]
+    fn a_walk_that_ends_past_its_deadline_is_incomplete() {
+        let d = dir();
+        put(d.path(), "sub/x.txt", "x");
+        fs::remove_file(d.path().join("sub/x.txt")).unwrap();
+        let p = pin(d.path());
+        // The last (and only) slow step is the one before the folder ends: no entry is left to
+        // check the clock against, yet the budget is spent.
+        let slow = Duration::from_millis(150);
+        set_hook(move |_| std::thread::sleep(slow));
+        let late = walk(
+            &p,
+            Instant::now() + Duration::from_millis(50),
+            limits(MAX_ENTRIES, MAX_DEPTH, MAX_NAME_BYTES),
+        );
+        let in_time = walk(
+            &p,
+            Instant::now() + BUDGET,
+            limits(MAX_ENTRIES, MAX_DEPTH, MAX_NAME_BYTES),
+        );
+        clear_hook();
+        assert!(!late.complete, "over budget is incomplete");
+        assert!(in_time.complete);
+        assert_eq!(diff(&late, &in_time), None);
+    }
+
+    #[test]
+    fn the_pin_is_the_launch_handle_not_the_path() {
+        let d = dir();
+        let root = d.path().canonicalize().unwrap().join("work");
+        fs::create_dir(&root).unwrap();
+        put(&root, "a.txt", "x");
+        let launched = crate::folder::pin(&root).unwrap();
+        // The folder is swapped after the launch handle was taken.
+        fs::rename(&root, d.path().join("moved")).unwrap();
+        fs::create_dir(&root).unwrap();
+        put(&root, "intruder.txt", "x");
+        let p = Pin::of(&launched).expect("the launch handle still has its identity");
+        let snap = take(&p, BUDGET);
+        assert!(snap.complete);
+        assert_eq!(keys(&snap), ["a.txt"], "the moved folder, not the new one");
+        // A handle that is not the launch identity is refused, never pinned by path.
+        assert!(Pin::of(&launched.clone().with_other_identity()).is_none());
+    }
+
+    #[test]
+    fn every_descriptor_the_walk_opens_is_close_on_exec() {
+        use rustix::io::{FdFlags, fcntl_getfd};
+        let d = dir();
+        put(d.path(), "a/b/f.txt", "x");
+        let launched = crate::folder::pin(&d.path().canonicalize().unwrap()).unwrap();
+        let p = Pin::of(&launched).unwrap();
+        let cloexec = |fd: &OwnedFd| fcntl_getfd(fd).unwrap().contains(FdFlags::CLOEXEC);
+        assert!(cloexec(&p.fd), "the pin");
+        let root = p.fresh_root().unwrap();
+        assert!(cloexec(&root), "the root of a walk");
+        let child = openat(&root, c"a", dir_flags(), Mode::empty()).unwrap();
+        assert!(cloexec(&child), "a level below it");
+        // Two walks never share a file offset: the second still lists everything.
+        let (first, second) = (take(&p, BUDGET), take(&p, BUDGET));
+        assert!(first.complete && second.complete);
+        assert_eq!(keys(&first), keys(&second));
+        assert_eq!(keys(&first), ["a", "a/b", "a/b/f.txt"]);
     }
 
     #[test]

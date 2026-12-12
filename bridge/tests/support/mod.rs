@@ -71,6 +71,18 @@ pub async fn rig_task(
     ui_dir: Option<PathBuf>,
     sandbox: Option<wire::SandboxPreset>,
 ) -> Rig {
+    rig_task_between(body, write_timeout, ui_dir, sandbox, |_| {}).await
+}
+
+/// [`rig_task`] that runs `between` with the task folder's path after chela is started in it
+/// and before the bridge starts serving: where a folder swapped after the start would land.
+pub async fn rig_task_between(
+    body: &str,
+    write_timeout: Duration,
+    ui_dir: Option<PathBuf>,
+    sandbox: Option<wire::SandboxPreset>,
+    between: impl FnOnce(&Path),
+) -> Rig {
     static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir().unwrap();
@@ -80,11 +92,13 @@ pub async fn rig_task(
     // The bridge keeps canonical folders; the temp dir may sit behind a symlink (/var on macOS).
     let work = work.canonicalize().unwrap();
     let child = fake_chela(dir.path(), &rec, body);
-    // chela runs in the rig's own temp dir (`wire::start` refuses a shared folder such as
-    // `/tmp` itself, #196); the task's folder and changed-files root is `work/` inside it.
-    let wire = wire::start_with(&child, dir.path(), "m1", write_timeout)
+    // chela runs in the task's own folder, `work/` inside the rig's temp dir (`wire::start`
+    // refuses a shared folder such as `/tmp` itself, #196). The bridge compares the very
+    // directory it started chela in (#215).
+    let wire = wire::start_with(&child, &work, "m1", write_timeout)
         .await
         .unwrap();
+    between(&work);
     let info = lifecycle::TaskInfo {
         folder: "/tmp".into(),
         sandbox,

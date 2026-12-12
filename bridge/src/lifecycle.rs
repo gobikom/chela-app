@@ -297,7 +297,7 @@ impl Handle {
 /// `root` is the canonical work folder chela runs in, used as text only to show changed files
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
-    let watch = FolderWatch::of(root.as_deref(), info.sandbox);
+    let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let counts = counts_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
@@ -354,7 +354,8 @@ struct Shared {
 
 /// The folder a task is compared in, before a prompt and after its turn (#215). The bridge reads
 /// it in process only (see `snapshot`): no process is started and no link is followed. It holds
-/// the folder as an open handle taken at launch; no walk resolves the path again.
+/// the very directory handle chela was started in (a duplicate, checked against the launch
+/// identity); no walk resolves a path, so a folder swapped in after the start is never read.
 #[derive(Clone)]
 struct FolderWatch {
     pin: std::sync::Arc<crate::snapshot::Pin>,
@@ -371,17 +372,18 @@ const AFTER_WAIT: Duration = Duration::from_secs(6);
 type Compared = (u64, Option<Vec<Vec<String>>>);
 
 impl FolderWatch {
-    /// `None` (no comparison, today's behaviour) without a folder, for a read-only task (nothing
-    /// can change), when the folder is not a plain folder now, or where there are no handles.
+    /// `None` (no comparison, today's behaviour) for a read-only task (nothing can change),
+    /// when the launch handle cannot be duplicated or no longer has its launch identity, or
+    /// where there are no handles.
     fn of(
-        root: Option<&std::path::Path>,
+        folder: &crate::folder::Pinned,
         sandbox: Option<crate::wire::SandboxPreset>,
     ) -> Option<Self> {
         if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
             return None;
         }
         Some(Self {
-            pin: std::sync::Arc::new(crate::snapshot::Pin::at(root?)?),
+            pin: std::sync::Arc::new(crate::snapshot::Pin::of(folder)?),
         })
     }
 
@@ -410,6 +412,20 @@ impl FolderWatch {
             let _ = done.send((turn, changed)).await;
         });
     }
+}
+
+/// Whether a UI event reports an input chela did not accept (not an approval answer's: those
+/// resolve their own card). Seen with no turn open, it was a prompt that never started one.
+fn refuses_prompt(ui: &UiEvent) -> bool {
+    matches!(
+        ui,
+        UiEvent::Error { code } if code == "input_rejected"
+    ) || matches!(
+        ui,
+        UiEvent::Activity {
+            category: crate::protocol::ActivityCategory::InputNotAccepted
+        }
+    )
 }
 
 /// Whether a chela event ends the turn, as `Session::end_turn` is called for it.
@@ -576,7 +592,9 @@ async fn drive(
                 // first denial reaches the pipe. A repeated id (#251) queues two denials:
                 // the repeat's and the open request's it cancels.
                 let mut denial_notice = None;
+                let mut refused = false;
                 for ui in session.on_event(&event) {
+                    refused |= refuses_prompt(&ui);
                     if matches!(ui, UiEvent::ApprovalAutoDenied { .. }) {
                         denial_notice = Some(ui);
                         continue;
@@ -585,6 +603,11 @@ async fn drive(
                     emit(ui);
                 }
                 publish(&session);
+                // A prompt chela refused before its turn started has no turn to compare: its
+                // baseline must not outlive it, or a later turn would diff against it (#215).
+                if refused && !session.is_active() {
+                    before = None;
+                }
                 if ends_turn(&event)
                     && let (Some(watch), Some(was)) = (&state.watch, before.take())
                 {
@@ -633,7 +656,12 @@ async fn drive(
                             turn += 1;
                             before = watch.before().await;
                         }
-                        input.send_claimed(claim, "prompt", None, json!({"text": text})).await
+                        let sent = input.send_claimed(claim, "prompt", None, json!({"text": text})).await;
+                        if sent.is_err() {
+                            // Never delivered: no turn will start, so no baseline is kept.
+                            before = None;
+                        }
+                        sent
                     }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
                     UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
@@ -1289,19 +1317,35 @@ mod watch_tests {
     use crate::wire::SandboxPreset;
 
     #[test]
-    fn a_folder_is_compared_unless_read_only_missing_or_a_link() {
+    fn a_folder_is_compared_unless_read_only_or_the_handle_is_not_the_launch_one() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let watch = |root: Option<&std::path::Path>, sandbox| FolderWatch::of(root, sandbox);
-        assert!(watch(Some(&root), Some(SandboxPreset::WorkspaceWrite)).is_some());
-        assert!(watch(Some(&root), None).is_some());
-        assert!(watch(Some(&root), Some(SandboxPreset::ReadOnly)).is_none());
-        assert!(watch(None, None).is_none());
-        assert!(watch(Some(&root.join("missing")), None).is_none());
-        let link = root.join("link");
-        std::os::unix::fs::symlink(&root, &link).unwrap();
-        assert!(watch(Some(&link), None).is_none(), "a link is never a root");
-        assert!(watch(Some(&root), Some(SandboxPreset::DangerFullAccess)).is_some());
+        let pinned = crate::folder::pin(&root).unwrap();
+        let watch = |p: &crate::folder::Pinned, sandbox| FolderWatch::of(p, sandbox);
+        assert!(watch(&pinned, Some(SandboxPreset::WorkspaceWrite)).is_some());
+        assert!(watch(&pinned, None).is_some());
+        assert!(watch(&pinned, Some(SandboxPreset::ReadOnly)).is_none());
+        assert!(watch(&pinned, Some(SandboxPreset::DangerFullAccess)).is_some());
+        let other = pinned.clone().with_other_identity();
+        assert!(
+            watch(&other, None).is_none(),
+            "not the directory chela entered"
+        );
+    }
+
+    #[test]
+    fn a_rejected_prompt_is_told_from_an_approval_answer() {
+        use crate::protocol::ActivityCategory;
+        assert!(refuses_prompt(&UiEvent::Error {
+            code: "input_rejected".into()
+        }));
+        assert!(refuses_prompt(&UiEvent::Activity {
+            category: ActivityCategory::InputNotAccepted
+        }));
+        assert!(!refuses_prompt(&UiEvent::Error {
+            code: "agent_stopped".into()
+        }));
+        assert!(!refuses_prompt(&UiEvent::TurnStarted));
     }
 
     #[test]

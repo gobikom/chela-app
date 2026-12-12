@@ -5,7 +5,7 @@
 mod support;
 use chela_bridge::{changes::ChangedFiles, wire};
 use std::time::Duration;
-use support::{Rig, next_any, rig_task, send};
+use support::{Rig, next_any, rig_task, rig_task_between, send};
 
 const PROMPT: &str = r#"{"type":"prompt","text":"go"}"#;
 
@@ -14,6 +14,11 @@ static TURNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A fake chela whose one turn runs `commands` in the task folder (`$W`) and reports a bash call.
 fn turn(commands: &str) -> String {
+    turn_in("\"$(dirname \"$REC\")/work\"", commands)
+}
+
+/// [`turn`] with the shell expression for `$W` chosen.
+fn turn_in(work: &str, commands: &str) -> String {
     let lines = [
         r#"{"type":"turn_start"}"#,
         r#"{"type":"tool_call","id":"b1","name":"bash","input":"{\"command\":\"x\"}"}"#,
@@ -29,7 +34,7 @@ fn turn(commands: &str) -> String {
             .join(" ")
     };
     format!(
-        "W=\"$(dirname \"$REC\")/work\"\nread -r go\nprintf '%s\\n' {}\n{commands}\nprintf '%s\\n' {}\ncat >> \"$REC\"",
+        "W={work}\nread -r go\nprintf '%s\\n' {}\n{commands}\nprintf '%s\\n' {}\ncat >> \"$REC\"",
         quote(&lines),
         quote(&end)
     )
@@ -143,4 +148,68 @@ async fn a_link_is_listed_as_itself_and_never_followed() {
     .await;
     let changed = run(&rig).await;
     assert_eq!(sorted(changed.files), ["link", "real.txt"]);
+}
+
+/// The folder is swapped between chela's start and the bridge taking over: the comparison is of
+/// the directory chela runs in (here the moved one, where the command writes through `.`), not of whatever
+/// now has the old name.
+#[tokio::test]
+async fn a_folder_swapped_after_the_start_is_not_what_is_compared() {
+    let _turn = TURNS.lock().await;
+    let rig = rig_task_between(
+        &turn_in(".", "echo new > \"$W/a.txt\""),
+        wire::WRITE_TIMEOUT,
+        None,
+        wire::DEFAULT_SANDBOX,
+        |work| {
+            let moved = work.with_file_name("moved");
+            std::fs::rename(work, &moved).unwrap();
+            std::fs::create_dir(work).unwrap();
+            std::fs::write(work.join("intruder.txt"), "x").unwrap();
+        },
+    )
+    .await;
+    let changed = run(&rig).await;
+    // Compared against the new folder, `a.txt` (written in the moved one) would be invisible.
+    assert_eq!(changed.files, ["a.txt"]);
+}
+
+/// A prompt chela refuses starts no turn: its "before" must not be what a later turn is
+/// compared against.
+#[tokio::test]
+async fn a_rejected_prompt_leaves_no_stale_baseline() {
+    let _turn = TURNS.lock().await;
+    let body = [
+        "read -r first",
+        "printf '%s\\n' '{\"type\":\"input_rejected\"}'",
+        "read -r second",
+        "printf '%s\\n' '{\"type\":\"turn_start\"}' '{\"type\":\"turn_end\",\"stop_reason\":\"end_turn\"}'",
+        "cat >> \"$REC\"",
+    ]
+    .join("\n");
+    let rig = rig_task(&body, wire::WRITE_TIMEOUT, None, wire::DEFAULT_SANDBOX).await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), next_any(&mut ws))
+            .await
+            .expect("the rejection never arrived");
+        if frame["code"] == "input_rejected" {
+            break;
+        }
+    }
+    // The folder changes while no turn runs, then a turn that changes nothing runs.
+    std::fs::write(rig.work().join("between.txt"), "x").unwrap();
+    send(&mut ws, PROMPT).await;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), next_any(&mut ws))
+            .await
+            .expect("the turn never ended");
+        if frame["type"] == "turn_ended" {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let changed = rig.changes().borrow().clone();
+    assert!(changed.files.is_empty(), "{changed:?}");
 }

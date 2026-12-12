@@ -162,6 +162,11 @@ impl Session {
         }
     }
 
+    /// Whether a turn is open (started and not yet ended).
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     pub fn pending_ids(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
     }
