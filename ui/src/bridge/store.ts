@@ -13,7 +13,7 @@ export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "ty
 export type ApprovalKind = "command" | "file" | "web" | "agent" | "connector" | "other";
 /**
  * One open ask. `masked`: the bridge says `action` is chela's own masked `action_display` (`action_masked`); when it
- * is false `action` may be chela's raw text and is never rendered.
+ * is false `action` is chela's raw text, shown the same way (Q1 = A, #260: chela >= 1.50.0 only asks when it can show it in full).
  */
 export type ApprovalAsk = { id: string; kind: ApprovalKind; action: string; masked: boolean };
 /**
@@ -71,7 +71,7 @@ export type State = {
   /**
    * The asks the UI can answer, oldest first, kept in step with `pendingApprovals` (same branch adds, same events
    * remove, a turn end or start empties them). `action` is chela's display text; `masked` says chela sent it as its
-   * masked `action_display` (the bridge's `action_masked`), the only case the card may show it. `reason` and the tool
+   * masked `action_display` (the bridge's `action_masked`) or, when not masked, its raw text (Q1 = A). `reason` and the tool
    * string are never kept. Only a live ask carries an id, so a reconnect's status-only wait has no entry here.
    */
   asks: ApprovalAsk[];
@@ -329,8 +329,8 @@ export function createTaskStore(): TaskStore {
                 pendingApprovals: [...s.pendingApprovals, event.id],
                 approvalNonces: new Map(s.approvalNonces).set(event.id, event.nonce),
                 ...(answerable(event.id) && {
-                  // An unmasked action may be chela's raw text: it is never kept, not even unrendered.
-                  asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action_masked ? event.action : "", masked: event.action_masked }],
+                  // Q1 = A (#260): the action is kept masked or not (the bridge only serves chela >= 1.50.0); `reason` and the tool string are not.
+                  asks: [...s.asks, { id: event.id, kind: kindOf(event.tool), action: event.action, masked: event.action_masked }],
                 }),
                 approvalOutcome: null,
               }

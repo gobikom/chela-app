@@ -41,15 +41,21 @@ const ACK: &str =
 /// Also proves the host's exact argv tail: sandbox preset and approval-channel flag (see `run`).
 #[tokio::test]
 async fn ready_with_a_supported_version_and_the_model_flag() {
-    let wire = run(&format!("{}\n{ACK}", start(Some("1.49.1"))))
+    let wire = run(&format!("{}\n{ACK}", start(Some("1.50.0"))))
         .await
         .unwrap();
-    assert_eq!(wire.start["version"], "1.49.1");
+    assert_eq!(wire.start["version"], "1.50.0");
 }
 
 #[tokio::test]
 async fn b14_unsupported_or_missing_version_is_refused() {
-    for v in [Some("1.48.9"), Some("2.0.0"), Some("garbage"), None] {
+    for v in [
+        Some("1.48.9"),
+        Some("1.49.9"),
+        Some("2.0.0"),
+        Some("garbage"),
+        None,
+    ] {
         let err = run(&format!("{}\n{ACK}", start(v)))
             .await
             .err()
@@ -66,12 +72,12 @@ async fn b14_unsupported_or_missing_version_is_refused() {
 async fn b12_non_fatal_error_does_not_fail_readiness_but_a_fatal_one_does() {
     let soft = r#"{"type":"error","fatal":false,"code":"policy_waived"}"#;
     assert!(
-        run(&format!("{}\n{soft}\n{ACK}", start(Some("1.49.1"))))
+        run(&format!("{}\n{soft}\n{ACK}", start(Some("1.50.0"))))
             .await
             .is_ok()
     );
     let hard = r#"{"type":"error","code":"provider_auth"}"#;
-    let err = run(&format!("{}\n{hard}\n{ACK}", start(Some("1.49.1"))))
+    let err = run(&format!("{}\n{hard}\n{ACK}", start(Some("1.50.0"))))
         .await
         .err()
         .unwrap()
@@ -83,7 +89,7 @@ async fn b12_non_fatal_error_does_not_fail_readiness_but_a_fatal_one_does() {
 async fn b15_bad_json_is_dropped_and_an_oversized_line_ends_the_stream() {
     let mut w = run(&format!(
         "{}\n{ACK}\nnot json\n{}",
-        start(Some("1.49.1")),
+        start(Some("1.50.0")),
         "x".repeat(wire::MAX_LINE + 10)
     ))
     .await
@@ -174,7 +180,7 @@ async fn sandbox_unrecognised_refusal_keeps_the_generic_error() {
 #[tokio::test]
 async fn sandbox_downgrade_warning_does_not_fail_readiness() {
     let downgrade = r#"{"seq":1,"ts":"2026-12-09T10:41:00.000Z","agent":"chela","type":"error","code":"sandbox_confinement_downgraded","fatal":false,"message":"operator sandbox preset 'workspace-write': secret path inside workspace: /home/someone/.codex/auth.json"}"#;
-    let mut w = run(&format!("{}\n{downgrade}\n{ACK}", start(Some("1.49.4"))))
+    let mut w = run(&format!("{}\n{downgrade}\n{ACK}", start(Some("1.50.0"))))
         .await
         .unwrap();
     let event = w.events.next_event().await.unwrap();
@@ -205,19 +211,19 @@ async fn startup_errors_never_repeat_chela_text() {
         (
             format!(
                 "{}\n{}",
-                start(Some("1.49.1")),
+                start(Some("1.50.0")),
                 json!({"type":"input_ack","input_id":"probe-0","status":"rejected","reason":MARKER})
             ),
             "readiness probe rejected: other",
         ),
         (
-            format!("{}\n{fatal}\n{ACK}", start(Some("1.49.1"))),
+            format!("{}\n{fatal}\n{ACK}", start(Some("1.50.0"))),
             "chela startup failed: other",
         ),
         (
             format!(
                 "{}\n{fatal}\n{}",
-                start(Some("1.49.1")),
+                start(Some("1.50.0")),
                 json!({"type":"process_end","reason":MARKER})
             ),
             "chela ended before readiness: other",
@@ -225,7 +231,7 @@ async fn startup_errors_never_repeat_chela_text() {
         (
             format!(
                 "{}\n{}",
-                start(Some("1.49.1")),
+                start(Some("1.50.0")),
                 json!({"type":"process_end","reason":MARKER})
             ),
             "chela ended before readiness: no cause reported",
@@ -262,7 +268,7 @@ async fn a_chatty_stderr_is_drained_and_never_blocks_chela() {
     let flood = "i=0; while [ $i -lt 2048 ]; do printf '%0512d\\n' 0 >&2; i=$((i+1)); done";
     let mut w = run(&format!(
         "{}\nEOT\n{flood}\ncat <<'EOT'\n{ACK}\nEOT\n{flood}\ncat <<'EOT'\n{}",
-        start(Some("1.49.1")),
+        start(Some("1.50.0")),
         json!({"type":"message","text":"after the flood"})
     ))
     .await
@@ -332,7 +338,7 @@ async fn run_unread(output: &str) -> Result<wire::Wire> {
 /// survives: process_end, the fatal error first, or stdout closing after it.
 #[tokio::test]
 async fn a_sign_in_cause_survives_a_chela_that_never_read_the_probe() {
-    let start = start(Some("1.49.1"));
+    let start = start(Some("1.50.0"));
     let fatal =
         |code: &str| json!({"type":"error","code":code,"fatal":true,"message":"SECRET_MSG"});
     let end = json!({"type":"process_end","reason":"SECRET_REASON"});
@@ -364,7 +370,7 @@ async fn a_sign_in_cause_survives_a_chela_that_never_read_the_probe() {
 /// Without a recognised sign-in cause the failure stays generic (never readiness).
 #[tokio::test]
 async fn no_sign_in_cause_keeps_the_generic_failure() {
-    let start = start(Some("1.49.1"));
+    let start = start(Some("1.50.0"));
     let cases = [
         format!(
             "{start}\n{}\n{}",

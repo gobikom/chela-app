@@ -81,7 +81,7 @@ describe("ApprovalCard", () => {
     expect(screen.queryByText(/of \d/)).toBeNull();
   });
 
-  describe("details (Q1 = B: only chela's masked text, behind the disclosure)", () => {
+  describe("details (Q1 = A: masked or unmasked, behind the disclosure)", () => {
     it("keeps the action out of the page until Show, then shows it as text in a pre, with the masking note", async () => {
       withDetails();
       const toggle = screen.getByRole("button", { name: "Show the actual command" });
@@ -100,12 +100,18 @@ describe("ApprovalCard", () => {
       expect(document.body.textContent).not.toContain("mkdir");
     });
 
-    it("never shows an action the bridge did not flag as masked: no control, no text, a fixed note instead", async () => {
-      withDetails(ask({ masked: false, action: "curl -H 'Authorization: secret-token' x" }));
-      expect(screen.queryByRole("button", { name: /actual command/i })).toBeNull();
-      expect(document.body.textContent).not.toMatch(/secret-token|curl/);
-      expect(screen.getByText("chela didn't send a version of this request that's safe to show, so this app can't show the details. If you're not sure, choose Deny.")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument();
+    it("shows an unmasked action behind Show, whole, in pre/bdi, with the raw note; reason and tool never appear", async () => {
+      // The card is handed extra reason/tool fields on purpose: it must never render them.
+      withDetails(Object.assign(ask({ masked: false, action: "ls -la" }), { reason: "R-SECRET", tool: "T-SECRET" }));
+      expect(document.body.textContent).not.toContain("ls -la");
+      await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
+      const pre = screen.getByText("ls -la").closest("pre");
+      expect(pre).not.toBeNull();
+      expect(screen.getByText("ls -la").closest("bdi")).toHaveAttribute("dir", "ltr");
+      expect(screen.getByText("This is the exact command chela asked to run.")).toBeInTheDocument();
+      expect(screen.queryByText(/hides secrets/)).toBeNull();
+      expect(document.body.textContent).not.toMatch(/R-SECRET|T-SECRET/);
+      expect(screen.getByRole("button", { name: "Allow" })).toHaveAttribute("aria-keyshortcuts");
     });
 
     it("renders markup in the action as plain text", async () => {
@@ -352,7 +358,8 @@ describe("ApprovalCard", () => {
     it.each([
       ["withheld (multi-line)", ask({ action: "ls\nrm -rf ~" }), true, /can't be shown safely/],
       ["cut (head and tail)", ask({ action: "x".repeat(ACTION_LIMIT + 1) }), true, /Part of this command/],
-      ["unmasked (all current chela asks)", ask({ masked: false }), true, /can't show the details\. If you're not sure, choose Deny\./],
+      ["unmasked multi-line", ask({ masked: false, action: "ls\nrm -rf ~" }), true, /can't be shown safely/],
+      ["unmasked cut", ask({ masked: false, action: "x".repeat(ACTION_LIMIT + 1) }), true, /Part of this command/],
       ["blank", ask({ action: "  " }), true, /doesn't show what chela will do/],
       ["F1 fallback (showDetails=false)", ask(), false, /doesn't show what chela will do/],
     ] as const)("%s: no ⌘⏎ (handler, aria-keyshortcuts, hint), Allow is click-only and described by the Deny line", async (_name, a, details, line) => {

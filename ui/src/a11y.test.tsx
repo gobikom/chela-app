@@ -253,11 +253,12 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
         screen.getByText(i18n.t("approval.hidden_chars", { count: 100 }));
         await check();
       });
-      it("an ask chela sent unmasked: the fixed no-details note, no disclosure (Q1 = B)", async () => {
+      it.runIf(SHOW_APPROVAL_DETAILS)("an ask chela sent unmasked: expanded, shown with the raw note (Q1 = A)", async () => {
         const { task } = managed(choice, [initial]);
         act(() => task(first).frame({ type: "turn_started" }));
         act(() => task(first).frame({ ...ask(), action_masked: false }));
-        screen.getByText(i18n.t("approval.no_details"));
+        await press(i18n.t("approval.show"));
+        screen.getByText(i18n.t("approval.raw_note"));
         await check();
       });
       it("two open asks: one card, '1 of 2'", async () => {

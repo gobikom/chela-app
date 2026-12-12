@@ -35,7 +35,7 @@ pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
 }
 
 /// The `process_start` line every fake chela prints unless a test picks another.
-pub const PROCESS_START: &str = r#"{"type":"process_start","seq":0,"version":"1.49.1"}"#;
+pub const PROCESS_START: &str = r#"{"type":"process_start","seq":0,"version":"1.50.0"}"#;
 
 /// Writes an executable fake chela into `dir`; `body` runs after the handshake.
 pub fn fake_chela(dir: &Path, rec: &Path, body: &str) -> PathBuf {

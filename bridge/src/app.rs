@@ -900,7 +900,7 @@ mod tests {
         let script = dir.path().join("ended-chela");
         let body = concat!(
             "#!/bin/sh\nread -r init; read -r probe\n",
-            r#"echo '{"type":"process_start","seq":0,"version":"1.49.1"}'"#,
+            r#"echo '{"type":"process_start","seq":0,"version":"1.50.0"}'"#,
             "\n",
             r#"echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'"#,
             "\nexit 3\n",

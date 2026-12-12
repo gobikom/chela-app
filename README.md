@@ -24,7 +24,7 @@ chela client for non-technical users: one web UI + Rust bridge + Tauri desktop s
 - Not yet: streamed partial text (chela currently sends each reply as one text frame).
 
 ## Run locally
-Needs a Rust toolchain (edition 2024), pnpm 10, and `chela` **>=1.49.1, <2.0.0** on your PATH (the bridge exits with `unsupported chela version` outside that range; or pass `--chela <path>`).
+Needs a Rust toolchain (edition 2024), pnpm 10, and `chela` **>=1.50.0, <2.0.0** on your PATH (the bridge exits with `unsupported chela version` outside that range; or pass `--chela <path>`).
 
 From the repo root:
 ```sh

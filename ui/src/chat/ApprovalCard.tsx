@@ -68,7 +68,7 @@ const pre = "m-0 whitespace-pre-wrap rounded-[12px] border border-line bg-bg px-
 /**
  * The oldest open ask (v6 `.apv.r-low` for every kind: D6 has no risk levels, so no red or medium variant). Only one
  * card is ever shown; `index` / `total` say how many wait behind it. Never logs or renders `reason`, the tool string,
- * raw ack text, or an action the bridge did not flag as chela's masked copy. No autofocus: the user may be typing in
+ * or raw ack text; the action is shown masked or not (Q1 = A, #260). No autofocus: the user may be typing in
  * the composer, so Chat announces the card and it never takes focus. ⌘⏎ / Ctrl+⏎ allows and Esc denies only while
  * focus is inside the card (Q9), so they can never fire from the composer, the palette or a dialog.
  */
@@ -127,12 +127,12 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   };
 
   const text = ask.action;
-  const visible = showDetails && ask.masked && text.trim() !== "";
+  const visible = showDetails && text.trim() !== "";
   const view = visible ? actionView(text) : null;
-  // The action cannot be read in full (not shown at all: unmasked, blank, or the F1 fallback; withheld; or cut): steer
+  // The action cannot be read in full (not shown at all: blank or the F1 fallback; withheld; or cut): steer
   // to Deny, and only a deliberate click (no shortcut) allows it.
   const notWhole = view === null || view.kind !== "whole";
-  const warning = view === null ? (showDetails && !ask.masked ? "approval.no_details" : "approval.not_shown")
+  const warning = view === null ? "approval.not_shown"
     : view.kind === "unsafe" ? "approval.unsafe_details" : "approval.partial";
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -187,7 +187,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
                       <pre className={pre}><bdi dir="ltr">{view.tail}</bdi></pre>
                     </>
                   )}
-                  <p className="m-0 text-xs text-muted">{t("approval.masked_note")}</p>
+                  <p className="m-0 text-xs text-muted">{t(ask.masked ? "approval.masked_note" : "approval.raw_note")}</p>
                 </>
               )}
             </div>

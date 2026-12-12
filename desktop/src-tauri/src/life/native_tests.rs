@@ -21,7 +21,7 @@ for directory do :; done
 cd "$directory" || exit 1
 IFS= read -r _init && IFS= read -r _probe || exit 1
 printf '%s\n' "$$" >> owned-pids
-printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
+printf '%s\n' '{"type":"process_start","seq":0,"version":"1.50.0"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 while IFS= read -r _command; do :; done
 "#,

@@ -19,7 +19,7 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 
 #[cfg(unix)]
 fn good_chela(dir: &Path) -> PathBuf {
-    script(dir, "chela", "echo 'chela 1.49.4+55ccc4a'")
+    script(dir, "chela", "echo 'chela 1.50.0+55ccc4a'")
 }
 
 fn begin(gate: &Gate) -> Result<Prev, &'static str> {
@@ -75,11 +75,11 @@ fn readiness_failures_become_fixed_keys() {
         Failure::NotReady
     );
     assert_eq!(
-        failure_for("unsupported chela version (found 1.0.0; need >=1.49.1, <2.0.0)"),
+        failure_for("unsupported chela version (found 1.0.0; need >=1.50.0, <2.0.0)"),
         Failure::Version
     );
     assert_eq!(
-        failure_for("unsupported chela version (found unreadable; need >=1.49.1, <2.0.0)"),
+        failure_for("unsupported chela version (found unreadable; need >=1.50.0, <2.0.0)"),
         Failure::Version
     );
     assert_eq!(
@@ -255,7 +255,7 @@ fn chela_is_checked_with_the_bridge_version_rule() {
     assert_eq!(check_chela(&future, WAIT), ChelaStatus::Unsupported);
     let other = script(d, "other", "echo 'Python 3.12.1'");
     assert_eq!(check_chela(&other, WAIT), ChelaStatus::NotChela);
-    let failing = script(d, "failing", "echo 'chela 1.49.4'; exit 3");
+    let failing = script(d, "failing", "echo 'chela 1.50.0'; exit 3");
     assert_eq!(check_chela(&failing, WAIT), ChelaStatus::NotRunnable);
     // No environment reaches it (nothing of the app's is leaked to a candidate). `sh` may set a
     // default `PATH` itself, so `HOME` (set for the test runner) is the witness.
@@ -263,12 +263,12 @@ fn chela_is_checked_with_the_bridge_version_rule() {
     let env = script(
         d,
         "env",
-        "if [ -z \"$HOME\" ]; then echo 'chela 1.49.4'; else echo leaked; fi",
+        "if [ -z \"$HOME\" ]; then echo 'chela 1.50.0'; else echo leaked; fi",
     );
     assert_eq!(check_chela(&env, WAIT), ChelaStatus::Ok);
     // Not executable, a folder, missing, relative.
     let plain = d.join("plain");
-    fs::write(&plain, "#!/bin/sh\necho 'chela 1.49.4'\n").unwrap();
+    fs::write(&plain, "#!/bin/sh\necho 'chela 1.50.0'\n").unwrap();
     assert_eq!(check_chela(&plain, WAIT), ChelaStatus::NotRunnable);
     assert_eq!(check_chela(d, WAIT), ChelaStatus::NotRunnable);
     assert_eq!(
@@ -311,7 +311,7 @@ fn find_prefers_the_saved_path_then_the_first_working_place() {
     assert_eq!(found.status, ChelaStatus::Ok);
     assert_eq!(found.path.as_deref(), good.to_str());
     // The saved path comes first.
-    let saved = script(d, "saved", "echo 'chela 1.49.9'");
+    let saved = script(d, "saved", "echo 'chela 1.50.0'");
     let found = find(Some(saved.clone()), vec![good.clone()], WAIT);
     assert_eq!(found.path.as_deref(), saved.to_str());
     // Only a bad one: its path and its problem.
@@ -688,7 +688,7 @@ fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_rele
         d,
         "held",
         &format!(
-            "(exec /bin/sleep 30) &\necho $! > '{}'\necho 'chela 1.49.4'",
+            "(exec /bin/sleep 30) &\necho $! > '{}'\necho 'chela 1.50.0'",
             pidfile.display()
         ),
     );
@@ -758,7 +758,7 @@ fn a_long_version_output_is_cut_not_waited_on() {
     let flood = script(
         dir.path(),
         "flood",
-        "echo 'chela 1.49.4'; while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done",
+        "echo 'chela 1.50.0'; while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done",
     );
     let started = Instant::now();
     let status = check_chela(&flood, Duration::from_millis(500));
@@ -774,7 +774,7 @@ fn save_refuses_paths_the_backend_did_not_offer() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let chela = good_chela(d);
-    let other = script(d, "other-chela", "echo 'chela 1.49.4'");
+    let other = script(d, "other-chela", "echo 'chela 1.50.0'");
     let work = d.join("work");
     let elsewhere = d.join("elsewhere");
     fs::create_dir_all(&work).unwrap();
@@ -1396,7 +1396,7 @@ fn login_commands_only_for_an_absolute_configured_chela() {
 #[test]
 fn sign_in_options_follow_only_the_path_and_the_grok_gate() {
     let old_dir = tempfile::tempdir().unwrap();
-    let old = good_chela(old_dir.path()); // 1.49.4
+    let old = good_chela(old_dir.path()); // 1.50.0
     let new_dir = tempfile::tempdir().unwrap();
     let new = script(new_dir.path(), "chela", "echo 'chela 1.54.0+be86f77'");
     let edge_dir = tempfile::tempdir().unwrap();

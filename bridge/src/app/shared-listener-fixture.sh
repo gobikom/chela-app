@@ -9,7 +9,7 @@ cd "$directory" || exit 1
 # Consume the initialization and handshake probe before answering the fixture.
 IFS= read -r _startup_frame && IFS= read -r _startup_frame || exit 1
 printf '%s\n' "$$" > pid
-printf '%s\n' '{"type":"process_start","seq":0,"version":"1.49.1"}'
+printf '%s\n' '{"type":"process_start","seq":0,"version":"1.50.0"}'
 printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 while IFS= read -r command; do
     printf '%s\n' "$command" >> received
