@@ -28,22 +28,35 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          # Fail OPEN: any doubt (git error, missing origin/main, empty or non-numeric
-          # output) sets run=true. A wasted nightly run is cheaper than a silently skipped one.
+          # Fail OPEN: any doubt (git error, missing origin/main, no commit older than the
+          # window, unexpected diff exit code) sets run=true. A wasted nightly run is cheaper
+          # than a silently skipped one.
+          # Nightly runs only when the watched paths changed on main in the last 25h. Compare
+          # trees, not commit dates: find the first-parent main commit from before the window
+          # and diff it against main's tip. This stays correct for merge commits whose branch
+          # commits carry old committer dates (git log -- <paths> would return the old commit).
           if [ "$EVENT" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if last=$(git log -1 --format=%ct origin/main -- 'desktop/**' 'bridge/**' 'ui/**' '.github/workflows/desktop.yml' '.github/smoke/**') && [[ "$last" =~ ^[0-9]+$ ]]; then
-            if [ "$last" -ge "$(( $(date +%s) - 90000 ))" ]; then
-              echo "run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "run=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "gate could not determine last change; failing open" >&2
+          if ! base=$(git rev-list -1 --first-parent --before="$(( $(date +%s) - 90000 ))" origin/main) || [ -z "$base" ]; then
+            echo "gate could not find a base commit before the window; failing open" >&2
             echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if git diff --quiet "$base" origin/main -- 'desktop/**' 'bridge/**' 'ui/**' '.github/workflows/desktop.yml' '.github/smoke/**'; then
+            rc=0
+          else
+            rc=$?
+          fi
+          case "$rc" in
+            0) echo "run=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "gate git diff failed (exit $rc); failing open" >&2
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
   test:
     needs: changed
     if: needs.changed.outputs.run == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
