@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import type { Client } from "../bridge/client";
 import { useChangesRegistry, useSection } from "./AppShell";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
@@ -12,14 +13,14 @@ export const CLI_TAB = "tab-cli";
 export const CLI_PANEL = "panel-cli";
 
 /** One task per launch (decision Q5): the "New task" button next to the tab is visible and disabled. Drawn in the header's slot. */
-export function TaskTabs() {
+export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
   const { t } = useTranslation();
   const { section, headerSlot, show } = useSection();
   // Visible = the task is what is on screen. A connection that is open already means the socket exists.
   const visible = section === "tasks";
-  const report = useTaskReport(visible, true, null);
-  const { state, folder, data, readOnly } = report;
-  useChangesRegistry(useMemo(() => [{ id: "cli", number: 1, folder, state, changes: data, readOnly }], [folder, state, data, readOnly]));
+  const report = useTaskReport(visible, true, null, client);
+  const { state, folder, data, readOnly, preview, openPreview } = report;
+  useChangesRegistry(useMemo(() => [{ id: "cli", number: 1, folder, state, changes: data, readOnly, preview, openPreview }], [folder, state, data, readOnly, preview, openPreview]));
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { attention } = report;

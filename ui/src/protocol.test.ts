@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -39,9 +39,12 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", OPTIONAL: "string?" } as const;
   const shapeOf = (source: string) => {
-    const body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
+    body = body.replace(/^ {4}Preview \{[^}]*\},/m, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*Option<(?:String|&'static str)>,/g, "$1: OPTIONAL,"));
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
@@ -57,7 +60,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0 } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x" } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -196,7 +199,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "task_info" && f !== "folder");
+        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f !== "path") || (type === "task_info" && f !== "folder");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -205,7 +208,8 @@ describe("protocol mirror", () => {
     const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
-      "changed_files"]; // item 5, PR 9b: the Changed files section
+      "changed_files", // item 5, PR 9b: the Changed files section
+      "preview"]; // #214: the preview pane
     const quiet = [...QUIET];
     expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());
     // quiet and deferred events must not change the conversation
@@ -368,5 +372,41 @@ describe("protocol mirror", () => {
     '{"type":"turn_ended","stop_reason":"done","extra":1}',
   ])("accepts the real serialized shape: %s", (good) => {
     expect(classifyEvent(good).kind).toBe("known");
+  });
+});
+
+describe("preview frames (#214)", () => {
+  const fixture = (name: string) => readFileSync(resolve(process.cwd(), "../contract/fixtures/task", name), "utf8").trim();
+  it("reads the shared preview contract fixtures", () => {
+    expect(classifyEvent(fixture("preview_ok.json"))).toEqual({ kind: "known", event: { type: "preview", path: "notes/todo.md", text: "# Todo\n- one\n" } });
+    expect(classifyEvent(fixture("preview_refused.json"))).toEqual({ kind: "known", event: { type: "preview", path: ".env", refused: "secret" } });
+  });
+  it("sends the command the bridge's fixture holds", () => {
+    expect(JSON.parse(fixture("preview_command.json"))).toEqual({ type: "preview", path: "notes/todo.md" });
+    expect(COMMAND_TYPES).toContain("preview");
+  });
+  it("lists exactly the Rust refusal codes", () => {
+    const source = readFileSync(resolve(process.cwd(), "../bridge/src/preview.rs"), "utf8");
+    for (const code of PREVIEW_REFUSALS) expect(source, code).toContain(`"${code}"`);
+    expect(PREVIEW_REFUSALS).toHaveLength(7);
+  });
+  it("keeps only the fixed fields, and reads an odd or newer refusal as unavailable", () => {
+    expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", text: "t", refused: "secret", extra: "SYNTHETIC_TOKEN" })))
+      .toEqual({ kind: "known", event: { type: "preview", path: "a", text: "t" } });
+    for (const refused of ["newer_reason", "__proto__", "SYNTHETIC_TOKEN && echo marker"]) {
+      expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", refused })))
+        .toEqual({ kind: "known", event: { type: "preview", path: "a", refused: "unavailable" } });
+    }
+  });
+  it("is malformed without a path or without either text or a refusal, naming only a field", () => {
+    expect(classifyEvent(JSON.stringify({ type: "preview", text: "t" }))).toEqual({ kind: "malformed", cause: "preview.path" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", path: "a" }))).toEqual({ kind: "malformed", cause: "preview.refused" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", text: 3 }))).toEqual({ kind: "malformed", cause: "preview.text" });
+  });
+  it("accepts a frame of about 400 KB: the UI sets no frame limit of its own (Must 3)", () => {
+    const text = "\u0001".repeat(64 * 1024);
+    const frame = JSON.stringify({ type: "preview", path: "a", text });
+    expect(frame.length).toBeGreaterThan(390_000);
+    expect(classifyEvent(frame)).toEqual({ kind: "known", event: { type: "preview", path: "a", text } });
   });
 });

@@ -695,3 +695,45 @@ describe("connect reconnect budget", () => {
     expect(sockets).toHaveLength(1);
   });
 });
+
+describe("file preview over the socket (#214)", () => {
+  const open = () => {
+    const sockets: FakeSocket[] = [];
+    const client = connect({ store: useStore, token: "tok", url: "ws://127.0.0.1:1/ws", socket: (url, protocols) => {
+      const s = new FakeSocket(url, protocols);
+      sockets.push(s);
+      return s as unknown as WebSocket;
+    }, delay: () => 100 });
+    sockets[0]!.onopen!();
+    return { socket: sockets[0]!, client };
+  };
+  const list = (socket: FakeSocket, files: string[]) =>
+    socket.onmessage!({ data: JSON.stringify({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false }) });
+
+  it("sends the closed preview command and takes a reply of about 400 KB (Must 3)", () => {
+    const { socket, client } = open();
+    list(socket, ["big.txt"]);
+    expect(client.send({ type: "preview", path: "big.txt" })).toBe(true);
+    expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "preview", path: "big.txt" });
+    useStore.getState().previewAsked("big.txt");
+    // 64 KiB of characters that JSON escapes to 6 bytes each, plus the frame around it.
+    const text = "\u0001".repeat(64 * 1024);
+    const frame = JSON.stringify({ type: "preview", path: "big.txt", text });
+    expect(frame.length).toBeGreaterThan(390_000);
+    socket.onmessage!({ data: frame });
+    expect(useStore.getState().preview).toEqual({ path: "big.txt", status: "text", text });
+    client.close();
+  });
+
+  it("Rule #21: a preview frame, its name and its text are never logged", () => {
+    const spies = (["info", "warn", "error", "log", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+    const { socket, client } = open();
+    list(socket, ["SYNTHETIC_name.txt"]);
+    useStore.getState().previewAsked("SYNTHETIC_name.txt");
+    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "SYNTHETIC_name.txt", text: "SYNTHETIC_secret" }) });
+    useStore.getState().previewAsked("SYNTHETIC_name.txt");
+    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "SYNTHETIC_name.txt", refused: "secret" }) });
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    client.close();
+  });
+});

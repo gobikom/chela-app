@@ -399,3 +399,95 @@ describe("Stopped by you", () => {
     expect(useStore.getState().stopSent).toBe(false);
   });
 });
+
+describe("file preview (#214)", () => {
+  const list = (files: string[]) => useStore.getState().apply({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false });
+  const ask = (path: string) => useStore.getState().previewAsked(path);
+  const reply = (event: { path: string; text: string } | { path: string; refused: "busy" | "not_listed" | "secret" | "unavailable" }) =>
+    useStore.getState().apply({ type: "preview", ...event });
+
+  it("asking shows loading; the named reply fills it in as text or as a fixed refusal", () => {
+    list(["a.txt", ".env"]);
+    ask("a.txt");
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    reply({ path: "a.txt", text: "hello" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
+    ask(".env");
+    reply({ path: ".env", refused: "secret" });
+    expect(useStore.getState().preview).toEqual({ path: ".env", status: "refused", code: "secret" });
+    expect(useStore.getState().previewsOut).toBe(0);
+  });
+
+  it("an unnamed refusal belongs to the open request only when it is the only one out", () => {
+    list(["a.txt", "b.txt"]);
+    ask("a.txt");
+    reply({ path: "", refused: "unavailable" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
+    ask("a.txt");
+    ask("b.txt");
+    reply({ path: "", refused: "not_listed" }); // which of the two it answers is unknown: b.txt keeps loading
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+    reply({ path: "b.txt", text: "bee" });
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
+  });
+
+  it("an answer for a file that is not on screen, or after the request was dropped, is ignored", () => {
+    list(["a.txt", "b.txt"]);
+    ask("a.txt");
+    ask("b.txt");
+    reply({ path: "a.txt", text: "late" });
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+    reply({ path: "b.txt", text: "bee" });
+    reply({ path: "b.txt", text: "again" }); // nothing is waiting for it
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
+  });
+
+  it("Must 4: a preview, or a pending reply, whose path leaves the list is dropped", () => {
+    list(["a.txt", "b.txt"]);
+    ask("a.txt");
+    reply({ path: "a.txt", text: "hello" });
+    list(["b.txt"]);
+    expect(useStore.getState().preview).toBeNull();
+    ask("b.txt");
+    list(["c.txt"]);
+    expect(useStore.getState().preview).toBeNull();
+    reply({ path: "b.txt", text: "late" }); // the reply that was pending is dropped too
+    expect(useStore.getState().preview).toBeNull();
+    // a reply naming a file the list no longer holds is never shown even if the request is still on screen
+    list(["b.txt"]);
+    ask("b.txt");
+    useStore.setState({ changes: { files: [], more: 0, outside: 0, unshown: 0, unlisted: false } });
+    reply({ path: "b.txt", text: "late" });
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+  });
+
+  it("keeps the list-kept preview when the same name is still listed", () => {
+    list(["a.txt"]);
+    ask("a.txt");
+    reply({ path: "a.txt", text: "hello" });
+    list(["a.txt", "b.txt"]);
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
+  });
+
+  it("a new socket clears the preview and the count of requests out", () => {
+    list(["a.txt"]);
+    ask("a.txt");
+    useStore.getState().setConnection("closed");
+    expect(useStore.getState().preview).toBeNull();
+    expect(useStore.getState().previewsOut).toBe(0);
+  });
+
+  it("chela ending answers a loading preview with agent_stopped, from the stop or from the command error", () => {
+    list(["a.txt"]);
+    ask("a.txt");
+    useStore.getState().apply({ type: "error", code: "agent_stopped" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "agent_stopped" });
+    ask("a.txt");
+    useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "agent_stopped" });
+    // a shown text stays as it was
+    useStore.setState({ preview: { path: "a.txt", status: "text", text: "kept" } });
+    useStore.getState().apply({ type: "error", code: "agent_stopped" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
+  });
+});

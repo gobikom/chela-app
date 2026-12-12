@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useTaskAttention, type Attention } from "../bridge/attention";
 import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
-import { useOwner } from "../bridge/owner";
-import type { ChangedFiles } from "../bridge/store";
+import type { Client } from "../bridge/client";
+import { useOwner, useOwnerStore } from "../bridge/owner";
+import type { ChangedFiles, PreviewState } from "../bridge/store";
 import { basename } from "./folder";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
@@ -14,6 +15,8 @@ export type TaskReport = {
   attention: Attention | null; state: TabState; changes: number; folder: string | null;
   /** The task's latest changed-files frame itself (null until it arrives), and whether the task is Read only: Changes draws from these. */
   data: ChangedFiles | null; readOnly: boolean;
+  /** The task's file preview and the way to ask for one (#214). */
+  preview: PreviewState | null; openPreview: (path: string) => void;
 };
 
 // Glyphs and tints follow v6 `stMeta` / `.tsi`. `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
@@ -53,8 +56,22 @@ export function tabState(input: {
   return "ready";
 }
 
+/**
+ * Asks the bridge for a listed file's preview over this task's socket. The store shows it as loading, or as refused
+ * with a fixed reason when chela has ended or the socket cannot take the command. The path is never logged.
+ */
+export function usePreviewOpener(client: Pick<Client, "send"> | null) {
+  const owner = useOwnerStore();
+  return useCallback((path: string) => {
+    const state = owner.getState();
+    if (state.stopped !== null) state.previewFailed(path, "agent_stopped");
+    else if (client?.send({ type: "preview", path }) === true) state.previewAsked(path);
+    else state.previewFailed(path, "unavailable");
+  }, [owner, client]);
+}
+
 /** One task's report for the mounted owner. `phase` is null on the single-task page (no process phase there). */
-export function useTaskReport(visible: boolean, interactive: boolean, phase: TaskPhase | null): TaskReport {
+export function useTaskReport(visible: boolean, interactive: boolean, phase: TaskPhase | null, client: Pick<Client, "send"> | null = null): TaskReport {
   const attention = useTaskAttention(visible, interactive);
   const running = useOwner((s) => s.running);
   const lastEnd = useOwner((s) => s.lastEnd);
@@ -64,6 +81,8 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const folder = useOwner((s) => s.taskInfo?.folder ?? null);
   const data = useOwner((s) => s.changes);
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
+  const preview = useOwner((s) => s.preview);
+  const openPreview = usePreviewOpener(client);
   const changes = data ? data.files.length + data.more : 0;
   return {
     attention,
@@ -71,19 +90,21 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
     changes,
     data,
     readOnly,
+    preview,
+    openPreview,
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
     folder: folder === null || spoofable(folder) ? null : basename(folder),
   };
 }
 
 /** Reports a task up to its owner (the deck). Renders nothing; must sit inside the task's owner. */
-export function TaskReporter({ id, visible, interactive, phase, onReport }: {
-  id: TaskId; visible: boolean; interactive: boolean; phase: TaskPhase;
+export function TaskReporter({ id, visible, interactive, phase, client, onReport }: {
+  id: TaskId; visible: boolean; interactive: boolean; phase: TaskPhase; client: Pick<Client, "send"> | null;
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
-  const report = useTaskReport(visible, interactive, phase);
-  const { attention, state, changes, folder, data, readOnly } = report;
-  useEffect(() => { onReport(id, { attention, state, changes, folder, data, readOnly }); }, [id, attention, state, changes, folder, data, readOnly, onReport]);
+  const report = useTaskReport(visible, interactive, phase, client);
+  const { attention, state, changes, folder, data, readOnly, preview, openPreview } = report;
+  useEffect(() => { onReport(id, { attention, state, changes, folder, data, readOnly, preview, openPreview }); }, [id, attention, state, changes, folder, data, readOnly, preview, openPreview, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }

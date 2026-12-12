@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in EN and TH. color-contrast is not
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
@@ -190,6 +190,41 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       expect(screen.getByRole("button", { name: i18n.t("changes.view_folders") })).toHaveAttribute("aria-pressed", "true");
       await check();
       await u.selectOptions(screen.getByRole("combobox", { name: i18n.t("changes.task_filter") }), second);
+      await check();
+    });
+    it("Changes preview pane: pick, loading, text with hidden characters, refusals and chela stopped", async () => {
+      const { task } = managed(choice, [initial]);
+      act(() => task(first).frame(info));
+      act(() => task(first).frame({ type: "changed_files", files: ["notes.md", ".env", "big.log"], more: 0, outside: 0, unshown: 0, unlisted: false }));
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("rail.changes_count", { count: 3 }) }));
+      const pane = () => within(screen.getByRole("complementary", { name: i18n.t("changes.preview_label") }));
+      expect(pane().getByText(i18n.t("changes.preview.pick"))).toBeInTheDocument();
+      await check();
+      // Enter on a focused row asks for exactly that file, over this task's own socket.
+      const row = screen.getByRole("button", { name: new RegExp("^notes\\.md") });
+      row.focus();
+      await u.keyboard("{Enter}");
+      expect(task(first).sent.map((frame) => JSON.parse(frame))).toContainEqual({ type: "preview", path: "notes.md" });
+      expect(row).toHaveAttribute("aria-current", "true");
+      expect(pane().getByText(i18n.t("changes.preview.loading"))).toBeInTheDocument();
+      await check();
+      act(() => task(first).frame({ type: "preview", path: "notes.md", text: "# Title <b>x</b>\n\u202Eevil\u200B\n" }));
+      expect(pane().getByText(i18n.t("changes.preview.note"))).toBeInTheDocument();
+      const text = pane().getByRole("region").querySelector("pre")!;
+      expect(text.textContent).toBe("# Title <b>x</b>\n⟨U+202E⟩evil⟨U+200B⟩\n");
+      expect(text.querySelector("b, a, img")).toBeNull();
+      await check();
+      await u.click(screen.getByRole("button", { name: new RegExp("^\\.env") }));
+      act(() => task(first).frame({ type: "preview", path: ".env", refused: "secret" }));
+      expect(pane().getByText(i18n.t("changes.preview.secret"))).toBeInTheDocument();
+      await check();
+      // A file that leaves the list takes its preview with it.
+      act(() => task(first).frame({ type: "changed_files", files: ["notes.md"], more: 0, outside: 0, unshown: 0, unlisted: false }));
+      expect(pane().getByText(i18n.t("changes.preview.pick"))).toBeInTheDocument();
+      await u.click(screen.getByRole("button", { name: new RegExp("^notes\\.md") }));
+      act(() => task(first).frame({ type: "agent_stopped", reason: "chela_ended" }));
+      expect(pane().getByText(i18n.t("changes.preview.agent_stopped"))).toBeInTheDocument();
       await check();
     });
     it("Changes with no open task", async () => {

@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type Provider, type SandboxPreset, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type PreviewRefusal, type Provider, type SandboxPreset, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -9,6 +9,15 @@ export type Message = {
   failure?: TurnFailureReason;
 };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
+/**
+ * The file preview of one task (#214): the listed `path` it is for and what is known of it. The text is untrusted file
+ * content, kept as a string and drawn as a text node only. `agent_stopped` is the UI's own code for a request made after
+ * chela ended. A preview is dropped as soon as its path is no longer in the changed-files list.
+ */
+export type PreviewState =
+  | { path: string; status: "loading" }
+  | { path: string; status: "text"; text: string }
+  | { path: string; status: "refused"; code: PreviewRefusal | "agent_stopped" };
 /** What kind of thing chela asks to do. A closed set derived from the tool id; the tool string itself is never kept. */
 export type ApprovalKind = "command" | "file" | "web" | "agent" | "connector" | "other";
 /**
@@ -108,6 +117,10 @@ export type State = {
    * `approvalStatus`. It lists what chela's file tools changed and what the bridge's folder comparison found; `unlisted` says other tools may have changed more.
    */
   changes: ChangedFiles | null;
+  /** The file preview being shown for this task, or null. Per socket, like `changes`. */
+  preview: PreviewState | null;
+  /** Preview requests sent on this socket that have no reply yet: an unnamed reply (empty path) is only attributable when one is out. */
+  previewsOut: number;
   /**
    * The folder (the bridge's display form, home as `~`) and sandbox preset this task was started with, from its
    * `task_info` frame; null until that frame arrives. Read-only, kept across reconnects (a task never changes them);
@@ -127,6 +140,10 @@ export type State = {
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
+  /** A `preview` command for `path` was written to the socket: show it as loading. */
+  previewAsked: (path: string) => void;
+  /** A preview of `path` cannot be asked for (no live socket, or chela ended): show the fixed reason. */
+  previewFailed: (path: string, code: PreviewRefusal | "agent_stopped") => void;
   /** The user's Stop was sent for the running turn (no-op when none runs). */
   noteStop: () => void;
   /** The answer to ask `id` was written to the socket (no-op unless that ask is still open). */
@@ -231,6 +248,8 @@ export function createTaskStore(): TaskStore {
     stoppedByYou: false,
     approvalStatus: null,
     changes: null,
+    preview: null,
+    previewsOut: 0,
     taskInfo: null,
     stopped: null,
     error: null,
@@ -244,6 +263,8 @@ export function createTaskStore(): TaskStore {
         activity: [],
         approvalStatus: null,
         changes: null,
+        preview: null,
+        previewsOut: 0,
         ...(connection === "open" ? { error: null } : endTurn(s, false)),
       })),
     addUser: (text, promptStatus) => {
@@ -259,6 +280,8 @@ export function createTaskStore(): TaskStore {
         : message),
     })),
     fail: (code) => set({ error: code }),
+    previewAsked: (path) => set((s) => ({ preview: { path, status: "loading" }, previewsOut: s.previewsOut + 1 })),
+    previewFailed: (path, code) => set({ preview: { path, status: "refused", code } }),
     noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
     drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
@@ -300,12 +323,18 @@ export function createTaskStore(): TaskStore {
               ? { failure: event.reason }
               : { activity: [...s.activity, { id: ++activityId, category: "upstream_warning" as const }].slice(-ACTIVITY_LIMIT) };
           case "agent_stopped":
-            return { ...endTurn(s, false), stopped: event.reason };
+            return {
+              ...endTurn(s, false),
+              stopped: event.reason,
+              ...(s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "agent_stopped" as const }, previewsOut: 0 }),
+            };
           case "error":
             // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
             // A refused reply makes only the card that sent it answerable again, never every card.
             return {
               error: event.code,
+              // A preview asked after chela ended is answered by this error (no preview event): say so, once.
+              ...(event.code === "agent_stopped" && s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "agent_stopped" as const }, previewsOut: 0 }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
               ...(event.code === "events_lost" ? endTurn(s, false) : {}),
             };
@@ -315,7 +344,23 @@ export function createTaskStore(): TaskStore {
             return { approvalStatus: event.waiting };
           case "changed_files": {
             const { files, more, outside, unshown, unlisted } = event;
-            return { changes: { files, more, outside, unshown, unlisted } };
+            // A preview of a file that left the list is dropped, so it never outlives its row.
+            return { changes: { files, more, outside, unshown, unlisted }, ...(s.preview && !files.includes(s.preview.path) && { preview: null }) };
+          }
+          case "preview": {
+            const out = Math.max(0, s.previewsOut - 1);
+            const asked = s.preview;
+            // Only an answer to the request on screen counts, and only for a file still listed. An unnamed answer
+            // (not_listed / unavailable) belongs to the open request only when no other one is out.
+            const named = event.path !== "";
+            const mine = asked?.status === "loading" && (named ? event.path === asked.path : s.previewsOut === 1);
+            if (!asked || !mine || (named && !s.changes?.files.includes(event.path))) return { previewsOut: out };
+            return {
+              previewsOut: out,
+              preview: "text" in event
+                ? { path: asked.path, status: "text", text: event.text }
+                : { path: asked.path, status: "refused", code: event.refused },
+            };
           }
           case "task_info":
             return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined } };

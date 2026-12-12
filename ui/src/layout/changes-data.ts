@@ -1,4 +1,4 @@
-import type { ChangedFiles } from "../bridge/store";
+import type { ChangedFiles, PreviewState } from "../bridge/store";
 import type { TabState } from "./TaskStatus";
 
 /**
@@ -16,6 +16,9 @@ export type ChangesGroup = {
   state: TabState;
   changes: ChangedFiles | null;
   readOnly: boolean;
+  /** The task's file preview (null: none asked for), and how to ask for a listed file's preview. */
+  preview: PreviewState | null;
+  openPreview: (path: string) => void;
 };
 
 /** Files chela's file tools changed in this task, listed or not: what the badge, the headers and the screen all count. */
@@ -49,4 +52,47 @@ export function byFolder(files: readonly string[]): { dir: string; count: number
     counts.set(dir, (counts.get(dir) ?? 0) + 1);
   }
   return order.map((dir) => ({ dir, count: counts.get(dir) ?? 0 }));
+}
+
+/** A run of preview text: `marker` runs are the visible stand-ins for characters that must never be drawn raw. */
+export type PreviewPart = { text: string; marker: boolean };
+
+/**
+ * Code points a preview must show, not draw (B15): C0 controls except \n and \t, DEL, C1, soft hyphen, the Arabic letter
+ * mark, bidi controls and isolates, zero-width characters, the word joiner, BOM, line and paragraph separators, the
+ * interlinear annotation marks and the tag characters. Any of them could reorder, hide or fake text.
+ */
+function hidden(cp: number): boolean {
+  if (cp === 0x0a || cp === 0x09) return false;
+  return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0xad || cp === 0x61c || cp === 0x180e
+    || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x202e) || cp === 0x2060 || (cp >= 0x2066 && cp <= 0x2069)
+    || cp === 0xfeff || (cp >= 0xfff9 && cp <= 0xfffb) || (cp >= 0xe0000 && cp <= 0xe007f);
+}
+
+/** The stand-in for one hidden character, such as "⟨U+202E⟩". */
+const token = (cp: number) => `⟨U+${cp.toString(16).toUpperCase().padStart(4, "0")}⟩`;
+
+/**
+ * File text as parts: plain runs kept as they are, and a `⟨U+XXXX⟩` run for each stretch of hidden characters (drawn
+ * apart in the pane). Pure text in, text out: nothing here makes markup or a link.
+ */
+export function visible(text: string): PreviewPart[] {
+  const parts: PreviewPart[] = [];
+  let plain = "";
+  let marks = "";
+  for (const char of text) {
+    const cp = char.codePointAt(0) ?? 0;
+    if (hidden(cp)) {
+      if (plain) parts.push({ text: plain, marker: false });
+      plain = "";
+      marks += token(cp);
+    } else {
+      if (marks) parts.push({ text: marks, marker: true });
+      marks = "";
+      plain += char;
+    }
+  }
+  if (plain) parts.push({ text: plain, marker: false });
+  if (marks) parts.push({ text: marks, marker: true });
+  return parts;
 }

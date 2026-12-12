@@ -742,3 +742,64 @@ for (const lang of ["en", "th"] as const) {
     await expectAxeClean(page, `segment marker ${lang}`);
   });
 }
+
+for (const lang of ["en", "th"] as const) {
+  test(`Changes preview pane (${lang}): pick by keyboard, plain text with visible hidden characters, refusals, loading, and a file that leaves the list (axe-clean)`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    const bridge = await installFakeBridge(page);
+    bridge.previews.set("wide.txt", `${"x".repeat(400)}\n<img src=x onerror=alert(1)> <a href="https://example.com">link</a>\n\u202Eevil\u200B\u0007\n`);
+    bridge.previews.set("big.log", { refused: "too_large" });
+    await page.goto(MANAGED_ROUTE);
+    await startTaskWithKeyboard(page);
+    await expect(page.getByText("14 files changed in this task")).toBeVisible();
+    bridge.push({ type: "changed_files", files: ["notes/todo.md", ".env", "wide.txt", "big.log", "gone.txt"], more: 0, outside: 0, unshown: 0, unlisted: false });
+    if (lang === "th") await useThai(page);
+    const words = lang === "en"
+      ? { preview: "Preview", pick: "Pick a file to see what is in it.", loading: "Loading the preview…", note: "Showing the file as it is now.", secret: "Hidden for safety. This file may contain passwords or keys.", large: "This file is over 64 KB, too large to preview.", unlisted: "This file is no longer in the list." }
+      : { preview: "ตัวอย่าง", pick: "เลือกไฟล์เพื่อดูว่าข้างในมีอะไร", loading: "กำลังโหลดตัวอย่าง…", note: "แสดงไฟล์ตามที่เป็นอยู่ตอนนี้", secret: "ซ่อนไว้เพื่อความปลอดภัย ไฟล์นี้อาจมีรหัสผ่านหรือคีย์", large: "ไฟล์นี้ใหญ่เกิน 64 KB จึงแสดงตัวอย่างไม่ได้", unlisted: "ไฟล์นี้ไม่อยู่ในรายการแล้ว" };
+    await page.locator('[data-rail="changes"]').click();
+    const pane = page.getByRole("complementary", { name: words.preview });
+    await expect(pane.getByText(words.pick)).toBeVisible();
+    await expectAxeClean(page, `preview ${lang} pick`);
+    const row = (name: string) => page.getByRole("button", { name: new RegExp(`^${name}`) });
+    // Hold the answer so the loading state is on screen, then release it. Keyboard: Enter on a focused row.
+    bridge.holdPreviews = true;
+    await row("todo\\.md").focus();
+    await page.keyboard.press("Enter");
+    await expect(pane.getByText(words.loading)).toBeVisible();
+    await expect(row("todo\\.md")).toHaveAttribute("aria-current", "true");
+    await expectAxeClean(page, `preview ${lang} loading`);
+    bridge.releasePreviews();
+    await expect(pane.locator("pre")).toHaveText("# Todo\n- one\n");
+    await expect(pane.getByText(words.note)).toBeVisible();
+    expect(bridge.sent.filter((c) => c.type === "preview")).toEqual([{ type: "preview", path: "notes/todo.md" }]);
+    await expectAxeClean(page, `preview ${lang} text`);
+    // Text only, hidden characters visible, a long line wrapped inside the pane, no markup or link made. Space activates too.
+    await row("wide\\.txt").focus();
+    await page.keyboard.press("Space");
+    await expect(pane.locator("pre")).toContainText("⟨U+202E⟩evil⟨U+200B⟩⟨U+0007⟩");
+    const inert = await pane.locator("pre").evaluate((pre) => ({
+      markup: pre.querySelectorAll("img, a, script").length,
+      raw: ["\u202E", "\u200B", "\u0007"].some((char) => (pre.textContent ?? "").includes(char)),
+      wraps: pre.scrollWidth <= pre.clientWidth + 1,
+    }));
+    expect(inert).toEqual({ markup: 0, raw: false, wraps: true });
+    await expectNoHorizontalScroll(page, `preview ${lang} wide`);
+    await expectAxeClean(page, `preview ${lang} wide`);
+    // Refusals say a fixed reason and show no text.
+    await row("\\.env").click();
+    await expect(pane.getByText(words.secret)).toBeVisible();
+    await expect(pane.locator("pre")).toHaveCount(0);
+    await expectAxeClean(page, `preview ${lang} secret`);
+    await row("big\\.log").click();
+    await expect(pane.getByText(words.large)).toBeVisible();
+    await row("gone\\.txt").click();
+    await expect(pane.getByText(words.unlisted)).toBeVisible();
+    // A pick whose name leaves the list drops the preview.
+    await row("big\\.log").click();
+    await expect(pane.getByText(words.large)).toBeVisible();
+    bridge.push({ type: "changed_files", files: ["notes/todo.md"], more: 0, outside: 0, unshown: 0, unlisted: false });
+    await expect(pane.getByText(words.pick)).toBeVisible();
+    await expectAxeClean(page, `preview ${lang} dropped`);
+  });
+}

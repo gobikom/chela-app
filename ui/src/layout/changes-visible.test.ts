@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { visible } from "./changes-data";
+
+const joined = (text: string) => visible(text).map((part) => part.text).join("");
+const markers = (text: string) => visible(text).filter((part) => part.marker).map((part) => part.text);
+const token = (cp: number) => "⟨U+" + cp.toString(16).toUpperCase().padStart(4, "0") + "⟩";
+
+describe("visible(): hidden characters are shown, never drawn raw (B15)", () => {
+  it("keeps plain text, newlines and tabs exactly", () => {
+    const text = "line one\n\tindented ก ไทย 😀 ←\nlast";
+    expect(visible(text)).toEqual([{ text, marker: false }]);
+    expect(visible("")).toEqual([]);
+  });
+
+  const classes: [string, number[]][] = [
+    ["C0 controls except newline and tab", [0x00, 0x01, 0x07, 0x08, 0x0b, 0x0c, 0x0d, 0x1b, 0x1f]],
+    ["DEL", [0x7f]],
+    ["C1 controls", [0x80, 0x85, 0x9f]],
+    ["bidi embeddings and overrides", [0x202a, 0x202b, 0x202c, 0x202d, 0x202e]],
+    ["bidi isolates", [0x2066, 0x2067, 0x2068, 0x2069]],
+    ["directional marks", [0x200e, 0x200f, 0x061c]],
+    ["zero-width characters", [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff]],
+    ["line and paragraph separators", [0x2028, 0x2029]],
+    ["other invisibles: soft hyphen, Mongolian vowel separator, interlinear marks, tag characters", [0xad, 0x180e, 0xfff9, 0xfffa, 0xfffb, 0xe0001, 0xe0020, 0xe007f]],
+  ];
+  for (const [name, points] of classes) {
+    it("shows " + name, () => {
+      for (const cp of points) {
+        const char = String.fromCodePoint(cp);
+        expect(visible("a" + char + "b"), "U+" + cp.toString(16)).toEqual([
+          { text: "a", marker: false },
+          { text: token(cp), marker: true },
+          { text: "b", marker: false },
+        ]);
+        expect(joined("a" + char + "b")).not.toContain(char);
+      }
+    });
+  }
+
+  it("every code point of every class is covered: none of them survives into the output raw", () => {
+    const all: number[] = [];
+    for (let cp = 0; cp <= 0x1f; cp++) if (cp !== 0x0a && cp !== 0x09) all.push(cp);
+    for (let cp = 0x7f; cp <= 0x9f; cp++) all.push(cp);
+    for (let cp = 0x200b; cp <= 0x200f; cp++) all.push(cp);
+    for (let cp = 0x2028; cp <= 0x202e; cp++) all.push(cp);
+    for (let cp = 0x2066; cp <= 0x2069; cp++) all.push(cp);
+    all.push(0x061c, 0x2060, 0xfeff);
+    for (const cp of all) expect(joined(String.fromCodePoint(cp)), "U+" + cp.toString(16)).toBe(token(cp));
+  });
+
+  it("the Trojan Source case: a right-to-left override never reaches the output raw", () => {
+    const text = "if (isAdmin\u202E \u2066// check\u2069) {";
+    expect(markers(text)).toEqual(["⟨U+202E⟩", "⟨U+2066⟩", "⟨U+2069⟩"]);
+    expect(joined(text)).toBe("if (isAdmin⟨U+202E⟩ ⟨U+2066⟩// check⟨U+2069⟩) {");
+  });
+
+  it("merges a run of hidden characters into one marker part", () => {
+    expect(visible("\u200B\u200C\u200D")).toEqual([{ text: "⟨U+200B⟩⟨U+200C⟩⟨U+200D⟩", marker: true }]);
+  });
+
+  it("shows CRLF line ends as the carriage return plus the kept newline", () => {
+    expect(visible("a\r\nb").map((part) => part.text)).toEqual(["a", "⟨U+000D⟩", "\nb"]);
+  });
+
+  it("leaves every other code point alone, astral ones included", () => {
+    const text = "\u{1F600}\u{10FFFF}  ️ é";
+    expect(visible(text)).toEqual([{ text, marker: false }]);
+  });
+
+  it("never turns text into markup: output parts are plain strings", () => {
+    const text = '<img src=x onerror="alert(1)"> <a href="https://example.com">x</a> [l](http://e.com) # h';
+    expect(visible(text)).toEqual([{ text, marker: false }]);
+  });
+});
