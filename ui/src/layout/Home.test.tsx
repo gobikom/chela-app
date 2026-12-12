@@ -437,6 +437,30 @@ it("with no preset enforced (no Safety choice), the popover does not claim a con
   expect(document.body).not.toHaveTextContent(en["ctx.never_outside"]);
 });
 
+// #239: a locked task shows the line only from the bridge's `confined: true`.
+async function lockedBoundary(frame: object) {
+  const { task } = managed({ sandbox_choice: false });
+  act(() => task(first).frame({ type: "task_info", folder: "~/Downloads", model: null, provider: "claude_code", skills: 0, connectors: 0, ...frame }));
+  await user().click(screen.getByRole("button", { name: /Locked for this task/ }));
+  return screen.getByRole("dialog").querySelector("[data-boundary]");
+}
+
+it("a locked task shows the confinement line when the bridge says confined", async () => {
+  expect(await lockedBoundary({ sandbox: "workspace-write", confined: true })).not.toBeNull();
+});
+
+it("a locked task hides the line when confined is false, missing, odd, or the preset is full access", async () => {
+  for (const frame of [
+    { sandbox: "workspace-write", confined: false },
+    { sandbox: "workspace-write" },
+    { sandbox: "workspace-write", confined: "yes" },
+    { sandbox: "danger-full-access", confined: true },
+  ]) {
+    expect(await lockedBoundary(frame), JSON.stringify(frame)).toBeNull();
+    cleanup();
+  }
+});
+
 it("a running task with no known preset does not claim a confinement either", async () => {
   const { task } = managed({ sandbox_choice: false });
   act(() => task(first).frame({ type: "task_info", folder: "~/Downloads", sandbox: null, model: null, provider: "claude_code", skills: 0, connectors: 0 }));

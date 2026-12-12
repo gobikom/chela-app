@@ -393,8 +393,8 @@ async fn task_info_carries_chela_s_skill_and_connector_counts() {
         .collect();
     assert_eq!(
         keys.len(),
-        7,
-        "type, folder, sandbox, model, provider, skills, connectors: {counted}"
+        8,
+        "type, folder, sandbox, confined, model, provider, skills, connectors: {counted}"
     );
     let text = counted.to_string();
     assert!(

@@ -115,7 +115,9 @@ export type State = {
    */
   taskInfo: { folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider;
     /** chela's own counts for this task (folder skills, connected MCP servers); null: not reported. */
-    skills: number | null; connectors: number | null } | null;
+    skills: number | null; connectors: number | null;
+    /** Bridge-reported: chela is kept to the folder on this platform (#239). Gates the "only in this folder" line. */
+    confined: boolean } | null;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
   stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -316,7 +318,7 @@ export function createTaskStore(): TaskStore {
             return { changes: { files, more, outside, unshown, unlisted } };
           }
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined } };
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,

@@ -89,6 +89,8 @@ export type UiEvent =
     type: "task_info"; folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider;
     /** chela's own counts of folder skills and connected MCP servers (0..MAX_TASK_COUNT), or null: not reported. */
     skills: number | null; connectors: number | null;
+    /** The bridge's own fact that chela is kept to the folder (#239); false when missing or not literally true. */
+    confined: boolean;
   }
   | { type: "changed_files"; files: string[]; more: number; outside: number; unshown: number; unlisted: boolean }
   | { type: "error"; code: string };
@@ -134,7 +136,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
   task_info: {
-    folder: "string", sandbox: "sandbox-preset|null", model: "string", provider: "provider-id",
+    folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
     skills: "count|null", connectors: "count|null",
   },
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
@@ -212,7 +214,9 @@ export function classifyEvent(raw: string): Classified {
     const provider = PROVIDERS.find((allowed) => allowed === record.provider && allowed !== "other") ?? "other";
     const skills = taskCount(record.skills);
     const connectors = taskCount(record.connectors);
-    return { kind: "known", event: { type, folder: record.folder, sandbox, model, provider, skills, connectors } };
+    // Fail closed (#239): only the literal `true` says chela is confined; a missing or odd value (an older bridge) is false.
+    const confined = record.confined === true;
+    return { kind: "known", event: { type, folder: record.folder, sandbox, model, provider, skills, connectors, confined } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.

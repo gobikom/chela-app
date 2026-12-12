@@ -194,9 +194,11 @@ pub enum UiEvent {
     /// with. Sent once per socket on attach, after `approval_status`. Never changes for a task.
     /// `skills` / `connectors`: chela's own `process_start` counts of folder skills and connected
     /// MCP servers, at most 9999 (`null`: chela did not report a usable number). Numbers only.
+    /// `confined`: true only when chela runs confined to the folder on this platform (#239).
     TaskInfo {
         folder: String,
         sandbox: Option<SandboxPreset>,
+        confined: bool,
         model: String,
         provider: Provider,
         skills: Option<u16>,

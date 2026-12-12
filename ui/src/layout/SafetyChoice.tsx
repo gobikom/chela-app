@@ -20,13 +20,14 @@ function Boundary() {
 function Fixed() {
   const { t } = useTranslation();
   const sandbox = useOwner((s) => s.taskInfo?.sandbox ?? null);
+  const confined = useOwner((s) => s.taskInfo?.confined === true);
   return sandbox === null
     ? <p className={NOTE}>{t("safety.unavailable")}</p>
     : (
       <>
         <p className="text-sm">{t("newtask.safety", { level: t(`safety.short.${sandbox}`) })}</p>
         <p className={NOTE}>{t("safety.single_task")}</p>
-        {sandbox !== "danger-full-access" && <Boundary />}
+        {confined && sandbox !== "danger-full-access" && <Boundary />}
       </>
     );
 }

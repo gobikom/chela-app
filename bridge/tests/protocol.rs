@@ -502,7 +502,7 @@ async fn attach_notice_matches_the_host() {
     let sandbox = chela_bridge::wire::DEFAULT_SANDBOX.map(|p| p.as_arg());
     assert_eq!(
         next_any(&mut ws).await,
-        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"model":"m1","provider":"anthropic","skills":null,"connectors":null})
+        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"confined":chela_bridge::wire::confines(chela_bridge::wire::DEFAULT_SANDBOX),"model":"m1","provider":"anthropic","skills":null,"connectors":null})
     );
     assert_eq!(
         next_any(&mut ws).await,
@@ -533,6 +533,7 @@ fn task_info_matches_its_contract_fixtures() {
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+        confined: true,
         model: "chatgpt-codex/gpt-6.2".into(),
         provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
         skills: Some(3),
@@ -545,6 +546,7 @@ fn task_info_matches_its_contract_fixtures() {
     let none = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "/w".into(),
         sandbox: None,
+        confined: false,
         model: "agent/claude-sonnet-5".into(),
         provider: chela_bridge::models::Provider::for_id("agent/claude-sonnet-5"),
         skills: None,
@@ -552,16 +554,17 @@ fn task_info_matches_its_contract_fixtures() {
     };
     assert_eq!(
         serde_json::to_string(&none).unwrap(),
-        golden("task_info_legacy.json").trim_end()
+        golden("task_info_unconfined.json").trim_end()
     );
     assert_eq!(
         serde_json::to_value(&none).unwrap(),
-        json!({"type":"task_info","folder":"/w","sandbox":null,"model":"agent/claude-sonnet-5","provider":"claude_code","skills":null,"connectors":null})
+        json!({"type":"task_info","folder":"/w","sandbox":null,"confined":false,"model":"agent/claude-sonnet-5","provider":"claude_code","skills":null,"connectors":null})
     );
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "/w".into(),
         sandbox: None,
+        confined: false,
         model: String::new(),
         provider: chela_bridge::models::Provider::for_id("m1"),
         skills: Some(9999),

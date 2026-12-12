@@ -297,7 +297,7 @@ export function TaskContextChip(): ReactNode {
             {t("ctx.new_elsewhere")}
           </button>
           {unavailable !== null && <p id={reasonId} className={NOTE}>{unavailable}</p>}
-          {info.sandbox !== null && info.sandbox !== "danger-full-access" && (
+          {info.confined && info.sandbox !== null && info.sandbox !== "danger-full-access" && (
             <span data-boundary className={`${NOTE} flex items-center gap-1.5`}><Icon name="shield" size={12} />{t("ctx.never_outside")}</span>
           )}
         </PopoverPanel>
