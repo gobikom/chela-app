@@ -90,16 +90,20 @@ pub(crate) struct Pin {
 }
 
 impl Pin {
-    /// Pins the directory chela was started in: duplicates its verified handle and requires the
-    /// duplicate to still have the identity recorded at launch. `None` without a handle (no
-    /// snapshot: the Changed files list is then what it was before #215).
+    /// Pins the directory chela was started in: duplicates its verified handle and carries the
+    /// identity recorded at launch. Makes no filesystem call (a descriptor duplicate is not
+    /// filesystem I/O), so it is safe on the activation path: every walk checks the identity
+    /// on its own detached thread, and a mismatch makes that walk incomplete (no rows). `None`
+    /// without a handle (no snapshot: the Changed files list is then what it was before #215).
     #[cfg(unix)]
     pub(crate) fn of(folder: &crate::folder::Pinned) -> Option<Self> {
         let held = folder.dir()?;
         let want = folder.id()?;
         let fd = fcntl_dupfd_cloexec(held.as_fd(), 3).ok()?;
-        let id = ids(&fstat(&fd).ok()?);
-        (id == (want.dev, want.ino)).then_some(Self { fd, id })
+        Some(Self {
+            fd,
+            id: (want.dev, want.ino),
+        })
     }
 
     /// No handles to pin: no snapshot.
@@ -118,7 +122,7 @@ impl Pin {
     }
 
     /// A fresh open directory (its own file offset, close-on-exec) of the pinned folder,
-    /// which must still be the pinned one.
+    /// which must still have the launch identity. Filesystem calls: walk threads only.
     #[cfg(unix)]
     fn fresh_root(&self) -> Option<OwnedFd> {
         let fd = openat(&self.fd, c".", dir_flags(), Mode::empty()).ok()?;
@@ -753,8 +757,27 @@ mod tests {
         let snap = take(&p, BUDGET);
         assert!(snap.complete);
         assert_eq!(keys(&snap), ["a.txt"], "the moved folder, not the new one");
-        // A handle that is not the launch identity is refused, never pinned by path.
-        assert!(Pin::of(&launched.clone().with_other_identity()).is_none());
+    }
+
+    #[test]
+    fn activation_makes_no_filesystem_call_and_the_walk_checks_identity() {
+        let d = dir();
+        put(d.path(), "a.txt", "x");
+        let launched = crate::folder::pin(&d.path().canonicalize().unwrap()).unwrap();
+        // `of` never looks at the directory (no fstat), so a wrong launch identity is not
+        // noticed there: it is still pinned.
+        let wrong = launched.clone().with_other_identity();
+        let p = Pin::of(&wrong).expect("activation does not verify the identity");
+        // The walk (a detached thread in the product) is where the identity is checked: a
+        // wrong one gives an incomplete walk with no rows.
+        assert!(p.fresh_root().is_none());
+        let snap = take(&p, BUDGET);
+        assert!(!snap.complete);
+        assert!(keys(&snap).is_empty());
+        // The right identity still walks.
+        let ok = take(&Pin::of(&launched).unwrap(), BUDGET);
+        assert!(ok.complete);
+        assert_eq!(keys(&ok), ["a.txt"]);
     }
 
     #[test]

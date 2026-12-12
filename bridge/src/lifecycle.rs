@@ -1372,10 +1372,12 @@ mod watch_tests {
         assert!(watch(&pinned, Some(SandboxPreset::ReadOnly)).is_none());
         assert!(watch(&pinned, Some(SandboxPreset::DangerFullAccess)).is_none());
         let other = pinned.clone().with_other_identity();
-        assert!(
-            watch(&other, Some(SandboxPreset::WorkspaceWrite)).is_none(),
-            "not the directory chela entered"
-        );
+        // Activation makes no filesystem call, so it cannot refuse a wrong identity; the walk
+        // does, and gives no rows.
+        if let Some(w) = watch(&other, Some(SandboxPreset::WorkspaceWrite)) {
+            let snap = crate::snapshot::take(&w.pin, Duration::from_secs(5));
+            assert!(!snap.is_complete(), "not the directory chela entered");
+        }
     }
 
     fn sent(id: &str, walked: bool) -> Sent {
