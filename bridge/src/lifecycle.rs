@@ -211,6 +211,10 @@ pub struct Handle {
     pub compared: Option<watch::Sender<u64>>,
     #[doc(hidden)]
     pub dropped: Option<watch::Sender<u64>>,
+    /// Counts turns that ended with no comparison to make (a tainted turn, or a baseline that
+    /// was dropped, still pending or failed): the positive "no rows" decision.
+    #[doc(hidden)]
+    pub skipped: Option<watch::Sender<u64>>,
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
     pub(crate) info: TaskInfo,
@@ -242,6 +246,7 @@ impl Handle {
             baselines: None,
             compared: None,
             dropped: None,
+            skipped: None,
             approval_channel: true,
             info: TaskInfo {
                 folder: "/w".into(),
@@ -315,6 +320,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let compared = watch.as_ref().map(|w| w.compared.clone());
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
+    let skipped = watch.as_ref().map(|w| w.skipped.clone());
     let counts = counts_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
@@ -350,6 +356,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
         baselines,
         compared,
         dropped,
+        skipped,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         info,
         counts,
@@ -384,11 +391,17 @@ struct FolderWatch {
     /// Test hooks (see [`Handle::compared`], [`Handle::dropped`]); nobody need be listening.
     compared: watch::Sender<u64>,
     dropped: watch::Sender<u64>,
+    skipped: watch::Sender<u64>,
 }
 
 /// Both walks run beside the driver, which never waits for one.
 const WALK_BUDGET: Duration = Duration::from_secs(5);
+// Unit tests stall a walk on purpose and must see the driver not wait for it: a wait this long
+// can only be passed structurally, never by the clock.
+#[cfg(not(test))]
 const WALK_WAIT: Duration = Duration::from_secs(6);
+#[cfg(test)]
+const WALK_WAIT: Duration = Duration::from_secs(600);
 
 /// A baseline walk that may still be running: `Some(snapshot)` once it finished complete,
 /// `None` if it could not. Read with `try_recv` at turn end; a walk still pending then gives
@@ -417,6 +430,7 @@ impl FolderWatch {
             resolved: watch::channel(0).0,
             compared: watch::channel(0).0,
             dropped: watch::channel(0).0,
+            skipped: watch::channel(0).0,
         })
     }
 
@@ -695,11 +709,16 @@ async fn drive(
                 if ends_turn(&event)
                     && let Some(was) = open.take()
                     && let Some(watch) = &state.watch
-                    && let Some(mut before) = was.before.filter(|_| !was.tainted)
-                    // A baseline still being taken (or failed) leaves the turn without rows.
-                    && let Ok(Some(before)) = before.try_recv()
                 {
-                    watch.after(before, turn, compared.clone());
+                    // A baseline still being taken (or failed) leaves the turn without rows.
+                    let before = was
+                        .before
+                        .filter(|_| !was.tainted)
+                        .and_then(|mut before| before.try_recv().ok().flatten());
+                    match before {
+                        Some(before) => watch.after(before, turn, compared.clone()),
+                        None => watch.skipped.send_modify(|n| *n += 1),
+                    }
                 }
                 for body in session.take_auto_denials() {
                     let Some(claim) = exit.claim_command() else {
@@ -997,6 +1016,7 @@ mod tests {
         let (send, commands) = mpsc::channel(1);
         let (out, mut events) = broadcast::channel(8);
         let (changes, _keep) = (watch::channel(ChangedFiles::default()).0, ());
+        let skipped = watch::channel(0).0;
         let state = Shared {
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
@@ -1008,6 +1028,7 @@ mod tests {
                 resolved: watch::channel(0).0,
                 compared: watch::channel(0).0,
                 dropped: watch::channel(0).0,
+                skipped: skipped.clone(),
             }),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
@@ -1022,10 +1043,10 @@ mod tests {
         send.send(UiCommand::Prompt { text: "go".into() })
             .await
             .unwrap();
-        // Well under chela's 500 ms drain; the old inline wait held these for 3 s.
-        let prompt_sent = Instant::now();
+        // The walk is stalled far past any wait here (`WALK_WAIT` is 600 s in tests), so these
+        // arrive only if the driver does not wait for it: no clock bound is needed.
         for expect in ["started", "text", "ended"] {
-            let event = timeout(Duration::from_millis(400), events.recv())
+            let event = timeout(Duration::from_secs(30), events.recv())
                 .await
                 .unwrap_or_else(|_| panic!("{expect} was held behind the walk"))
                 .unwrap();
@@ -1036,9 +1057,14 @@ mod tests {
                 _ => panic!("unexpected {event:?} for {expect}"),
             }
         }
-        assert!(prompt_sent.elapsed() < Duration::from_millis(500));
-        // The baseline never finished, so the turn gets no rows.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The baseline never finished: the driver decides the turn has no rows.
+        timeout(
+            Duration::from_secs(30),
+            skipped.subscribe().wait_for(|n| *n >= 1),
+        )
+        .await
+        .expect("the turn was never decided")
+        .unwrap();
         assert_eq!(*changes.borrow(), ChangedFiles::default());
         drop((send, driver, pipe));
     }
@@ -1425,6 +1451,7 @@ mod tests {
                 baselines: None,
                 compared: None,
                 dropped: None,
+                skipped: None,
                 approval_channel: true,
                 info: TaskInfo {
                     folder: "/w".into(),

@@ -219,8 +219,7 @@ async fn a_rejected_prompt_leaves_no_stale_baseline() {
             break;
         }
     }
-    tokio::time::sleep(Duration::from_millis(1000)).await;
-    let changed = rig.changes().borrow().clone();
+    let changed = settled(&rig, 1).await;
     assert!(changed.files.is_empty(), "{changed:?}");
 }
 
@@ -259,8 +258,10 @@ async fn until(ws: &mut support::Ws, kind: &str, nth: usize) {
     }
 }
 
-async fn settled(rig: &Rig) -> ChangedFiles {
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+/// Waits until `n` turns in all have been decided (compared, or given no rows), then reads the
+/// list. A turn that is to get no rows is decided by a positive event, never by a quiet period.
+async fn settled(rig: &Rig, n: u64) -> ChangedFiles {
+    rig.decided(n).await;
     rig.changes().borrow().clone()
 }
 
@@ -288,9 +289,11 @@ async fn a_queued_prompt_and_the_turn_it_waited_behind_get_no_rows() {
     until(&mut ws, "turn_started", 1).await;
     send(&mut ws, PROMPT).await;
     until(&mut ws, "turn_ended", 2).await;
-    let changed = settled(&rig).await;
+    let changed = settled(&rig, 2).await;
     assert!(changed.files.is_empty(), "{changed:?}");
     assert!(changed.unlisted);
+    // Both turns were decided to have no rows: no comparison ever landed.
+    assert_eq!(rig.compared_so_far(), Some(0));
 }
 
 /// What changes while chela is idle is never listed: each idle-sent prompt takes a fresh
@@ -321,12 +324,12 @@ async fn an_edit_made_while_idle_between_turns_is_never_listed() {
     send(&mut ws, PROMPT).await;
     release(&rig, 1).await;
     until(&mut ws, "turn_ended", 1).await;
-    assert_eq!(settled(&rig).await.files, ["a.txt"]);
+    assert_eq!(settled(&rig, 1).await.files, ["a.txt"]);
     std::fs::write(rig.work().join("between.txt"), "x").unwrap();
     send(&mut ws, PROMPT).await;
     release(&rig, 2).await;
     until(&mut ws, "turn_ended", 1).await;
-    assert_eq!(sorted(settled(&rig).await.files), ["a.txt", "c.txt"]);
+    assert_eq!(sorted(settled(&rig, 2).await.files), ["a.txt", "c.txt"]);
 }
 
 /// An interrupt's rejected ack, arriving after the next prompt was sent, does not touch that
@@ -352,7 +355,7 @@ async fn another_inputs_rejected_ack_leaves_the_prompts_baseline() {
     send(&mut ws, PROMPT).await;
     release(&rig, 1).await;
     until(&mut ws, "turn_ended", 1).await;
-    assert_eq!(settled(&rig).await.files, ["c.txt"]);
+    assert_eq!(settled(&rig, 1).await.files, ["c.txt"]);
 }
 
 /// A rejected ack for the prompt's own id drops its baseline: the next prompt takes a fresh one,
@@ -380,5 +383,5 @@ async fn a_rejected_ack_for_the_prompt_drops_its_baseline() {
     send(&mut ws, PROMPT).await;
     release(&rig, 2).await;
     until(&mut ws, "turn_ended", 1).await;
-    assert_eq!(settled(&rig).await.files, ["c.txt"]);
+    assert_eq!(settled(&rig, 1).await.files, ["c.txt"]);
 }

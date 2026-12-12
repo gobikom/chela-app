@@ -888,13 +888,18 @@ mod tests {
             1,
             "the walk is still stalled"
         );
-        let started = Instant::now();
-        drop(rt);
-        let took = started.elapsed();
+        // Dropped on a helper thread so a hang is a failed wait, not a hung test; the walk
+        // stays stalled until released below, so only not blocking on it lets the drop end.
+        let (done, dropped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(rt);
+            let _ = done.send(());
+        });
+        let shut_down = dropped.recv_timeout(Duration::from_secs(30));
         // Release the stalled thread whatever the assert says.
         STALLED.lock().unwrap().retain(|id| *id != p.id);
-        assert!(took < Duration::from_secs(1), "runtime drop took {took:?}");
-        let end = Instant::now() + Duration::from_secs(5);
+        assert!(shut_down.is_ok(), "the runtime drop waited for the walk");
+        let end = Instant::now() + Duration::from_secs(30);
         while LOCAL.load(Ordering::Acquire) != 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }

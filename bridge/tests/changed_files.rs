@@ -112,7 +112,7 @@ async fn a_lagged_controller_is_resent_the_list() {
     let mut ws = rig.connect().await;
     assert_eq!(snapshot_of(&mut ws).await, empty());
     send(&mut ws, PROMPT).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     // The turn's end and the final list race (the folder comparison lands after the turn);
     // wait for both so nothing else is in flight, then flood past capacity.
     let (mut ended, mut filled) = (false, false);

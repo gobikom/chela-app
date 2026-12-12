@@ -193,6 +193,35 @@ impl Rig {
         .await;
     }
 
+    /// Resolves once `n` turns in all have been decided: compared (its rows landed) or skipped
+    /// (the bridge decided they get none). Check [`Rig::compared`] to tell which. At once where
+    /// the folder is not compared; panics after 10 s.
+    pub async fn decided(&self, n: u64) {
+        let (Some(compared), Some(skipped)) = (
+            self._handle.compared.as_ref(),
+            self._handle.skipped.as_ref(),
+        ) else {
+            return;
+        };
+        let (mut a, mut b) = (compared.subscribe(), skipped.subscribe());
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if *a.borrow_and_update() + *b.borrow_and_update() >= n {
+                return;
+            }
+            tokio::time::timeout_at(end, async {
+                tokio::select! { _ = a.changed() => {}, _ = b.changed() => {} }
+            })
+            .await
+            .expect("the turn was never decided");
+        }
+    }
+
+    /// How many comparisons landed so far; `None` where the folder is not compared.
+    pub fn compared_so_far(&self) -> Option<u64> {
+        self._handle.compared.as_ref().map(|c| *c.borrow())
+    }
+
     /// Resolves once `n` prompts have been dropped by a rejecting ack. At once where the
     /// folder is not compared; panics after 10 s.
     pub async fn dropped(&self, n: u64) {
