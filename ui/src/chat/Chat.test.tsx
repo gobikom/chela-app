@@ -179,6 +179,24 @@ describe("Chat", () => {
     expect(client.send).toHaveBeenCalledWith({ type: "interrupt" });
   });
 
+  it("Esc in the composer while running does not stop the reply (#259)", async () => {
+    render(<Chat client={client} />, { wrapper });
+    act(() => useStore.getState().apply({ type: "turn_started" }));
+    screen.getByRole("textbox").focus();
+    await userEvent.keyboard("{Escape}");
+    expect(client.send).not.toHaveBeenCalledWith({ type: "interrupt" });
+    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  });
+
+  it("Stop still sends interrupt after Esc in the composer (#259)", async () => {
+    render(<Chat client={client} />, { wrapper });
+    act(() => useStore.getState().apply({ type: "turn_started" }));
+    screen.getByRole("textbox").focus();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect((client.send.mock.calls as unknown[][]).filter(([m]) => (m as { type?: string } | undefined)?.type === "interrupt")).toHaveLength(1);
+  });
+
   it("shows the stopped notice and no restart control (I-L)", () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "agent_stopped", reason: "write_failed" }));
