@@ -1,14 +1,42 @@
 name: ui
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ["ui/**", "desktop/setup/**", ".github/workflows/ui.yml"]
-  push:
-    branches: [main]
-    paths: ["ui/**", "desktop/setup/**", ".github/workflows/ui.yml"]
+  schedule:
+    - cron: "0 19 * * *" # 02:00 Asia/Bangkok
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  changed:
+    # Nightly gate: on schedule, run only if main had commits touching this workflow's paths in the last 25h.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'schedule'
+        with:
+          fetch-depth: 0
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$(git log -1 --since="25 hours ago" --format=%H origin/main -- 'ui/**' 'desktop/setup/**' '.github/workflows/ui.yml')" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
   ui:
+    needs: changed
+    if: needs.changed.outputs.run == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -29,6 +57,8 @@ jobs:
       - run: pnpm test
       - run: pnpm build
   e2e:
+    needs: changed
+    if: needs.changed.outputs.run == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     defaults:
       run:
