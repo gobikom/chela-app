@@ -213,3 +213,185 @@ async fn a_rejected_prompt_leaves_no_stale_baseline() {
     let changed = rig.changes().borrow().clone();
     assert!(changed.files.is_empty(), "{changed:?}");
 }
+
+// ---- prompts bound to their own baseline (#215, R3) ----
+
+const START: &str = r#"'{"type":"turn_start"}'"#;
+const BASH: &str = r#"'{"type":"tool_call","id":"b1","name":"bash","input":"{\"command\":\"x\"}"}' '{"type":"tool_result","id":"b1","output":"","is_error":false}'"#;
+const END: &str = r#"'{"type":"turn_end","stop_reason":"end_turn"}'"#;
+/// Reads a line and sets `$ID` to its frame id.
+const READ: &str =
+    "read -r LINE; ID=$(printf '%s' \"$LINE\" | sed 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/')";
+
+fn emit(frames: &str) -> String {
+    format!("printf '%s\\n' {frames}")
+}
+
+fn script(parts: &[String]) -> String {
+    format!(
+        "W=\"$(dirname \"$REC\")/work\"\n{}\ncat >> \"$REC\"",
+        parts.join("\n")
+    )
+}
+
+async fn until(ws: &mut support::Ws, kind: &str, nth: usize) {
+    let mut seen = 0;
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), next_any(ws))
+            .await
+            .unwrap_or_else(|_| panic!("no {kind} #{nth}"));
+        if frame["type"] == kind {
+            seen += 1;
+            if seen == nth {
+                return;
+            }
+        }
+    }
+}
+
+async fn settled(rig: &Rig) -> ChangedFiles {
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    rig.changes().borrow().clone()
+}
+
+/// A prompt queued behind a running turn is compared from the end of that turn, not from a
+/// baseline taken when it was sent (or none at all).
+#[tokio::test]
+async fn a_queued_prompt_is_compared_from_the_previous_turns_end() {
+    let _turn = TURNS.lock().await;
+    let body = script(&[
+        READ.into(),
+        emit(START),
+        READ.into(), // the queued prompt
+        emit(END),
+        "sleep 0.5".into(),
+        emit(START),
+        "echo x > \"$W/b.txt\"".into(),
+        emit(BASH),
+        emit(END),
+    ]);
+    let rig = rig_task(&body, wire::WRITE_TIMEOUT, None, wire::DEFAULT_SANDBOX).await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_started", 1).await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_ended", 2).await;
+    assert_eq!(settled(&rig).await.files, ["b.txt"]);
+}
+
+/// An interrupt's rejected ack, arriving after the next prompt was sent, does not touch that
+/// prompt's baseline.
+#[tokio::test]
+async fn another_inputs_rejected_ack_leaves_the_prompts_baseline() {
+    let _turn = TURNS.lock().await;
+    let ack = r#"printf '%s\n' "{\"type\":\"input_ack\",\"input_id\":\"$IID\",\"status\":\"rejected\",\"reason\":\"no_turn_running\"}""#;
+    let body = script(&[
+        READ.into(),
+        "IID=$ID".into(),
+        READ.into(), // the prompt
+        ack.into(),
+        emit(START),
+        "echo x > \"$W/c.txt\"".into(),
+        emit(BASH),
+        emit(END),
+    ]);
+    let rig = rig_task(&body, wire::WRITE_TIMEOUT, None, wire::DEFAULT_SANDBOX).await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_ended", 1).await;
+    assert_eq!(settled(&rig).await.files, ["c.txt"]);
+}
+
+/// A rejected ack for the prompt's own id drops its baseline: the next prompt takes a fresh one,
+/// so what changed in between is not listed.
+#[tokio::test]
+async fn a_rejected_ack_for_the_prompt_drops_its_baseline() {
+    let _turn = TURNS.lock().await;
+    let ack = r#"printf '%s\n' "{\"type\":\"input_ack\",\"input_id\":\"$ID\",\"status\":\"rejected\",\"reason\":\"busy\"}""#;
+    let body = script(&[
+        READ.into(),
+        ack.into(),
+        READ.into(),
+        emit(START),
+        "echo x > \"$W/c.txt\"".into(),
+        emit(BASH),
+        emit(END),
+    ]);
+    let rig = rig_task(&body, wire::WRITE_TIMEOUT, None, wire::DEFAULT_SANDBOX).await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    // The ack is answered at once; give the bridge time to take it in.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    std::fs::write(rig.work().join("between.txt"), "x").unwrap();
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_ended", 1).await;
+    assert_eq!(settled(&rig).await.files, ["c.txt"]);
+}
+
+/// If the walk after the previous turn did not finish, the queued turn has nothing to start
+/// from and adds no rows (never an older baseline).
+#[tokio::test]
+async fn a_queued_prompt_after_an_incomplete_walk_gets_no_rows() {
+    let _turn = TURNS.lock().await;
+    // Deeper than the walk goes: the walk after the first turn is incomplete.
+    let deep = "p=\"$W\"; for i in $(seq 1 40); do p=\"$p/d\"; done; mkdir -p \"$p\"";
+    let body = script(&[
+        READ.into(),
+        emit(START),
+        READ.into(),
+        deep.into(),
+        emit(END),
+        "sleep 0.5".into(),
+        emit(START),
+        "echo x > \"$W/b.txt\"".into(),
+        emit(BASH),
+        emit(END),
+    ]);
+    let rig = rig_task(&body, wire::WRITE_TIMEOUT, None, wire::DEFAULT_SANDBOX).await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_started", 1).await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_ended", 2).await;
+    let changed = settled(&rig).await;
+    assert!(changed.files.is_empty(), "{changed:?}");
+}
+
+/// Two prompts queued in a row: each turn is compared from the end of the one before it.
+#[tokio::test]
+async fn two_queued_prompts_each_chain_from_the_turn_before() {
+    let _turn = TURNS.lock().await;
+    let turn_of = |name: &str| {
+        vec![
+            "sleep 0.5".to_string(),
+            emit(START),
+            format!("echo x > \"$W/{name}\""),
+            emit(BASH),
+            emit(END),
+        ]
+    };
+    let mut parts = vec![
+        READ.to_string(),
+        emit(START),
+        READ.into(),
+        READ.into(),
+        emit(END),
+    ];
+    parts.extend(turn_of("b.txt"));
+    parts.extend(turn_of("c.txt"));
+    let rig = rig_task(
+        &script(&parts),
+        wire::WRITE_TIMEOUT,
+        None,
+        wire::DEFAULT_SANDBOX,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_started", 1).await;
+    send(&mut ws, PROMPT).await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_ended", 3).await;
+    assert_eq!(sorted(settled(&rig).await.files), ["b.txt", "c.txt"]);
+}

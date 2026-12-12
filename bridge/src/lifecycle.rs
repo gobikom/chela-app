@@ -389,21 +389,41 @@ impl FolderWatch {
 
     /// The walk before a prompt. Only a complete one is kept: without it there is nothing to
     /// compare against and the turn adds no rows.
-    async fn before(&self) -> Option<crate::snapshot::Snapshot> {
+    async fn before(&self) -> Option<Arc<crate::snapshot::Snapshot>> {
         let snap =
             crate::snapshot::take_bounded(self.pin.clone(), BEFORE_BUDGET, BEFORE_WAIT).await;
-        snap.is_complete().then_some(snap)
+        snap.is_complete().then(|| Arc::new(snap))
     }
 
-    /// Walks again beside the driver and sends the comparison back, tagged with its turn.
-    fn after(&self, before: crate::snapshot::Snapshot, turn: u64, done: mpsc::Sender<Compared>) {
+    /// Walks again beside the driver and sends the comparison back, tagged with its turn. The
+    /// walk is also handed on through `next` (`Some(None)`: incomplete), so a prompt that was
+    /// queued behind this turn starts from it. `next` is always answered, or dropped on a panic.
+    fn after(
+        &self,
+        before: Before,
+        turn: u64,
+        done: mpsc::Sender<Compared>,
+        next: watch::Sender<Walk>,
+    ) {
         let pin = self.pin.clone();
         tokio::spawn(async move {
-            let after = crate::snapshot::take_bounded(pin, AFTER_BUDGET, AFTER_WAIT).await;
-            let changed = crate::snapshot::diff(&before, &after);
+            let after =
+                Arc::new(crate::snapshot::take_bounded(pin, AFTER_BUDGET, AFTER_WAIT).await);
+            // Before waiting on this turn's own baseline: a later turn may be waiting on this walk.
+            let _ = next.send(Some(after.is_complete().then(|| after.clone())));
+            let base = match before {
+                Before::Walked(snap) => Some(snap),
+                // The previous turn's walk always answers (it is bounded) or is dropped.
+                Before::Chain(mut rx) => rx
+                    .wait_for(Option::is_some)
+                    .await
+                    .ok()
+                    .and_then(|v| v.clone().flatten()),
+                Before::None => None,
+            };
+            let changed = base.and_then(|b| crate::snapshot::diff(&b, &after));
             // Counts only, never a path.
             tracing::debug!(
-                before = before.len(),
                 after = after.len(),
                 changed = changed.as_ref().map_or(0, Vec::len),
                 complete = changed.is_some(),
@@ -414,18 +434,57 @@ impl FolderWatch {
     }
 }
 
-/// Whether a UI event reports an input chela did not accept (not an approval answer's: those
-/// resolve their own card). Seen with no turn open, it was a prompt that never started one.
-fn refuses_prompt(ui: &UiEvent) -> bool {
-    matches!(
-        ui,
-        UiEvent::Error { code } if code == "input_rejected"
-    ) || matches!(
-        ui,
-        UiEvent::Activity {
-            category: crate::protocol::ActivityCategory::InputNotAccepted
-        }
-    )
+/// The finished walk of a turn, for the prompt queued behind it: unset while it runs, then the
+/// walk if it was complete.
+type Walk = Option<Option<Arc<crate::snapshot::Snapshot>>>;
+
+/// What an open turn is compared against.
+enum Before {
+    /// Nothing safe to compare with: the turn adds no rows.
+    None,
+    /// The walk taken when its own prompt was sent with no turn open or queued.
+    Walked(Arc<crate::snapshot::Snapshot>),
+    /// The prompt was queued behind another: the previous turn's walk after it ended.
+    Chain(watch::Receiver<Walk>),
+}
+
+/// How a prompt written to chela will be compared, until a turn start claims it.
+enum Base {
+    Walked(Arc<crate::snapshot::Snapshot>),
+    /// Sent while a turn was open or another prompt was waiting.
+    Queued,
+    None,
+}
+
+/// A prompt written to chela whose turn has not started. `id` is the frame id chela's
+/// `input_ack` echoes; only an ack with that id can drop it.
+struct Sent {
+    id: String,
+    base: Base,
+}
+
+/// What a turn start takes from the prompts waiting: the one baseline it can be matched to, or
+/// `None` (no rows). One prompt: its own. Several: only when every one is queued behind a turn
+/// (they all chain from the previous walk, whichever of them started); a walked baseline among
+/// several cannot be told apart from a prompt chela dropped, so it is not used.
+fn claim_before(
+    sent: &mut Vec<Sent>,
+    last: Option<&(u64, watch::Receiver<Walk>)>,
+    turn: u64,
+) -> Before {
+    if sent.is_empty() {
+        return Before::None;
+    }
+    let first = sent.remove(0);
+    match first.base {
+        Base::Walked(snap) if sent.is_empty() => return Before::Walked(snap),
+        Base::Queued if sent.iter().all(|s| matches!(s.base, Base::Queued)) => {}
+        _ => return Before::None,
+    }
+    match last {
+        Some((of, rx)) if of + 1 == turn => Before::Chain(rx.clone()),
+        _ => Before::None,
+    }
 }
 
 /// Whether a chela event ends the turn, as `Session::end_turn` is called for it.
@@ -504,11 +563,14 @@ async fn drive(
         None => Session::default(),
     };
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
-    // The folder as it was when the open turn's prompt was sent, and the turn's number: a
-    // comparison for an older turn is dropped (#215).
-    let (mut before, mut turn, (compared, mut results)) = (
-        None::<crate::snapshot::Snapshot>,
+    // What the open turn (if any) is compared against; the number of the latest turn; the
+    // prompts written whose turn has not started, each with its own baseline bound to its frame
+    // id; and the latest turn's finished walk, for a prompt queued behind it (#215).
+    let (mut open, mut turn, mut sent, mut last_walk, (compared, mut results)) = (
+        None::<Before>,
         0u64,
+        Vec::<Sent>::new(),
+        None::<(u64, watch::Receiver<Walk>)>,
         mpsc::channel::<Compared>(4),
     );
     let (mut reader_done, mut write_failed) = (false, false);
@@ -592,9 +654,18 @@ async fn drive(
                 // first denial reaches the pipe. A repeated id (#251) queues two denials:
                 // the repeat's and the open request's it cancels.
                 let mut denial_notice = None;
-                let mut refused = false;
+                // Read before `on_event` moves the session on: a start is only the first one of a turn.
+                let starts = !session.is_active()
+                    && matches!(event["type"].as_str(), Some("task_start" | "turn_start"));
+                // Only an ack carrying a prompt's own id and not accepting it drops that prompt's
+                // baseline; every other ack, and an event with no id, leaves them all alone.
+                if event["type"] == "input_ack"
+                    && event["status"] != "accepted"
+                    && let Some(id) = event["input_id"].as_str()
+                {
+                    sent.retain(|s| s.id != id);
+                }
                 for ui in session.on_event(&event) {
-                    refused |= refuses_prompt(&ui);
                     if matches!(ui, UiEvent::ApprovalAutoDenied { .. }) {
                         denial_notice = Some(ui);
                         continue;
@@ -603,15 +674,22 @@ async fn drive(
                     emit(ui);
                 }
                 publish(&session);
-                // A prompt chela refused before its turn started has no turn to compare: its
-                // baseline must not outlive it, or a later turn would diff against it (#215).
-                if refused && !session.is_active() {
-                    before = None;
+                if starts && state.watch.is_some() {
+                    turn += 1;
+                    open = Some(claim_before(&mut sent, last_walk.as_ref(), turn));
                 }
                 if ends_turn(&event)
-                    && let (Some(watch), Some(was)) = (&state.watch, before.take())
+                    && let Some(was) = open.take()
+                    && let Some(watch) = &state.watch
                 {
-                    watch.after(was, turn, compared.clone());
+                    // Walk again if this turn can be compared, or a queued prompt will start from it.
+                    if matches!(was, Before::None) && sent.is_empty() {
+                        last_walk = None;
+                    } else {
+                        let (tx, rx) = watch::channel(None);
+                        last_walk = Some((turn, rx));
+                        watch.after(was, turn, compared.clone(), tx);
+                    }
                 }
                 for body in session.take_auto_denials() {
                     let Some(claim) = exit.claim_command() else {
@@ -633,7 +711,8 @@ async fn drive(
                 }
             }
             Some((of, changed)) = results.recv() => {
-                if of == turn && state.watch.is_some() {
+                // A turn's rows stay its own; one that lands after the next turn began is still its rows.
+                if of <= turn && state.watch.is_some() {
                     session.apply_snapshot(changed.as_deref());
                     publish(&session);
                 }
@@ -647,21 +726,24 @@ async fn drive(
                 n += 1;
                 let sent = match command {
                     UiCommand::Prompt { text } => {
-                        // A turn still open keeps its first "before": the changes since then count.
-                        // Every new turn gets a number, even when its walk fails, so an older
-                        // turn's late comparison is never applied to it.
-                        if before.is_none()
-                            && let Some(watch) = &state.watch
-                        {
-                            turn += 1;
-                            before = watch.before().await;
+                        // Bound to this frame's id, so only an ack for it can drop its baseline.
+                        let id = format!("bridge-prompt-{n}");
+                        let base = match &state.watch {
+                            None => None,
+                            // Queued behind a turn or another prompt: its baseline is the walk
+                            // after the previous turn, never one taken here.
+                            Some(_) if open.is_some() || !sent.is_empty() => Some(Base::Queued),
+                            Some(watch) => Some(watch.before().await.map_or(Base::None, Base::Walked)),
+                        };
+                        if let Some(base) = base {
+                            sent.push(Sent { id: id.clone(), base });
                         }
-                        let sent = input.send_claimed(claim, "prompt", None, json!({"text": text})).await;
-                        if sent.is_err() {
-                            // Never delivered: no turn will start, so no baseline is kept.
-                            before = None;
+                        let result = input.send_claimed(claim, "prompt", Some(&id), json!({"text": text})).await;
+                        if result.is_err() {
+                            // Never delivered: no turn will start for it.
+                            sent.retain(|s| s.id != id);
                         }
-                        sent
+                        result
                     }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
                     UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
@@ -1331,21 +1413,6 @@ mod watch_tests {
             watch(&other, None).is_none(),
             "not the directory chela entered"
         );
-    }
-
-    #[test]
-    fn a_rejected_prompt_is_told_from_an_approval_answer() {
-        use crate::protocol::ActivityCategory;
-        assert!(refuses_prompt(&UiEvent::Error {
-            code: "input_rejected".into()
-        }));
-        assert!(refuses_prompt(&UiEvent::Activity {
-            category: ActivityCategory::InputNotAccepted
-        }));
-        assert!(!refuses_prompt(&UiEvent::Error {
-            code: "agent_stopped".into()
-        }));
-        assert!(!refuses_prompt(&UiEvent::TurnStarted));
     }
 
     #[test]
