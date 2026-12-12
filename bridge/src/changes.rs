@@ -306,6 +306,8 @@ pub struct ChangeSet {
     /// must not read as an unknown tool. At most [`MAX_PENDING`]; cleared at turn end.
     blocked: VecDeque<String>,
     snapshot: ChangedFiles,
+    /// `unlisted` as it stood when the current turn began ([`ChangeSet::begin_turn`]).
+    held_unlisted: bool,
 }
 
 impl ChangeSet {
@@ -319,6 +321,38 @@ impl ChangeSet {
 
     pub fn snapshot(&self) -> &ChangedFiles {
         &self.snapshot
+    }
+
+    /// A prompt is about to start a turn whose changes a folder comparison will list: remember
+    /// whether the list was already incomplete, so [`Self::settle_unlisted`] never clears what an
+    /// earlier turn left behind.
+    pub fn begin_turn(&mut self) {
+        self.held_unlisted = self.snapshot.unlisted;
+    }
+
+    /// One path from the folder comparison, as names relative to the work folder (#215). It
+    /// goes through the same name rule and length cap as a file-tool path; one that fails is
+    /// only counted in `unshown`, never stored. Text only, like the rest of this module.
+    pub fn add_relative(&mut self, parts: &[String]) {
+        if parts.is_empty() {
+            return;
+        }
+        let shown = parts.join("/");
+        let classified = if unsafe_name(parts) || shown.chars().count() > MAX_SHOWN_CHARS {
+            Classified::Unshown
+        } else {
+            Classified::Shown(shown)
+        };
+        self.add(classified);
+    }
+
+    /// The folder comparison for this turn finished. Only a complete one, on a platform that
+    /// confines commands to the folder, can show that no change went unlisted, so only then does
+    /// `unlisted` fall back to what it was before the turn. Otherwise it is left as it is.
+    pub fn settle_unlisted(&mut self, complete: bool, confined: bool) {
+        if complete && confined {
+            self.snapshot.unlisted = self.held_unlisted;
+        }
     }
 
     /// A `tool_call`: classify now, so the raw input is never kept. An id over [`MAX_CALL_ID`]
@@ -990,6 +1024,63 @@ mod tests {
         // A block for a call never seen is not remembered.
         s.on_blocked("unseen");
         assert!(!s.blocked.contains(&"unseen".to_owned()));
+    }
+
+    fn parts(path: &str) -> Vec<String> {
+        path.split('/').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn add_relative_lists_through_the_name_rule() {
+        let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        s.add_relative(&parts("a/b.txt"));
+        s.add_relative(&parts("c.txt"));
+        s.add_relative(&parts("a/b.txt")); // a repeat moves to the front, once
+        s.add_relative(&[]); // nothing to show
+        let snap = s.snapshot();
+        assert_eq!(snap.files, ["a/b.txt", "c.txt"]);
+        assert_eq!((snap.unshown, snap.outside, snap.more), (0, 0, 0));
+    }
+
+    #[test]
+    fn unsafe_names_counted_not_shown() {
+        let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        s.add_relative(&parts("ok/\u{202e}gpj.exe")); // a bidi override
+        s.add_relative(&parts("tab\there.txt"));
+        s.add_relative(&[format!("{}.txt", "x".repeat(MAX_SHOWN_CHARS))]); // too long
+        let snap = s.snapshot();
+        assert!(snap.files.is_empty());
+        assert_eq!(snap.unshown, 3);
+    }
+
+    #[test]
+    fn add_relative_respects_the_file_cap() {
+        let mut s = ChangeSet::new(None);
+        for i in 0..MAX_FILES + 3 {
+            s.add_relative(&[format!("f{i}.txt")]);
+        }
+        assert_eq!(s.snapshot().files.len(), MAX_FILES);
+        assert_eq!(s.snapshot().more, 3);
+    }
+
+    #[test]
+    fn settle_unlisted_clears_only_what_this_turn_set_and_only_when_sure() {
+        let turn = |held: bool, complete: bool, confined: bool| {
+            let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
+            s.snapshot.unlisted = held;
+            s.begin_turn();
+            s.on_call("1", "bash", "{}");
+            s.on_result("1", Some(false)); // a command ran: unlisted
+            assert!(s.snapshot().unlisted);
+            s.settle_unlisted(complete, confined);
+            s.snapshot().unlisted
+        };
+        // (held from an earlier turn, complete, confined) -> unlisted afterwards
+        assert!(!turn(false, true, true));
+        assert!(turn(true, true, true)); // an earlier turn's gap stays
+        assert!(turn(false, false, true)); // the comparison did not finish
+        assert!(turn(false, true, false)); // nothing confines commands to the folder
+        assert!(turn(false, false, false));
     }
 
     #[test]

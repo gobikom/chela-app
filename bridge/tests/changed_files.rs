@@ -13,16 +13,22 @@ fn empty() -> Value {
     json!({"type":"changed_files","files":[],"more":0,"outside":0,"unshown":0,"unlisted":false})
 }
 
-fn done() -> Value {
-    json!({"type":"changed_files","files":["b.txt","notes/a.md"],"more":0,"outside":1,"unshown":0,"unlisted":true})
+/// The bash run leaves `unlisted` set; where commands are confined to the folder, the folder
+/// comparison after the turn finds nothing else changed and clears it (#215).
+fn unlisted() -> bool {
+    !chela_bridge::wire::folder_confined()
 }
 
-/// One turn: two in-folder writes (rig root `/tmp`), one outside, a read, a bash run. The list
+fn done() -> Value {
+    json!({"type":"changed_files","files":["b.txt","notes/a.md"],"more":0,"outside":1,"unshown":0,"unlisted":unlisted()})
+}
+
+/// One turn: two in-folder writes (relative to the rig's folder), one outside, a read, a bash run. The list
 /// is most recent first.
 fn turn() -> String {
     let lines = [
         r#"{"type":"turn_start"}"#,
-        r#"{"type":"tool_call","id":"w1","name":"write_file","input":"{\"path\":\"/tmp/notes/a.md\",\"content\":\"x\"}"}"#,
+        r#"{"type":"tool_call","id":"w1","name":"write_file","input":"{\"path\":\"notes/a.md\",\"content\":\"x\"}"}"#,
         r#"{"type":"tool_result","id":"w1","output":"ok","is_error":false}"#,
         r#"{"type":"tool_call","id":"r1","name":"read_file","input":"{\"path\":\"secret.txt\"}"}"#,
         r#"{"type":"tool_result","id":"r1","output":"ok","is_error":false}"#,
@@ -87,8 +93,9 @@ async fn attach_live_updates_and_a_later_socket_share_one_list() {
             seen.push(frame);
         }
     }
-    // The read and the turn's other events changed nothing: at most the 4 real changes.
-    assert!(seen.len() <= 5, "{seen:?}");
+    // The read and the turn's other events changed nothing: at most the 4 real changes, then
+    // the folder comparison's one.
+    assert!(seen.len() <= 6, "{seen:?}");
     drop(first);
     let mut late = attach_when_free(&rig).await;
     assert_eq!(
@@ -106,21 +113,15 @@ async fn a_lagged_controller_is_resent_the_list() {
     assert_eq!(snapshot_of(&mut ws).await, empty());
     send(&mut ws, PROMPT).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while snapshot_of(&mut ws).await != done() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the list never filled"
-        );
-    }
-    // Wait until the turn ended so nothing else is in flight, then flood past capacity.
-    loop {
-        if tokio::time::timeout_at(deadline, next_any(&mut ws))
+    // The turn's end and the final list race (the folder comparison lands after the turn);
+    // wait for both so nothing else is in flight, then flood past capacity.
+    let (mut ended, mut filled) = (false, false);
+    while !(ended && filled) {
+        let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
             .await
-            .unwrap()["type"]
-            == "turn_ended"
-        {
-            break;
-        }
+            .expect("the turn never finished");
+        ended |= frame["type"] == "turn_ended";
+        filled |= frame == done();
     }
     for _ in 0..300 {
         let _ = rig
@@ -146,7 +147,7 @@ async fn a_lagged_controller_is_resent_the_list() {
         more: 0,
         outside: 1,
         unshown: 0,
-        unlisted: true,
+        unlisted: unlisted(),
     };
     assert_eq!(
         *rig.changes().borrow(),

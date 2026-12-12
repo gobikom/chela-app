@@ -153,6 +153,24 @@ impl Session {
         self.changes.snapshot()
     }
 
+    /// A prompt is being sent and a folder snapshot was taken for it (#215): see
+    /// [`ChangeSet::begin_turn`].
+    pub fn begin_snapshot_turn(&mut self) {
+        self.changes.begin_turn();
+    }
+
+    /// The folder comparison for the turn that just ended. `Some(paths)`: it finished, so every
+    /// changed path is listed and `unlisted` may clear where commands are confined to the
+    /// folder. `None`: it could not finish; nothing is added and `unlisted` stays. No file
+    /// access here.
+    pub fn apply_snapshot(&mut self, changed: Option<&[Vec<String>]>, confined: bool) {
+        let Some(changed) = changed else { return };
+        for path in changed {
+            self.changes.add_relative(path);
+        }
+        self.changes.settle_unlisted(true, confined);
+    }
+
     pub fn pending_ids(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
     }

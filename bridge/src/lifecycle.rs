@@ -297,6 +297,7 @@ impl Handle {
 /// `root` is the canonical work folder chela runs in, used as text only to show changed files
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
+    let watch = FolderWatch::of(root.as_deref(), info.sandbox);
     let counts = counts_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
@@ -319,6 +320,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
             sandbox_unavailable: sandbox_unavailable.clone(),
             changes: changes.clone(),
             root,
+            watch,
         },
     ));
     Handle {
@@ -346,6 +348,85 @@ struct Shared {
     changes: watch::Sender<ChangedFiles>,
     /// The task's canonical work folder, for `Session::with_root`.
     root: Option<PathBuf>,
+    /// Set when the folder is compared before and after each turn (#215).
+    watch: Option<FolderWatch>,
+}
+
+/// The folder a task is compared in, before a prompt and after its turn (#215). The bridge reads
+/// it in process only (see `snapshot`): no process is started and no link is followed.
+#[derive(Clone)]
+struct FolderWatch {
+    root: PathBuf,
+    /// The folder's identity when the task started: a swapped folder is never walked.
+    id: crate::snapshot::RootId,
+    /// Whether commands are confined to the folder, so a complete comparison can clear `unlisted`.
+    confined: bool,
+}
+
+/// The walk before a prompt may take this long; the prompt waits for it, so it stays short.
+const BEFORE_BUDGET: Duration = Duration::from_secs(2);
+const BEFORE_WAIT: Duration = Duration::from_secs(3);
+/// The walk after a turn runs beside the driver; it may take longer.
+const AFTER_BUDGET: Duration = Duration::from_secs(5);
+const AFTER_WAIT: Duration = Duration::from_secs(6);
+
+/// One finished comparison: the turn it belongs to, and the changed paths (`None`: incomplete).
+type Compared = (u64, Option<Vec<Vec<String>>>);
+
+impl FolderWatch {
+    /// `None` (no comparison, today's behaviour) without a folder, for a read-only task (nothing
+    /// can change), or when the folder is not a plain folder now.
+    fn of(
+        root: Option<&std::path::Path>,
+        sandbox: Option<crate::wire::SandboxPreset>,
+    ) -> Option<Self> {
+        if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
+            return None;
+        }
+        let root = root?;
+        Some(Self {
+            root: root.to_owned(),
+            id: crate::snapshot::root_id(root)?,
+            confined: crate::wire::confines(sandbox),
+        })
+    }
+
+    /// The walk before a prompt. Only a complete one is kept: without it there is nothing to
+    /// compare against and `unlisted` stays as it is.
+    async fn before(&self) -> Option<crate::snapshot::Snapshot> {
+        let snap = crate::snapshot::take_bounded(
+            self.root.clone(),
+            Some(self.id),
+            BEFORE_BUDGET,
+            BEFORE_WAIT,
+        )
+        .await;
+        snap.is_complete().then_some(snap)
+    }
+
+    /// Walks again beside the driver and sends the comparison back, tagged with its turn.
+    fn after(&self, before: crate::snapshot::Snapshot, turn: u64, done: mpsc::Sender<Compared>) {
+        let (root, id) = (self.root.clone(), self.id);
+        tokio::spawn(async move {
+            let after =
+                crate::snapshot::take_bounded(root, Some(id), AFTER_BUDGET, AFTER_WAIT).await;
+            let changed = crate::snapshot::diff(&before, &after);
+            // Counts only, never a path.
+            tracing::debug!(
+                before = before.len(),
+                after = after.len(),
+                changed = changed.as_ref().map_or(0, Vec::len),
+                complete = changed.is_some(),
+                "folder compared"
+            );
+            let _ = done.send((turn, changed)).await;
+        });
+    }
+}
+
+/// Whether a chela event ends the turn, as `Session::end_turn` is called for it.
+fn ends_turn(event: &serde_json::Value) -> bool {
+    event["type"] == "turn_end" || (event["type"] == "error" && event["fatal"] != false)
 }
 
 /// Aborts the wrapped task when dropped, so aborting the supervisor also kills chela.
@@ -419,6 +500,13 @@ async fn drive(
         None => Session::default(),
     };
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
+    // The folder as it was when the open turn's prompt was sent, and the turn's number: a
+    // comparison for an older turn is dropped (#215).
+    let (mut before, mut turn, (compared, mut results)) = (
+        None::<crate::snapshot::Snapshot>,
+        0u64,
+        mpsc::channel::<Compared>(4),
+    );
     let (mut reader_done, mut write_failed) = (false, false);
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = event {
@@ -509,6 +597,11 @@ async fn drive(
                     emit(ui);
                 }
                 publish(&session);
+                if ends_turn(&event)
+                    && let (Some(watch), Some(was)) = (&state.watch, before.take())
+                {
+                    watch.after(was, turn, compared.clone());
+                }
                 for body in session.take_auto_denials() {
                     let Some(claim) = exit.claim_command() else {
                         fail("agent_stopped");
@@ -528,6 +621,12 @@ async fn drive(
                     }
                 }
             }
+            Some((of, changed)) = results.recv() => {
+                if of == turn && let Some(watch) = &state.watch {
+                    session.apply_snapshot(changed.as_deref(), watch.confined);
+                    publish(&session);
+                }
+            }
             command = commands.recv() => {
                 let Some(command) = command else { break };
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
@@ -536,7 +635,21 @@ async fn drive(
                 };
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text } => input.send_claimed(claim, "prompt", None, json!({"text": text})).await,
+                    UiCommand::Prompt { text } => {
+                        // A turn still open keeps its first "before": the changes since then count.
+                        // Every new turn gets a number, even when its walk fails, so an older
+                        // turn's late comparison is never applied to it.
+                        if before.is_none()
+                            && let Some(watch) = &state.watch
+                        {
+                            turn += 1;
+                            before = watch.before().await;
+                            if before.is_some() {
+                                session.begin_snapshot_turn();
+                            }
+                        }
+                        input.send_claimed(claim, "prompt", None, json!({"text": text})).await
+                    }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
                     UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
                         Ok(body) => {
@@ -738,6 +851,7 @@ mod tests {
             sandbox_unavailable: flag.clone(),
             changes: watch::channel(ChangedFiles::default()).0,
             root: None,
+            watch: None,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -772,6 +886,7 @@ mod tests {
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
                 root: None,
+                watch: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -851,6 +966,7 @@ mod tests {
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
                 root: None,
+                watch: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -1179,5 +1295,41 @@ mod tests {
         let teardown = observe(&owner.observer(), STOP_DEADLINE).await;
         assert_eq!(teardown, Teardown::Exited(status));
         assert!(teardown.into_result().is_ok());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod watch_tests {
+    use super::*;
+    use crate::wire::SandboxPreset;
+
+    #[test]
+    fn a_folder_is_compared_unless_read_only_missing_or_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let watch = |root: Option<&std::path::Path>, sandbox| FolderWatch::of(root, sandbox);
+        assert!(watch(Some(&root), Some(SandboxPreset::WorkspaceWrite)).is_some());
+        assert!(watch(Some(&root), None).is_some());
+        assert!(watch(Some(&root), Some(SandboxPreset::ReadOnly)).is_none());
+        assert!(watch(None, None).is_none());
+        assert!(watch(Some(&root.join("missing")), None).is_none());
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(watch(Some(&link), None).is_none(), "a link is never a root");
+        let danger = watch(Some(&root), Some(SandboxPreset::DangerFullAccess)).unwrap();
+        assert!(
+            !danger.confined,
+            "full access never clears the unlisted line"
+        );
+    }
+
+    #[test]
+    fn only_a_turn_end_or_a_fatal_error_ends_a_turn() {
+        assert!(ends_turn(&json!({"type":"turn_end"})));
+        assert!(ends_turn(&json!({"type":"error","fatal":true})));
+        assert!(ends_turn(&json!({"type":"error"})));
+        assert!(!ends_turn(&json!({"type":"error","fatal":false})));
+        assert!(!ends_turn(&json!({"type":"process_end"})));
+        assert!(!ends_turn(&json!({"type":"turn_start"})));
     }
 }

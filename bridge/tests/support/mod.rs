@@ -59,23 +59,39 @@ pub fn fake_chela_with_start(dir: &Path, rec: &Path, start: &str, body: &str) ->
 
 /// `rig_with` that can also serve a static UI directory.
 pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBuf>) -> Rig {
+    rig_task(body, write_timeout, ui_dir, wire::DEFAULT_SANDBOX).await
+}
+
+/// [`rig_full`] for a task started with `sandbox`. The task's folder is `work/` inside the rig's
+/// own temp dir (`$(dirname "$REC")/work` in `body`), a real folder the bridge compares before
+/// and after each turn (#215).
+pub async fn rig_task(
+    body: &str,
+    write_timeout: Duration,
+    ui_dir: Option<PathBuf>,
+    sandbox: Option<wire::SandboxPreset>,
+) -> Rig {
     static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir().unwrap();
     let rec = dir.path().join("stdin.rec");
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    // The bridge keeps canonical folders; the temp dir may sit behind a symlink (/var on macOS).
+    let work = work.canonicalize().unwrap();
     let child = fake_chela(dir.path(), &rec, body);
     // chela runs in the rig's own temp dir (`wire::start` refuses a shared folder such as
-    // `/tmp` itself, #196); the task's folder and changed-files root stay the fixed `/tmp`.
+    // `/tmp` itself, #196); the task's folder and changed-files root is `work/` inside it.
     let wire = wire::start_with(&child, dir.path(), "m1", write_timeout)
         .await
         .unwrap();
     let info = lifecycle::TaskInfo {
         folder: "/tmp".into(),
-        sandbox: wire::DEFAULT_SANDBOX,
+        sandbox,
         model: "m1".into(),
         provider: chela_bridge::models::Provider::for_id("m1"),
     };
-    let handle = lifecycle::spawn(wire, info, Some("/tmp".into()));
+    let handle = lifecycle::spawn(wire, info, Some(work));
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let token = auth::new_token().unwrap();
@@ -174,6 +190,11 @@ impl Rig {
     }
 
     /// Where a fake that wrote `echo $$ > "$REC.pid"` left its pid.
+    /// The task's folder for a rig made with [`rig_task`]: the one the bridge compares.
+    pub fn work(&self) -> PathBuf {
+        self._dir.path().join("work")
+    }
+
     pub fn pid_file(&self) -> PathBuf {
         let mut name = self.rec.clone().into_os_string();
         name.push(".pid");
