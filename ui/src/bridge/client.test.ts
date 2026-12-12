@@ -804,6 +804,19 @@ describe("file preview over the socket (#214)", () => {
     client.close();
   });
 
+  it("a reply with the in-flight id carrying both text and a refusal settles as unavailable and shows no text", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { socket, client } = open();
+    list(socket, [".env"]);
+    const id = pick(client, ".env")!;
+    frame(socket, { type: "preview", id, path: ".env", refused: "secret", text: "SYNTHETIC_secret" });
+    expect(useStore.getState().preview).toEqual({ path: ".env", status: "refused", code: "unavailable" });
+    expect(JSON.stringify(useStore.getState().preview)).not.toContain("SYNTHETIC_secret");
+    expect(pick(client, ".env")).not.toBeNull(); // clicking again asks again
+    expect(sent(socket)).toHaveLength(2);
+    client.close();
+  });
+
   it("a bad_command with no id, or after a newer command, never settles a preview in flight", () => {
     const { socket, client } = open();
     list(socket, ["a.txt"]);

@@ -268,6 +268,8 @@ export function classifyEvent(raw: string): Classified {
     // An unreadable reply still names its request when it carries a string id, so that request can be settled.
     const unreadable = (cause: string): Classified => ({ kind: "malformed", cause, ...(typeof id === "string" && { previewId: id }) });
     // An unnamed reply (nothing listed was asked for) can only be a refusal: text with no path is not a contract frame.
+    // Both `text` and `refused`, or neither, is not a contract frame: its text is never shown.
+    if (text !== undefined && refused !== undefined) return unreadable("preview.both");
     if (typeof text === "string") return path === "" ? unreadable("preview.path") : { kind: "known", event: { type, id, path, text } };
     if (typeof refused !== "string") return unreadable("preview.refused");
     return { kind: "known", event: { type, id, path, refused: PREVIEW_REFUSALS.find((allowed) => allowed === refused) ?? "unavailable" } };

@@ -523,8 +523,9 @@ describe("file preview (#214): one request in flight, replies matched by id", ()
     list(["a.txt", "b.txt"]);
     const a = pick("a.txt")!;
     reply(a, "b.txt", { text: "wrong file" });
-    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
-    expect(st().previewOut).toBeNull(); // the request is answered, but nothing wrong is drawn
+    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" }); // settled, never stuck on Loading
+    expect(st().previewOut).toBeNull();
+    expect(pick("a.txt")).not.toBeNull(); // re-clicking asks again
   });
 
   it("Must 4: a preview whose path leaves the list is dropped; a late reply is not shown; a waiting pick that left is not sent", () => {

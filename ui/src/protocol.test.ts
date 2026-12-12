@@ -194,12 +194,13 @@ describe("protocol mirror", () => {
   it("a full frame of each variant is known and dropping any single field makes it malformed", () => {
     const rustShape = shapeOf(rust);
     for (const type of EVENT_TYPES) {
-      const fields = rustShape[type]!;
+      // A preview carries exactly one of text or refused (both, or neither, is malformed: tested below), so its full frame has text only.
+      const fields = type === "preview" ? Object.fromEntries(Object.entries(rustShape[type]!).filter(([k]) => k !== "refused")) : rustShape[type]!;
       const frame = (omit?: string) =>
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && (f === "text" || f === "refused")) || (type === "error" && f === "id") || (type === "task_info" && f !== "folder");
+        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -397,8 +398,14 @@ describe("preview frames (#214)", () => {
     expect(rule).toContain("MAX_PREVIEW_ID: usize = 32");
     expect(rule).toContain("b == b'_' || b == b'-'");
   });
+  it("a frame with both text and refused, or with neither, is malformed and its text is never kept", () => {
+    const both = classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: ".env", refused: "secret", text: "SYNTHETIC_secret" }));
+    expect(both).toEqual({ kind: "malformed", cause: "preview.both", previewId: "r1" });
+    expect(JSON.stringify(both)).not.toContain("SYNTHETIC_secret");
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a" }))).toEqual({ kind: "malformed", cause: "preview.refused", previewId: "r1" });
+  });
   it("keeps only the fixed fields, and reads an odd or newer refusal as unavailable", () => {
-    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a", text: "t", refused: "secret", extra: "SYNTHETIC_TOKEN" })))
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a", text: "t", extra: "SYNTHETIC_TOKEN" })))
       .toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "a", text: "t" } });
     for (const refused of ["newer_reason", "__proto__", "SYNTHETIC_TOKEN && echo marker"]) {
       expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a", refused })))

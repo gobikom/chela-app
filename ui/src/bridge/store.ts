@@ -429,7 +429,9 @@ export function createTaskStore(): TaskStore {
             if (out === null || event.id !== out.id) return {};
             const shown = s.preview;
             const own = shown?.status === "loading" && shown.path === out.path && s.previewNext === null;
-            if (!own || (event.path !== "" && event.path !== out.path)) return { previewOut: null };
+            if (!own) return { previewOut: null };
+            // A reply naming another file than its request is unreadable: settle it as unavailable, so the pane never sticks on Loading.
+            if (event.path !== "" && event.path !== out.path) return { previewOut: null, preview: { path: out.path, status: "refused", code: "unavailable" } };
             if ("text" in event && !s.changes?.files.includes(out.path)) return { previewOut: null };
             return {
               previewOut: null,
