@@ -225,6 +225,7 @@ export function connect({
     } catch {
       return false;
     }
+    store().noteCommand();
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
     pending = { id, message: store().addUser(text, "pending"), timeout };
     return true;
@@ -234,6 +235,7 @@ export function connect({
     send: (command) => {
       if (retired || !ws || ws.readyState !== WebSocket.OPEN) return false;
       ws.send(JSON.stringify(command));
+      if (command.type !== "preview") store().noteCommand();
       return true;
     },
     ...(stopReconnectOnAgentStop && { sendPrompt }),

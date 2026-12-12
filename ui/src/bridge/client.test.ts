@@ -725,6 +725,19 @@ describe("file preview over the socket (#214)", () => {
     client.close();
   });
 
+  it("any other command sent after a preview ends the preview's claim on a bad_command", () => {
+    const { socket, client } = open();
+    list(socket, ["a.txt"]);
+    client.send({ type: "preview", path: "a.txt" });
+    useStore.getState().previewAsked("a.txt");
+    expect(useStore.getState().previewLast).toBe(true);
+    client.send({ type: "interrupt" });
+    expect(useStore.getState().previewLast).toBe(false);
+    socket.onmessage!({ data: JSON.stringify({ type: "error", code: "bad_command" }) });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    client.close();
+  });
+
   it("Rule #21: a preview frame, its name and its text are never logged", () => {
     const spies = (["info", "warn", "error", "log", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
     const { socket, client } = open();

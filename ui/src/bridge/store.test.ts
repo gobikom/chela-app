@@ -418,17 +418,26 @@ describe("file preview (#214)", () => {
     expect(useStore.getState().previewsOut).toEqual([]);
   });
 
-  it("an unnamed refusal belongs to the open request only when it is the only one out", () => {
+  it("an unnamed refusal answers the newest request: the older read stays out and its text is not swallowed", () => {
     list(["a.txt", "b.txt"]);
+    ask("a.txt"); // its read is in flight
+    ask("b.txt");
+    reply({ path: "", refused: "not_listed" }); // sent at once, before any read: it is b.txt's
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "not_listed" });
+    expect(useStore.getState().previewsOut).toEqual(["a.txt"]);
+    reply({ path: "a.txt", text: "alpha" }); // a.txt's own answer is its read finishing: it settles its request
+    expect(useStore.getState().previewsOut).toEqual([]);
+    // picking a.txt again shows its text
+    ask("a.txt");
+    reply({ path: "a.txt", text: "alpha" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "alpha" });
+  });
+
+  it("an unnamed refusal for the only request out answers it", () => {
+    list(["a.txt"]);
     ask("a.txt");
     reply({ path: "", refused: "unavailable" });
     expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
-    ask("a.txt");
-    ask("b.txt");
-    reply({ path: "", refused: "not_listed" }); // which of the two it answers is unknown: b.txt keeps loading
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
-    reply({ path: "b.txt", text: "bee" });
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
   });
 
   it("an answer for a file that is not on screen, or after the request was dropped, is ignored", () => {
@@ -512,16 +521,28 @@ describe("file preview (#214)", () => {
     expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
   });
 
-  it("a command refused with bad_command answers the oldest request out; the last one ends a loading preview", () => {
+  it("a bad_command right after a preview answers the newest request; a loading preview then ends as unavailable", () => {
     list(["a.txt", "b.txt"]);
     ask("a.txt");
     ask("b.txt");
     useStore.getState().apply({ type: "error", code: "bad_command" });
-    expect(useStore.getState().previewsOut).toEqual(["b.txt"]);
-    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
-    useStore.getState().apply({ type: "error", code: "bad_command" });
-    expect(useStore.getState().previewsOut).toEqual([]);
+    expect(useStore.getState().previewsOut).toEqual(["a.txt"]);
     expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "unavailable" });
+  });
+
+  it("a bad_command after a newer non-preview command never settles a preview that is in flight", () => {
+    list(["a.txt"]);
+    ask("a.txt");
+    useStore.getState().noteCommand(); // a prompt (or a stop, or an approval reply) was sent after it
+    useStore.getState().apply({ type: "error", code: "bad_command" });
+    expect(useStore.getState().previewsOut).toEqual(["a.txt"]);
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    reply({ path: "a.txt", text: "still comes" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "still comes" });
+    // asking again makes a preview the latest command again
+    ask("a.txt");
+    useStore.getState().apply({ type: "error", code: "bad_command" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
   });
 
   it("a late named busy for a path asked again does not swallow the real reply", () => {

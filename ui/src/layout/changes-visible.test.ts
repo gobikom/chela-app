@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { visible } from "./changes-data";
 
@@ -75,8 +77,26 @@ describe("visible(): hidden characters are shown, never drawn raw (B15)", () => 
     ]);
   });
 
-  it("leaves visible code points alone: braille blank, object replacement, emoji, astral, spaces", () => {
-    const text = "\u2800\uFFFC\u{1F600}\u{10FFFF}\u00A0\u2003 \u00E9 \u0E01\u0E31";
+  it("shows the blank glyphs the bridge name rule treats as invisible: braille blank, U+FFFC, U+303F, U+16FE4, U+1D159", () => {
+    for (const cp of [0x2800, 0xfffc, 0x303f, 0x16fe4, 0x1d159]) {
+      expect(visible("a" + String.fromCodePoint(cp) + "b").map((part) => part.text), "U+" + cp.toString(16)).toEqual(["a", token(cp), "b"]);
+    }
+  });
+
+  it("covers every range of the bridge's shared 'invisible' list (scripts/name-chars.json)", () => {
+    const shared = JSON.parse(readFileSync(resolve(process.cwd(), "../scripts/name-chars.json"), "utf8")) as { invisible: [string, string][] };
+    expect(shared.invisible.length).toBeGreaterThan(10);
+    const missed: string[] = [];
+    for (const [from, to] of shared.invisible) {
+      for (let cp = parseInt(from.slice(2), 16); cp <= parseInt(to.slice(2), 16); cp++) {
+        if (visible("a" + String.fromCodePoint(cp)).length !== 2) missed.push("U+" + cp.toString(16));
+      }
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it("leaves visible code points alone: emoji, astral, spaces, Thai and accents", () => {
+    const text = "\u{1F600}\u{10FFFF}\u00A0\u2003 \u00E9 \u0E01\u0E31 \u2588";
     expect(visible(text)).toEqual([{ text, marker: false }]);
   });
 

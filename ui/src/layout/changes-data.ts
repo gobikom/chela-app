@@ -61,11 +61,13 @@ export type PreviewPart = { text: string; marker: boolean };
  * What a preview must show, not draw (B15): every control (Cc, except newline and tab), format (Cf: bidi controls and
  * isolates, zero-width characters, the soft hyphen, the Arabic letter mark, BOM, tags), line and paragraph separator
  * (Zl, Zp) and default-ignorable code point (invisible fillers such as U+3164 and U+FFA0, variation selectors, U+034F).
- * Any of them could reorder, hide or fake text. A braille blank (U+2800) and the object replacement character (U+FFFC)
- * draw something, so they stay.
+ * Any of them could reorder, hide or fake text. Also the blank glyphs the bridge's name rule treats as invisible
+ * (scripts/name-chars.json "invisible": U+2800 braille blank, U+FFFC, which WebKit and Blink draw with zero width,
+ * U+303F, U+16FE4, U+1D159); changes-visible.test.ts checks every range of that list.
  */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
-const hidden = (char: string) => char !== "\n" && char !== "\t" && HIDDEN.test(char);
+const BLANK = new Set([0x2800, 0x303f, 0xfffc, 0x16fe4, 0x1d159]);
+const hidden = (char: string) => char !== "\n" && char !== "\t" && (HIDDEN.test(char) || BLANK.has(char.codePointAt(0) ?? 0));
 
 /** The stand-in for one hidden character, such as "⟨U+202E⟩". */
 const token = (cp: number) => `⟨U+${cp.toString(16).toUpperCase().padStart(4, "0")}⟩`;
