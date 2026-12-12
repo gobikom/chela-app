@@ -1,7 +1,8 @@
 //! #215: files changed by commands (not by chela's file tools) are listed, from an in-process
 //! comparison of the task folder before a prompt and after its turn. The folder is the rig's
-//! own temp dir, never a shared one.
-#![cfg(unix)]
+//! own temp dir, never a shared one. Compared only where the task's commands are confined to
+//! the folder (macOS) and only for prompts sent while chela is idle.
+#![cfg(target_os = "macos")]
 mod support;
 use chela_bridge::{changes::ChangedFiles, wire};
 use std::time::Duration;
@@ -96,24 +97,19 @@ async fn commands_that_create_edit_and_delete_files_are_listed() {
     assert!(changed.unlisted);
 }
 
+/// Off the confined presets bash may move a folder out mid-walk, so nothing is compared: the
+/// list is what it was before #215 (no rows from commands, the unlisted line stays).
 #[tokio::test]
-async fn an_unconfined_task_lists_the_names_but_keeps_the_unlisted_line() {
+async fn an_unconfined_task_takes_no_snapshot() {
     let _turn = TURNS.lock().await;
-    let rig = rig_task(
-        &turn(SHELL),
-        wire::WRITE_TIMEOUT,
-        None,
-        Some(wire::SandboxPreset::DangerFullAccess),
-    )
-    .await;
-    std::fs::write(rig.work().join("b.txt"), "b").unwrap();
-    std::fs::write(rig.work().join("c.txt"), "c").unwrap();
-    let changed = run(&rig).await;
-    assert_eq!(
-        sorted(changed.files),
-        ["a.txt", "b.txt", "c.txt", "sub/d.txt"]
-    );
-    assert!(changed.unlisted, "commands could change files elsewhere");
+    for sandbox in [None, Some(wire::SandboxPreset::DangerFullAccess)] {
+        let rig = rig_task(&turn(SHELL), wire::WRITE_TIMEOUT, None, sandbox).await;
+        std::fs::write(rig.work().join("b.txt"), "b").unwrap();
+        std::fs::write(rig.work().join("c.txt"), "c").unwrap();
+        let changed = run(&rig).await;
+        assert!(changed.files.is_empty(), "{changed:?}");
+        assert!(changed.unlisted, "commands could change files elsewhere");
+    }
 }
 
 #[tokio::test]
@@ -254,15 +250,17 @@ async fn settled(rig: &Rig) -> ChangedFiles {
     rig.changes().borrow().clone()
 }
 
-/// A prompt queued behind a running turn is compared from the end of that turn, not from a
-/// baseline taken when it was sent (or none at all).
+/// A prompt sent while a turn runs is not compared, and neither is the turn it was sent
+/// during: both would list what changed while chela was idle as the turn's own.
 #[tokio::test]
-async fn a_queued_prompt_is_compared_from_the_previous_turns_end() {
+async fn a_queued_prompt_and_the_turn_it_waited_behind_get_no_rows() {
     let _turn = TURNS.lock().await;
     let body = script(&[
         READ.into(),
         emit(START),
         READ.into(), // the queued prompt
+        "echo x > \"$W/a.txt\"".into(),
+        emit(BASH),
         emit(END),
         "sleep 0.5".into(),
         emit(START),
@@ -276,7 +274,42 @@ async fn a_queued_prompt_is_compared_from_the_previous_turns_end() {
     until(&mut ws, "turn_started", 1).await;
     send(&mut ws, PROMPT).await;
     until(&mut ws, "turn_ended", 2).await;
-    assert_eq!(settled(&rig).await.files, ["b.txt"]);
+    let changed = settled(&rig).await;
+    assert!(changed.files.is_empty(), "{changed:?}");
+    assert!(changed.unlisted);
+}
+
+/// What changes while chela is idle is never listed: each idle-sent prompt takes a fresh
+/// baseline, so the next turn is not charged with it.
+#[tokio::test]
+async fn an_edit_made_while_idle_between_turns_is_never_listed() {
+    let _turn = TURNS.lock().await;
+    let turn_of = |name: &str| {
+        vec![
+            READ.to_string(),
+            emit(START),
+            format!("echo x > \"$W/{name}\""),
+            emit(BASH),
+            emit(END),
+        ]
+    };
+    let mut parts = turn_of("a.txt");
+    parts.extend(turn_of("c.txt"));
+    let rig = rig_task(
+        &script(&parts),
+        wire::WRITE_TIMEOUT,
+        None,
+        wire::DEFAULT_SANDBOX,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_ended", 1).await;
+    assert_eq!(settled(&rig).await.files, ["a.txt"]);
+    std::fs::write(rig.work().join("between.txt"), "x").unwrap();
+    send(&mut ws, PROMPT).await;
+    until(&mut ws, "turn_ended", 1).await;
+    assert_eq!(sorted(settled(&rig).await.files), ["a.txt", "c.txt"]);
 }
 
 /// An interrupt's rejected ack, arriving after the next prompt was sent, does not touch that
@@ -327,71 +360,4 @@ async fn a_rejected_ack_for_the_prompt_drops_its_baseline() {
     send(&mut ws, PROMPT).await;
     until(&mut ws, "turn_ended", 1).await;
     assert_eq!(settled(&rig).await.files, ["c.txt"]);
-}
-
-/// If the walk after the previous turn did not finish, the queued turn has nothing to start
-/// from and adds no rows (never an older baseline).
-#[tokio::test]
-async fn a_queued_prompt_after_an_incomplete_walk_gets_no_rows() {
-    let _turn = TURNS.lock().await;
-    // Deeper than the walk goes: the walk after the first turn is incomplete.
-    let deep = "p=\"$W\"; for i in $(seq 1 40); do p=\"$p/d\"; done; mkdir -p \"$p\"";
-    let body = script(&[
-        READ.into(),
-        emit(START),
-        READ.into(),
-        deep.into(),
-        emit(END),
-        "sleep 0.5".into(),
-        emit(START),
-        "echo x > \"$W/b.txt\"".into(),
-        emit(BASH),
-        emit(END),
-    ]);
-    let rig = rig_task(&body, wire::WRITE_TIMEOUT, None, wire::DEFAULT_SANDBOX).await;
-    let mut ws = rig.connect().await;
-    send(&mut ws, PROMPT).await;
-    until(&mut ws, "turn_started", 1).await;
-    send(&mut ws, PROMPT).await;
-    until(&mut ws, "turn_ended", 2).await;
-    let changed = settled(&rig).await;
-    assert!(changed.files.is_empty(), "{changed:?}");
-}
-
-/// Two prompts queued in a row: each turn is compared from the end of the one before it.
-#[tokio::test]
-async fn two_queued_prompts_each_chain_from_the_turn_before() {
-    let _turn = TURNS.lock().await;
-    let turn_of = |name: &str| {
-        vec![
-            "sleep 0.5".to_string(),
-            emit(START),
-            format!("echo x > \"$W/{name}\""),
-            emit(BASH),
-            emit(END),
-        ]
-    };
-    let mut parts = vec![
-        READ.to_string(),
-        emit(START),
-        READ.into(),
-        READ.into(),
-        emit(END),
-    ];
-    parts.extend(turn_of("b.txt"));
-    parts.extend(turn_of("c.txt"));
-    let rig = rig_task(
-        &script(&parts),
-        wire::WRITE_TIMEOUT,
-        None,
-        wire::DEFAULT_SANDBOX,
-    )
-    .await;
-    let mut ws = rig.connect().await;
-    send(&mut ws, PROMPT).await;
-    until(&mut ws, "turn_started", 1).await;
-    send(&mut ws, PROMPT).await;
-    send(&mut ws, PROMPT).await;
-    until(&mut ws, "turn_ended", 3).await;
-    assert_eq!(sorted(settled(&rig).await.files), ["b.txt", "c.txt"]);
 }

@@ -12,7 +12,8 @@
 //! while a walk runs can make the walk incomplete but can never make it read outside the
 //! folder, and no path string is resolved after the pin. Every walk is bounded in entries
 //! visited (skipped and failed ones count), depth, bytes of names held and wall time, and its
-//! concurrency slot is released when the blocking task really ends. When a walk cannot finish
+//! concurrency slot is released when its walk thread really ends (a detached `std` thread, never
+//! a runtime blocking-pool task, so a stalled walk cannot hold up runtime shutdown). When a walk cannot finish
 //! the snapshot is incomplete and [`diff`] reports nothing, so a partial walk adds no rows.
 //! Nothing is logged here. Names leave this module as text only; the name rule is applied by
 //! `changes.rs` (`ChangeSet::add_relative`). Only Unix has handles to pin: elsewhere there is
@@ -40,9 +41,9 @@ pub(crate) const MAX_ENTRIES: usize = 20_000;
 pub(crate) const MAX_DEPTH: usize = 32;
 /// Most bytes of names one snapshot holds (its keys); more makes the snapshot incomplete.
 pub(crate) const MAX_NAME_BYTES: usize = 4 * 1024 * 1024;
-/// Walks that may run on the blocking pool at once, including ones a caller stopped waiting
+/// Walks that may run on their threads at once, including ones a caller stopped waiting
 /// for. A walk past its wait cannot be cancelled, so a hung mount could otherwise pile up
-/// blocking threads one prompt at a time.
+/// threads one prompt at a time.
 const MAX_WALKS: usize = 2;
 static WALKS: AtomicUsize = AtomicUsize::new(0);
 
@@ -350,10 +351,13 @@ impl Drop for Slot {
     }
 }
 
-/// [`take`] on the blocking pool, bounded: with no free walk slot, past `wait`, or on a panic,
-/// the snapshot is incomplete (the caller then adds nothing). The slot belongs to the blocking
-/// task, so it is released when the walk really ends, never earlier and never held by a caller
-/// that stopped waiting.
+/// [`take`] on its own detached `std` thread, bounded: with no free walk slot, past `wait`, on a
+/// panic, or when no thread can be started, the snapshot is incomplete (the caller then adds
+/// nothing). A walk past its wait cannot be cancelled, and it must never keep the runtime from
+/// shutting down, so it is not on the runtime's blocking pool: the thread is detached and sends
+/// its result over a oneshot the waiting side may drop. The slot belongs to the thread, so it
+/// is released when the walk really ends, never earlier and never held by a caller that
+/// stopped waiting.
 pub(crate) async fn take_bounded(pin: Arc<Pin>, budget: Duration, wait: Duration) -> Snapshot {
     take_counted(&WALKS, pin, budget, wait).await
 }
@@ -367,13 +371,37 @@ async fn take_counted(
     let Some(slot) = Slot::take(counter) else {
         return Snapshot::default();
     };
-    let task = tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        take(&pin, budget)
-    });
-    match tokio::time::timeout(wait, task).await {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("chela-snapshot".into())
+        .spawn(move || {
+            let _slot = slot;
+            #[cfg(test)]
+            stall(&pin);
+            // The receiver is gone when the caller stopped waiting.
+            let _ = tx.send(take(&pin, budget));
+        });
+    // The handle is dropped on purpose (detached). If no thread started, the closure, and so
+    // the slot, was dropped with the error.
+    if spawned.is_err() {
+        return Snapshot::default();
+    }
+    match tokio::time::timeout(wait, rx).await {
         Ok(Ok(snapshot)) => snapshot,
         Ok(Err(_)) | Err(_) => Snapshot::default(),
+    }
+}
+
+/// Test-only: folders whose walks hold still until their id is removed (a hung mount).
+#[cfg(test)]
+static STALLED: std::sync::Mutex<Vec<RootId>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn stall(pin: &Pin) {
+    let held = || STALLED.lock().unwrap().contains(&pin.id);
+    let end = Instant::now() + Duration::from_secs(30);
+    while held() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -784,6 +812,43 @@ mod tests {
         drop(held);
         let ok = take_counted(&LOCAL, p, BUDGET, Duration::from_secs(2)).await;
         assert!(ok.complete);
+        assert_eq!(LOCAL.load(Ordering::Acquire), 0, "the slot is released");
+    }
+
+    #[test]
+    fn a_stalled_walk_does_not_keep_the_runtime_from_shutting_down() {
+        let d = dir();
+        put(d.path(), "a.txt", "x");
+        let p = Arc::new(pin(d.path()));
+        static LOCAL: AtomicUsize = AtomicUsize::new(0);
+        STALLED.lock().unwrap().push(p.id);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let snap = rt.block_on(take_counted(
+            &LOCAL,
+            p.clone(),
+            BUDGET,
+            Duration::from_millis(100),
+        ));
+        assert!(!snap.complete, "past its wait the snapshot is incomplete");
+        assert_eq!(
+            LOCAL.load(Ordering::Acquire),
+            1,
+            "the walk is still stalled"
+        );
+        let started = Instant::now();
+        drop(rt);
+        let took = started.elapsed();
+        // Release the stalled thread whatever the assert says.
+        STALLED.lock().unwrap().retain(|id| *id != p.id);
+        assert!(took < Duration::from_secs(1), "runtime drop took {took:?}");
+        let end = Instant::now() + Duration::from_secs(5);
+        while LOCAL.load(Ordering::Acquire) != 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(LOCAL.load(Ordering::Acquire), 0, "the slot is released");
     }
 

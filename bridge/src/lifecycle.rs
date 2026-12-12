@@ -372,14 +372,17 @@ const AFTER_WAIT: Duration = Duration::from_secs(6);
 type Compared = (u64, Option<Vec<Vec<String>>>);
 
 impl FolderWatch {
-    /// `None` (no comparison, today's behaviour) for a read-only task (nothing can change),
+    /// `None` (no comparison, today's behaviour) unless the task's commands are confined to the
+    /// folder (`wire::confines`: with bash free to move a directory out of the folder mid-walk,
+    /// a walk could list names from outside it), and for a read-only task (nothing can change),
     /// when the launch handle cannot be duplicated or no longer has its launch identity, or
     /// where there are no handles.
     fn of(
         folder: &crate::folder::Pinned,
         sandbox: Option<crate::wire::SandboxPreset>,
     ) -> Option<Self> {
-        if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
+        if !crate::wire::confines(sandbox) || sandbox == Some(crate::wire::SandboxPreset::ReadOnly)
+        {
             return None;
         }
         Some(Self {
@@ -395,33 +398,17 @@ impl FolderWatch {
         snap.is_complete().then(|| Arc::new(snap))
     }
 
-    /// Walks again beside the driver and sends the comparison back, tagged with its turn. The
-    /// walk is also handed on through `next` (`Some(None)`: incomplete), so a prompt that was
-    /// queued behind this turn starts from it. `next` is always answered, or dropped on a panic.
+    /// Walks again beside the driver and sends the comparison back, tagged with its turn.
     fn after(
         &self,
-        before: Before,
+        before: Arc<crate::snapshot::Snapshot>,
         turn: u64,
         done: mpsc::Sender<Compared>,
-        next: watch::Sender<Walk>,
     ) {
         let pin = self.pin.clone();
         tokio::spawn(async move {
-            let after =
-                Arc::new(crate::snapshot::take_bounded(pin, AFTER_BUDGET, AFTER_WAIT).await);
-            // Before waiting on this turn's own baseline: a later turn may be waiting on this walk.
-            let _ = next.send(Some(after.is_complete().then(|| after.clone())));
-            let base = match before {
-                Before::Walked(snap) => Some(snap),
-                // The previous turn's walk always answers (it is bounded) or is dropped.
-                Before::Chain(mut rx) => rx
-                    .wait_for(Option::is_some)
-                    .await
-                    .ok()
-                    .and_then(|v| v.clone().flatten()),
-                Before::None => None,
-            };
-            let changed = base.and_then(|b| crate::snapshot::diff(&b, &after));
+            let after = crate::snapshot::take_bounded(pin, AFTER_BUDGET, AFTER_WAIT).await;
+            let changed = crate::snapshot::diff(&before, &after);
             // Counts only, never a path.
             tracing::debug!(
                 after = after.len(),
@@ -434,57 +421,31 @@ impl FolderWatch {
     }
 }
 
-/// The finished walk of a turn, for the prompt queued behind it: unset while it runs, then the
-/// walk if it was complete.
-type Walk = Option<Option<Arc<crate::snapshot::Snapshot>>>;
-
-/// What an open turn is compared against.
-enum Before {
-    /// Nothing safe to compare with: the turn adds no rows.
-    None,
-    /// The walk taken when its own prompt was sent with no turn open or queued.
-    Walked(Arc<crate::snapshot::Snapshot>),
-    /// The prompt was queued behind another: the previous turn's walk after it ended.
-    Chain(watch::Receiver<Walk>),
-}
-
-/// How a prompt written to chela will be compared, until a turn start claims it.
-enum Base {
-    Walked(Arc<crate::snapshot::Snapshot>),
-    /// Sent while a turn was open or another prompt was waiting.
-    Queued,
-    None,
+/// The turn that is open: what it is compared against, if anything, and whether another prompt
+/// was sent while it ran (then its rows could include that prompt's edits, so it adds none).
+struct Open {
+    before: Option<Arc<crate::snapshot::Snapshot>>,
+    tainted: bool,
 }
 
 /// A prompt written to chela whose turn has not started. `id` is the frame id chela's
-/// `input_ack` echoes; only an ack with that id can drop it.
+/// `input_ack` echoes; only an ack with that id can drop it. `before` is its own baseline: set
+/// only when it was sent with no turn open and no other prompt waiting.
 struct Sent {
     id: String,
-    base: Base,
+    before: Option<Arc<crate::snapshot::Snapshot>>,
 }
 
-/// What a turn start takes from the prompts waiting: the one baseline it can be matched to, or
-/// `None` (no rows). One prompt: its own. Several: only when every one is queued behind a turn
-/// (they all chain from the previous walk, whichever of them started); a walked baseline among
-/// several cannot be told apart from a prompt chela dropped, so it is not used.
-fn claim_before(
-    sent: &mut Vec<Sent>,
-    last: Option<&(u64, watch::Receiver<Walk>)>,
-    turn: u64,
-) -> Before {
+/// What a turn start takes from the prompts waiting: the baseline of the one prompt it can be
+/// matched to, or `None` (no rows). Only a lone prompt is matched: with several waiting, a turn
+/// cannot be told apart from a prompt chela dropped, and a later one was sent after this one's
+/// baseline was taken.
+fn claim_before(sent: &mut Vec<Sent>) -> Option<Arc<crate::snapshot::Snapshot>> {
     if sent.is_empty() {
-        return Before::None;
+        return None;
     }
     let first = sent.remove(0);
-    match first.base {
-        Base::Walked(snap) if sent.is_empty() => return Before::Walked(snap),
-        Base::Queued if sent.iter().all(|s| matches!(s.base, Base::Queued)) => {}
-        _ => return Before::None,
-    }
-    match last {
-        Some((of, rx)) if of + 1 == turn => Before::Chain(rx.clone()),
-        _ => Before::None,
-    }
+    if sent.is_empty() { first.before } else { None }
 }
 
 /// Whether a chela event ends the turn, as `Session::end_turn` is called for it.
@@ -563,14 +524,13 @@ async fn drive(
         None => Session::default(),
     };
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
-    // What the open turn (if any) is compared against; the number of the latest turn; the
-    // prompts written whose turn has not started, each with its own baseline bound to its frame
-    // id; and the latest turn's finished walk, for a prompt queued behind it (#215).
-    let (mut open, mut turn, mut sent, mut last_walk, (compared, mut results)) = (
-        None::<Before>,
+    // The open turn (if any) with what it is compared against; the number of the latest turn;
+    // and the prompts written whose turn has not started, each with its own baseline bound to
+    // its frame id (#215).
+    let (mut open, mut turn, mut sent, (compared, mut results)) = (
+        None::<Open>,
         0u64,
         Vec::<Sent>::new(),
-        None::<(u64, watch::Receiver<Walk>)>,
         mpsc::channel::<Compared>(4),
     );
     let (mut reader_done, mut write_failed) = (false, false);
@@ -676,20 +636,14 @@ async fn drive(
                 publish(&session);
                 if starts && state.watch.is_some() {
                     turn += 1;
-                    open = Some(claim_before(&mut sent, last_walk.as_ref(), turn));
+                    open = Some(Open { before: claim_before(&mut sent), tainted: false });
                 }
                 if ends_turn(&event)
                     && let Some(was) = open.take()
                     && let Some(watch) = &state.watch
+                    && let Some(before) = was.before.filter(|_| !was.tainted)
                 {
-                    // Walk again if this turn can be compared, or a queued prompt will start from it.
-                    if matches!(was, Before::None) && sent.is_empty() {
-                        last_walk = None;
-                    } else {
-                        let (tx, rx) = watch::channel(None);
-                        last_walk = Some((turn, rx));
-                        watch.after(was, turn, compared.clone(), tx);
-                    }
+                    watch.after(before, turn, compared.clone());
                 }
                 for body in session.take_auto_denials() {
                     let Some(claim) = exit.claim_command() else {
@@ -728,15 +682,20 @@ async fn drive(
                     UiCommand::Prompt { text } => {
                         // Bound to this frame's id, so only an ack for it can drop its baseline.
                         let id = format!("bridge-prompt-{n}");
-                        let base = match &state.watch {
-                            None => None,
-                            // Queued behind a turn or another prompt: its baseline is the walk
-                            // after the previous turn, never one taken here.
-                            Some(_) if open.is_some() || !sent.is_empty() => Some(Base::Queued),
-                            Some(watch) => Some(watch.before().await.map_or(Base::None, Base::Walked)),
-                        };
-                        if let Some(base) = base {
-                            sent.push(Sent { id: id.clone(), base });
+                        if let Some(watch) = &state.watch {
+                            // Only a prompt sent while idle is compared (its baseline is taken
+                            // here). One sent behind a turn or another prompt gets none, and
+                            // the turn it was sent during adds no rows either: what changed
+                            // while chela was idle would show up as that turn's.
+                            let before = match (&mut open, sent.is_empty()) {
+                                (None, true) => watch.before().await,
+                                (Some(turn_open), _) => {
+                                    turn_open.tainted = true;
+                                    None
+                                }
+                                (None, false) => None,
+                            };
+                            sent.push(Sent { id: id.clone(), before });
                         }
                         let result = input.send_claimed(claim, "prompt", Some(&id), json!({"text": text})).await;
                         if result.is_err() {
@@ -1399,20 +1358,46 @@ mod watch_tests {
     use crate::wire::SandboxPreset;
 
     #[test]
-    fn a_folder_is_compared_unless_read_only_or_the_handle_is_not_the_launch_one() {
+    fn a_folder_is_compared_only_when_the_task_is_confined_to_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let pinned = crate::folder::pin(&root).unwrap();
         let watch = |p: &crate::folder::Pinned, sandbox| FolderWatch::of(p, sandbox);
-        assert!(watch(&pinned, Some(SandboxPreset::WorkspaceWrite)).is_some());
-        assert!(watch(&pinned, None).is_some());
+        // Compared exactly where the task's commands cannot leave the folder (macOS).
+        assert_eq!(
+            watch(&pinned, Some(SandboxPreset::WorkspaceWrite)).is_some(),
+            crate::wire::confines(Some(SandboxPreset::WorkspaceWrite)),
+        );
+        assert!(watch(&pinned, None).is_none(), "unknown sandbox");
         assert!(watch(&pinned, Some(SandboxPreset::ReadOnly)).is_none());
-        assert!(watch(&pinned, Some(SandboxPreset::DangerFullAccess)).is_some());
+        assert!(watch(&pinned, Some(SandboxPreset::DangerFullAccess)).is_none());
         let other = pinned.clone().with_other_identity();
         assert!(
-            watch(&other, None).is_none(),
+            watch(&other, Some(SandboxPreset::WorkspaceWrite)).is_none(),
             "not the directory chela entered"
         );
+    }
+
+    fn sent(id: &str, walked: bool) -> Sent {
+        Sent {
+            id: id.into(),
+            before: walked.then(|| Arc::new(crate::snapshot::Snapshot::default())),
+        }
+    }
+
+    #[test]
+    fn a_turn_takes_the_baseline_of_a_lone_idle_prompt_only() {
+        let mut one = vec![sent("a", true)];
+        assert!(claim_before(&mut one).is_some());
+        assert!(one.is_empty());
+        // A prompt sent behind a turn has no baseline.
+        assert!(claim_before(&mut vec![sent("a", false)]).is_none());
+        // Another prompt was sent before the turn started: the turn cannot be told from a
+        // dropped prompt, so it is not compared; the later prompt stays for its own turn.
+        let mut two = vec![sent("a", true), sent("b", false)];
+        assert!(claim_before(&mut two).is_none());
+        assert_eq!(two.len(), 1);
+        assert!(claim_before(&mut Vec::new()).is_none());
     }
 
     #[test]
