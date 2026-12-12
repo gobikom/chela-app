@@ -252,6 +252,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const inputDisabled = !interactive || connection === "terminal";
   const composerProps = {
     disabled: inputDisabled,
+    // #259: Esc never stops the reply; Stop is the visible button.
+    cancelOnEscape: false,
     rows: 1,
     // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
     maxRows: 6,
