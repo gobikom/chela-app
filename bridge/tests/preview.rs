@@ -361,6 +361,7 @@ async fn preview_refuses_env() {
         ".netrc",
         ".git/config",
         ".git/hooks/pre-commit",
+        "sub/.git/config",
     ];
     let (_rig, mut ws, _) = listed(&names, NONE, ":", |work| {
         for name in names {

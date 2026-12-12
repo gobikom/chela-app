@@ -75,15 +75,17 @@ impl Refusal {
 ///
 /// Names: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `id_rsa*`, `id_ed25519*`,
 /// `id_ecdsa*`, `credentials*` (so `.aws/credentials` too), `.netrc`, `.npmrc`, `.pypirc`,
-/// `.git-credentials`; anything under a `.ssh` folder; and anything under the folder's own
-/// top-level `.git` (its config can hold tokens).
+/// `.git-credentials`; anything under a `.ssh` folder; and any path with a `.git` component (its config can hold
+/// tokens).
 pub(crate) fn secret_name(rel: &str) -> bool {
     let lower = rel.to_lowercase();
     let mut parts = lower.split('/');
     let Some(name) = parts.next_back() else {
         return false;
     };
-    if lower.split('/').next() == Some(".git") || parts.any(|dir| dir == ".ssh") {
+    // A `.git` at any depth (a nested repository or submodule too) is a secret, the name of a
+    // plain file `.git` included; `.ssh` only as a folder.
+    if name == ".git" || parts.any(|dir| matches!(dir, ".git" | ".ssh")) {
         return true;
     }
     const PREFIXES: [&str; 6] = [
@@ -409,6 +411,9 @@ mod tests {
             ".GIT/hooks/pre-commit",
             ".git/refs/heads/main",
             ".git",
+            "sub/.git/config",
+            "a/b/.GIT/config",
+            "vendor/lib/.git",
         ];
         for name in secret {
             assert!(secret_name(name), "{name} must be hidden");
