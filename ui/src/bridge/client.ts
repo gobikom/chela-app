@@ -200,10 +200,15 @@ export function connect({
       const reason = describeDrop(frame);
       console.warn("chela-app: dropped frame", reason);
       // An unreadable reply that names the request in flight settles it (so the queue never sticks); it is not a chat error.
+      // Any frame type counts, if it carries that id. A preview-shaped frame with another id is ignored; any other
+      // malformed frame with another id is still a dropped frame.
       if (frame?.kind === "malformed" && frame.previewId !== undefined) {
-        store().previewUnreadable(frame.previewId);
-        pumpPreview(current);
-        return;
+        const inFlight = store().previewOut?.id === frame.previewId;
+        if (inFlight) store().previewUnreadable(frame.previewId);
+        if (inFlight || frame.cause.startsWith("preview.")) {
+          pumpPreview(current);
+          return;
+        }
       }
       store().drop(reason);
     };

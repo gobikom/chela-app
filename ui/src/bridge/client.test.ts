@@ -817,6 +817,31 @@ describe("file preview over the socket (#214)", () => {
     client.close();
   });
 
+  it("any unreadable frame carrying the in-flight id settles it and unblocks the queue, and none of its text is shown or logged", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bad: Array<[string, (id: string) => object]> = [
+      ["error with a non-string code", (id) => ({ type: "error", code: 7, id, note: "SYNTHETIC_text" })],
+      ["error with no code", (id) => ({ type: "error", id, note: "SYNTHETIC_text" })],
+      ["preview with a wrong-type path", (id) => ({ type: "preview", id, path: 5, text: "SYNTHETIC_text" })],
+    ];
+    for (const [label, make] of bad) {
+      const { socket, client } = open();
+      list(socket, ["a.txt", "b.txt"]);
+      const a = pick(client, "a.txt")!;
+      pick(client, "b.txt");
+      frame(socket, make("other-id")); // not in flight: never settles it
+      expect(socket.sent, label).toHaveLength(1);
+      frame(socket, make(a));
+      const out = sent(socket);
+      expect(out.map((c) => c.path), label).toEqual(["a.txt", "b.txt"]);
+      frame(socket, { type: "preview", id: out[1]!.id, path: "b.txt", text: "bee" });
+      expect(useStore.getState().preview, label).toEqual({ path: "b.txt", status: "text", text: "bee" });
+      expect(JSON.stringify(useStore.getState()), label).not.toContain("SYNTHETIC_text");
+      client.close();
+    }
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("SYNTHETIC_text");
+  });
+
   it("a bad_command with no id, or after a newer command, never settles a preview in flight", () => {
     const { socket, client } = open();
     list(socket, ["a.txt"]);

@@ -190,7 +190,22 @@ export type Classified =
   | { kind: "ignored-activity"; reason: "malformed-category" | "unknown-category" }
   | { kind: "malformed"; cause: string; /** A `preview` reply that could not be read, with the id it carries. */ previewId?: string };
 
+/**
+ * Any frame that fails validation but carries an `id` shaped like a preview id (1-32 of `[A-Za-z0-9_-]`) is surfaced as
+ * unreadable with that id, whatever its type, so the request in flight can be settled and the queue never sticks. Only
+ * the id is kept, never any other text of the frame.
+ */
 export function classifyEvent(raw: string): Classified {
+  const c = classifyInner(raw);
+  if (c.kind !== "malformed" || c.previewId !== undefined) return c;
+  try {
+    const id = (JSON.parse(raw) as { id?: unknown } | null)?.id;
+    if (typeof id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(id)) return { ...c, previewId: id };
+  } catch { /* the cause is already "json" */ }
+  return c;
+}
+
+function classifyInner(raw: string): Classified {
   let value: unknown;
   try {
     value = JSON.parse(raw);

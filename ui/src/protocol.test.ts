@@ -404,6 +404,15 @@ describe("preview frames (#214)", () => {
     expect(JSON.stringify(both)).not.toContain("SYNTHETIC_secret");
     expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a" }))).toEqual({ kind: "malformed", cause: "preview.refused", previewId: "r1" });
   });
+  it("any malformed frame of any type that carries a preview-shaped id surfaces only that id", () => {
+    expect(classifyEvent(JSON.stringify({ type: "error", code: 7, id: "r1", note: "SYNTHETIC_text" }))).toEqual({ kind: "malformed", cause: "error.code", previewId: "r1" });
+    expect(classifyEvent(JSON.stringify({ type: "error", id: "r1" }))).toEqual({ kind: "malformed", cause: "error.code", previewId: "r1" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: 5, text: "t" }))).toEqual({ kind: "malformed", cause: "preview.path", previewId: "r1" });
+    expect(classifyEvent(JSON.stringify({ type: "tool_started", id: "t-1" }))).toEqual({ kind: "malformed", cause: "tool_started.name", previewId: "t-1" });
+    for (const id of ["", "x".repeat(33), "a b", "a/b", 7, null]) {
+      expect(classifyEvent(JSON.stringify({ type: "error", code: 7, id })), String(id)).toEqual({ kind: "malformed", cause: "error.code" });
+    }
+  });
   it("keeps only the fixed fields, and reads an odd or newer refusal as unavailable", () => {
     expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a", text: "t", extra: "SYNTHETIC_TOKEN" })))
       .toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "a", text: "t" } });
