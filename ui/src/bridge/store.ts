@@ -105,7 +105,7 @@ export type State = {
   /**
    * The bridge's last `changed_files` snapshot for this task (replaced whole by each frame, kept across turns); null
    * until that frame arrives (an older bridge never sends it) and again whenever the socket changes, like
-   * `approvalStatus`. It lists only what chela's own file tools changed; `unlisted` says other tools may have changed more.
+   * `approvalStatus`. It lists what chela's file tools changed and what the bridge's folder comparison found; `unlisted` says other tools may have changed more.
    */
   changes: ChangedFiles | null;
   /**

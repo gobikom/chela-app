@@ -25,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -200,6 +200,21 @@ pub struct Handle {
     /// The files chela's file tools changed in this task (item 5; see `Session::changes`). A
     /// read-only mirror for controller sockets; kept after chela is gone.
     pub changes: watch::Sender<ChangedFiles>,
+    /// How many baseline walks have resolved (complete or not) in this task; `None` where the
+    /// folder is not compared. Lets a test write its fixture only once the turn's baseline is
+    /// taken. Read by nothing in the bridge.
+    #[doc(hidden)]
+    pub baselines: Option<watch::Sender<u64>>,
+    /// Test hooks like `baselines`: how many comparisons the driver has taken in, and how many
+    /// prompts a rejecting ack has dropped. Read by nothing in the bridge.
+    #[doc(hidden)]
+    pub compared: Option<watch::Sender<u64>>,
+    #[doc(hidden)]
+    pub dropped: Option<watch::Sender<u64>>,
+    /// Counts turns that ended with no comparison to make (a tainted turn, or a baseline that
+    /// was dropped, still pending or failed): the positive "no rows" decision.
+    #[doc(hidden)]
+    pub skipped: Option<watch::Sender<u64>>,
     /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
     pub(crate) approval_channel: bool,
     pub(crate) info: TaskInfo,
@@ -228,6 +243,10 @@ impl Handle {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             changes: watch::channel(ChangedFiles::default()).0,
+            baselines: None,
+            compared: None,
+            dropped: None,
+            skipped: None,
             approval_channel: true,
             info: TaskInfo {
                 folder: "/w".into(),
@@ -297,6 +316,11 @@ impl Handle {
 /// `root` is the canonical work folder chela runs in, used as text only to show changed files
 /// relative to it (`None`: unknown; absolute file-tool paths then count as outside).
 pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
+    let watch = FolderWatch::of(&wire.folder, info.sandbox);
+    let baselines = watch.as_ref().map(|w| w.resolved.clone());
+    let compared = watch.as_ref().map(|w| w.compared.clone());
+    let dropped = watch.as_ref().map(|w| w.dropped.clone());
+    let skipped = watch.as_ref().map(|w| w.skipped.clone());
     let counts = counts_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
@@ -319,6 +343,7 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
             sandbox_unavailable: sandbox_unavailable.clone(),
             changes: changes.clone(),
             root,
+            watch,
         },
     ));
     Handle {
@@ -328,6 +353,10 @@ pub fn spawn(wire: Wire, info: TaskInfo, root: Option<PathBuf>) -> Handle {
         approval,
         sandbox_unavailable,
         changes,
+        baselines,
+        compared,
+        dropped,
+        skipped,
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         info,
         counts,
@@ -346,6 +375,146 @@ struct Shared {
     changes: watch::Sender<ChangedFiles>,
     /// The task's canonical work folder, for `Session::with_root`.
     root: Option<PathBuf>,
+    /// Set when the folder is compared before and after each turn (#215).
+    watch: Option<FolderWatch>,
+}
+
+/// The folder a task is compared in, before a prompt and after its turn (#215). The bridge reads
+/// it in process only (see `snapshot`): no process is started and no link is followed. It holds
+/// the very directory handle chela was started in (a duplicate, checked against the launch
+/// identity); no walk resolves a path, so a folder swapped in after the start is never read.
+#[derive(Clone)]
+struct FolderWatch {
+    pin: std::sync::Arc<crate::snapshot::Pin>,
+    /// Counts resolved baselines (see [`Handle::baselines`]); nobody need be listening.
+    resolved: watch::Sender<u64>,
+    /// Test hooks (see [`Handle::compared`], [`Handle::dropped`]); nobody need be listening.
+    compared: watch::Sender<u64>,
+    dropped: watch::Sender<u64>,
+    skipped: watch::Sender<u64>,
+}
+
+/// Both walks run beside the driver, which never waits for one.
+const WALK_BUDGET: Duration = Duration::from_secs(5);
+// Unit tests stall a walk on purpose and must see the driver not wait for it: a wait this long
+// can only be passed structurally, never by the clock.
+#[cfg(not(test))]
+const WALK_WAIT: Duration = Duration::from_secs(6);
+#[cfg(test)]
+const WALK_WAIT: Duration = Duration::from_secs(600);
+
+/// A baseline walk that may still be running: `Some(snapshot)` once it finished complete,
+/// `None` if it could not. Read with `try_recv` at turn end; a walk still pending then gives
+/// the turn no rows.
+type Baseline = oneshot::Receiver<Option<Arc<crate::snapshot::Snapshot>>>;
+
+/// One finished comparison: the turn it belongs to, and the changed paths (`None`: incomplete).
+type Compared = (u64, Option<Vec<Vec<String>>>);
+
+impl FolderWatch {
+    /// `None` (no comparison, today's behaviour) unless the task's commands are confined to the
+    /// folder (`wire::confines`: with bash free to move a directory out of the folder mid-walk,
+    /// a walk could list names from outside it), and for a read-only task (nothing can change),
+    /// when the launch handle cannot be duplicated or no longer has its launch identity, or
+    /// where there are no handles.
+    fn of(
+        folder: &crate::folder::Pinned,
+        sandbox: Option<crate::wire::SandboxPreset>,
+    ) -> Option<Self> {
+        if !crate::wire::confines(sandbox) || sandbox == Some(crate::wire::SandboxPreset::ReadOnly)
+        {
+            return None;
+        }
+        Some(Self {
+            pin: std::sync::Arc::new(crate::snapshot::Pin::of(folder)?),
+            resolved: watch::channel(0).0,
+            compared: watch::channel(0).0,
+            dropped: watch::channel(0).0,
+            skipped: watch::channel(0).0,
+        })
+    }
+
+    /// Starts the walk before a prompt, detached, and returns at once: the driver never awaits a
+    /// walk, so chela's events (a final one included) are never held behind it. Only a complete
+    /// walk is kept: without it there is nothing to compare against and the turn adds no rows.
+    fn before(&self) -> Baseline {
+        let (tx, rx) = oneshot::channel();
+        let pin = self.pin.clone();
+        let resolved = self.resolved.clone();
+        tokio::spawn(async move {
+            let snap = crate::snapshot::take_bounded(pin, WALK_BUDGET, WALK_WAIT).await;
+            let _ = tx.send(snap.is_complete().then(|| Arc::new(snap)));
+            resolved.send_modify(|n| *n += 1);
+        });
+        rx
+    }
+
+    /// Walks again beside the driver and sends the comparison back, tagged with its turn.
+    fn after(
+        &self,
+        before: Arc<crate::snapshot::Snapshot>,
+        turn: u64,
+        done: mpsc::Sender<Compared>,
+    ) {
+        let pin = self.pin.clone();
+        tokio::spawn(async move {
+            let after = crate::snapshot::take_bounded(pin, WALK_BUDGET, WALK_WAIT).await;
+            let changed = crate::snapshot::diff(&before, &after);
+            // Counts only, never a path.
+            tracing::debug!(
+                after = after.len(),
+                changed = changed.as_ref().map_or(0, Vec::len),
+                complete = changed.is_some(),
+                "folder compared"
+            );
+            let _ = done.send((turn, changed)).await;
+        });
+    }
+}
+
+/// The turn that is open: what it is compared against, if anything, and whether another prompt
+/// was sent while it ran (then its rows could include that prompt's edits, so it adds none).
+struct Open {
+    before: Option<Baseline>,
+    tainted: bool,
+}
+
+/// A prompt written to chela whose turn has not started. `id` is the frame id chela's
+/// `input_ack` echoes; only an ack with that id can drop it. `before` is its own baseline: set
+/// only when it was sent with no turn open and no other prompt waiting.
+struct Sent {
+    id: String,
+    before: Option<Baseline>,
+}
+
+/// The most prompts kept waiting for their turn; past it the oldest is forgotten.
+const MAX_SENT: usize = 64;
+
+/// Adds a prompt waiting for its turn. Bounded: chela may read prompts and never start a turn
+/// or reject one, so past [`MAX_SENT`] the oldest is forgotten. That prompt only gets no
+/// comparison (no rows); nothing here clears `unlisted` or adds rows.
+fn remember(sent: &mut Vec<Sent>, entry: Sent) {
+    if sent.len() >= MAX_SENT {
+        sent.remove(0);
+    }
+    sent.push(entry);
+}
+
+/// What a turn start takes from the prompts waiting: the baseline of the one prompt it can be
+/// matched to, or `None` (no rows). Only a lone prompt is matched: with several waiting, a turn
+/// cannot be told apart from a prompt chela dropped, and a later one was sent after this one's
+/// baseline was taken.
+fn claim_before(sent: &mut Vec<Sent>) -> Option<Baseline> {
+    if sent.is_empty() {
+        return None;
+    }
+    let first = sent.remove(0);
+    if sent.is_empty() { first.before } else { None }
+}
+
+/// Whether a chela event ends the turn, as `Session::end_turn` is called for it.
+fn ends_turn(event: &serde_json::Value) -> bool {
+    event["type"] == "turn_end" || (event["type"] == "error" && event["fatal"] != false)
 }
 
 /// Aborts the wrapped task when dropped, so aborting the supervisor also kills chela.
@@ -419,6 +588,15 @@ async fn drive(
         None => Session::default(),
     };
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
+    // The open turn (if any) with what it is compared against; the number of the latest turn;
+    // and the prompts written whose turn has not started, each with its own baseline bound to
+    // its frame id (#215).
+    let (mut open, mut turn, mut sent, (compared, mut results)) = (
+        None::<Open>,
+        0u64,
+        Vec::<Sent>::new(),
+        mpsc::channel::<Compared>(4),
+    );
     let (mut reader_done, mut write_failed) = (false, false);
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = event {
@@ -500,6 +678,21 @@ async fn drive(
                 // first denial reaches the pipe. A repeated id (#251) queues two denials:
                 // the repeat's and the open request's it cancels.
                 let mut denial_notice = None;
+                // Read before `on_event` moves the session on: a start is only the first one of a turn.
+                let starts = !session.is_active()
+                    && matches!(event["type"].as_str(), Some("task_start" | "turn_start"));
+                // Only an ack carrying a prompt's own id and not accepting it drops that prompt's
+                // baseline; every other ack, and an event with no id, leaves them all alone.
+                if event["type"] == "input_ack"
+                    && event["status"] != "accepted"
+                    && let Some(id) = event["input_id"].as_str()
+                {
+                    let held = sent.len();
+                    sent.retain(|s| s.id != id);
+                    if sent.len() != held && let Some(watch) = &state.watch {
+                        watch.dropped.send_modify(|n| *n += 1);
+                    }
+                }
                 for ui in session.on_event(&event) {
                     if matches!(ui, UiEvent::ApprovalAutoDenied { .. }) {
                         denial_notice = Some(ui);
@@ -509,6 +702,24 @@ async fn drive(
                     emit(ui);
                 }
                 publish(&session);
+                if starts && state.watch.is_some() {
+                    turn += 1;
+                    open = Some(Open { before: claim_before(&mut sent), tainted: false });
+                }
+                if ends_turn(&event)
+                    && let Some(was) = open.take()
+                    && let Some(watch) = &state.watch
+                {
+                    // A baseline still being taken (or failed) leaves the turn without rows.
+                    let before = was
+                        .before
+                        .filter(|_| !was.tainted)
+                        .and_then(|mut before| before.try_recv().ok().flatten());
+                    match before {
+                        Some(before) => watch.after(before, turn, compared.clone()),
+                        None => watch.skipped.send_modify(|n| *n += 1),
+                    }
+                }
                 for body in session.take_auto_denials() {
                     let Some(claim) = exit.claim_command() else {
                         fail("agent_stopped");
@@ -528,6 +739,16 @@ async fn drive(
                     }
                 }
             }
+            Some((of, changed)) = results.recv() => {
+                // A turn's rows stay its own; one that lands after the next turn began is still its rows.
+                if of <= turn && state.watch.is_some() {
+                    session.apply_snapshot(changed.as_deref());
+                    publish(&session);
+                }
+                if let Some(watch) = &state.watch {
+                    watch.compared.send_modify(|n| *n += 1);
+                }
+            }
             command = commands.recv() => {
                 let Some(command) = command else { break };
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
@@ -536,7 +757,31 @@ async fn drive(
                 };
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text } => input.send_claimed(claim, "prompt", None, json!({"text": text})).await,
+                    UiCommand::Prompt { text } => {
+                        // Bound to this frame's id, so only an ack for it can drop its baseline.
+                        let id = format!("bridge-prompt-{n}");
+                        if let Some(watch) = &state.watch {
+                            // Only a prompt sent while idle is compared (its baseline is taken
+                            // here). One sent behind a turn or another prompt gets none, and
+                            // the turn it was sent during adds no rows either: what changed
+                            // while chela was idle would show up as that turn's.
+                            let before = match (&mut open, sent.is_empty()) {
+                                (None, true) => Some(watch.before()),
+                                (Some(turn_open), _) => {
+                                    turn_open.tainted = true;
+                                    None
+                                }
+                                (None, false) => None,
+                            };
+                            remember(&mut sent, Sent { id: id.clone(), before });
+                        }
+                        let result = input.send_claimed(claim, "prompt", Some(&id), json!({"text": text})).await;
+                        if result.is_err() {
+                            // Never delivered: no turn will start for it.
+                            sent.retain(|s| s.id != id);
+                        }
+                        result
+                    }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
                     UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
                         Ok(body) => {
@@ -738,6 +983,7 @@ mod tests {
             sandbox_unavailable: flag.clone(),
             changes: watch::channel(ChangedFiles::default()).0,
             root: None,
+            watch: None,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -757,6 +1003,72 @@ mod tests {
         drop((send, driver, pipe));
     }
 
+    /// #215: a stalled before-walk never holds up the prompt or chela's events.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stalled_baseline_walk_does_not_delay_chelas_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin = Arc::new(crate::snapshot::Pin::at(dir.path()).unwrap());
+        let _held = crate::snapshot::stall_walks_of(&pin);
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(1);
+        let (out, mut events) = broadcast::channel(8);
+        let (changes, _keep) = (watch::channel(ChangedFiles::default()).0, ());
+        let skipped = watch::channel(0).0;
+        let state = Shared {
+            stopped: watch::channel(None).0,
+            approval: watch::channel(false).0,
+            sandbox_unavailable: watch::channel(false).0,
+            changes: changes.clone(),
+            root: None,
+            watch: Some(FolderWatch {
+                pin,
+                resolved: watch::channel(0).0,
+                compared: watch::channel(0).0,
+                dropped: watch::channel(0).0,
+                skipped: skipped.clone(),
+            }),
+        };
+        let driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        send.send(UiCommand::Prompt { text: "go".into() })
+            .await
+            .unwrap();
+        // The walk is stalled far past any wait here (`WALK_WAIT` is 600 s in tests), so these
+        // arrive only if the driver does not wait for it: no clock bound is needed.
+        for expect in ["started", "text", "ended"] {
+            let event = timeout(Duration::from_secs(30), events.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{expect} was held behind the walk"))
+                .unwrap();
+            match (expect, &event) {
+                ("started", UiEvent::TurnStarted)
+                | ("text", UiEvent::Text { .. })
+                | ("ended", UiEvent::TurnEnded { .. }) => {}
+                _ => panic!("unexpected {event:?} for {expect}"),
+            }
+        }
+        // The baseline never finished: the driver decides the turn has no rows.
+        timeout(
+            Duration::from_secs(30),
+            skipped.subscribe().wait_for(|n| *n >= 1),
+        )
+        .await
+        .expect("the turn was never decided")
+        .unwrap();
+        assert_eq!(*changes.borrow(), ChangedFiles::default());
+        drop((send, driver, pipe));
+    }
+
     #[tokio::test]
     async fn retired_owner_refuses_queued_command_before_touching_live_pipe() {
         for explicit in [true, false] {
@@ -772,6 +1084,7 @@ mod tests {
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
                 root: None,
+                watch: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -851,6 +1164,7 @@ mod tests {
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
                 root: None,
+                watch: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -1134,6 +1448,10 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
+                baselines: None,
+                compared: None,
+                dropped: None,
+                skipped: None,
                 approval_channel: true,
                 info: TaskInfo {
                     folder: "/w".into(),
@@ -1179,5 +1497,83 @@ mod tests {
         let teardown = observe(&owner.observer(), STOP_DEADLINE).await;
         assert_eq!(teardown, Teardown::Exited(status));
         assert!(teardown.into_result().is_ok());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod watch_tests {
+    use super::*;
+    use crate::wire::SandboxPreset;
+
+    #[test]
+    fn a_folder_is_compared_only_when_the_task_is_confined_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let pinned = crate::folder::pin(&root).unwrap();
+        let watch = |p: &crate::folder::Pinned, sandbox| FolderWatch::of(p, sandbox);
+        // Compared exactly where the task's commands cannot leave the folder (macOS).
+        assert_eq!(
+            watch(&pinned, Some(SandboxPreset::WorkspaceWrite)).is_some(),
+            crate::wire::confines(Some(SandboxPreset::WorkspaceWrite)),
+        );
+        assert!(watch(&pinned, None).is_none(), "unknown sandbox");
+        assert!(watch(&pinned, Some(SandboxPreset::ReadOnly)).is_none());
+        assert!(watch(&pinned, Some(SandboxPreset::DangerFullAccess)).is_none());
+        let other = pinned.clone().with_other_identity();
+        // Activation makes no filesystem call, so it cannot refuse a wrong identity; the walk
+        // does, and gives no rows.
+        if let Some(w) = watch(&other, Some(SandboxPreset::WorkspaceWrite)) {
+            let snap = crate::snapshot::take(&w.pin, Duration::from_secs(5));
+            assert!(!snap.is_complete(), "not the directory chela entered");
+        }
+    }
+
+    fn sent(id: &str, walked: bool) -> Sent {
+        Sent {
+            id: id.into(),
+            before: walked.then(|| {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(Some(Arc::new(crate::snapshot::Snapshot::default())));
+                rx
+            }),
+        }
+    }
+
+    #[test]
+    fn the_prompts_waiting_are_bounded_and_the_oldest_is_forgotten() {
+        let mut waiting = Vec::new();
+        for n in 0..MAX_SENT * 3 {
+            remember(&mut waiting, sent(&n.to_string(), n == 0));
+            assert!(waiting.len() <= MAX_SENT);
+        }
+        assert_eq!(waiting.len(), MAX_SENT);
+        assert_eq!(waiting[0].id, (MAX_SENT * 2).to_string());
+        // The forgotten one's baseline is gone with it: a turn takes no rows.
+        assert!(claim_before(&mut waiting).is_none());
+    }
+
+    #[test]
+    fn a_turn_takes_the_baseline_of_a_lone_idle_prompt_only() {
+        let mut one = vec![sent("a", true)];
+        assert!(claim_before(&mut one).is_some());
+        assert!(one.is_empty());
+        // A prompt sent behind a turn has no baseline.
+        assert!(claim_before(&mut vec![sent("a", false)]).is_none());
+        // Another prompt was sent before the turn started: the turn cannot be told from a
+        // dropped prompt, so it is not compared; the later prompt stays for its own turn.
+        let mut two = vec![sent("a", true), sent("b", false)];
+        assert!(claim_before(&mut two).is_none());
+        assert_eq!(two.len(), 1);
+        assert!(claim_before(&mut Vec::new()).is_none());
+    }
+
+    #[test]
+    fn only_a_turn_end_or_a_fatal_error_ends_a_turn() {
+        assert!(ends_turn(&json!({"type":"turn_end"})));
+        assert!(ends_turn(&json!({"type":"error","fatal":true})));
+        assert!(ends_turn(&json!({"type":"error"})));
+        assert!(!ends_turn(&json!({"type":"error","fatal":false})));
+        assert!(!ends_turn(&json!({"type":"process_end"})));
+        assert!(!ends_turn(&json!({"type":"turn_start"})));
     }
 }

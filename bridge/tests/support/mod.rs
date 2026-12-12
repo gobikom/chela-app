@@ -59,23 +59,53 @@ pub fn fake_chela_with_start(dir: &Path, rec: &Path, start: &str, body: &str) ->
 
 /// `rig_with` that can also serve a static UI directory.
 pub async fn rig_full(body: &str, write_timeout: Duration, ui_dir: Option<PathBuf>) -> Rig {
+    rig_task(body, write_timeout, ui_dir, wire::DEFAULT_SANDBOX).await
+}
+
+/// [`rig_full`] for a task started with `sandbox`. The task's folder is `work/` inside the rig's
+/// own temp dir (`$(dirname "$REC")/work` in `body`), a real folder the bridge compares before
+/// and after each turn (#215).
+pub async fn rig_task(
+    body: &str,
+    write_timeout: Duration,
+    ui_dir: Option<PathBuf>,
+    sandbox: Option<wire::SandboxPreset>,
+) -> Rig {
+    rig_task_between(body, write_timeout, ui_dir, sandbox, |_| {}).await
+}
+
+/// [`rig_task`] that runs `between` with the task folder's path after chela is started in it
+/// and before the bridge starts serving: where a folder swapped after the start would land.
+pub async fn rig_task_between(
+    body: &str,
+    write_timeout: Duration,
+    ui_dir: Option<PathBuf>,
+    sandbox: Option<wire::SandboxPreset>,
+    between: impl FnOnce(&Path),
+) -> Rig {
     static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir().unwrap();
     let rec = dir.path().join("stdin.rec");
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    // The bridge keeps canonical folders; the temp dir may sit behind a symlink (/var on macOS).
+    let work = work.canonicalize().unwrap();
     let child = fake_chela(dir.path(), &rec, body);
-    // chela runs in the rig's own temp dir (`wire::start` refuses a shared folder such as
-    // `/tmp` itself, #196); the task's folder and changed-files root stay the fixed `/tmp`.
-    let wire = wire::start_with(&child, dir.path(), "m1", write_timeout)
+    // chela runs in the task's own folder, `work/` inside the rig's temp dir (`wire::start`
+    // refuses a shared folder such as `/tmp` itself, #196). The bridge compares the very
+    // directory it started chela in (#215).
+    let wire = wire::start_with(&child, &work, "m1", write_timeout)
         .await
         .unwrap();
+    between(&work);
     let info = lifecycle::TaskInfo {
         folder: "/tmp".into(),
-        sandbox: wire::DEFAULT_SANDBOX,
+        sandbox,
         model: "m1".into(),
         provider: chela_bridge::models::Provider::for_id("m1"),
     };
-    let handle = lifecycle::spawn(wire, info, Some("/tmp".into()));
+    let handle = lifecycle::spawn(wire, info, Some(work));
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let token = auth::new_token().unwrap();
@@ -135,6 +165,74 @@ impl Rig {
         &self._handle.approval
     }
 
+    /// Resolves once the `n`th baseline walk of this task has finished (complete or not): from
+    /// then on a fixture's writes cannot land inside that baseline. At once where the folder is
+    /// not compared; panics if the walk never resolves.
+    pub async fn baseline_resolved(&self, n: u64) {
+        let Some(resolved) = self._handle.baselines.as_ref() else {
+            return;
+        };
+        let mut seen = resolved.subscribe();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            seen.wait_for(|done| *done >= n),
+        )
+        .await
+        .expect("the baseline never resolved")
+        .unwrap();
+    }
+
+    /// Resolves once the driver has taken in `n` finished comparisons (its rows are published
+    /// by then). At once where the folder is not compared; panics after 10 s.
+    pub async fn compared(&self, n: u64) {
+        wait_count(
+            self._handle.compared.as_ref(),
+            n,
+            "the comparison never landed",
+        )
+        .await;
+    }
+
+    /// Resolves once `n` turns in all have been decided: compared (its rows landed) or skipped
+    /// (the bridge decided they get none). Check [`Rig::compared`] to tell which. At once where
+    /// the folder is not compared; panics after 10 s.
+    pub async fn decided(&self, n: u64) {
+        let (Some(compared), Some(skipped)) = (
+            self._handle.compared.as_ref(),
+            self._handle.skipped.as_ref(),
+        ) else {
+            return;
+        };
+        let (mut a, mut b) = (compared.subscribe(), skipped.subscribe());
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if *a.borrow_and_update() + *b.borrow_and_update() >= n {
+                return;
+            }
+            tokio::time::timeout_at(end, async {
+                tokio::select! { _ = a.changed() => {}, _ = b.changed() => {} }
+            })
+            .await
+            .expect("the turn was never decided");
+        }
+    }
+
+    /// How many comparisons landed so far; `None` where the folder is not compared.
+    pub fn compared_so_far(&self) -> Option<u64> {
+        self._handle.compared.as_ref().map(|c| *c.borrow())
+    }
+
+    /// Resolves once `n` prompts have been dropped by a rejecting ack. At once where the
+    /// folder is not compared; panics after 10 s.
+    pub async fn dropped(&self, n: u64) {
+        wait_count(
+            self._handle.dropped.as_ref(),
+            n,
+            "the ack was never taken in",
+        )
+        .await;
+    }
+
     /// The real driver's changed-files watch (item 5), for lag tests.
     pub fn changes(&self) -> &tokio::sync::watch::Sender<chela_bridge::changes::ChangedFiles> {
         &self._handle.changes
@@ -171,6 +269,11 @@ impl Rig {
 
     pub async fn connect(&self) -> Ws {
         self.connect_with("/ws", &[]).await.unwrap()
+    }
+
+    /// The task's folder for a rig made with [`rig_task`]: the one the bridge compares.
+    pub fn work(&self) -> PathBuf {
+        self._dir.path().join("work")
     }
 
     /// Where a fake that wrote `echo $$ > "$REC.pid"` left its pid.
@@ -253,4 +356,16 @@ pub async fn ask(ws: &mut Ws, text: &str) -> Value {
 
 pub fn err(code: &str) -> Value {
     serde_json::json!({"type":"error","code":code})
+}
+
+async fn wait_count(counter: Option<&tokio::sync::watch::Sender<u64>>, n: u64, what: &str) {
+    let Some(counter) = counter else { return };
+    let mut seen = counter.subscribe();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        seen.wait_for(|done| *done >= n),
+    )
+    .await
+    .expect(what)
+    .unwrap();
 }

@@ -593,6 +593,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
             attempt,
             info,
             root,
+            folder: Box::new(cwd),
         },
         pending,
     ))
@@ -608,6 +609,8 @@ pub struct Startup {
     info: TaskInfo,
     /// The canonical work folder (text only), for the changed-files list.
     root: Option<PathBuf>,
+    /// The pinned directory chela was started in, kept for the folder comparison (#215).
+    folder: Box<crate::folder::Pinned>,
 }
 
 impl fmt::Debug for Startup {
@@ -698,6 +701,7 @@ impl Startup {
                 events: ready.events,
                 start: ready.start,
                 input: ready.input,
+                folder: *self.folder,
             },
             self.info,
             self.root,

@@ -24,6 +24,7 @@ pub mod preferences;
 pub mod protocol;
 pub mod server;
 pub mod session;
+mod snapshot;
 pub mod wire;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

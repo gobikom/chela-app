@@ -3,6 +3,7 @@ mod start;
 
 use crate::{
     child_owner::{CommandClaim, Owner},
+    folder::Pinned,
     protocol::StopReason,
     wire::frame::Signer,
 };
@@ -33,6 +34,9 @@ pub struct Wire {
     pub events: Events,
     pub start: Value,
     pub input: Input,
+    /// The pinned work folder chela was started in (the very directory it entered, #196): the
+    /// folder comparison of #215 is taken from this handle, never from the path again.
+    pub(crate) folder: Pinned,
 }
 
 pub struct Events {

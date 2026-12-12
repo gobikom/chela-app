@@ -16,7 +16,7 @@
 use crate::protocol::UiEvent;
 use std::{
     borrow::Cow,
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Component, Path, PathBuf},
 };
 
@@ -123,31 +123,37 @@ struct FileArgs<'a> {
 /// `root: None` (no known folder): an absolute path is outside, a relative one is read against
 /// a virtual `/`. Text only: never touches the disk.
 pub fn classify(root: Option<&Path>, input: &str) -> Classified {
+    classify_keyed(root, input).0
+}
+
+/// [`classify`], plus (for a name that cannot be shown) a hash of the name, so the same unsafe
+/// name is counted once however many rows name it. The name itself is never kept.
+fn classify_keyed(root: Option<&Path>, input: &str) -> (Classified, Option<u64>) {
     // chela sends an object; serde would also read a struct from an array, so refuse that first.
     if !input.trim_start().starts_with('{') {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     }
     let Ok(FileArgs { path: Some(raw) }) = serde_json::from_str::<FileArgs>(input) else {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     };
     if raw.is_empty() || raw.len() > MAX_INPUT_PATH {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     }
     // Windows (rule v2 item 7): a `:` anywhere but a leading `C:\` drive is an alternate data
     // stream (`a.txt:s`) or a drive-relative path (`a:b`). Checked on the raw text, before
     // `Path` reads `a:` as a drive prefix and the name comes out Outside instead.
     if cfg!(windows) && stream_colon(&raw) {
-        return Classified::Unshown;
+        return (Classified::Unshown, None);
     }
     let path = Path::new(raw.as_ref());
     if path.components().any(|c| c == Component::ParentDir) {
-        return Classified::Unshown; // text alone cannot tell where `..` leads past a symlink
+        return (Classified::Unshown, None); // text alone cannot tell where `..` leads past a symlink
     }
     let plain = root.map(strip_verbatim);
     let base = plain.as_deref().unwrap_or(Path::new("/"));
     let joined = if path.is_absolute() {
         if root.is_none() {
-            return Classified::Outside;
+            return (Classified::Outside, None);
         }
         path.to_path_buf()
     } else {
@@ -155,20 +161,21 @@ pub fn classify(root: Option<&Path>, input: &str) -> Classified {
     };
     let normal = normalize(&joined);
     let Ok(rel) = normal.strip_prefix(base) else {
-        return Classified::Outside;
+        return (Classified::Outside, None);
     };
     let parts: Vec<_> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
     if parts.is_empty() {
-        return Classified::Unshown; // the work folder itself is not a file
+        return (Classified::Unshown, None); // the work folder itself is not a file
     }
     let shown = parts.join("/");
     if unsafe_name(&parts) || shown.chars().count() > MAX_SHOWN_CHARS {
-        return Classified::Unshown;
+        let key = Some(name_key(&shown));
+        return (Classified::Unshown, key);
     }
-    Classified::Shown(shown)
+    (Classified::Shown(shown), None)
 }
 
 /// Whether a name cannot be drawn so that it reads as exactly itself: any part fails the shared
@@ -292,7 +299,8 @@ fn normalize(path: &Path) -> PathBuf {
 /// What a started tool call will mean once its result arrives.
 #[derive(Debug)]
 enum Call {
-    Write(Classified),
+    /// The classified path, and for an unsafe name the hash of it ([`name_key`]).
+    Write(Classified, Option<u64>),
     ReadOnly,
     Other,
 }
@@ -306,6 +314,54 @@ pub struct ChangeSet {
     /// must not read as an unknown tool. At most [`MAX_PENDING`]; cleared at turn end.
     blocked: VecDeque<String>,
     snapshot: ChangedFiles,
+    /// Hashes of the paths evicted into `more`, so a path counted once is never counted again
+    /// (a tool row and the folder comparison name the same file). At most [`MAX_EVICTED`]; past
+    /// that an evicted path is only counted, and may be counted again if it comes back.
+    evicted: HashSet<u64>,
+    /// Folded hashes of the rows in `snapshot.files` (at most [`MAX_FILES`]), so a name that is
+    /// already listed, as written or as a case alias, is found in O(1) without folding the rows.
+    listed: HashSet<u64>,
+    /// The same hashes in row order (parallel to `snapshot.files`), so an evicted row is not
+    /// folded again.
+    row_keys: VecDeque<u64>,
+    /// Hashes of the names counted in `unshown`, so one unsafe name is counted once across tool
+    /// rows and folder rows. Never the name. At most [`MAX_EVICTED`]; past that a name is only
+    /// counted.
+    unshown_seen: HashSet<u64>,
+}
+
+/// Bound on the evicted-path memory: 8 bytes each, so at most about 160 KiB per task.
+const MAX_EVICTED: usize = 20_000;
+
+/// A name as the platform's file system compares it. macOS (case-insensitive APFS): `Notes.txt`
+/// and `notes.txt` are one file, so NFC and simple case folding. Elsewhere the folder is not
+/// compared and names are exact.
+#[cfg(target_os = "macos")]
+fn fold(name: &str) -> Cow<'_, str> {
+    use unicode_normalization::UnicodeNormalization;
+    if name.is_ascii() {
+        // NFC changes nothing in ASCII: skip the normalizer (slow in a debug build).
+        return Cow::Owned(name.to_ascii_lowercase());
+    }
+    Cow::Owned(name.nfc().collect::<String>().to_lowercase())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fold(name: &str) -> Cow<'_, str> {
+    Cow::Borrowed(name)
+}
+
+fn path_key(path: &str) -> u64 {
+    use std::hash::BuildHasher;
+    // One random state per process: the key never leaves memory.
+    static STATE: std::sync::OnceLock<std::collections::hash_map::RandomState> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(Default::default).hash_one(&*fold(path))
+}
+
+/// The key of an unshown name: the same hash as a path, kept in its own set.
+fn name_key(name: &str) -> u64 {
+    path_key(name)
 }
 
 impl ChangeSet {
@@ -321,6 +377,27 @@ impl ChangeSet {
         &self.snapshot
     }
 
+    /// One path from the folder comparison, as names relative to the work folder (#215). It
+    /// goes through the same name rule and length cap as a file-tool path (it only adds a row, it never touches `unlisted`); one that fails is
+    /// only counted in `unshown`, never stored. Text only, like the rest of this module.
+    pub fn add_relative(&mut self, parts: &[String]) {
+        if parts.is_empty() {
+            return;
+        }
+        let shown = parts.join("/");
+        if unsafe_name(parts) || shown.chars().count() > MAX_SHOWN_CHARS {
+            self.add_keyed(Classified::Unshown, Some(name_key(&shown)));
+            return;
+        }
+        // Already counted: an evicted path is in `more` (a case alias of it too: `path_key`
+        // folds). A listed name or its alias only moves to the front, in `add_shown`.
+        let key = path_key(&shown);
+        if self.evicted.contains(&key) {
+            return;
+        }
+        self.add_shown(shown, key);
+    }
+
     /// A `tool_call`: classify now, so the raw input is never kept. An id over [`MAX_CALL_ID`]
     /// is not tracked (its result then reads as an unknown tool).
     pub fn on_call(&mut self, id: &str, name: &str, input: &str) {
@@ -328,7 +405,10 @@ impl ChangeSet {
             return;
         }
         let call = if WRITE_TOOLS.contains(&name) {
-            Call::Write(classify(self.root.as_deref(), input))
+            {
+                let (classified, key) = classify_keyed(self.root.as_deref(), input);
+                Call::Write(classified, key)
+            }
         } else if read_only(name) {
             Call::ReadOnly
         } else {
@@ -355,9 +435,9 @@ impl ChangeSet {
             return;
         }
         match (self.take(id), is_error) {
-            (Some(Call::Write(classified)), Some(false)) => self.add(classified),
-            (Some(Call::Write(_)), Some(true)) | (Some(Call::ReadOnly), _) => {}
-            (Some(Call::Write(_) | Call::Other), _) | (None, _) => self.snapshot.unlisted = true,
+            (Some(Call::Write(classified, key)), Some(false)) => self.add_keyed(classified, key),
+            (Some(Call::Write(..)), Some(true)) | (Some(Call::ReadOnly), _) => {}
+            (Some(Call::Write(..) | Call::Other), _) | (None, _) => self.snapshot.unlisted = true,
         }
     }
 
@@ -394,20 +474,62 @@ impl ChangeSet {
         self.pending.remove(at).map(|(_, call)| call)
     }
 
+    /// `add`, counting an unsafe name (`key`) only the first time it is seen.
+    fn add_keyed(&mut self, classified: Classified, key: Option<u64>) {
+        if let (Classified::Unshown, Some(key)) = (&classified, key) {
+            if self.unshown_seen.contains(&key) {
+                return;
+            }
+            if self.unshown_seen.len() < MAX_EVICTED {
+                self.unshown_seen.insert(key);
+            }
+        }
+        self.add(classified);
+    }
+
     fn add(&mut self, classified: Classified) {
         let snap = &mut self.snapshot;
         match classified {
             Classified::Outside => snap.outside = snap.outside.saturating_add(1),
             Classified::Unshown => snap.unshown = snap.unshown.saturating_add(1),
             Classified::Shown(path) => {
-                if let Some(at) = snap.files.iter().position(|f| *f == path) {
-                    snap.files.remove(at);
-                }
-                snap.files.insert(0, path);
-                if snap.files.len() > MAX_FILES {
-                    snap.files.pop();
-                    snap.more = snap.more.saturating_add(1);
-                }
+                let key = path_key(&path);
+                self.add_shown(path, key);
+            }
+        }
+    }
+
+    /// List `path` (folded hash `key`) at the front. A listed row with the same folded name is
+    /// the same file: that row keeps its spelling, moves to the front and counts nothing. Folding happens once
+    /// per name; the rows are only walked when the name is already listed.
+    fn add_shown(&mut self, path: String, key: u64) {
+        let snap = &mut self.snapshot;
+        let mut path = path;
+        if self.listed.contains(&key) {
+            let folded = fold(&path);
+            if let Some(at) = snap
+                .files
+                .iter()
+                .position(|f| *f == path || fold(f) == folded)
+            {
+                path = snap.files.remove(at);
+                self.row_keys.remove(at);
+            }
+        } else if self.evicted.remove(&key) {
+            // Listed again: it stops being part of `more`.
+            snap.more = snap.more.saturating_sub(1);
+        }
+        self.listed.insert(key);
+        snap.files.insert(0, path);
+        self.row_keys.push_front(key);
+        if snap.files.len() > MAX_FILES
+            && snap.files.pop().is_some()
+            && let Some(old_key) = self.row_keys.pop_back()
+        {
+            self.listed.remove(&old_key);
+            snap.more = snap.more.saturating_add(1);
+            if self.evicted.len() < MAX_EVICTED {
+                self.evicted.insert(old_key);
             }
         }
     }
@@ -990,6 +1112,147 @@ mod tests {
         // A block for a call never seen is not remembered.
         s.on_blocked("unseen");
         assert!(!s.blocked.contains(&"unseen".to_owned()));
+    }
+
+    fn parts(path: &str) -> Vec<String> {
+        path.split('/').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn add_relative_lists_through_the_name_rule() {
+        let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        s.add_relative(&parts("a/b.txt"));
+        s.add_relative(&parts("c.txt"));
+        s.add_relative(&parts("a/b.txt")); // a repeat moves to the front, once
+        s.add_relative(&[]); // nothing to show
+        let snap = s.snapshot();
+        assert_eq!(snap.files, ["a/b.txt", "c.txt"]);
+        assert_eq!((snap.unshown, snap.outside, snap.more), (0, 0, 0));
+    }
+
+    #[test]
+    fn unsafe_names_counted_not_shown() {
+        let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        s.add_relative(&parts("ok/\u{202e}gpj.exe")); // a bidi override
+        s.add_relative(&parts("tab\there.txt"));
+        s.add_relative(&[format!("{}.txt", "x".repeat(MAX_SHOWN_CHARS))]); // too long
+        let snap = s.snapshot();
+        assert!(snap.files.is_empty());
+        assert_eq!(snap.unshown, 3);
+    }
+
+    #[test]
+    fn add_relative_respects_the_file_cap() {
+        let mut s = ChangeSet::new(None);
+        for i in 0..MAX_FILES + 3 {
+            s.add_relative(&[format!("f{i}.txt")]);
+        }
+        assert_eq!(s.snapshot().files.len(), MAX_FILES);
+        assert_eq!(s.snapshot().more, 3);
+    }
+
+    #[test]
+    fn a_snapshot_of_evicted_tool_rows_counts_nothing_again() {
+        let mut s = set();
+        let total = MAX_FILES + 1;
+        for n in 0..total {
+            write(&mut s, &n.to_string(), &format!("f{n}.txt"), true);
+        }
+        assert_eq!(
+            (s.snapshot().files.len(), s.snapshot().more),
+            (MAX_FILES, 1)
+        );
+        for n in 0..total {
+            s.add_relative(&[format!("f{n}.txt")]);
+        }
+        let snap = s.snapshot();
+        assert_eq!(
+            snap.files.len() + snap.more as usize,
+            total,
+            "distinct files"
+        );
+        // A tool row for an evicted path lists it again without a second count.
+        write(&mut s, "again", "f0.txt", true);
+        let snap = s.snapshot();
+        assert_eq!(snap.files.len() + snap.more as usize, total);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_case_alias_of_a_tool_row_is_one_file() {
+        let mut s = set();
+        write(&mut s, "1", "notes.txt", true);
+        s.add_relative(&parts("Notes.txt"));
+        let snap = s.snapshot();
+        assert_eq!(snap.files, ["notes.txt"]);
+        assert_eq!(snap.files.len() + snap.more as usize, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_case_alias_of_an_evicted_tool_row_is_not_counted_again() {
+        let mut s = set();
+        let total = MAX_FILES + 1;
+        for n in 0..total {
+            write(&mut s, &n.to_string(), &format!("f{n}.txt"), true);
+        }
+        s.add_relative(&[String::from("F0.txt")]);
+        let snap = s.snapshot();
+        assert_eq!(snap.files.len() + snap.more as usize, total);
+    }
+
+    #[test]
+    fn a_large_snapshot_is_applied_quickly() {
+        // No wall-clock bound (flaky on a slow runner): a quadratic regression would make
+        // this loop crawl and the test run visibly long, which is what catches it.
+        let mut s = set();
+        for i in 0..MAX_EVICTED {
+            s.add_relative(&[format!("{i:0>200}.txt")]);
+        }
+        let snap = s.snapshot();
+        assert_eq!(snap.files.len() + snap.more as usize, MAX_EVICTED);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn case_aliases_are_one_file_in_either_order() {
+        for order in [["Notes.txt", "notes.txt"], ["notes.txt", "Notes.txt"]] {
+            // Snapshot row first, then a tool row, and the reverse.
+            let mut s = set();
+            s.add_relative(&parts(order[0]));
+            write(&mut s, "1", order[1], true);
+            let snap = s.snapshot();
+            assert_eq!(snap.files.len(), 1, "{order:?}");
+            assert_eq!(snap.files.len() + snap.more as usize, 1);
+            let mut s = set();
+            write(&mut s, "1", order[0], true);
+            s.add_relative(&parts(order[1]));
+            assert_eq!(s.snapshot().files.len(), 1, "{order:?}");
+            assert_eq!(s.snapshot().more, 0);
+        }
+    }
+
+    #[test]
+    fn an_unsafe_name_is_counted_once_across_tool_and_folder_rows() {
+        let mut s = set();
+        write(&mut s, "1", " notes.txt", true);
+        s.add_relative(&parts(" notes.txt"));
+        assert_eq!(s.snapshot().unshown, 1);
+        // A different unsafe name still counts.
+        s.add_relative(&parts("tab\there.txt"));
+        assert_eq!(s.snapshot().unshown, 2);
+    }
+
+    #[test]
+    fn add_relative_never_touches_unlisted() {
+        let mut s = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        s.on_call("1", "bash", "{}");
+        s.on_result("1", Some(false)); // a command ran: unlisted
+        s.add_relative(&parts("a.txt"));
+        assert!(s.snapshot().unlisted, "adding rows never clears it");
+        let mut quiet = ChangeSet::new(Some(PathBuf::from(ROOT)));
+        quiet.add_relative(&parts("a.txt"));
+        assert!(!quiet.snapshot().unlisted, "and never sets it");
     }
 
     #[test]

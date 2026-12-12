@@ -153,6 +153,20 @@ impl Session {
         self.changes.snapshot()
     }
 
+    /// The folder comparison for the turn that just ended. `Some(paths)`: each changed path is
+    /// added to the list. `None`: it could not finish, so nothing is added. It never changes
+    /// `unlisted`: the comparison makes no claim that the list is complete. No file access here.
+    pub fn apply_snapshot(&mut self, changed: Option<&[Vec<String>]>) {
+        for path in changed.unwrap_or_default() {
+            self.changes.add_relative(path);
+        }
+    }
+
+    /// Whether a turn is open (started and not yet ended).
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     pub fn pending_ids(&self) -> Vec<&str> {
         self.pending.keys().map(String::as_str).collect()
     }

@@ -218,6 +218,7 @@ pub async fn start_with(
             events,
             start,
             input,
+            folder,
         }),
         // Every startup failure stops chela and waits for the OS owner to see it exit.
         Err(e) => {
