@@ -772,7 +772,7 @@ for (const lang of ["en", "th"] as const) {
     bridge.releasePreviews();
     await expect(pane.locator("pre")).toHaveText("# Todo\n- one\n");
     await expect(pane.getByText(words.note)).toBeVisible();
-    expect(bridge.sent.filter((c) => c.type === "preview")).toEqual([{ type: "preview", path: "notes/todo.md" }]);
+    expect(bridge.sent.filter((c) => c.type === "preview")).toEqual([{ type: "preview", id: expect.stringMatching(/^[A-Za-z0-9_-]{1,32}$/), path: "notes/todo.md" }]);
     await expectAxeClean(page, `preview ${lang} text`);
     // Text only, hidden characters visible, a long line wrapped inside the pane, no markup or link made. Space activates too.
     await row("wide\\.txt").focus();

@@ -43,7 +43,7 @@ describe("protocol mirror", () => {
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
-    body = body.replace(/^ {4}Preview \{[^}]*\},/m, (block) =>
+    body = body.replace(/^ {4}(?:Preview|Error) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*Option<(?:String|&'static str)>,/g, "$1: OPTIONAL,"));
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
@@ -199,7 +199,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f !== "path") || (type === "task_info" && f !== "folder");
+        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && (f === "text" || f === "refused")) || (type === "error" && f === "id") || (type === "task_info" && f !== "folder");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -377,12 +377,14 @@ describe("protocol mirror", () => {
 
 describe("preview frames (#214)", () => {
   const fixture = (name: string) => readFileSync(resolve(process.cwd(), "../contract/fixtures/task", name), "utf8").trim();
-  it("reads the shared preview contract fixtures", () => {
-    expect(classifyEvent(fixture("preview_ok.json"))).toEqual({ kind: "known", event: { type: "preview", path: "notes/todo.md", text: "# Todo\n- one\n" } });
-    expect(classifyEvent(fixture("preview_refused.json"))).toEqual({ kind: "known", event: { type: "preview", path: ".env", refused: "secret" } });
+  it("reads the shared preview contract fixtures, ids included", () => {
+    expect(classifyEvent(fixture("preview_ok.json"))).toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "notes/todo.md", text: "# Todo\n- one\n" } });
+    expect(classifyEvent(fixture("preview_refused.json"))).toEqual({ kind: "known", event: { type: "preview", id: "r2", path: ".env", refused: "secret" } });
   });
-  it("sends the command the bridge's fixture holds", () => {
-    expect(JSON.parse(fixture("preview_command.json"))).toEqual({ type: "preview", path: "notes/todo.md" });
+  it("sends the command the bridge's fixture holds, with an id the bridge accepts", () => {
+    const command = JSON.parse(fixture("preview_command.json")) as { type: string; id: string; path: string };
+    expect(command).toEqual({ type: "preview", id: "r1", path: "notes/todo.md" });
+    expect(command.id).toMatch(/^[A-Za-z0-9_-]{1,32}$/);
     expect(COMMAND_TYPES).toContain("preview");
   });
   it("lists exactly the Rust refusal codes", () => {
@@ -390,28 +392,40 @@ describe("preview frames (#214)", () => {
     for (const code of PREVIEW_REFUSALS) expect(source, code).toContain(`"${code}"`);
     expect(PREVIEW_REFUSALS).toHaveLength(7);
   });
+  it("mirrors the bridge's id rule: 1 to 32 of letters, digits, underscore and dash", () => {
+    const rule = readFileSync(resolve(process.cwd(), "../bridge/src/protocol.rs"), "utf8");
+    expect(rule).toContain("MAX_PREVIEW_ID: usize = 32");
+    expect(rule).toContain("b == b'_' || b == b'-'");
+  });
   it("keeps only the fixed fields, and reads an odd or newer refusal as unavailable", () => {
-    expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", text: "t", refused: "secret", extra: "SYNTHETIC_TOKEN" })))
-      .toEqual({ kind: "known", event: { type: "preview", path: "a", text: "t" } });
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a", text: "t", refused: "secret", extra: "SYNTHETIC_TOKEN" })))
+      .toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "a", text: "t" } });
     for (const refused of ["newer_reason", "__proto__", "SYNTHETIC_TOKEN && echo marker"]) {
-      expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", refused })))
-        .toEqual({ kind: "known", event: { type: "preview", path: "a", refused: "unavailable" } });
+      expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a", refused })))
+        .toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "a", refused: "unavailable" } });
     }
   });
-  it("is malformed without a path or without either text or a refusal, naming only a field", () => {
-    expect(classifyEvent(JSON.stringify({ type: "preview", text: "t" }))).toEqual({ kind: "malformed", cause: "preview.path" });
-    expect(classifyEvent(JSON.stringify({ type: "preview", path: "a" }))).toEqual({ kind: "malformed", cause: "preview.refused" });
-    expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", text: 3 }))).toEqual({ kind: "malformed", cause: "preview.text" });
+  it("is malformed without an id, a path, or either text or a refusal; it names its request when it can, and only a field", () => {
+    expect(classifyEvent(JSON.stringify({ type: "preview", path: "a", text: "t" }))).toEqual({ kind: "malformed", cause: "preview.id" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: 7, path: "a", text: "t" }))).toEqual({ kind: "malformed", cause: "preview.id" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", text: "t" }))).toEqual({ kind: "malformed", cause: "preview.path", previewId: "r1" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a" }))).toEqual({ kind: "malformed", cause: "preview.refused", previewId: "r1" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "a", text: 3 }))).toEqual({ kind: "malformed", cause: "preview.text", previewId: "r1" });
   });
-  it("an unnamed reply may only be a refusal: text with no path is malformed", () => {
-    expect(classifyEvent(JSON.stringify({ type: "preview", path: "", text: "SYNTHETIC_secret" }))).toEqual({ kind: "malformed", cause: "preview.path" });
-    expect(classifyEvent(JSON.stringify({ type: "preview", path: "", refused: "not_listed" })))
-      .toEqual({ kind: "known", event: { type: "preview", path: "", refused: "not_listed" } });
+  it("an unnamed reply may only be a refusal: text with no path is malformed, and still names its request", () => {
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "", text: "SYNTHETIC_secret" }))).toEqual({ kind: "malformed", cause: "preview.path", previewId: "r1" });
+    expect(classifyEvent(JSON.stringify({ type: "preview", id: "r1", path: "", refused: "not_listed" })))
+      .toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "", refused: "not_listed" } });
+  });
+  it("an error carries the id of the preview it answers, and only when it has one", () => {
+    expect(classifyEvent(JSON.stringify({ type: "error", code: "agent_stopped", id: "r1" }))).toEqual({ kind: "known", event: { type: "error", code: "agent_stopped", id: "r1" } });
+    expect(classifyEvent(JSON.stringify({ type: "error", code: "bad_command" }))).toEqual({ kind: "known", event: { type: "error", code: "bad_command" } });
+    expect(classifyEvent(JSON.stringify({ type: "error", code: "bad_command", id: 4 }))).toMatchObject({ kind: "malformed", cause: "error.id" });
   });
   it("accepts a frame of about 400 KB: the UI sets no frame limit of its own (Must 3)", () => {
     const text = "\u0001".repeat(64 * 1024);
-    const frame = JSON.stringify({ type: "preview", path: "a", text });
+    const frame = JSON.stringify({ type: "preview", id: "r1", path: "a", text });
     expect(frame.length).toBeGreaterThan(390_000);
-    expect(classifyEvent(frame)).toEqual({ kind: "known", event: { type: "preview", path: "a", text } });
+    expect(classifyEvent(frame)).toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "a", text } });
   });
 });

@@ -5,8 +5,11 @@ export type UiCommand =
   /** `nonce`: the card nonce of the `approval_asked` this answers (#251); any other is refused with `stale_approval`. */
   | { type: "approval_reply"; id: string; nonce: string; decision: string }
   | { type: "interrupt" }
-  /** Read one listed file as text (#214). `path` is a name from the last `changed_files`; the bridge checks it against its own list. */
-  | { type: "preview"; path: string };
+  /**
+   * Read one listed file as text (#214). `path` is a name from the last `changed_files`; the bridge checks it against its
+   * own list. `id` (1 to 32 of `[A-Za-z0-9_-]`) names the request: every reply to it carries it back.
+   */
+  | { type: "preview"; id: string; path: string };
 
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
@@ -97,11 +100,12 @@ export type UiEvent =
   }
   | { type: "changed_files"; files: string[]; more: number; outside: number; unshown: number; unlisted: boolean }
   /**
-   * The answer to a `preview` command: the listed `path` and exactly one of `text` (at most 64 KiB) or `refused`.
-   * `path` is "" when the request named nothing in the list or the task has no preview.
+   * The answer to a `preview` command: the request's own `id`, the listed `path` and exactly one of `text` (at most
+   * 64 KiB) or `refused`. `path` is "" when the request named nothing in the list or the task has no preview.
    */
-  | { type: "preview"; path: string; text: string } | { type: "preview"; path: string; refused: PreviewRefusal }
-  | { type: "error"; code: string };
+  | { type: "preview"; id: string; path: string; text: string } | { type: "preview"; id: string; path: string; refused: PreviewRefusal }
+  /** `id` is set only when the error answers a `preview` command (it is that command's id). */
+  | { type: "error"; code: string; id?: string };
 
 /** Why a preview was refused (bridge/src/preview.rs `Refusal`): fixed codes, each with its own words in i18n. */
 export const PREVIEW_REFUSALS = ["too_large", "binary", "secret", "not_found", "not_listed", "busy", "unavailable"] as const;
@@ -153,8 +157,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
     skills: "count|null", connectors: "count|null",
   },
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
-  preview: { path: "string", text: "string?", refused: "string?" },
-  error: { code: "string" },
+  preview: { id: "string", path: "string", text: "string?", refused: "string?" },
+  error: { code: "string", id: "string?" },
 };
 
 /** The largest skill or connector count the bridge sends (bridge/src/lifecycle.rs `MAX_COUNT`). */
@@ -184,7 +188,7 @@ export type Classified =
   | { kind: "managed-prompt-queued"; id: number }
   | { kind: "unknown-type" }
   | { kind: "ignored-activity"; reason: "malformed-category" | "unknown-category" }
-  | { kind: "malformed"; cause: string };
+  | { kind: "malformed"; cause: string; /** A `preview` reply that could not be read, with the id it carries. */ previewId?: string };
 
 export function classifyEvent(raw: string): Classified {
   let value: unknown;
@@ -236,11 +240,11 @@ export function classifyEvent(raw: string): Classified {
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.
   const bad = Object.entries(shape).find(([key, field]) => !fieldOk(record[key], field));
-  if (bad) return { kind: "malformed", cause: `${type}.${bad[0]}` };
+  if (bad) return { kind: "malformed", cause: `${type}.${bad[0]}`, ...(type === "preview" && typeof record.id === "string" && { previewId: record.id }) };
   // #200: only a known code is kept; an older bridge's raw chela code reads as "unknown".
   if (type === "error") {
     const code = ERROR_CODES.find((allowed) => allowed === record.code) ?? "unknown";
-    return { kind: "known", event: { type, code } };
+    return { kind: "known", event: typeof record.id === "string" ? { type, code, id: record.id } : { type, code } };
   }
   // Tools are not shown: project to the fixed fields, so an older bridge's `input` never rides along (#200).
   if (type === "tool_started") {
@@ -260,11 +264,13 @@ export function classifyEvent(raw: string): Classified {
   // A file's text is untrusted content (#214): only the fixed fields are kept. Exactly one of `text` or a known
   // `refused` code; an odd or newer code reads as "unavailable", so no frame text becomes a reason.
   if (type === "preview") {
-    const { path, text, refused } = record as { path: string; text?: string; refused?: string };
+    const { id, path, text, refused } = record as { id: string; path: string; text?: string; refused?: string };
+    // An unreadable reply still names its request when it carries a string id, so that request can be settled.
+    const unreadable = (cause: string): Classified => ({ kind: "malformed", cause, ...(typeof id === "string" && { previewId: id }) });
     // An unnamed reply (nothing listed was asked for) can only be a refusal: text with no path is not a contract frame.
-    if (typeof text === "string") return path === "" ? { kind: "malformed", cause: "preview.path" } : { kind: "known", event: { type, path, text } };
-    if (typeof refused !== "string") return { kind: "malformed", cause: "preview.refused" };
-    return { kind: "known", event: { type, path, refused: PREVIEW_REFUSALS.find((allowed) => allowed === refused) ?? "unavailable" } };
+    if (typeof text === "string") return path === "" ? unreadable("preview.path") : { kind: "known", event: { type, id, path, text } };
+    if (typeof refused !== "string") return unreadable("preview.refused");
+    return { kind: "known", event: { type, id, path, refused: PREVIEW_REFUSALS.find((allowed) => allowed === refused) ?? "unavailable" } };
   }
   return { kind: "known", event: value as UiEvent };
 }

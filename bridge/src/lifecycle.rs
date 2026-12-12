@@ -433,12 +433,19 @@ fn preview_request(
     state: &Shared,
     busy: &Arc<AtomicBool>,
     out: &broadcast::Sender<UiEvent>,
+    id: String,
     path: String,
 ) {
     use crate::preview::{self, Refusal};
-    fn reply(out: &broadcast::Sender<UiEvent>, path: String, result: Result<String, Refusal>) {
+    fn reply(
+        out: &broadcast::Sender<UiEvent>,
+        id: String,
+        path: String,
+        result: Result<String, Refusal>,
+    ) {
         let event = match result {
             Ok(text) => UiEvent::Preview {
+                id,
                 path,
                 text: Some(text),
                 refused: None,
@@ -452,6 +459,7 @@ fn preview_request(
                     path
                 };
                 UiEvent::Preview {
+                    id,
                     path,
                     text: None,
                     refused: Some(refusal.as_str()),
@@ -461,18 +469,18 @@ fn preview_request(
         let _ = out.send(event); // no listener = no controller connected
     }
     let Some(source) = state.preview.clone() else {
-        return reply(out, String::new(), Err(Refusal::Unavailable));
+        return reply(out, id, String::new(), Err(Refusal::Unavailable));
     };
     if !state.changes.borrow().files.contains(&path) {
-        return reply(out, String::new(), Err(Refusal::NotListed));
+        return reply(out, id, String::new(), Err(Refusal::NotListed));
     }
     if source.secret(&path) {
-        return reply(out, path, Err(Refusal::Secret));
+        return reply(out, id, path, Err(Refusal::Secret));
     }
     // Started here, in request order: a second request while one is in flight is `busy`.
     let pending = match preview::start(&source, path.clone(), busy) {
         Ok(pending) => pending,
-        Err(refusal) => return reply(out, path, Err(refusal)),
+        Err(refusal) => return reply(out, id, path, Err(refusal)),
     };
     let (out, changes) = (out.clone(), state.changes.clone());
     let source = source.clone();
@@ -490,7 +498,7 @@ fn preview_request(
             }
             other => other,
         };
-        reply(&out, path, result);
+        reply(&out, id, path, result);
         drop(listed);
     });
 }
@@ -742,7 +750,19 @@ async fn drive(
             true
         });
     };
-    let fail = |code: &str| emit(UiEvent::Error { code: code.into() });
+    let fail = |code: &str| {
+        emit(UiEvent::Error {
+            code: code.into(),
+            id: None,
+        })
+    };
+    // The same, for a command that carries its own id (a `preview`): the error is tied to it.
+    let fail_for = |code: &str, id: String| {
+        emit(UiEvent::Error {
+            code: code.into(),
+            id: Some(id),
+        })
+    };
     // One preview read in flight per task (#214); held by the read's thread until it ends.
     let previewing = Arc::new(AtomicBool::new(false));
     loop {
@@ -871,13 +891,13 @@ async fn drive(
                 let Some(command) = command else { break };
                 // A preview only reads the folder and writes nothing to chela, so it takes no claim.
                 let command = match command {
-                    UiCommand::Preview { path } => {
+                    UiCommand::Preview { id, path } => {
                         // Queued before a stop, dispatched after it: the same gate as any command.
                         if exit.claim_command().filter(|_| !stopped).is_none() {
-                            fail("agent_stopped");
+                            fail_for("agent_stopped", id);
                             continue;
                         }
-                        preview_request(&state, &previewing, &out, path);
+                        preview_request(&state, &previewing, &out, id, path);
                         continue;
                     }
                     other => other,
@@ -1169,6 +1189,7 @@ mod tests {
 
     fn preview_event(path: &str, text: Option<&str>, refused: Option<&'static str>) -> UiEvent {
         UiEvent::Preview {
+            id: "q1".into(),
             path: path.into(),
             text: text.map(Into::into),
             refused,
@@ -1187,7 +1208,7 @@ mod tests {
         let state = preview_state(dir.path(), &listed, true);
         let (out, mut events) = broadcast::channel(16);
         let busy = Arc::new(AtomicBool::new(false));
-        let ask = |path: &str| preview_request(&state, &busy, &out, path.to_owned());
+        let ask = |path: &str| preview_request(&state, &busy, &out, "q1".into(), path.to_owned());
         ask("a.txt");
         assert_eq!(
             reply_of(&mut events).await,
@@ -1250,7 +1271,7 @@ mod tests {
         );
         // No pin (read-only, or no handles): unavailable, and nothing echoed.
         let none = preview_state(dir.path(), &listed, false);
-        preview_request(&none, &busy, &out, "a.txt".into());
+        preview_request(&none, &busy, &out, "q1".into(), "a.txt".into());
         assert_eq!(
             reply_of(&mut events).await,
             preview_event("", None, Some("unavailable"))
@@ -1259,6 +1280,61 @@ mod tests {
 
     /// A task started inside `.git`, `.ssh`, `.gnupg` or `.docker` (or below one) lists `config`,
     /// `id_rsa` and the like as plain names: the folder's own path counts for the denylist.
+    /// Option A: every reply to a request, whatever its kind, echoes that request's own id and
+    /// never the path of an unlisted one.
+    #[tokio::test]
+    async fn every_preview_reply_echoes_its_request_id() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+        std::fs::write(dir.path().join(".env"), "TOKEN=1").unwrap();
+        let listed = ["a.txt", ".env", "gone.txt"];
+        let state = preview_state(dir.path(), &listed, true);
+        let (out, mut events) = broadcast::channel(16);
+        let busy = Arc::new(AtomicBool::new(false));
+        let ask =
+            |id: &str, path: &str| preview_request(&state, &busy, &out, id.into(), path.into());
+        let id_of = |event: UiEvent| match event {
+            UiEvent::Preview { id, path, .. } => (id, path),
+            other => panic!("not a preview reply: {other:?}"),
+        };
+        ask("r-text", "a.txt");
+        assert_eq!(
+            id_of(reply_of(&mut events).await),
+            ("r-text".into(), "a.txt".into())
+        );
+        ask("r_secret", ".env");
+        assert_eq!(
+            id_of(reply_of(&mut events).await),
+            ("r_secret".into(), ".env".into())
+        );
+        ask("r-unlisted", "../etc/passwd");
+        assert_eq!(
+            id_of(reply_of(&mut events).await),
+            ("r-unlisted".into(), String::new())
+        );
+        ask("r-gone", "gone.txt");
+        assert_eq!(
+            id_of(reply_of(&mut events).await),
+            ("r-gone".into(), "gone.txt".into())
+        );
+        let none = preview_state(dir.path(), &listed, false);
+        preview_request(&none, &busy, &out, "r-none".into(), "a.txt".into());
+        assert_eq!(
+            id_of(reply_of(&mut events).await),
+            ("r-none".into(), String::new())
+        );
+        // busy: a second request while a read is in flight
+        let hold = crate::preview::stall_reads_of("a.txt");
+        ask("r-slow", "a.txt");
+        ask("r-busy", "a.txt");
+        assert_eq!(
+            id_of(reply_of(&mut events).await),
+            ("r-busy".into(), "a.txt".into())
+        );
+        drop(hold);
+        assert_eq!(id_of(reply_of(&mut events).await).0, "r-slow");
+    }
+
     #[tokio::test]
     async fn preview_in_a_secret_launch_folder_is_hidden() {
         let base = tempfile::tempdir().unwrap();
@@ -1280,7 +1356,13 @@ mod tests {
             std::fs::write(root.join(file), "content").unwrap();
             let state = preview_state(&root, &[file], true);
             let (out, mut events) = broadcast::channel(8);
-            preview_request(&state, &Arc::new(AtomicBool::new(false)), &out, file.into());
+            preview_request(
+                &state,
+                &Arc::new(AtomicBool::new(false)),
+                &out,
+                "q1".into(),
+                file.into(),
+            );
             let event = reply_of(&mut events).await;
             let want = if want == "ok" {
                 preview_event(file, Some("content"), None)
@@ -1369,7 +1451,7 @@ mod tests {
             let mut codes = Vec::new();
             let asks = listed.iter().cloned().chain([format!("{NAME}_nope.txt")]);
             for path in asks {
-                preview_request(&state, &busy, &out, path);
+                preview_request(&state, &busy, &out, "q1".into(), path);
                 let UiEvent::Preview { text, refused, .. } = reply_of(&mut events).await else {
                     panic!("a preview reply")
                 };
@@ -1528,18 +1610,19 @@ mod tests {
             permit.send(prompt());
             let (events, event) = receive(events).await;
             assert!(
-                matches!(&event, UiEvent::Error { code } if code == "agent_stopped"),
+                matches!(&event, UiEvent::Error { code, .. } if code == "agent_stopped"),
                 "unexpected event after retirement (explicit={explicit}): {event:?}"
             );
             // A preview queued behind the stop meets the same gate.
             send.send(UiCommand::Preview {
+                id: "q9".into(),
                 path: "a.txt".into(),
             })
             .await
             .unwrap();
             let (_, event) = receive(events).await;
             assert!(
-                matches!(&event, UiEvent::Error { code } if code == "agent_stopped"),
+                matches!(&event, UiEvent::Error { code, id } if code == "agent_stopped" && id.as_deref() == Some("q9")),
                 "a preview after retirement (explicit={explicit}): {event:?}"
             );
             drop(send);
@@ -1592,7 +1675,7 @@ mod tests {
                 let first = events.recv().await.unwrap();
                 if retired {
                     assert!(
-                        matches!(&first, UiEvent::Error { code } if code == "agent_stopped"),
+                        matches!(&first, UiEvent::Error { code, .. } if code == "agent_stopped"),
                         "{first:?}"
                     );
                 } else {

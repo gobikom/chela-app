@@ -400,210 +400,264 @@ describe("Stopped by you", () => {
   });
 });
 
-describe("file preview (#214): one request in flight", () => {
+describe("file preview (#214): one request in flight, replies matched by id", () => {
   const st = () => useStore.getState();
   const list = (files: string[]) => st().apply({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false });
-  /** What the UI does on a pick: ask, and "send" when the store says nothing is in flight. */
+  /** What the UI does on a pick: ask; the id to send now, or null when the pick waits. */
   const pick = (path: string) => st().previewAsk(path);
-  const reply = (event: { path: string; text: string } | { path: string; refused: "busy" | "not_listed" | "secret" | "unavailable" | "not_found" }) =>
-    st().apply({ type: "preview", ...event });
+  type Reply = { text: string } | { refused: "busy" | "not_listed" | "secret" | "unavailable" | "not_found" };
+  const reply = (id: string, path: string, body: Reply) => st().apply({ type: "preview", id, path, ...body });
+  const errorFor = (code: string, id?: string) => st().apply({ type: "error", code, ...(id !== undefined && { id }) });
 
-  it("a pick with nothing in flight is sent now and shows loading; its named reply fills it in", () => {
+  it("a pick with nothing in flight gets an id and shows loading; the reply with that id fills it in", () => {
     list(["a.txt", ".env"]);
-    expect(pick("a.txt")).toBe(true);
+    const a = pick("a.txt")!;
+    expect(a).toMatch(/^p\d+$/);
     expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
-    expect(st().previewOut).toBe("a.txt");
-    reply({ path: "a.txt", text: "hello" });
+    reply(a, "a.txt", { text: "hello" });
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
     expect(st().previewOut).toBeNull();
-    expect(pick(".env")).toBe(true);
-    reply({ path: ".env", refused: "secret" });
+    const e = pick(".env")!;
+    expect(e).not.toBe(a);
+    reply(e, ".env", { refused: "secret" });
     expect(st().preview).toEqual({ path: ".env", status: "refused", code: "secret" });
   });
 
-  it("an unnamed refusal is the in-flight request's own answer", () => {
+  it("ids are short opaque tokens the bridge accepts, and unique per request", () => {
     list(["a.txt"]);
-    pick("a.txt");
-    reply({ path: "", refused: "unavailable" });
+    const seen = new Set<string>();
+    for (let n = 0; n < 50; n++) {
+      const id = pick("a.txt")!;
+      expect(id).toMatch(/^[A-Za-z0-9_-]{1,32}$/);
+      seen.add(id);
+      reply(id, "a.txt", { text: "x" });
+    }
+    expect(seen.size).toBe(50);
+  });
+
+  it("an unnamed refusal carries its own id and settles exactly that request", () => {
+    list(["a.txt"]);
+    const a = pick("a.txt")!;
+    reply(a, "", { refused: "unavailable" });
     expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
     expect(st().previewOut).toBeNull();
   });
 
-  it("codex round 3: A is evicted mid-read, B is picked; A's unnamed refusal never becomes B's answer, B is sent after it", () => {
+  it("a reply with an id that is not the one in flight is ignored, whatever it says", () => {
     list(["a.txt", "b.txt"]);
-    expect(pick("a.txt")).toBe(true);
-    list(["b.txt"]); // A leaves the list while its read is in flight
+    reply("p99", "a.txt", { text: "stray" });
     expect(st().preview).toBeNull();
-    expect(pick("b.txt")).toBe(false); // waits: one request at a time
+    const a = pick("a.txt")!;
+    reply("p99", "a.txt", { text: "stray" });
+    reply(a + "x", "a.txt", { text: "stray" });
+    reply("", "", { refused: "not_listed" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(st().previewOut).toEqual({ id: a, path: "a.txt" });
+  });
+
+  it("codex R3: A is evicted mid-read, B is picked; A's unnamed refusal never becomes B's answer, B is sent after it", () => {
+    list(["a.txt", "b.txt"]);
+    const a = pick("a.txt")!;
+    list(["b.txt"]);
+    expect(st().preview).toBeNull();
+    expect(pick("b.txt")).toBeNull();
     expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
-    reply({ path: "", refused: "not_listed" }); // A's answer
+    reply(a, "", { refused: "not_listed" });
     expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
-    expect(st().previewOut).toBeNull();
-    expect(st().previewDue()).toBe("b.txt");
-    expect(st().previewOut).toBe("b.txt");
-    reply({ path: "b.txt", text: "bee" });
+    const due = st().previewDue()!;
+    expect(due.path).toBe("b.txt");
+    expect(due.id).not.toBe(a);
+    reply(due.id, "b.txt", { text: "bee" });
     expect(st().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
   });
 
-  it("codex round 3: relist A and retry it while B is reading; A's busy is its own answer, not swallowed", () => {
+  it("codex R3: relist A and retry it while B is reading; A's busy is its own answer, not swallowed", () => {
     list(["b.txt"]);
-    pick("b.txt"); // in flight
-    list(["a.txt", "b.txt"]); // A is listed again
-    expect(pick("a.txt")).toBe(false);
-    reply({ path: "b.txt", text: "bee" }); // B settles; the screen is on A
+    const b = pick("b.txt")!;
+    list(["a.txt", "b.txt"]);
+    expect(pick("a.txt")).toBeNull();
+    reply(b, "b.txt", { text: "bee" });
     expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
-    expect(st().previewDue()).toBe("a.txt");
-    reply({ path: "a.txt", refused: "busy" });
+    const a = st().previewDue()!;
+    reply(a.id, "a.txt", { refused: "busy" });
     expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "busy" });
-    // and a retry of A works at once
-    expect(pick("a.txt")).toBe(true);
-    reply({ path: "a.txt", text: "alpha" });
+    const again = pick("a.txt")!;
+    reply(again, "a.txt", { text: "alpha" });
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "alpha" });
   });
 
   it("rapid A, B, C picks: only A and then C are sent, B never is", () => {
     list(["a.txt", "b.txt", "c.txt"]);
     const sent: string[] = [];
-    if (pick("a.txt")) sent.push("a.txt");
+    const a = pick("a.txt");
+    if (a) sent.push("a.txt");
     if (pick("b.txt")) sent.push("b.txt");
     if (pick("c.txt")) sent.push("c.txt");
     expect(sent).toEqual(["a.txt"]);
     expect(st().preview).toEqual({ path: "c.txt", status: "loading" });
-    reply({ path: "a.txt", text: "alpha" }); // A's reply never changes what is shown for C
+    reply(a!, "a.txt", { text: "alpha" });
     expect(st().preview).toEqual({ path: "c.txt", status: "loading" });
-    const due = st().previewDue();
-    expect(due).toBe("c.txt");
-    expect(st().previewDue()).toBeNull(); // nothing else waits: B is gone
-    reply({ path: "c.txt", text: "sea" });
+    const c = st().previewDue()!;
+    expect(c.path).toBe("c.txt");
+    expect(st().previewDue()).toBeNull();
+    reply(c.id, "c.txt", { text: "sea" });
     expect(st().preview).toEqual({ path: "c.txt", status: "text", text: "sea" });
   });
 
-  it("picking the same path again while it is in flight waits, and is answered by a second read", () => {
+  it("the same path picked again while it is in flight is a second request; the older reply is not shown for it", () => {
     list(["a.txt", "b.txt"]);
-    pick("a.txt");
+    const first = pick("a.txt")!;
     pick("b.txt");
     pick("a.txt");
-    reply({ path: "a.txt", text: "first" }); // the older read is not shown for the newer pick
+    reply(first, "a.txt", { text: "first" });
     expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
-    expect(st().previewDue()).toBe("a.txt");
-    reply({ path: "a.txt", text: "second" });
+    const second = st().previewDue()!;
+    expect(second.id).not.toBe(first);
+    reply(first, "a.txt", { text: "late duplicate" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
+    reply(second.id, "a.txt", { text: "second" });
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "second" });
   });
 
-  it("a reply for another path than the one in flight, or with nothing in flight, is ignored", () => {
+  it("a named reply for another path than its request's is not shown", () => {
     list(["a.txt", "b.txt"]);
-    reply({ path: "a.txt", text: "stray" });
-    expect(st().preview).toBeNull();
-    pick("a.txt");
-    reply({ path: "b.txt", text: "stray" });
+    const a = pick("a.txt")!;
+    reply(a, "b.txt", { text: "wrong file" });
     expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
-    expect(st().previewOut).toBe("a.txt");
+    expect(st().previewOut).toBeNull(); // the request is answered, but nothing wrong is drawn
   });
 
   it("Must 4: a preview whose path leaves the list is dropped; a late reply is not shown; a waiting pick that left is not sent", () => {
     list(["a.txt", "b.txt"]);
-    pick("a.txt");
-    reply({ path: "a.txt", text: "hello" });
+    const a = pick("a.txt")!;
+    reply(a, "a.txt", { text: "hello" });
     list(["b.txt"]);
     expect(st().preview).toBeNull();
-    pick("b.txt");
+    const b = pick("b.txt")!;
     list(["c.txt"]);
     expect(st().preview).toBeNull();
-    reply({ path: "b.txt", text: "late" });
+    reply(b, "b.txt", { text: "late" });
     expect(st().preview).toBeNull();
     list(["a.txt", "b.txt"]);
-    pick("a.txt"); // in flight
-    pick("b.txt"); // waiting
-    list(["a.txt"]); // b leaves the list
-    reply({ path: "a.txt", text: "x" });
+    const a2 = pick("a.txt")!;
+    pick("b.txt");
+    list(["a.txt"]);
+    reply(a2, "a.txt", { text: "x" });
     expect(st().previewDue()).toBeNull();
     expect(st().previewNext).toBeNull();
   });
 
+  it("a text reply for a path that left the list is never shown even while its request is on screen", () => {
+    list(["a.txt"]);
+    const a = pick("a.txt")!;
+    useStore.setState({ changes: { files: [], more: 0, outside: 0, unshown: 0, unlisted: false } });
+    reply(a, "a.txt", { text: "late" });
+    expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
+  });
+
   it("keeps a shown preview when the same name is still listed", () => {
     list(["a.txt"]);
-    pick("a.txt");
-    reply({ path: "a.txt", text: "hello" });
+    reply(pick("a.txt")!, "a.txt", { text: "hello" });
     list(["a.txt", "b.txt"]);
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "hello" });
   });
 
-  it("a new socket clears the preview, the request in flight and the waiting pick", () => {
+  it("a new socket clears the preview, the request in flight and the waiting pick; ids stay unique", () => {
     list(["a.txt", "b.txt"]);
-    pick("a.txt");
+    const a = pick("a.txt")!;
     pick("b.txt");
     st().setConnection("closed");
     expect(st().preview).toBeNull();
     expect(st().previewOut).toBeNull();
     expect(st().previewNext).toBeNull();
+    list(["a.txt"]);
+    expect(pick("a.txt")).not.toBe(a);
   });
 
-  it("events_lost settles the request in flight as unavailable and a retry works", () => {
-    list(["a.txt"]);
-    pick("a.txt");
-    st().apply({ type: "error", code: "events_lost" });
+  it("events_lost clears the request in flight (its slot never sticks); the old id's late reply does not touch the new pick", () => {
+    list(["a.txt", "b.txt"]);
+    const old = pick("a.txt")!;
+    errorFor("events_lost");
     expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
     expect(st().previewOut).toBeNull();
-    list(["a.txt"]);
-    expect(pick("a.txt")).toBe(true);
-    reply({ path: "a.txt", text: "now" });
-    expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "now" });
+    const fresh = pick("b.txt")!;
+    expect(fresh).not.toBe(old);
+    reply(old, "a.txt", { text: "very late" }); // the old request's reply finally arrives
+    reply(old, "", { refused: "not_listed" });
+    expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
+    expect(st().previewOut).toEqual({ id: fresh, path: "b.txt" });
+    reply(fresh, "b.txt", { text: "bee" });
+    expect(st().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
   });
 
   it("events_lost with a newer pick waiting leaves that pick loading, and it is sent next", () => {
     list(["a.txt", "b.txt"]);
     pick("a.txt");
     pick("b.txt");
-    st().apply({ type: "error", code: "events_lost" });
+    errorFor("events_lost");
     expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
-    expect(st().previewDue()).toBe("b.txt");
+    expect(st().previewDue()?.path).toBe("b.txt");
   });
 
   it("events_lost keeps a text that is already shown", () => {
     list(["a.txt"]);
-    pick("a.txt");
-    reply({ path: "a.txt", text: "kept" });
-    st().apply({ type: "error", code: "events_lost" });
+    reply(pick("a.txt")!, "a.txt", { text: "kept" });
+    errorFor("events_lost");
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
   });
 
-  it("bad_command right after a preview settles it as unavailable; the waiting pick is sent next", () => {
+  it("an error tied to the request in flight settles it (bad_command: unavailable); the waiting pick is sent next", () => {
     list(["a.txt", "b.txt"]);
-    pick("a.txt");
-    st().apply({ type: "error", code: "bad_command" });
+    const a = pick("a.txt")!;
+    errorFor("bad_command", a);
     expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
     expect(st().previewOut).toBeNull();
-    pick("a.txt");
+    expect(st().error).toBeNull(); // not the chat's error
+    const a2 = pick("a.txt")!;
     pick("b.txt");
-    st().apply({ type: "error", code: "bad_command" });
+    errorFor("bad_command", a2);
     expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
-    expect(st().previewDue()).toBe("b.txt");
+    expect(st().previewDue()?.path).toBe("b.txt");
   });
 
-  it("a bad_command after a newer non-preview command never settles a preview that is in flight", () => {
+  it("an error with another request's id, or none, never settles a preview that is in flight (security Low)", () => {
     list(["a.txt"]);
-    pick("a.txt");
-    st().noteCommand();
-    st().apply({ type: "error", code: "bad_command" });
-    expect(st().previewOut).toBe("a.txt");
+    const a = pick("a.txt")!;
+    errorFor("bad_command", "p999");
+    errorFor("bad_command"); // some other command was refused
+    expect(st().previewOut).toEqual({ id: a, path: "a.txt" });
     expect(st().preview).toEqual({ path: "a.txt", status: "loading" });
-    reply({ path: "a.txt", text: "still comes" });
+    reply(a, "a.txt", { text: "still comes" });
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "still comes" });
   });
 
-  it("chela ending answers a loading preview and drops the waiting pick, from the error or from the stop", () => {
+  it("codex R4: an unreadable reply that carries the in-flight id settles it as unavailable; any other id is ignored", () => {
     list(["a.txt", "b.txt"]);
-    pick("a.txt");
+    const a = pick("a.txt")!;
+    st().previewUnreadable("p999");
+    expect(st().previewOut).toEqual({ id: a, path: "a.txt" });
     pick("b.txt");
-    st().apply({ type: "error", code: "agent_stopped" });
+    st().previewUnreadable(a);
+    expect(st().previewOut).toBeNull();
+    expect(st().preview).toEqual({ path: "b.txt", status: "loading" }); // the newer pick is untouched and is sent next
+    expect(st().previewDue()?.path).toBe("b.txt");
+    const b = st().previewOut!.id;
+    st().previewUnreadable(b);
+    expect(st().preview).toEqual({ path: "b.txt", status: "refused", code: "unavailable" });
+  });
+
+  it("chela ending answers a loading preview and drops the waiting pick: from the stop, a tied error or a plain one", () => {
+    list(["a.txt", "b.txt"]);
+    const a = pick("a.txt")!;
+    pick("b.txt");
+    errorFor("agent_stopped", a);
     expect(st().preview).toEqual({ path: "b.txt", status: "refused", code: "agent_stopped" });
     expect([st().previewOut, st().previewNext]).toEqual([null, null]);
     pick("a.txt");
     st().apply({ type: "agent_stopped", reason: "chela_ended" });
     expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "agent_stopped" });
-    st().apply({ type: "error", code: "agent_stopped" }); // nothing loading: a shown text stays
     useStore.setState({ preview: { path: "a.txt", status: "text", text: "kept" } });
-    st().apply({ type: "error", code: "agent_stopped" });
+    errorFor("agent_stopped");
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });
   });
 
@@ -612,6 +666,6 @@ describe("file preview (#214): one request in flight", () => {
     pick("a.txt");
     st().previewFailed("a.txt", "unavailable");
     expect(st().previewOut).toBeNull();
-    expect(pick("a.txt")).toBe(true);
+    expect(pick("a.txt")).not.toBeNull();
   });
 });

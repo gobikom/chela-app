@@ -374,6 +374,7 @@ impl Session {
             }
             "input_rejected" => out.push(UiEvent::Error {
                 code: "input_rejected".into(),
+                id: None,
             }),
             // #184: a failed turn gets one fixed reason; the message itself never leaves the bridge.
             "error" if v["fatal"] == false && v["code"] == "turn_error" && self.active => {
@@ -419,6 +420,7 @@ impl Session {
                 // A fixed code only: the UI may show it (#200).
                 out.push(UiEvent::Error {
                     code: codes::error_code(v["code"].as_str()).to_owned(),
+                    id: None,
                 });
                 if was_active {
                     out.push(UiEvent::TurnEnded {
@@ -449,6 +451,7 @@ impl Session {
             tracing::warn!("approval_request without an id dropped");
             out.push(UiEvent::Error {
                 code: "malformed_approval".into(),
+                id: None,
             });
         } else if !valid_approval_id(&id) {
             // #200: an id that is not a short token is never shown or logged; chela gets its denial.
@@ -614,7 +617,8 @@ mod tests {
             "{out:?}"
         );
         assert!(out.contains(&UiEvent::Error {
-            code: "other".into()
+            code: "other".into(),
+            id: None
         }));
         assert_eq!(
             out.last(),

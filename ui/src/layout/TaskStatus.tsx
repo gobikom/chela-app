@@ -69,8 +69,8 @@ export function usePreviewOpener(client: Pick<Client, "send"> | null) {
       return;
     }
     // One request at a time: a pick made while one is in flight waits, and is sent by the client when it settles.
-    const sendNow = state.previewAsk(path);
-    if (sendNow && client?.send({ type: "preview", path }) !== true) state.previewFailed(path, "unavailable");
+    const id = state.previewAsk(path);
+    if (id !== null && client?.send({ type: "preview", id, path }) !== true) state.previewFailed(path, "unavailable");
   }, [owner, client]);
 }
 

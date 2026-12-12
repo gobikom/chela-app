@@ -198,7 +198,8 @@ fn malformed_approval_with_an_id_is_denied_and_one_without_is_an_error() {
     assert_eq!(
         ev,
         [UiEvent::Error {
-            code: "malformed_approval".into()
+            code: "malformed_approval".into(),
+            id: None
         }]
     );
     assert!(s.take_auto_denials().is_empty());

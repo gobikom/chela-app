@@ -16,9 +16,9 @@ it("sends the closed preview command and shows loading once the socket took it",
   const send = vi.fn(() => true);
   const { store, open } = setup(send);
   open("notes/a.md");
-  expect(send).toHaveBeenCalledWith({ type: "preview", path: "notes/a.md" });
+  expect(send).toHaveBeenCalledWith({ type: "preview", id: expect.stringMatching(/^[A-Za-z0-9_-]{1,32}$/), path: "notes/a.md" });
   expect(store.getState().preview).toEqual({ path: "notes/a.md", status: "loading" });
-  expect(store.getState().previewOut).toBe("notes/a.md");
+  expect(store.getState().previewOut).toEqual({ id: expect.any(String), path: "notes/a.md" });
 });
 
 it("a socket that cannot take it reads as unavailable, and nothing is left loading", () => {
@@ -52,7 +52,7 @@ it("a pick made while a request is in flight is not sent; the latest one waits",
   open("b.md");
   open("c.md");
   expect(send).toHaveBeenCalledTimes(1);
-  expect(send).toHaveBeenCalledWith({ type: "preview", path: "a.md" });
+  expect(send).toHaveBeenCalledWith({ type: "preview", id: expect.any(String), path: "a.md" });
   expect(store.getState().preview).toEqual({ path: "c.md", status: "loading" });
   expect(store.getState().previewNext).toBe("c.md");
 });

@@ -110,6 +110,17 @@ export function connect({
     }
   };
 
+  // One preview request is in flight at a time: when it settles, only the latest waiting pick is sent (with its own id).
+  const pumpPreview = (socket: WebSocket) => {
+    const next = store().previewDue();
+    if (next === null) return;
+    try {
+      socket.send(JSON.stringify({ type: "preview", id: next.id, path: next.path }));
+    } catch {
+      store().previewFailed(next.path, "unavailable");
+    }
+  };
+
   const dial = () => {
     if (closed || retired) return;
     store().setConnection("connecting");
@@ -165,17 +176,7 @@ export function connect({
           console.warn("chela-app: approval request without an active turn");
         }
         store().apply(frame.event);
-        // One preview request is in flight at a time: when it settles, only the latest waiting pick is sent.
-        if (type === "preview" || type === "error" || type === "agent_stopped" || type === "changed_files") {
-          const next = store().previewDue();
-          if (next !== null) {
-            try {
-              current.send(JSON.stringify({ type: "preview", path: next }));
-            } catch {
-              store().previewFailed(next, "unavailable");
-            }
-          }
-        }
+        pumpPreview(current);
         if (stopReconnectOnAgentStop && type === "agent_stopped") drain();
         return;
       }
@@ -198,6 +199,12 @@ export function connect({
       }
       const reason = describeDrop(frame);
       console.warn("chela-app: dropped frame", reason);
+      // An unreadable reply that names the request in flight settles it (so the queue never sticks); it is not a chat error.
+      if (frame?.kind === "malformed" && frame.previewId !== undefined) {
+        store().previewUnreadable(frame.previewId);
+        pumpPreview(current);
+        return;
+      }
       store().drop(reason);
     };
     current.onclose = (event?: CloseEvent) => {
@@ -236,7 +243,6 @@ export function connect({
     } catch {
       return false;
     }
-    store().noteCommand();
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
     pending = { id, message: store().addUser(text, "pending"), timeout };
     return true;
@@ -246,7 +252,6 @@ export function connect({
     send: (command) => {
       if (retired || !ws || ws.readyState !== WebSocket.OPEN) return false;
       ws.send(JSON.stringify(command));
-      if (command.type !== "preview") store().noteCommand();
       return true;
     },
     ...(stopReconnectOnAgentStop && { sendPrompt }),

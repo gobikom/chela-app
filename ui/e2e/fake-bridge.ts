@@ -116,8 +116,8 @@ export async function installFakeBridge(page: Page, { firstRun = false, savedPre
       if (command.type === "preview") {
         const answer = () => {
           const known = bridge.previews.get(String(command.path));
-          if (known === undefined) ws.send(JSON.stringify({ type: "preview", path: "", refused: "not_listed" }));
-          else ws.send(JSON.stringify(typeof known === "string" ? { type: "preview", path: command.path, text: known } : { type: "preview", path: command.path, refused: known.refused }));
+          if (known === undefined) ws.send(JSON.stringify({ type: "preview", id: command.id, path: "", refused: "not_listed" }));
+          else ws.send(JSON.stringify(typeof known === "string" ? { type: "preview", id: command.id, path: command.path, text: known } : { type: "preview", id: command.id, path: command.path, refused: known.refused }));
         };
         if (bridge.holdPreviews) bridge.releasePreviews = () => { bridge.holdPreviews = false; answer(); };
         else answer();

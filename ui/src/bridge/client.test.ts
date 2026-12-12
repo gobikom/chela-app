@@ -710,76 +710,126 @@ describe("file preview over the socket (#214)", () => {
   const list = (socket: FakeSocket, files: string[]) =>
     socket.onmessage!({ data: JSON.stringify({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false }) });
 
-  it("sends the closed preview command and takes a reply of about 400 KB (Must 3)", () => {
+  /** What the opener does on a pick. */
+  const pick = (client: ReturnType<typeof open>["client"], path: string) => {
+    const id = useStore.getState().previewAsk(path);
+    if (id !== null) client.send({ type: "preview", id, path });
+    return id;
+  };
+  const sent = (socket: FakeSocket) => socket.sent.map((frame) => JSON.parse(frame) as { type: string; id: string; path: string });
+  const frame = (socket: FakeSocket, value: object) => socket.onmessage!({ data: JSON.stringify(value) });
+
+  it("sends the closed preview command with its id and takes a reply of about 400 KB (Must 3)", () => {
     const { socket, client } = open();
     list(socket, ["big.txt"]);
-    expect(client.send({ type: "preview", path: "big.txt" })).toBe(true);
-    expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "preview", path: "big.txt" });
-    useStore.getState().previewAsk("big.txt");
+    const id = pick(client, "big.txt")!;
+    expect(sent(socket)).toEqual([{ type: "preview", id, path: "big.txt" }]);
     // 64 KiB of characters that JSON escapes to 6 bytes each, plus the frame around it.
     const text = "\u0001".repeat(64 * 1024);
-    const frame = JSON.stringify({ type: "preview", path: "big.txt", text });
-    expect(frame.length).toBeGreaterThan(390_000);
-    socket.onmessage!({ data: frame });
+    const raw = JSON.stringify({ type: "preview", id, path: "big.txt", text });
+    expect(raw.length).toBeGreaterThan(390_000);
+    socket.onmessage!({ data: raw });
     expect(useStore.getState().preview).toEqual({ path: "big.txt", status: "text", text });
     client.close();
   });
 
-  it("rapid A, B, C picks send A, then only C when A's reply arrives (B is never sent)", () => {
+  it("rapid A, B, C picks send A, then only C (with a new id) when A's reply arrives; B is never sent", () => {
     const { socket, client } = open();
     list(socket, ["a.txt", "b.txt", "c.txt"]);
-    for (const path of ["a.txt", "b.txt", "c.txt"]) {
-      if (useStore.getState().previewAsk(path)) client.send({ type: "preview", path });
-    }
-    expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([{ type: "preview", path: "a.txt" }]);
-    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "a.txt", text: "alpha" }) });
-    expect(socket.sent.map((frame) => JSON.parse(frame))).toEqual([{ type: "preview", path: "a.txt" }, { type: "preview", path: "c.txt" }]);
+    const a = pick(client, "a.txt")!;
+    pick(client, "b.txt");
+    pick(client, "c.txt");
+    expect(sent(socket)).toEqual([{ type: "preview", id: a, path: "a.txt" }]);
+    frame(socket, { type: "preview", id: a, path: "a.txt", text: "alpha" });
+    const out = sent(socket);
+    expect(out.map((c) => c.path)).toEqual(["a.txt", "c.txt"]);
+    expect(out[1]!.id).not.toBe(a);
     expect(useStore.getState().preview).toEqual({ path: "c.txt", status: "loading" });
-    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "c.txt", text: "sea" }) });
+    frame(socket, { type: "preview", id: out[1]!.id, path: "c.txt", text: "sea" });
     expect(useStore.getState().preview).toEqual({ path: "c.txt", status: "text", text: "sea" });
     expect(socket.sent).toHaveLength(2);
     client.close();
   });
 
-  it("a waiting pick is also sent when the request in flight is settled by events_lost or an unnamed refusal", () => {
+  it("a waiting pick is also sent when the request in flight is settled by events_lost, an unnamed refusal or an error tied to it", () => {
     const { socket, client } = open();
     list(socket, ["a.txt", "b.txt"]);
-    for (const [first, kind] of [["a.txt", "events_lost"], ["a.txt", "unnamed"]] as const) {
+    for (const kind of ["events_lost", "unnamed", "tied_error"] as const) {
       socket.sent.length = 0;
-      useStore.getState().previewAsk(first);
-      client.send({ type: "preview", path: first });
-      if (useStore.getState().previewAsk("b.txt")) client.send({ type: "preview", path: "b.txt" });
+      const a = pick(client, "a.txt")!;
+      pick(client, "b.txt");
       expect(socket.sent).toHaveLength(1);
-      socket.onmessage!({ data: JSON.stringify(kind === "events_lost" ? { type: "error", code: "events_lost" } : { type: "preview", path: "", refused: "not_listed" }) });
-      expect(socket.sent.map((frame) => JSON.parse(frame)).at(-1)).toEqual({ type: "preview", path: "b.txt" });
-      socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "b.txt", text: "bee" }) });
+      frame(socket, kind === "events_lost" ? { type: "error", code: "events_lost" }
+        : kind === "unnamed" ? { type: "preview", id: a, path: "", refused: "not_listed" }
+          : { type: "error", code: "bad_command", id: a });
+      const out = sent(socket);
+      expect(out.map((c) => c.path)).toEqual(["a.txt", "b.txt"]);
+      frame(socket, { type: "preview", id: out[1]!.id, path: "b.txt", text: "bee" });
       expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
     }
     client.close();
   });
 
-  it("any other command sent after a preview ends the preview's claim on a bad_command", () => {
+  it("after events_lost the old request's late reply is ignored and the new pick is untouched", () => {
     const { socket, client } = open();
-    list(socket, ["a.txt"]);
-    client.send({ type: "preview", path: "a.txt" });
-    useStore.getState().previewAsk("a.txt");
-    expect(useStore.getState().previewLast).toBe(true);
-    client.send({ type: "interrupt" });
-    expect(useStore.getState().previewLast).toBe(false);
-    socket.onmessage!({ data: JSON.stringify({ type: "error", code: "bad_command" }) });
-    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    list(socket, ["a.txt", "b.txt"]);
+    const old = pick(client, "a.txt")!;
+    frame(socket, { type: "error", code: "events_lost" });
+    const fresh = pick(client, "b.txt")!;
+    expect(sent(socket).map((c) => c.id)).toEqual([old, fresh]);
+    frame(socket, { type: "preview", id: old, path: "a.txt", text: "very late" });
+    frame(socket, { type: "preview", id: old, path: "", refused: "not_listed" });
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+    frame(socket, { type: "preview", id: fresh, path: "b.txt", text: "bee" });
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "text", text: "bee" });
     client.close();
   });
 
-  it("Rule #21: a preview frame, its name and its text are never logged", () => {
+  it("codex R4: an unreadable reply that carries the in-flight id settles it and the queue moves on, and it is not a chat error", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { socket, client } = open();
+    list(socket, ["a.txt", "b.txt"]);
+    const a = pick(client, "a.txt")!;
+    pick(client, "b.txt");
+    frame(socket, { type: "preview", id: "someone-else", path: "a.txt", text: 7 }); // another id: ignored
+    expect(socket.sent).toHaveLength(1);
+    frame(socket, { type: "preview", id: a, path: "", text: "text with no path is not a contract frame" });
+    expect(sent(socket).map((c) => c.path)).toEqual(["a.txt", "b.txt"]);
+    expect(useStore.getState().error).toBeNull();
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "loading" });
+    const b = sent(socket)[1]!.id;
+    frame(socket, { type: "preview", id: b, path: "b.txt" }); // neither text nor a refusal
+    expect(useStore.getState().preview).toEqual({ path: "b.txt", status: "refused", code: "unavailable" });
+    expect(useStore.getState().previewOut).toBeNull();
+    client.close();
+  });
+
+  it("a bad_command with no id, or after a newer command, never settles a preview in flight", () => {
+    const { socket, client } = open();
+    list(socket, ["a.txt"]);
+    const a = pick(client, "a.txt")!;
+    client.send({ type: "interrupt" });
+    frame(socket, { type: "error", code: "bad_command" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    frame(socket, { type: "preview", id: a, path: "a.txt", text: "still comes" });
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "text", text: "still comes" });
+    client.close();
+  });
+
+  it("Rule #21: a preview frame, its id, name and text are never logged", () => {
     const spies = (["info", "warn", "error", "log", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
     const { socket, client } = open();
     list(socket, ["SYNTHETIC_name.txt"]);
-    useStore.getState().previewAsk("SYNTHETIC_name.txt");
-    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "SYNTHETIC_name.txt", text: "SYNTHETIC_secret" }) });
-    useStore.getState().previewAsk("SYNTHETIC_name.txt");
-    socket.onmessage!({ data: JSON.stringify({ type: "preview", path: "SYNTHETIC_name.txt", refused: "secret" }) });
+    const a = pick(client, "SYNTHETIC_name.txt")!;
+    frame(socket, { type: "preview", id: a, path: "SYNTHETIC_name.txt", text: "SYNTHETIC_secret" });
+    const b = pick(client, "SYNTHETIC_name.txt")!;
+    frame(socket, { type: "preview", id: b, path: "SYNTHETIC_name.txt", refused: "secret" });
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    // An unreadable one logs only the fixed cause.
+    const c = pick(client, "SYNTHETIC_name.txt")!;
+    frame(socket, { type: "preview", id: c, path: "SYNTHETIC_name.txt", text: 5 });
+    const logged = JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
+    for (const secret of ["SYNTHETIC_name", "SYNTHETIC_secret", c]) expect(logged).not.toContain(secret);
     client.close();
   });
 });

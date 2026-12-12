@@ -205,18 +205,19 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       const row = screen.getByRole("button", { name: new RegExp("^notes\\.md") });
       row.focus();
       await u.keyboard("{Enter}");
-      expect(task(first).sent.map((frame) => JSON.parse(frame))).toContainEqual({ type: "preview", path: "notes.md" });
+      const asked = () => task(first).sent.map((frame) => JSON.parse(frame) as { type: string; id: string; path: string }).filter((c) => c.type === "preview");
+      expect(asked()).toEqual([{ type: "preview", id: expect.stringMatching(/^[A-Za-z0-9_-]{1,32}$/), path: "notes.md" }]);
       expect(row).toHaveAttribute("aria-current", "true");
       expect(pane().getByText(i18n.t("changes.preview.loading"))).toBeInTheDocument();
       await check();
-      act(() => task(first).frame({ type: "preview", path: "notes.md", text: "# Title <b>x</b>\n\u202Eevil\u200B\n" }));
+      act(() => task(first).frame({ type: "preview", id: asked()[0]!.id, path: "notes.md", text: "# Title <b>x</b>\n\u202Eevil\u200B\n" }));
       expect(pane().getByText(i18n.t("changes.preview.note"))).toBeInTheDocument();
       const text = pane().getByRole("region").querySelector("pre")!;
       expect(text.textContent).toBe("# Title <b>x</b>\n⟨U+202E⟩evil⟨U+200B⟩\n");
       expect(text.querySelector("b, a, img")).toBeNull();
       await check();
       await u.click(screen.getByRole("button", { name: new RegExp("^\\.env") }));
-      act(() => task(first).frame({ type: "preview", path: ".env", refused: "secret" }));
+      act(() => task(first).frame({ type: "preview", id: asked()[1]!.id, path: ".env", refused: "secret" }));
       expect(pane().getByText(i18n.t("changes.preview.secret"))).toBeInTheDocument();
       await check();
       // A file that leaves the list takes its preview with it.
