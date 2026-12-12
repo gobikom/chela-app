@@ -780,7 +780,7 @@ pub(crate) struct Status {
 /// bridge makes when it starts chela (`wire::DEFAULT_SANDBOX`, macOS only today; Linux and Windows
 /// pass none). The setup page promises folder-only writes only when this is true.
 pub(crate) const fn folder_confined() -> bool {
-    wire::DEFAULT_SANDBOX.is_some()
+    wire::folder_confined()
 }
 
 /// The suggested work folder: `chela` in the home folder.

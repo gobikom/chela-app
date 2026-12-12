@@ -14,7 +14,7 @@ const variants = (enumName: string) => {
   return [...body.matchAll(/^ {4}([A-Z]\w*)\b/gm)].map((m) => snake(m[1]!));
 };
 
-const NO_COUNTS = { skills: null, connectors: null } as const;
+const NO_COUNTS = { skills: null, connectors: null, confined: false } as const;
 
 describe("protocol mirror", () => {
   it("lists exactly the Rust UiEvent variants", () => {
@@ -271,13 +271,23 @@ describe("protocol mirror", () => {
       kind: "known",
       event: {
         type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
-        skills: 3, connectors: 0,
+        skills: 3, connectors: 0, confined: true,
       },
     });
+    expect(classifyEvent(golden("task_info_unconfined.json"))).toMatchObject({ kind: "known", event: { confined: false } });
     expect(classifyEvent(golden("task_info_legacy.json"))).toEqual({
       kind: "known",
       event: { type: "task_info", folder: "/w", sandbox: null, model: "agent/claude-sonnet-5", provider: "claude_code", ...NO_COUNTS },
     });
+  });
+  it("reads confined only when it is literally true (fail closed, older bridge included)", () => {
+    const base = { type: "task_info", folder: "/w", sandbox: "workspace-write", model: "x", provider: "zai" };
+    const confined = (extra: object) => (classifyEvent(JSON.stringify({ ...base, ...extra })) as { event: { confined: boolean } }).event.confined;
+    expect(confined({ confined: true })).toBe(true);
+    expect(confined({ confined: false })).toBe(false);
+    expect(confined({})).toBe(false);
+    for (const odd of ["yes", "true", 1, null, [true], { v: true }]) expect(confined({ confined: odd })).toBe(false);
+    expect(classifyEvent(JSON.stringify({ ...base, confined: "yes" })).kind).toBe("known");
   });
   it("mirrors the bridge's count cap and projects a skill or connector count to an integer or null", () => {
     const lifecycle = readFileSync(resolve(process.cwd(), "../bridge/src/lifecycle.rs"), "utf8");

@@ -92,10 +92,10 @@ it("outside managed mode (single-task page) promises nothing is remembered and s
 });
 
 // The "only changes files inside the task folder" line must hold for every state it is shown in.
-function safetyPage(mode: SafetyMode, sandbox?: "read-only" | "workspace-write" | "danger-full-access" | null) {
+function safetyPage(mode: SafetyMode, sandbox?: "read-only" | "workspace-write" | "danger-full-access" | null, confined?: unknown) {
   const store = createTaskStore();
   if (sandbox !== undefined) {
-    store.setState({ taskInfo: { folder: "~/shop", sandbox, model: null, provider: "chatgpt-codex", skills: [], connectors: [] } } as never);
+    store.setState({ taskInfo: { folder: "~/shop", sandbox, model: null, provider: "chatgpt-codex", skills: [], connectors: [], confined } } as never);
   }
   render(
     <SafetyModeProvider mode={mode}>
@@ -112,18 +112,29 @@ it("Safety: the folder-boundary line shows where levels are chosen (both are san
 });
 
 it("Safety: single-task page shows the line for a sandboxed task and never for Full access or an unknown level", async () => {
-  safetyPage("fixed", "workspace-write");
+  safetyPage("fixed", "workspace-write", true);
   await tab("Safety");
   expect(screen.getByText(BOUNDARY)).toBeInTheDocument();
   cleanup();
-  safetyPage("fixed", "danger-full-access");
+  safetyPage("fixed", "danger-full-access", true);
   await tab("Safety");
   expect(screen.getByText("Safety: Full access")).toBeInTheDocument();
   expect(screen.queryByText(BOUNDARY)).toBeNull();
   cleanup();
-  safetyPage("fixed", null);
+  safetyPage("fixed", null, true);
   await tab("Safety");
   expect(screen.queryByText(BOUNDARY)).toBeNull();
+});
+
+// #239: the line follows the bridge's `confined` flag, not the preset alone (fail closed).
+it("Safety: single-task page hides the line unless the bridge said confined is true", async () => {
+  for (const confined of [false, undefined, "yes", 1]) {
+    safetyPage("fixed", "workspace-write", confined);
+    await tab("Safety");
+    expect(screen.getByText("Safety: Edits in folder"), String(confined)).toBeInTheDocument();
+    expect(screen.queryByText(BOUNDARY), String(confined)).toBeNull();
+    cleanup();
+  }
 });
 
 it("Safety: levels the host cannot set make no boundary claim", async () => {

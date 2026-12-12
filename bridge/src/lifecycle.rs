@@ -150,6 +150,7 @@ impl TaskInfo {
         UiEvent::TaskInfo {
             folder: self.folder.clone(),
             sandbox: self.sandbox,
+            confined: crate::wire::confines(self.sandbox),
             model: self.model.clone(),
             provider: self.provider,
             skills: counts.skills,

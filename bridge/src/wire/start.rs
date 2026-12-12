@@ -67,6 +67,20 @@ pub const DEFAULT_SANDBOX: Option<SandboxPreset> = if cfg!(target_os = "macos") 
 };
 /// Whether a task may choose its preset: only where the bridge passes one at all.
 pub const SANDBOX_CHOICE: bool = DEFAULT_SANDBOX.is_some();
+/// Whether chela is kept to the work folder on this platform: the one fact behind every
+/// "only in this folder" line (#239). True exactly where the bridge passes a preset at all.
+pub const fn folder_confined() -> bool {
+    DEFAULT_SANDBOX.is_some()
+}
+/// Whether a task started with `preset` is confined to its folder: the platform confines and the
+/// preset is not full access (`None` and `DangerFullAccess` never confine).
+pub const fn confines(preset: Option<SandboxPreset>) -> bool {
+    folder_confined()
+        && matches!(
+            preset,
+            Some(SandboxPreset::ReadOnly | SandboxPreset::WorkspaceWrite)
+        )
+}
 pub const SANDBOX_REFUSED: &str =
     "chela refused its sandbox setting on this computer; update chela to 1.49.2 or later";
 
@@ -619,6 +633,18 @@ mod tests {
     use super::*;
     use crate::lifecycle::warnings;
     use std::ffi::OsStr;
+
+    #[test]
+    fn confinement_flag_follows_platform_and_preset() {
+        assert_eq!(SANDBOX_CHOICE, folder_confined());
+        assert!(!confines(None));
+        assert!(!confines(Some(SandboxPreset::DangerFullAccess)));
+        assert_eq!(
+            confines(Some(SandboxPreset::WorkspaceWrite)),
+            folder_confined()
+        );
+        assert_eq!(confines(Some(SandboxPreset::ReadOnly)), folder_confined());
+    }
 
     #[test]
     fn chela_argv_matrix_keeps_model_seventh_and_cwd_last() {

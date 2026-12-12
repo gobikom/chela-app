@@ -1091,7 +1091,7 @@ fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
         assert_eq!(display, canonical.to_str().unwrap()); // tempdirs sit outside home
         assert_eq!(
             next_frame(&mut task).await,
-            json!({"type":"task_info","folder":display,"sandbox":preset.map(|p| p.as_arg()),
+            json!({"type":"task_info","folder":display,"sandbox":preset.map(|p| p.as_arg()),"confined":crate::wire::confines(preset),
                 "model":"B","provider":"anthropic","skills":null,"connectors":null})
         );
         // The fixture answers with its argv `$7`: chela runs the chosen model, not the launch one.
