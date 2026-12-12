@@ -362,6 +362,8 @@ async fn preview_refuses_env() {
         ".git/config",
         ".git/hooks/pre-commit",
         "sub/.git/config",
+        "id_dsa",
+        "keys/id_xmss.pub",
     ];
     let (_rig, mut ws, _) = listed(&names, NONE, ":", |work| {
         for name in names {
@@ -379,6 +381,26 @@ async fn preview_refuses_env() {
         };
         assert_eq!(raw, refused(name, "secret"), "{name}");
         assert!(!raw.to_string().contains(MARKER));
+    }
+}
+
+/// APFS reads `credentialſ.json` (U+017F) as `credentials.json`, and `.ßh` as `.ssh`: the
+/// denylist is matched on what the disk reads, so neither opens. The folding spellings are
+/// created on the real volume here; the reply is `secret` and carries no content either way.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn preview_refuses_a_case_folded_secret_spelling() {
+    const MARKER: &str = "token_marker_77c2";
+    let names = ["credentialſ.json", ".ſſh/id_rsa", ".ßh/id_rsa"];
+    let (_rig, mut ws, _) = listed(&names, NONE, ":", |work| {
+        put(work, "credentials.json", MARKER.as_bytes());
+        put(work, ".ssh/id_rsa", MARKER.as_bytes());
+    })
+    .await;
+    for name in names {
+        let reply = ask(&mut ws, name).await;
+        assert_eq!(reply, refused(name, "secret"), "{name}");
+        assert!(!reply.to_string().contains(MARKER));
     }
 }
 

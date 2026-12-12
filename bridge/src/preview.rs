@@ -68,39 +68,54 @@ impl Refusal {
     }
 }
 
+/// `part` as a case-insensitive, normalization-insensitive filesystem (APFS, NTFS) reads it:
+/// NFKC, then upper then lower case (which carries the full folds `ß`, `ẞ` -> `ss`, and `ſ` -> `s`,
+/// that `to_lowercase` alone misses), repeated until nothing changes. Aggressive on purpose
+/// (`ı` also becomes `i`): the only use is to match the secret denylist, where a false hit just
+/// hides a harmless file.
+fn fold(part: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let mut now: String = part.nfkc().collect();
+    for _ in 0..4 {
+        let next: String = now.to_uppercase().to_lowercase().nfkc().collect();
+        if next == now {
+            break;
+        }
+        now = next;
+    }
+    now
+}
+
 /// Whether the relative path `rel` (`/`-separated) names a file whose content is never shown:
 /// it may hold credentials. The file stays in the changed-files list; only its content is held
-/// back. Judged on the text alone, case-insensitively, and conservative: a miss would show a
+/// back. Judged on the text alone, one component at a time, on its [`fold`] (so `credentialſ.json`
+/// and `.ßh/id_rsa` are what the disk reads them as), and conservative: a miss would show a
 /// secret, a false hit only hides a harmless file.
 ///
-/// Names: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `id_rsa*`, `id_ed25519*`,
-/// `id_ecdsa*`, `credentials*` (so `.aws/credentials` too), `.netrc`, `.npmrc`, `.pypirc`,
-/// `.git-credentials`; anything under a `.ssh` folder; and any path with a `.git` component (its config can hold
-/// tokens).
+/// Names: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, every `id_*` (SSH keys of any
+/// type, `.pub` too), `credentials*` (so `.aws/credentials` too), `.netrc`, `.npmrc`, `.pypirc`,
+/// `.git-credentials`; anything under a `.ssh` folder; and any path with a `.git` component (its
+/// config can hold tokens).
 pub(crate) fn secret_name(rel: &str) -> bool {
-    let lower = rel.to_lowercase();
-    let mut parts = lower.split('/');
-    let Some(name) = parts.next_back() else {
+    let mut parts: Vec<String> = rel.split('/').map(fold).collect();
+    let Some(name) = parts.pop() else {
         return false;
     };
     // A `.git` at any depth (a nested repository or submodule too) is a secret, the name of a
     // plain file `.git` included; `.ssh` only as a folder.
-    if name == ".git" || parts.any(|dir| matches!(dir, ".git" | ".ssh")) {
+    if name == ".git"
+        || parts
+            .iter()
+            .any(|dir| matches!(dir.as_str(), ".git" | ".ssh"))
+    {
         return true;
     }
-    const PREFIXES: [&str; 6] = [
-        ".env",
-        "id_rsa",
-        "id_ed25519",
-        "id_ecdsa",
-        "credentials",
-        ".git-credentials",
-    ];
+    const PREFIXES: [&str; 4] = [".env", "id_", "credentials", ".git-credentials"];
     const SUFFIXES: [&str; 5] = [".pem", ".key", ".p12", ".pfx", ".kdbx"];
     const EXACT: [&str; 3] = [".netrc", ".npmrc", ".pypirc"];
     PREFIXES.iter().any(|p| name.starts_with(p))
         || SUFFIXES.iter().any(|s| name.ends_with(s))
-        || EXACT.contains(&name)
+        || EXACT.contains(&name.as_str())
 }
 
 /// Test-only seams where a racing change of the folder would land. Nothing in a release build.
@@ -113,6 +128,8 @@ thread_local! {
     static BEFORE_OPEN: Hook = const { std::cell::RefCell::new(None) };
     /// Called with the whole path, between the final `fstat` and the first `read`.
     static BEFORE_READ: Hook = const { std::cell::RefCell::new(None) };
+    /// Called with the whole path, after the read and before the path is checked again.
+    static BEFORE_VERIFY: Hook = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, unix))]
@@ -133,6 +150,18 @@ fn before_read(key: &str) {
     });
 }
 
+#[cfg(all(test, unix))]
+fn before_verify(key: &str) {
+    BEFORE_VERIFY.with(|h| {
+        if let Some(h) = h.borrow().as_ref() {
+            h(key);
+        }
+    });
+}
+
+#[cfg(all(unix, not(test)))]
+fn before_verify(_: &str) {}
+
 #[cfg(all(unix, not(test)))]
 fn before_open(_: &str) {}
 
@@ -144,7 +173,11 @@ fn before_read(_: &str) {}
 /// `NotFound`.
 #[cfg(unix)]
 pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
-    use Refusal::{Binary, NotFound, TooLarge, Unavailable};
+    use Refusal::{Binary, NotFound, Secret, TooLarge, Unavailable};
+    // Also checked by the caller, before anything is started; here so that no caller can forget.
+    if secret_name(rel) {
+        return Err(Secret);
+    }
     let parts: Vec<&str> = rel.split('/').collect();
     if parts.iter().any(|p| matches!(*p, "" | "." | "..")) {
         return Err(NotFound);
@@ -154,6 +187,8 @@ pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
     };
     let mut dir = pin.fresh_root().ok_or(Unavailable)?;
     let mut so_far = String::new();
+    // What each held handle was: (name, device and inode), folders first, the file last.
+    let mut held = Vec::with_capacity(parts.len());
     for part in folders {
         so_far.push_str(part);
         let st = statat(&dir, *part, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| NotFound)?;
@@ -167,6 +202,7 @@ pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
             Ok(opened) if crate::snapshot::ids(&opened) == crate::snapshot::ids(&st) => {}
             _ => return Err(NotFound),
         }
+        held.push((*part, crate::snapshot::ids(&st)));
         dir = child;
         so_far.push('/');
     }
@@ -177,8 +213,12 @@ pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
         return Err(NotFound);
     }
     before_open(&so_far);
-    // NONBLOCK and NOCTTY: were the entry swapped for a FIFO or a terminal since the stat, the
-    // open still neither waits nor adopts it, and the check below refuses it.
+    // NONBLOCK and NOCTTY: were the entry swapped for a FIFO since the stat, this open still
+    // returns at once (a read-only open of a FIFO never waits for a writer when it is
+    // non-blocking) and the type check on the opened handle refuses it. A device node cannot be
+    // swapped in by anything but root (`mknod`), and no link can reach one from here, so an open
+    // that could act on a device (rewind a tape, adopt a terminal) is out of reach of an agent
+    // running as the user; NOCTTY covers the one open flag that would still matter.
     let flags =
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
     let file = openat(&dir, *last, flags, Mode::empty()).map_err(|_| NotFound)?;
@@ -208,10 +248,45 @@ pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
             Err(_) => return Err(NotFound),
         }
     }
+    held.push((*last, crate::snapshot::ids(&st)));
+    before_verify(&so_far);
+    // Nothing leaves unless the very path read is still, after the read, the chain of handles that
+    // was read through: a folder renamed away (outside the pin) meanwhile fails this.
+    if !still_there(pin, &held) {
+        return Err(Unavailable);
+    }
     if bytes.contains(&0) {
         return Err(Binary);
     }
     String::from_utf8(bytes).map_err(|_| Binary)
+}
+
+/// Walks the pinned folder again, one component at a time, never following a link: every
+/// component must still be the (device, inode) it was when it was held.
+#[cfg(unix)]
+fn still_there(pin: &Pin, held: &[(&str, crate::snapshot::RootId)]) -> bool {
+    let Some(mut dir) = pin.fresh_root() else {
+        return false;
+    };
+    let Some(((file, want), folders)) = held.split_last() else {
+        return false;
+    };
+    for (part, want) in folders {
+        match statat(&dir, *part, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if crate::snapshot::ids(&st) == *want => {}
+            _ => return false,
+        }
+        let Ok(child) = openat(&dir, *part, crate::snapshot::dir_flags(), Mode::empty()) else {
+            return false;
+        };
+        match fstat(&child) {
+            Ok(opened) if crate::snapshot::ids(&opened) == *want => {}
+            _ => return false,
+        }
+        dir = child;
+    }
+    matches!(statat(&dir, *file, AtFlags::SYMLINK_NOFOLLOW),
+        Ok(st) if crate::snapshot::ids(&st) == *want)
 }
 
 #[cfg(not(unix))]
@@ -397,6 +472,26 @@ mod tests {
             "id_rsa.pub",
             "id_ed25519",
             "x/id_ecdsa_old",
+            "id_dsa",
+            "id_xmss",
+            "id_dsa.pub",
+            "keys/ID_Whatever",
+            // The disk reads these as `credentials.json` and `.ssh/id_rsa` (APFS folds case and
+            // normalizes): each of `ſ`, `ß`, `ẞ`, `ﬅ`, `ﬆ` is a way to spell it.
+            "credentialſ.json",
+            "CREDENTIALſ.json",
+            "credentials.json",
+            ".ſſh/id_rsa",
+            ".ßh/id_rsa",
+            ".ẞh/id_rsa",
+            ".ſſH/ID_RSA",
+            ".ſſh/config",
+            ".ßh/config",
+            ".ẞH/config",
+            "a/.ßh/known_hosts",
+            ".ENVſ",
+            "ﬅ/.git/config",
+            ".gitﬆ/../.git/config",
             "credentials",
             "credentials.json",
             ".aws/credentials",
@@ -431,13 +526,48 @@ mod tests {
             ".github/workflows/ci.yml",
             ".gitignore",
             "docs/.git-notes.md",
-            "id_rs.txt",
+            "idea.md",
+            "grid_x.txt",
+            "kid_rsa.txt",
+            "ﬅ.txt",
+            "ﬆatus.md",
+            "ß.txt",
             "report.docx",
         ];
         for name in plain {
             assert!(!secret_name(name), "{name} must stay readable");
         }
         assert!(!secret_name(""));
+    }
+
+    /// The folds that matter: what an APFS name compares equal to.
+    #[test]
+    fn fold_reads_a_name_as_the_disk_does() {
+        let cases = [
+            ("ſ", "s"),
+            ("ß", "ss"),
+            ("ẞ", "ss"),
+            ("ﬅ", "st"),
+            ("ﬆ", "st"),
+            (".ſſH", ".ssh"),
+            ("CREDENTIALſ", "credentials"),
+            ("ＩＤ_ＲＳＡ", "id_rsa"),
+            ("plain.TXT", "plain.txt"),
+        ];
+        for (name, want) in cases {
+            assert_eq!(fold(name), want, "{name}");
+        }
+    }
+
+    /// `read` refuses a secret name itself, whoever calls it.
+    #[test]
+    fn read_refuses_a_secret_name_by_itself() {
+        let d = dir();
+        put(d.path(), ".env", b"TOKEN=1");
+        put(d.path(), "sub/.git/config", b"url=https://x@y");
+        let p = pin(d.path());
+        assert_eq!(read(&p, ".env"), Err(Refusal::Secret));
+        assert_eq!(read(&p, "sub/.git/config"), Err(Refusal::Secret));
     }
 
     #[test]
@@ -594,19 +724,68 @@ mod tests {
         assert_eq!(read(&p, "pipe"), Err(Refusal::NotFound));
         assert_eq!(read(&p, "sock"), Err(Refusal::NotFound));
         // The entry becomes a FIFO after the stat showed a regular file: the open does not wait
-        // for a writer and the type check on the opened handle refuses it.
+        // for a writer and the type check on the opened handle refuses it. Run on its own thread
+        // and awaited as an event, so a regression hangs nothing but fails after a generous bound.
         put(d.path(), "late.txt", b"x");
         let root = d.path().to_owned();
-        set(&BEFORE_OPEN, move |key| {
-            if key == "late.txt" {
-                fs::remove_file(root.join("late.txt")).unwrap();
-                let path = std::ffi::CString::new(root.join("late.txt").to_str().unwrap()).unwrap();
-                // SAFETY: a valid NUL-terminated path.
-                assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-            }
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            set(&BEFORE_OPEN, {
+                let root = root.clone();
+                move |key| {
+                    if key == "late.txt" {
+                        fs::remove_file(root.join("late.txt")).unwrap();
+                        let path = std::ffi::CString::new(root.join("late.txt").to_str().unwrap())
+                            .unwrap();
+                        // SAFETY: a valid NUL-terminated path.
+                        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                    }
+                }
+            });
+            let p = Pin::at(&root).unwrap();
+            let _ = done.send(read(&p, "late.txt"));
         });
-        assert_eq!(read(&p, "late.txt"), Err(Refusal::NotFound));
-        clear(&BEFORE_OPEN);
+        let got = finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("opening the swapped-in FIFO blocked");
+        assert_eq!(got, Err(Refusal::NotFound));
+    }
+
+    /// A folder renamed away (outside the pin) after the descent trusted it: the path is walked
+    /// again before anything is returned, and nothing is.
+    #[test]
+    fn preview_refuses_when_the_path_moved_out_after_the_read() {
+        let d = dir();
+        let outside = dir();
+        put(d.path(), "sub/deep/x.txt", b"content");
+        let p = pin(d.path());
+        // Positive control: untouched, the same read returns its text.
+        assert_eq!(read(&p, "sub/deep/x.txt").unwrap(), "content");
+        let (root, out) = (d.path().to_owned(), outside.path().to_owned());
+        set(&BEFORE_VERIFY, move |key| {
+            assert_eq!(key, "sub/deep/x.txt");
+            fs::rename(root.join("sub"), out.join("sub")).unwrap();
+        });
+        assert_eq!(read(&p, "sub/deep/x.txt"), Err(Refusal::Unavailable));
+        clear(&BEFORE_VERIFY);
+        // The same for a folder in the middle swapped for another one, and for the file itself.
+        fs::rename(outside.path().join("sub"), d.path().join("sub")).unwrap();
+        let root = d.path().to_owned();
+        set(&BEFORE_VERIFY, move |_| {
+            fs::rename(root.join("sub/deep"), root.join("sub/deep.old")).unwrap();
+            fs::create_dir(root.join("sub/deep")).unwrap();
+            fs::write(root.join("sub/deep/x.txt"), b"other").unwrap();
+        });
+        assert_eq!(read(&p, "sub/deep/x.txt"), Err(Refusal::Unavailable));
+        clear(&BEFORE_VERIFY);
+        fs::remove_dir_all(d.path().join("sub/deep")).unwrap();
+        fs::rename(d.path().join("sub/deep.old"), d.path().join("sub/deep")).unwrap();
+        let root = d.path().to_owned();
+        set(&BEFORE_VERIFY, move |_| {
+            fs::rename(root.join("sub/deep/x.txt"), root.join("sub/deep/y.txt")).unwrap();
+        });
+        assert_eq!(read(&p, "sub/deep/x.txt"), Err(Refusal::Unavailable));
+        clear(&BEFORE_VERIFY);
     }
 
     /// B5: deleted, or replaced by a folder; and a folder is never a file.
@@ -855,6 +1034,6 @@ mod tests {
             assert!(!code.contains(&needle), "preview.rs must not use {needle}");
         }
         // Every open is relative to a held handle and refuses a link at the last component.
-        assert_eq!(code.matches("openat(").count(), 2);
+        assert_eq!(code.matches("openat(").count(), 3);
     }
 }

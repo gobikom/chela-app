@@ -444,8 +444,19 @@ fn preview_request(
         Ok(pending) => pending,
         Err(refusal) => return reply(out, path, Err(refusal)),
     };
-    let out = out.clone();
-    tokio::spawn(async move { reply(&out, path, pending.result().await) });
+    let (out, changes) = (out.clone(), state.changes.clone());
+    tokio::spawn(async move {
+        let result = pending.result().await;
+        // The read took time: the list may have moved on (the row evicted, the task changed)
+        // meanwhile. Content goes out only while the path is still listed and still not secret.
+        let result = match result {
+            Ok(_) if !changes.borrow().files.contains(&path) || preview::secret_name(&path) => {
+                Err(Refusal::NotListed)
+            }
+            other => other,
+        };
+        reply(&out, path, result);
+    });
 }
 
 /// The folder a task is compared in, before a prompt and after its turn (#215). The bridge reads
@@ -825,6 +836,11 @@ async fn drive(
                 // A preview only reads the folder and writes nothing to chela, so it takes no claim.
                 let command = match command {
                     UiCommand::Preview { path } => {
+                        // Queued before a stop, dispatched after it: the same gate as any command.
+                        if exit.claim_command().filter(|_| !stopped).is_none() {
+                            fail("agent_stopped");
+                            continue;
+                        }
                         preview_request(&state, &previewing, &out, path);
                         continue;
                     }
@@ -1169,6 +1185,21 @@ mod tests {
             reply_of(&mut events).await,
             preview_event("driver-slow.txt", Some("slow"), None)
         );
+        // The row is evicted while its read is in flight: the text never arrives.
+        std::fs::write(dir.path().join("evict.txt"), "evict").unwrap();
+        state
+            .changes
+            .send_modify(|c| c.files.push("evict.txt".into()));
+        let hold = crate::preview::stall_reads_of("evict.txt");
+        ask("evict.txt");
+        state
+            .changes
+            .send_modify(|c| c.files.retain(|f| f != "evict.txt"));
+        drop(hold);
+        assert_eq!(
+            reply_of(&mut events).await,
+            preview_event("", None, Some("not_listed"))
+        );
         // The thread freed its mark before it answered: the task can read again.
         ask("a.txt");
         assert_eq!(
@@ -1419,10 +1450,21 @@ mod tests {
                 })));
             }
             permit.send(prompt());
-            let (_, event) = receive(events).await;
+            let (events, event) = receive(events).await;
             assert!(
                 matches!(&event, UiEvent::Error { code } if code == "agent_stopped"),
                 "unexpected event after retirement (explicit={explicit}): {event:?}"
+            );
+            // A preview queued behind the stop meets the same gate.
+            send.send(UiCommand::Preview {
+                path: "a.txt".into(),
+            })
+            .await
+            .unwrap();
+            let (_, event) = receive(events).await;
+            assert!(
+                matches!(&event, UiEvent::Error { code } if code == "agent_stopped"),
+                "a preview after retirement (explicit={explicit}): {event:?}"
             );
             drop(send);
             timeout(Duration::from_secs(3), &mut driver.0)
