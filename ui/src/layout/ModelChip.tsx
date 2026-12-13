@@ -6,7 +6,7 @@ import { PopoverPanel } from "./PopoverPanel";
 import { TipButton } from "../ui/Tooltip";
 import { usePreferences } from "./preferences";
 
-const CHIP = "inline-flex min-h-[30px] max-w-[min(100%,calc(220px*var(--text-scale)))] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
+const CHIP = "inline-flex min-h-[30px] max-w-[min(100%,max(220px,calc(220px*var(--text-scale))))] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
 const NOTE = "px-2.5 py-1 text-xs text-muted";
 
 /** One-letter mark of a service, drawn beside the model name (decoration: the service is also named in words). */

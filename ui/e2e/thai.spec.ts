@@ -475,12 +475,17 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
   });
 });
 
-test.describe("Large text at 960x640", () => {
+test.describe("Text size at 960x640", () => {
   test.use({ viewport: { width: 960, height: 640 } });
 
-  for (const size of ["m", "l"]) test(`keeps a dated model name readable at ${size === "m" ? "Medium" : "Large"}`, async ({ page }) => {
-    const model = "gpt-4o-mini-2024-07-18";
-    await installFakeBridge(page, { models: [{ id: model, provider: "openai" }, MODELS[0]!] });
+  for (const { size, label: sizeLabel, model, provider } of [
+    { size: "s", label: "Small", model: "claude-3-5-haiku-20241022", provider: "anthropic" },
+    { size: "m", label: "Medium", model: "gpt-4o-mini-2024-07-18", provider: "openai" },
+    { size: "l", label: "Large", model: "gpt-4o-mini-2024-07-18", provider: "openai" },
+    { size: "m", label: "Medium", model: "gpt-4.1-mini-2025-04-14", provider: "openai" },
+    { size: "l", label: "Large", model: "gpt-4.1-mini-2025-04-14", provider: "openai" },
+  ]) test(`keeps a dated model name readable at ${sizeLabel} (${model})`, async ({ page }) => {
+    await installFakeBridge(page, { models: [{ id: model, provider }, MODELS[0]!] });
     await page.goto(`${MANAGED_ROUTE}&ts=${size}`);
     await expect(page.locator("html")).toHaveAttribute("data-text-size", size);
     await page.locator('[data-task-action="new"]').first().click();
