@@ -5,7 +5,9 @@ import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
 import type { Client } from "../bridge/client";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import type { ChangedFiles, PreviewState } from "../bridge/store";
+import { Icon } from "../ui/icons";
 import { basename } from "./folder";
+import { unsafeName } from "./drawable";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
 export type TabState = "need" | "run" | "done" | "stopped" | "denied" | "blocked" | "ready" | "starting" | "closing";
@@ -28,7 +30,7 @@ const META: Record<TabState, { glyph: string; tint: string }> = {
   stopped: { glyph: "■", tint: "bg-ctl-h text-text2" },
   denied: { glyph: "✕", tint: "bg-bad/[.14] text-bad" },
   closing: { glyph: "", tint: "bg-ctl-h text-text2" },
-  blocked: { glyph: "⚠", tint: "bg-bad/[.14] text-bad" },
+  blocked: { glyph: "", tint: "bg-bad/[.14] text-bad" },
   ready: { glyph: "•", tint: "bg-ctl-h text-text2" },
 };
 
@@ -118,7 +120,7 @@ export function StatusIcon({ state }: { state: TabState }) {
       className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] text-[11px] font-extrabold ${tint}`}>
       {state === "run" || state === "starting" || state === "closing"
         ? <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-        : glyph}
+        : state === "blocked" ? <Icon name="alert" size={12} /> : glyph}
     </span>
   );
 }
@@ -132,6 +134,9 @@ export function useStateLabel() {
 /** "Task 2 · Shop", or "Task 2" when the folder is unknown or not safe to draw. */
 export function useTabTitle() {
   const { t } = useTranslation();
-  return (number: number, folder: string | null) =>
-    folder ? t("tabs.titled", { number, folder }) : t("tabs.named", { number });
+  return (number: number, folder: string | null, name: string | null = null, isolateName = false) => {
+    // Plain-text titles (including native options and tooltips) cannot contain a <bdi>.
+    const display = name && !unsafeName(name) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
+    return display ? t("tabs.titled", { number, folder: display }) : t("tabs.named", { number });
+  };
 }

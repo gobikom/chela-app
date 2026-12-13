@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -55,6 +55,57 @@ it("lists only the open tasks: icon, Task N · folder, the state in words, an Op
   // The muted line says history is not here yet, and nothing offers past tasks, a transcript or Continue.
   expect(list().querySelector("[data-home-history-soon]")).toHaveTextContent(en["home.history.soon"]);
   expect(list().textContent).not.toMatch(/Continue|Follow-up|transcript/i);
+});
+
+async function pinFirstTask() {
+  managed(WITH_MODEL, [initial, other]);
+  const u = user();
+  await u.click(plusButton());
+  const firstRow = rows()[0]!.closest("li")!;
+  await u.click(within(firstRow).getByRole("button", { name: /^More actions/ }));
+  await u.click(screen.getByRole("menuitem", { name: "Pin to top" }));
+  return u;
+}
+
+it("renders a muted SVG pin and keeps the screen-reader label", async () => {
+  await pinFirstTask();
+  const pinned = within(list()).getByRole("button", { name: /^Pinned\s*Task 1/ });
+  const label = within(pinned).getByText(en["tasks.pinned"]);
+  expect(label).toHaveClass("sr-only");
+  const icon = label.parentElement!.querySelector("svg");
+  expect(icon).toHaveAttribute("stroke", "currentColor");
+  expect(label.parentElement).toHaveClass("text-muted");
+  expect(icon).toHaveAttribute("width", "14");
+  expect(icon).toHaveAttribute("aria-hidden", "true");
+  expect(pinned).not.toHaveTextContent("📌");
+});
+
+it("reserves the same leading slot on every row only while a pinned row matches the search", async () => {
+  const u = await pinFirstTask();
+  const slot = (row: HTMLButtonElement) => row.querySelector("[data-state]")!.previousElementSibling;
+  const pinnedSlot = slot(rows()[0]!);
+  const unpinnedSlot = slot(rows()[1]!);
+  expect(pinnedSlot).toHaveClass("w-[14px]", "shrink-0");
+  expect(unpinnedSlot).toHaveClass("w-[14px]", "shrink-0");
+  expect(unpinnedSlot).toBeEmptyDOMElement();
+
+  await u.type(search(), "Task 2");
+  expect(rows()).toHaveLength(1);
+  expect(slot(rows()[0]!)).toBeNull();
+
+  await u.clear(search());
+  const firstRow = rows()[0]!.closest("li")!;
+  await u.click(within(firstRow).getByRole("button", { name: /^More actions/ }));
+  await u.click(screen.getByRole("menuitem", { name: "Unpin" }));
+  expect(rows().map(slot)).toEqual([null, null]);
+});
+
+it("uses a stroke icon for the blocked status instead of an emoji-capable glyph", async () => {
+  managed(WITH_MODEL, [{ ...initial, phase: "stopped" }]);
+  await user().click(plusButton());
+  const status = rows()[0]!.querySelector("[data-state='blocked']")!;
+  expect(status.querySelector("svg")).toHaveAttribute("stroke", "currentColor");
+  expect(status).not.toHaveTextContent("⚠");
 });
 
 it("a row opens its task tab, by click and by keyboard", async () => {
@@ -138,6 +189,40 @@ it("the no-service note claims only what is known, and carries the sign-in help 
   expect(within(note).getByText("chela login grok")).toBeVisible();
   expect(within(note).getAllByRole("button")).toHaveLength(2);
   expect(within(note).queryByRole("button", { name: /set up/i })).toBeNull();
+});
+
+it("renames with IME-safe Enter, renders literal text, searches by name and resets to the folder", async () => {
+  managed(WITH_MODEL, [initial], { [first]: "~/shop" });
+  const u = user();
+  await u.click(plusButton());
+  const rename = async () => {
+    await u.click(within(list()).getByRole("button", { name: /^More actions/ }));
+    await u.click(screen.getByRole("menuitem", { name: "Rename…" }));
+    return screen.getByRole("textbox", { name: "Name" });
+  };
+  const input = await rename();
+  expect(input).toHaveFocus();
+  expect(input).toHaveAttribute("maxlength", "200");
+  const name = "<img src=x onerror=alert(1)>";
+  fireEvent.change(input, { target: { value: name } });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+  expect(input).toBeVisible();
+  expect(rows()[0]).toHaveTextContent("Task 1 · shop");
+  fireEvent.change(input, { target: { value: "ก่".repeat(61) } });
+  await u.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(en["tasks.rename.too_long"]);
+  fireEvent.change(input, { target: { value: name } });
+  await u.keyboard("{Enter}");
+  expect(rows()[0]?.querySelector("bdi")).toHaveTextContent(name);
+  expect(rows()[0]?.querySelector("bdi")).toHaveAttribute("dir", "auto");
+  expect(list().querySelector("img")).toBeNull();
+  await u.type(search(), "onerror");
+  expect(rows()).toHaveLength(1);
+  await u.clear(search());
+  await rename();
+  await u.click(screen.getByRole("button", { name: "Use folder name" }));
+  expect(rows()[0]).toHaveTextContent("Task 1 · shop");
 });
 
 it("the Copy buttons copy the two constant commands", async () => {

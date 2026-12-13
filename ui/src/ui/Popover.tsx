@@ -23,8 +23,8 @@ export function placePopover(anchor: Box, width: number, viewport: { width: numb
  * room it has (it scrolls inside), closed by Escape or an outside press, and focus goes back to the anchor.
  * It is a non-modal dialog; the content owns its own roles.
  */
-export function Popover({ anchor, label, onClose, width = 340, children }: {
-  anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; children: ReactNode;
+export function Popover({ anchor, label, onClose, width = 340, escapeScope = "document", children }: {
+  anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; escapeScope?: "document" | "popover"; children: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // Invisible until placed, but never `visibility: hidden`: the panel's first focus runs before the placement renders,
@@ -41,8 +41,8 @@ export function Popover({ anchor, label, onClose, width = 340, children }: {
     };
     place();
     window.addEventListener("resize", place);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+    const onKey = (event: Event) => {
+      if (!(event instanceof KeyboardEvent) || event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.stopPropagation();
       close.current();
       anchor.focus();
@@ -50,14 +50,15 @@ export function Popover({ anchor, label, onClose, width = 340, children }: {
     const onDown = (event: PointerEvent) => {
       if (event.target instanceof Node && !box.current?.contains(event.target) && !anchor.contains(event.target)) close.current();
     };
-    document.addEventListener("keydown", onKey, true);
+    const keyTarget: EventTarget | null = escapeScope === "popover" ? box.current : document;
+    keyTarget?.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onDown, true);
     return () => {
       window.removeEventListener("resize", place);
-      document.removeEventListener("keydown", onKey, true);
+      keyTarget?.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onDown, true);
     };
-  }, [anchor, width]);
+  }, [anchor, width, escapeScope]);
   if (!anchor) return null;
   return createPortal(
     <div ref={box} role="dialog" aria-label={label} style={{ ...style, width }}

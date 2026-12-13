@@ -119,7 +119,9 @@ const focusScreen = () => { setTimeout(() => [...document.querySelectorAll<HTMLE
 const norm = (s: string) => s.normalize("NFC").toLocaleLowerCase();
 /** Every typed word must appear somewhere in the item's text. */
 function matches(query: string, item: Item): boolean {
-  const hay = norm(`${item.label} ${item.sub ?? ""} ${item.words}`);
+  // The displayed task name is bidi-isolated; the controls are not part of the search text.
+  const label = item.group === "tasks" ? item.label.replace(/[\u2068\u2069]/g, "") : item.label;
+  const hay = norm(`${label} ${item.sub ?? ""} ${item.words}`);
   return norm(query).split(/\s+/).filter(Boolean).every((word) => hay.includes(word));
 }
 

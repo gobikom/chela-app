@@ -74,6 +74,45 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
   });
   afterEach(() => { delete ipc.__TAURI_INTERNALS__; resetPickerWait(); });
 
+  it("task labels: pinned and renamed, actions menu, rename error, hidden row and full note", async () => {
+    const { task } = managed(choice, [initial, other]);
+    act(() => {
+      task(first).frame({ type: "turn_started" });
+      task(first).frame({ type: "turn_ended", stop_reason: "done" });
+    });
+    const u = userEvent.setup();
+    const title = (name?: string) => name ? i18n.t("tabs.titled", { number: 1, folder: `\u2068${name}\u2069` }) : i18n.t("tabs.named", { number: 1 });
+    const more = (name?: string) => screen.getByRole("button", { name: i18n.t("tasks.menu.label", { title: title(name) }) });
+    const select = (key: string) => u.click(screen.getByRole("menuitem", { name: i18n.t(key) }));
+    await u.click(plusButton());
+    await u.click(more());
+    await select("tasks.menu.pin");
+    await u.click(more());
+    await select("tasks.menu.rename");
+    const name = lang === "th" ? "ใบแจ้งหนี้" : "Invoices";
+    fireEvent.change(screen.getByRole("textbox", { name: i18n.t("tasks.rename.field") }), { target: { value: name } });
+    await press(i18n.t("tasks.rename.save"));
+    expect(screen.getByText(i18n.t("tasks.pinned"))).toBeInTheDocument();
+    expect(screen.getByText(name)).toBeVisible();
+    await check();
+    await u.click(more(name));
+    expect(screen.getByRole("menu")).toBeVisible();
+    await check();
+    await select("tasks.menu.rename");
+    fireEvent.change(screen.getByRole("textbox", { name: i18n.t("tasks.rename.field") }), { target: { value: "Name\u200b" } });
+    await press(i18n.t("tasks.rename.save"));
+    expect(screen.getByRole("alert")).toHaveTextContent(i18n.t("tasks.rename.unsafe"));
+    await check();
+    await u.keyboard("{Escape}");
+    await u.click(more(name));
+    await select("tasks.menu.hide");
+    expect(screen.getByText(i18n.t("home.full_hidden", { count: 1 }))).toBeVisible();
+    await check();
+    await u.click(screen.getByRole("checkbox", { name: i18n.t("home.tasks.show_hidden", { count: 1 }) }));
+    expect(screen.getByText(i18n.t("tasks.hidden_badge"))).toBeVisible();
+    await check();
+  });
+
   describe("page level", () => {
     it("<html> has a valid lang after changeLanguage (html-has-lang runs on documentElement, not body)", async () => {
       cli();

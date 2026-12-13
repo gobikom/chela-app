@@ -944,6 +944,176 @@ it("keeps the model-refusal status region mounted before its text, so it is anno
   expect(before).toHaveTextContent("That model is no longer offered. Pick another one.");
 });
 
+it.each(["composer", "isComposing", "keyCode 229"] as const)("keeps a rename draft open on Escape from %s", async (source) => {
+  const { open, management, sockets } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial] }));
+  const socket = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => { socket.onopen?.(); socket.frame({ type: "turn_started" }); });
+  const u = userEvent.setup();
+  const more = screen.getByRole("button", { name: "More actions for Task 1" });
+  await u.click(more);
+  await u.click(screen.getByRole("menuitem", { name: "Rename…" }));
+  const dialog = screen.getByRole("dialog", { name: "Rename Task 1" });
+  const field = within(dialog).getByRole("textbox", { name: "Name" });
+  expect(field).toHaveFocus();
+  await u.keyboard("Draft name");
+
+  if (source === "composer") {
+    const composer = screen.getByRole("textbox", { name: "Message to chela" });
+    composer.focus();
+    await u.keyboard("{Escape}");
+    expect(composer).toHaveFocus();
+    expect(socket.sent).toEqual([]);
+    field.focus();
+  } else {
+    fireEvent.keyDown(field, { key: "Escape", ...(source === "isComposing" ? { isComposing: true } : { keyCode: 229 }) });
+    expect(field).toHaveFocus();
+  }
+  expect(dialog).toBeVisible();
+  expect(field).toHaveValue("Draft name");
+  // Normal Escape works from any control inside the dialog, not just the field.
+  within(dialog).getByRole("button", { name: "Save" }).focus();
+  await u.keyboard("{Escape}");
+  expect(dialog).not.toBeInTheDocument();
+  expect(more).toHaveFocus();
+  expect(screen.getByRole("tab")).toHaveAccessibleName("Task 1, Working");
+});
+
+it("renames across Home, tabs, palette and Changes, and drops the name on Close", async () => {
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial] }));
+  const u = userEvent.setup();
+  await u.click(plusButton());
+  const more = screen.getByRole("button", { name: "More actions for Task 1" });
+  more.focus();
+  await u.keyboard("{Enter}");
+  expect(screen.getByRole("menuitem", { name: "Rename…" })).toHaveFocus();
+  await u.keyboard("{End}{ArrowDown}{ArrowUp}{Home}{Escape}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(more).toHaveFocus();
+  await u.keyboard(" {Tab}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  await u.click(more);
+  await u.click(screen.getByRole("menuitem", { name: "Rename…" }));
+  await u.keyboard("{Control>}k{/Control}");
+  expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  const name = "חשבוניות!";
+  const title = `Task 1 · \u2068${name}\u2069`;
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: name } });
+  await u.click(screen.getByRole("button", { name: "Save" }));
+  const tab = screen.getByRole("tab", { name: /^Task 1 ·/ });
+  expect(tab).toHaveTextContent(title);
+  expect(tab).toHaveAttribute("title", `${title} — Ready`);
+  await u.keyboard("{Control>}k{/Control}");
+  const palette = screen.getByRole("dialog", { name: "Command palette" });
+  fireEvent.change(within(palette).getByRole("combobox"), { target: { value: `· ${name}` } });
+  const option = within(palette).getByRole("option", { name: /^Task 1 ·/ });
+  expect(option).toHaveTextContent(title);
+  await u.click(option);
+  await u.click(screen.getByRole("button", { name: "Changes" }));
+  expect(screen.getByRole("heading", { name: /^Task 1 ·/ })).toHaveTextContent(title);
+  expect(screen.getByRole("option", { name: /^Task 1 ·/ })).toHaveTextContent(title);
+  expect(management().sent).toEqual([]);
+  await u.click(tab);
+  await u.click(closeBtn(1));
+  act(() => management().frame({ type: "snapshot", tasks: [] }));
+  act(() => management().frame({ type: "snapshot", tasks: [other] }));
+  expect(screen.getByRole("tab", { name: "Task 1, Ready" })).toBeVisible();
+});
+
+it("pins in both lists, hides only eligible tasks, and reveals hidden tasks needing an OK without a command", async () => {
+  const { open, management, sockets } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  const b = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
+  const u = userEvent.setup();
+  const tab = (n: number) => screen.getByRole("tab", { name: new RegExp(`^Task ${n},`) });
+  const menu = (n: number) => u.click(screen.getByRole("button", { name: `More actions for Task ${n}` }));
+  const item = (name: string) => screen.getByRole("menuitem", { name });
+  const heading = () => screen.getByRole("heading", { name: "Open tasks" });
+  act(() => { a.onopen?.(); a.frame({ type: "turn_started" }); });
+  await menu(1);
+  expect(screen.queryByRole("menuitem", { name: "Hide" })).toBeNull();
+  await u.keyboard("{Escape}");
+  screen.getByRole("textbox", { name: "Message to chela" }).focus();
+  await u.keyboard("{Escape}");
+  expect(a.sent).toEqual([]);
+  expect(tab(1)).toHaveAccessibleName("Task 1, Working");
+  act(() => a.frame({ type: "turn_ended", stop_reason: "done" }));
+  act(() => { b.frame({ type: "turn_started" }); b.frame({ type: "turn_ended", stop_reason: "done" }); });
+  await u.click(plusButton());
+  await menu(2);
+  await u.click(item("Pin to top"));
+  expect(screen.getAllByRole("tab")).toEqual([tab(2), tab(1)]);
+  expect(screen.getAllByRole("button", { name: /^More actions for Task/ }).map((el) => el.getAttribute("aria-label")))
+    .toEqual(["More actions for Task 2", "More actions for Task 1"]);
+  await u.click(tab(2));
+  await u.keyboard("{Home}");
+  expect(tab(2)).toHaveFocus();
+  await u.keyboard("{ArrowRight}");
+  expect(tab(1)).toHaveFocus();
+  await menu(1);
+  await u.click(item("Hide"));
+  expect(heading()).toHaveFocus();
+  expect(screen.queryByRole("tab", { name: /^Task 1/ })).toBeNull();
+  expect(screen.getByText("Two tasks are open (1 hidden). Close one to start another.")).toBeVisible();
+  await menu(2);
+  await u.click(item("Unpin"));
+  await menu(2);
+  await u.click(item("Hide"));
+  expect(screen.queryAllByRole("tab")).toHaveLength(0);
+  const toggle = screen.getByRole("checkbox", { name: "Show hidden (2)" });
+  await u.click(toggle);
+  expect(screen.getAllByText("Hidden")).toHaveLength(2);
+  await menu(2);
+  await u.click(item("Show again"));
+  expect(tab(2)).toBeVisible();
+  await u.keyboard("{Control>}k{/Control}");
+  await u.click(screen.getByRole("option", { name: /^Task 1/ }));
+  expect(tab(1)).toHaveAttribute("aria-selected", "true");
+  await u.click(plusButton());
+  expect(screen.queryByRole("tab", { name: /^Task 1/ })).toBeNull();
+  act(() => a.frame({ type: "approval_status", waiting: true }));
+  expect(tab(1)).toHaveAccessibleName("Task 1, Needs your OK");
+  expect(screen.queryByRole("checkbox", { name: /^Show hidden/ })).toBeNull();
+  expect(management().sent).toEqual([]);
+  expect(a.sent).toEqual([]);
+  expect(b.sent).toEqual([]);
+});
+
+it("does not expose an empty tablist or announce no open tasks when Close leaves only a hidden task", async () => {
+  const { open, management, sockets } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+  for (const id of [first, second]) {
+    const socket = sockets.get(`ws://127.0.0.1:44125/task/${id}/ws`)!;
+    act(() => { socket.frame({ type: "turn_started" }); socket.frame({ type: "turn_ended", stop_reason: "done" }); });
+  }
+  const u = userEvent.setup();
+  for (const n of [1, 2]) {
+    await u.click(screen.getByRole("button", { name: `More actions for Task ${n}` }));
+    await u.click(screen.getByRole("menuitem", { name: "Hide" }));
+  }
+  expect(screen.getByRole("checkbox", { name: "Show hidden (2)" })).toBeVisible();
+  const emptyTablistOnHome = screen.queryByRole("tablist", { name: "Tasks" });
+  await u.keyboard("{Control>}k{/Control}");
+  await u.click(screen.getByRole("option", { name: /^Task 1/ }));
+  expect(within(screen.getByRole("tablist", { name: "Tasks" })).getAllByRole("tab")).toHaveLength(1);
+  await u.click(closeBtn(1));
+  act(() => management().frame({ type: "snapshot", tasks: [other] }));
+  expect(screen.getByRole("checkbox", { name: "Show hidden (1)" })).toBeVisible();
+  expect(screen.queryByText("No open tasks")).not.toBeInTheDocument();
+  expect(screen.queryByRole("tablist", { name: "Tasks" })).not.toBeInTheDocument();
+  expect(emptyTablistOnHome).toBeNull();
+
+  act(() => management().frame({ type: "snapshot", tasks: [] }));
+  expect(screen.getByRole("group", { name: "Tasks" })).toHaveTextContent("No open tasks");
+  expect(screen.queryByRole("tablist", { name: "Tasks" })).not.toBeInTheDocument();
+});
+
 it("lists the open tasks in the command palette by their tab titles, and selecting one shows its tab", async () => {
   const sockets = new Map<string, FixtureSocket>();
   const open = (url: string) => {
