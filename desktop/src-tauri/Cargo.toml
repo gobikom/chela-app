@@ -3,6 +3,7 @@ name = "chela-app"
 version = "0.11.0"
 edition = "2024"
 publish = false
+license-file = "../../LICENSE"
 
 [lib]
 name = "chela_app_lib"

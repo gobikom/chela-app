@@ -1,0 +1,7 @@
+# Reviewed false positives (chela-app#271, 2026-12-13).
+# RFC 6455 sample nonce "the sample nonce" used in the desktop smoke handshake.
+2556b75fec8537f181601e2b4460a4c3134674b1:.github/smoke/desktop-smoke.sh:generic-api-key:57
+c8abc56edcb366cbcf4c621c6419fa8a0664d834:.github/smoke/desktop-smoke.sh:generic-api-key:27
+ab22035426a1ce2c98045a3e569c89cef2a21f3d:.github/smoke/desktop-smoke.sh:generic-api-key:57
+# Literal test fixture "secret-token" in an approval-card test.
+b2aca0a62f5b2e2e28804124a17c758841d83490:ui/src/chat/ApprovalCard.test.tsx:curl-auth-header:104
