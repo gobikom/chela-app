@@ -295,3 +295,9 @@ Gate Compliance: N/A, for these reasons (under D-1 = A): no bridge protocol fram
 - **Disk (`preferences.rs`):** `Record.task_labels: Vec<(String /*key*/, TaskLabel{ name: Option<String>, pinned: bool, hidden: bool })>`. Decode it as optional: missing / non-array → empty; each entry is checked on its own (key = 32 lowercase hex; name ≤ 240 bytes UTF-8 + ≤ 60 graphemes + `folder::spoofable(name) == false`, else the name is dropped). Keep at most 32 entries, most recent first, so the file stays far below `MAX_BYTES` (16 KiB): 32 × ~300 B ≈ 9.6 KiB worst case. Re-check the budget together with #282's fields. `OnDisk` gains `task_labels`, and the `VERSION` stays 1 (older apps ignore unknown keys; a downgrade then drops them on its next save; document that).
 - **Wire:** a new `/manage` command `task_label {request, task_key, name, pinned, hidden}` (separate from `preferences`, so the full-set preferences save stays small). `deny_unknown_fields`, closed checks. The bridge never stores it.
 - **PR stack (B):** PR1 bridge + contract + desktop (≈450) · PR2 UI (≈700, this plan). PR2 depends on PR1.
+
+
+## Owner decisions (นุด, 2026-12-14) — these OVERRIDE anything above
+- **D-1 = A:** labels are kept for the session only, in UI state. No persistence, no preferences.rs change. Keep the appendix for B, but do not implement it.
+- **Hide:** only for done or can't-continue tasks. A hidden task that starts waiting for an OK reappears automatically.
+- **Rename:** the name replaces only the folder part ('Task 1 · name').
