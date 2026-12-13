@@ -158,6 +158,12 @@ body:lang(th) {
   }
 }
 
+@media (forced-colors: active) {
+  .theme-option:has(input:checked) {
+    border-color: Highlight;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

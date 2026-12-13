@@ -59,6 +59,9 @@ pub fn run() {
                 }
                 stop_for_exit(window.app_handle());
             }
+            ("chat", WindowEvent::ThemeChanged(theme)) => {
+                run::chat_theme_changed(window.app_handle(), *theme);
+            }
             ("setup", WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) => {
                 run::setup_closed(window.app_handle())
             }
