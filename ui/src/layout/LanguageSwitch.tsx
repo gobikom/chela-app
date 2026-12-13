@@ -1,10 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { usePreferences } from "./preferences";
 
-const LANGS = [
-  { code: "en", name: "English" },
-  { code: "th", name: "ไทย" },
-] as const;
+const LANGS = ["en", "th"] as const;
 const CARDS = [
   { code: "en", big: "English" },
   { code: "th", big: "ภาษาไทย" },
@@ -33,8 +30,8 @@ export function useLanguageChange(persist = true) {
   };
 }
 
-/** Language choice (EN/TH) as a segmented pair of native radios. Changes the live i18next instance only: no remount, no connection effect. */
-export function LanguageSwitch({ variant = "segmented", persist = true }: { variant?: "segmented" | "cards"; persist?: boolean }) {
+/** Settings uses a native dropdown; the onboarding cards keep their own presentation. */
+export function LanguageSwitch({ variant = "select", persist = true }: { variant?: "select" | "cards"; persist?: boolean }) {
   const { t, i18n } = useTranslation();
   const change = useLanguageChange(persist);
   const current = i18n.language === "th" ? "th" : "en";
@@ -46,7 +43,7 @@ export function LanguageSwitch({ variant = "segmented", persist = true }: { vari
           <label
             key={l.code}
             lang={l.code}
-            className="flex min-h-[62px] cursor-pointer items-center gap-3 rounded-[14px] border border-line bg-card px-3.5 py-3 text-sm motion-safe:transition-colors hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_rgba(34,211,238,.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+            className="flex min-h-[62px] cursor-pointer items-center gap-3 rounded-[14px] border border-line bg-card px-3.5 py-3 text-sm motion-safe:transition-colors hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_hsl(var(--accent)/.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
           >
             <input type="radio" name="lang" value={l.code} checked={current === l.code} onChange={() => change(l.code)} className="peer sr-only" />
             <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
@@ -60,23 +57,21 @@ export function LanguageSwitch({ variant = "segmented", persist = true }: { vari
     );
   }
   return (
-    <div role="radiogroup" aria-label={t("lang.label")} className="flex gap-0.5 rounded-md border border-control bg-bg p-0.5">
-      {LANGS.map((l) => (
-        <label
-          key={l.code}
-          className="cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted motion-safe:transition-colors hover:text-fg has-[:checked]:border-control has-[:checked]:bg-raised has-[:checked]:font-semibold has-[:checked]:text-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
-        >
-          <input
-            type="radio"
-            name="lang"
-            value={l.code}
-            checked={current === l.code}
-            onChange={() => change(l.code)}
-            className="sr-only"
-          />
-          <span lang={l.code}>{l.name}</span>
-        </label>
-      ))}
+    <div className="relative">
+      <select
+        aria-label={t("lang.label")}
+        value={current}
+        onChange={(event) => {
+          const code = LANGS.find((lang) => lang === event.currentTarget.value);
+          if (code) change(code);
+        }}
+        className="min-h-[34px] min-w-[120px] cursor-pointer appearance-none rounded-md border border-control bg-ctl py-1 pe-8 ps-3 text-sm text-fg hover:bg-ctl-h"
+      >
+        {LANGS.map((code) => <option key={code} lang={code} value={code}>{t(`settings.lang_${code}`)}</option>)}
+      </select>
+      <svg aria-hidden="true" className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <path d="m4 6 4 4 4-4" />
+      </svg>
     </div>
   );
 }

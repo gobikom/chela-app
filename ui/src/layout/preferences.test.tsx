@@ -50,7 +50,7 @@ const answer = (management: FixtureSocket, disposition: string) => act(() => man
   type: "result", operation: "preferences", id: saves(management).at(-1)!.request, disposition,
 }));
 const go = (name: string) => userEvent.setup().click(screen.getByRole("button", { name }));
-/** A Settings page tab: Safety radios, Language radios and AI services each live in their own. */
+/** A Settings page tab: Safety, Language & display, and AI services each live in their own. */
 const tab = (name: string) => userEvent.setup().click(screen.getByRole("tab", { name }));
 
 beforeEach(async () => {
@@ -60,7 +60,7 @@ beforeEach(async () => {
 
 afterEach(() => applyAppearance({ theme: null, size: null }));
 
-it("fills appearance from snapshots and clears the attributes on null", () => {
+it("fills appearance from snapshots and defaults a missing saved theme to Dark", () => {
   const { snapshot } = setup({ ...NONE, theme: "light", text_size: "l" });
   const html = document.documentElement;
   expect(html).toHaveAttribute("data-theme", "light");
@@ -69,7 +69,7 @@ it("fills appearance from snapshots and clears the attributes on null", () => {
   expect(html).toHaveAttribute("data-theme", "system");
   expect(html).toHaveAttribute("data-text-size", "s");
   snapshot(NONE);
-  expect(html).not.toHaveAttribute("data-theme");
+  expect(html).toHaveAttribute("data-theme", "dark");
   expect(html).not.toHaveAttribute("data-text-size");
 });
 
@@ -109,6 +109,23 @@ it("applies local appearance immediately, saves it, and keeps touched fields aft
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "s");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
+it("applies the Theme radio immediately, sends the full save, and keeps the choice after a stale snapshot and failure", async () => {
+  const { management, snapshot } = setup({ ...NONE, text_size: "m" });
+  await go("Settings");
+  await tab("Language & display");
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+  snapshot({ ...NONE, theme: "system", text_size: "m" });
+  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "m" }]);
+  snapshot(NONE);
+  answer(management, "denied");
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
 it("fills language, Safety and model from the first snapshot", async () => {
@@ -162,8 +179,8 @@ it("queues changes behind one in flight and sends only the latest", async () => 
   await go("Settings");
   const u = userEvent.setup();
   await tab("Language & display");
-  await u.click(screen.getByRole("radio", { name: "ไทย" }));
-  await u.click(screen.getByRole("radio", { name: "English" }));
+  await u.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+  await u.selectOptions(screen.getByRole("combobox", { name: "ภาษา" }), "en");
   await tab("Safety");
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   expect(saves(management)).toHaveLength(1);
@@ -178,7 +195,7 @@ it("ignores Safety when the host does not let a task choose it", async () => {
   await tab("Safety");
   expect(screen.queryByRole("radio", { name: /Read only/ })).toBeNull();
   await tab("Language & display");
-  await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
   expect(saves(management)[0]).toMatchObject({ language: "th", sandbox: null });
 });
 
@@ -188,7 +205,7 @@ it("shows settings.remembered only when the host can save, and never sends witho
   await tab("Safety");
   expect(screen.queryByText(en["settings.remembered"])).toBeNull();
   await tab("Language & display");
-  await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
   expect(saves(management)).toHaveLength(0);
 });
 
@@ -279,7 +296,7 @@ it("does not send a model the catalog dropped with a later language save", async
   }));
   snapshot(NONE);
   await tab("Language & display");
-  await u.click(screen.getByRole("radio", { name: "ไทย" }));
+  await u.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
   expect(saves(management).at(-1)).toMatchObject({ language: "th", model: null });
 });
 
@@ -287,7 +304,7 @@ it("keeps a language chosen before the first preferences arrive and sends one sa
   const { management, snapshot } = setup(null);
   await go("Settings");
   await tab("Language & display");
-  await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
   expect(i18n.language).toBe("th");
   expect(saves(management)).toHaveLength(0);
   snapshot({ language: "en", sandbox: null, model: null, model_reset: false });

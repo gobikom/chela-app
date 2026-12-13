@@ -26,33 +26,30 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("LanguageSwitch", () => {
-  it("is a group named Language holding exactly English and Thai as native radios, by autonym", () => {
+  it("offers just English and Thai as native options named in their own language", () => {
     render(<LanguageSwitch />);
-    const group = screen.getByRole("radiogroup", { name: "Language" });
-    const radios = within(group).getAllByRole("radio");
-    expect(radios.map((r) => [r.tagName, (r as HTMLInputElement).type, (r as HTMLInputElement).value])).toEqual([
-      ["INPUT", "radio", "en"],
-      ["INPUT", "radio", "th"],
+    const select = screen.getByRole("combobox", { name: "Language" });
+    expect(select.tagName).toBe("SELECT");
+    expect(select).toHaveValue("en");
+    expect(within(select).getAllByRole("option").map((option) => [option.textContent, (option as HTMLOptionElement).value])).toEqual([
+      ["English", "en"], ["ไทย", "th"],
     ]);
-    expect(radios[0]).toHaveAccessibleName("English");
-    expect(radios[1]).toHaveAccessibleName("ไทย");
-    expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
-    expect(screen.getByRole("radio", { name: "ไทย" })).not.toBeChecked();
   });
 
   it("switches both ways at once: language, <html lang>, accessible name and the saved choice", async () => {
     render(<LanguageSwitch />);
-    await userEvent.click(screen.getByRole("radio", { name: "ไทย" }));
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
     expect(i18n.language).toBe("th");
     expect(document.documentElement.lang).toBe("th");
     expect(localStorage.getItem("lang")).toBe("th");
-    const thai = screen.getByRole("radiogroup", { name: "ภาษา" });
-    expect(within(thai).getByRole("radio", { name: "ไทย" })).toBeChecked();
-    await userEvent.click(within(thai).getByRole("radio", { name: "English" }));
+    const thai = screen.getByRole("combobox", { name: "ภาษา" });
+    expect(thai).toHaveValue("th");
+    await user.selectOptions(thai, "en");
     expect(i18n.language).toBe("en");
     expect(document.documentElement.lang).toBe("en");
     expect(localStorage.getItem("lang")).toBe("en");
-    expect(within(screen.getByRole("radiogroup", { name: "Language" })).getByRole("radio", { name: "English" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
   });
 
   it("still switches in memory when storage throws", async () => {
@@ -60,19 +57,22 @@ describe("LanguageSwitch", () => {
       throw new DOMException("denied", "SecurityError");
     });
     render(<LanguageSwitch />);
-    await userEvent.click(screen.getByRole("radio", { name: "ไทย" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
     expect(i18n.language).toBe("th");
-    expect(within(screen.getByRole("radiogroup", { name: "ภาษา" })).getByRole("radio", { name: "ไทย" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
   });
 
-  it("moves with the arrow keys like any native radio group", async () => {
-    render(<LanguageSwitch />);
+  it("keeps the onboarding language step as two native radios", async () => {
+    render(<LanguageSwitch variant="cards" persist={false} />);
+    const group = screen.getByRole("radiogroup", { name: "Language / ภาษา" });
+    const [english, thai] = within(group).getAllByRole("radio");
     const user = userEvent.setup();
     await user.tab();
-    expect(screen.getByRole("radio", { name: "English" })).toHaveFocus();
+    expect(english).toHaveFocus();
     await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("radio", { name: "ไทย" })).toBeChecked();
+    expect(thai).toBeChecked();
     expect(i18n.language).toBe("th");
+    expect(localStorage.getItem("lang")).toBeNull();
   });
 
   it("a saved choice is what the next load starts in; no or junk saved value is English", async () => {
@@ -91,7 +91,6 @@ describe("LanguageSwitch", () => {
     render(<App store={useStore} token="tok" open={open as unknown as (u: string, p: string[]) => WebSocket} />);
     act(() => sockets[0]!.onopen?.());
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.queryByRole("radio", { name: "English" })).toBeNull();
     const composer = screen.getByRole("textbox", { name: "Message to chela" });
     await user.type(composer, "half-written draft");
     expect(composer).toHaveValue("half-written draft");
@@ -101,8 +100,8 @@ describe("LanguageSwitch", () => {
     expect(screen.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
     expect(screen.getByText("kept message")).not.toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Language & display" }));
-    await user.click(screen.getByRole("radio", { name: "ไทย" }));
-    await user.click(screen.getByRole("radio", { name: "English" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    await user.selectOptions(screen.getByRole("combobox", { name: "ภาษา" }), "en");
     await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.close).not.toHaveBeenCalled();
@@ -130,7 +129,7 @@ describe("LanguageSwitch", () => {
     expect(screen.getByText("English")).toHaveAttribute("lang", "en");
     expect(screen.getByText("ไทย")).toHaveAttribute("lang", "th");
     expect(document.documentElement).toHaveAttribute("lang", "en");
-    await userEvent.setup().click(screen.getByRole("radio", { name: "ไทย" }));
+    await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
     expect(document.documentElement).toHaveAttribute("lang", "th");
   });
 });

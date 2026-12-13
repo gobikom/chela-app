@@ -737,13 +737,12 @@ it("offers Language only in Settings, in every managed state, without touching t
   const { sockets, open, management } = managed();
   const settingsRoundTrip = async () => {
     expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.queryByRole("radio", { name: "English" })).toBeNull();
     const before = sockets.size;
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(screen.getByRole("tab", { name: "Language & display" }));
-    expect(screen.getByRole("radiogroup", { name: "Language" })).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "Language" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Customize" }));
-    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Language" })).toBeNull();
     expect(sockets.size).toBe(before);
   };
   const view = render(<ManagedApp token={null} open={open} />);
