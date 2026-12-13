@@ -98,6 +98,27 @@ test("Find follows rendered Markdown spacing and stops at image placeholder brea
   }
 });
 
+test("reduced motion disables the running task spinner and tab transition", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  const composer = page.getByRole("textbox", { name: "Message to chela" });
+  await composer.fill("Fixture prompt");
+  await composer.press("Enter");
+  await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
+  bridge.push({ type: "turn_started" });
+  const tab = page.getByRole("tab", { name: /^Task 1/ });
+  const spinner = tab.locator('[data-state="run"] [class~="animate-spin"]');
+  await expect(spinner).toBeVisible();
+  await expect(spinner).toHaveCSS("animation-name", "none");
+  await expect(tab).toHaveCSS("transition-duration", "0s");
+
+  // The same elements animate without the preference; this also catches a missing stylesheet or a stale selector.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(spinner).toHaveCSS("animation-name", "spin");
+  await expect(tab).not.toHaveCSS("transition-duration", "0s");
+});
+
 test("streaming Markdown fallback restores keyboard focus without stopping the turn", async ({ page }) => {
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
