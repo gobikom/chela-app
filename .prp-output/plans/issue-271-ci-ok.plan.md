@@ -271,3 +271,9 @@ N/A. Internal CI only, checked as follows:
 
 ## Confidence Score
 8/10 (P:2 G:2 I:2 V:1 T:1). The YAML is simple. T4/T5/T7 need throwaway commits to exercise.
+
+## Review changes (security review)
+- **Quoted paths:** `core.quotepath=off`, and any still-quoted path means run=true. `persist-credentials: false` on the `changed` checkout.
+- **M1 (diff differs from what is tested with several merge bases):** the PR gate now diffs the exact tested merge commit, `$GITHUB_SHA^1..$GITHUB_SHA`. It requires a 40-hex `GITHUB_SHA` that exists and has a 2nd parent. Any failure means run=true. `BASE_SHA`/`HEAD_SHA` removed.
+- **M2 (watched lists miss real inputs):** the mirrored path lists are replaced by an inverted allowlist. Tests run for any changed path unless every changed path is docs-only (`.prp-output/*`, `docs/*`, `LICENSE`, root-level `*.md`). The same allowlist is in both workflows.
+- **Low:** `edited` added to `pull_request.types`, so a base-branch switch re-runs the gate. `persist-credentials: false` on the `ui` and bridge `test` job checkouts.
