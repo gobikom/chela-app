@@ -353,3 +353,13 @@ Applies (not N/A), because a wire command and a persisted schema change:
 | PR1 | Bridge enums + wire + snapshot, contract fixtures, desktop Record / decode / managed / run dispatch, UI protocol + `preferences.tsx` plumbing, `appearance.ts` + `main.tsx` (attributes set, no visible change yet: CSS has only dark) + tests | ~620 | – |
 | PR2 | Light tokens, `index.html`, native window theme + background + live `set_theme` (T0 result), `ThemeSwitch` + Settings row, `theme.test.ts` per palette, a11y, i18n | ~480 | PR1 |
 | PR3 | `--text-scale` + Tailwind font sizes + codemod (26 files) + `TextSizeSwitch` row + U8 scan test + a11y | ~330 (codemod lines counted) | PR1 (PR2 optional) |
+
+
+## Owner decisions (นุด, 2026-12-14) — these OVERRIDE anything above
+- Use all ⭐ picks:
+  - Dark is the default when nothing is saved.
+  - Text size scales text only.
+  - The browser (CLI) page follows the OS.
+  - S/M/L = 0.93 / 1.00 / 1.15.
+- Ship as 3 PRs in this order: plumbing → light theme → text size, with text size merged LAST.
+- **This run implements PR 1 (plumbing) ONLY.**
