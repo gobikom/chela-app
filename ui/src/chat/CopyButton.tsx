@@ -4,10 +4,10 @@ import { useTranslation } from "react-i18next";
 export const COPY_FEEDBACK_MS = 2000;
 export type CopyResult = "copied" | "failed";
 
-export function CopyButton({ label, getText, onResult }: {
+export function CopyButton({ label, getText, beginCopy }: {
   label: string;
   getText: () => string;
-  onResult: (result: CopyResult) => void;
+  beginCopy: () => (result: CopyResult) => void;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -20,6 +20,7 @@ export function CopyButton({ label, getText, onResult }: {
 
   async function copy() {
     const current = ++attempt.current;
+    const onResult = beginCopy();
     let result: CopyResult;
     try {
       await navigator.clipboard.writeText(getText());

@@ -974,7 +974,7 @@ describe("Chat", () => {
 
 describe("find and copy", () => {
   const findField = () => screen.getByRole<HTMLInputElement>("searchbox", { name: en["find.input"] });
-  const openFind = (key = { key: "f", metaKey: true }) => fireEvent.keyDown(document, key);
+  const openFind = (key: KeyboardEventInit = { key: "f", metaKey: true }) => fireEvent.keyDown(document, key);
   const search = (value: string) => fireEvent.change(findField(), { target: { value } });
   const log = () => screen.getByRole("log");
   const active = () => log().querySelector("mark[data-active]");
@@ -985,8 +985,9 @@ describe("find and copy", () => {
 
   it.each([{ key: "f", metaKey: true }, { key: "f", ctrlKey: true }, { key: "ด", code: "KeyF", metaKey: true }])(
     "opens and refocuses find using $key ($code)", (key) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(key.ctrlKey ? "Linux x86_64" : "MacIntel");
       render(<Chat client={client} />, { wrapper });
-      expect(openFind(key as Parameters<typeof openFind>[0])).toBe(false);
+      expect(openFind(key)).toBe(false);
       expect(findField()).toHaveFocus();
       expect(announced("No matches")).toBeInTheDocument();
       search("sample");
@@ -997,6 +998,37 @@ describe("find and copy", () => {
       expect(findField().selectionEnd).toBe("sample".length);
     },
   );
+
+  it("leaves Ctrl+F to the focused composer on macOS", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    render(<Chat client={client} />, { wrapper });
+    const composer = screen.getByRole("textbox");
+    composer.focus();
+    expect(fireEvent.keyDown(composer, { key: "f", code: "KeyF", ctrlKey: true })).toBe(true);
+    expect(composer).toHaveFocus();
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+    expect(fireEvent.keyDown(composer, { key: "f", code: "KeyF", metaKey: true })).toBe(false);
+    expect(findField()).toHaveFocus();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])("leaves composing Find and Escape keys alone (%o)", (ime) => {
+    render(<Chat client={client} />, { wrapper });
+    const composer = screen.getByRole("textbox");
+    composer.focus();
+    const shortcut = { key: "Process", code: "KeyF", metaKey: true, ...ime };
+    expect(fireEvent.keyDown(composer, shortcut)).toBe(true);
+    expect(composer).toHaveFocus();
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+
+    openFind();
+    const field = findField();
+    expect(fireEvent.keyDown(field, { key: "Escape", ...ime })).toBe(true);
+    expect(field).toHaveFocus();
+    expect(findField()).toBe(field);
+    composer.focus();
+    expect(fireEvent.keyDown(composer, shortcut)).toBe(true);
+    expect(composer).toHaveFocus();
+  });
 
   it("ignores modified shortcuts, dialogs and the open palette", async () => {
     render(<PaletteProvider><Chat client={client} /><Palette /></PaletteProvider>, { wrapper });
@@ -1039,6 +1071,32 @@ describe("find and copy", () => {
     expect(announced("3 of 3")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: en["find.prev"] }));
     expect(announced("2 of 3")).toBeInTheDocument();
+  });
+
+  it("scrolls the only hit into view again for Enter, Next, and a query edit at the same offset", () => {
+    const scroll = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    try {
+      render(<Chat client={client} />, { wrapper });
+      feed("only match");
+      openFind();
+      search("match");
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.contexts[0]).toBe(active());
+      fireEvent.keyDown(findField(), { key: "Enter" });
+      expect(scroll).toHaveBeenCalledTimes(2);
+      expect(scroll.mock.contexts[1]).toBe(active());
+      fireEvent.click(screen.getByRole("button", { name: en["find.next"] }));
+      expect(scroll).toHaveBeenCalledTimes(3);
+      expect(scroll.mock.contexts[2]).toBe(active());
+      search("mat");
+      expect(scroll).toHaveBeenCalledTimes(4);
+      expect(scroll.mock.contexts[3]).toBe(active());
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
   });
 
   it("closes with Escape or Close and returns focus without stopping the running reply", () => {
@@ -1130,6 +1188,34 @@ describe("find and copy", () => {
     await act(async () => { finish(); });
     expect(status).toHaveTextContent(en["copy.failed"]);
     expect(button).toHaveAccessibleName(en["copy.reply_label"]);
+  });
+
+  it("keeps the shared toast for the latest Copy click across replies", async () => {
+    vi.useFakeTimers();
+    userEvent.setup();
+    let rejectFirst!: (error: Error) => void;
+    let rejectSecond!: (error: Error) => void;
+    vi.spyOn(navigator.clipboard, "writeText")
+      .mockReturnValueOnce(new Promise<void>((_, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(new Promise<void>((_, reject) => { rejectSecond = reject; }));
+    render(<Chat client={client} />, { wrapper });
+    feed("first reply");
+    act(() => useStore.getState().addUser("next prompt"));
+    start();
+    feed("second reply");
+    const [first, second] = screen.getAllByRole("button", { name: en["copy.reply_label"] });
+    if (!first || !second) throw new Error("Expected two reply Copy buttons");
+    fireEvent.click(first);
+    await act(async () => { fireEvent.click(second); });
+    const toast = screen.getByText(en["copy.copied"], { selector: '[role="status"]' });
+    expect(second).toHaveAccessibleName(en["copy.copied"]);
+    await act(async () => { rejectFirst(new Error("denied")); });
+    expect(toast).toHaveTextContent(en["copy.copied"]);
+    expect(first).toHaveAccessibleName(en["copy.reply_label"]);
+    fireEvent.click(second);
+    await act(async () => { rejectSecond(new Error("denied")); });
+    expect(toast).toHaveTextContent(en["copy.failed"]);
   });
 
   it("closes safely when the composer is disabled", () => {

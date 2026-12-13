@@ -108,16 +108,25 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await check();
     });
     it("reply with a Copied toast", async () => {
-      const user = userEvent.setup();
+      userEvent.setup();
       const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
       try {
         const { socket } = cli();
         act(() => socket()!.onopen?.());
         act(() => socket()!.frame({ type: "text", text: "sample reply" }));
-        await user.click(screen.getByRole("button", { name: i18n.t("copy.reply_label") }));
-        expect(await screen.findByText(i18n.t("copy.copied"), { selector: '[role="status"]' })).toBeVisible();
+        vi.useFakeTimers();
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: i18n.t("copy.reply_label") })); });
+        // Discard the feedback timers without firing them; axe itself uses real timers.
+        vi.useRealTimers();
+        const toast = screen.getByText(i18n.t("copy.copied"), { selector: '[role="status"]' });
+        expect(toast).toBeVisible();
         await check();
-      } finally { write.mockRestore(); }
+        expect(toast).toBeVisible();
+        expect(toast).toHaveTextContent(i18n.t("copy.copied"));
+      } finally {
+        vi.useRealTimers();
+        write.mockRestore();
+      }
     });
     it("connection failed with Retry", async () => {
       const { store } = cli();

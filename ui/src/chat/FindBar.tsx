@@ -1,15 +1,16 @@
 import { createContext, useCallback, useContext, useDeferredValue, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { otherModalOpen, usePalette } from "../layout/Palette";
+import { isApple, otherModalOpen, usePalette } from "../layout/Palette";
 import { Icon } from "../ui/icons";
 
 type Location = { messageId: string; index: number };
 type FindValue = {
   query: string;
   active: Location | undefined;
+  navigationRequest: number;
   register: (id: string, count: number) => void;
 };
-const FindContext = createContext<FindValue>({ query: "", active: undefined, register: () => {} });
+const FindContext = createContext<FindValue>({ query: "", active: undefined, navigationRequest: 0, register: () => {} });
 export const useFind = () => useContext(FindContext);
 
 export function FindProvider({ children, rootRef, composerId, visible, messageIds }: {
@@ -25,6 +26,7 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [selection, setSelection] = useState<{ location: Location; position: number }>();
+  const [navigationRequest, setNavigationRequest] = useState(0);
   const [counts, setCounts] = useState(new Map<string, number>());
   const field = useRef<HTMLInputElement>(null);
   const logId = `${composerId}-log`;
@@ -48,7 +50,9 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
+      // On Apple platforms Ctrl+F moves the cursor in text fields.
+      if (!(event.metaKey || (event.ctrlKey && !isApple()))) return;
       if (event.key.toLowerCase() !== "f" && event.code !== "KeyF") return;
       if (!visible || !rootRef.current || rootRef.current.closest("[hidden]") || paletteOpen || otherModalOpen()) return;
       event.preventDefault();
@@ -97,6 +101,7 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
     if (!total) return;
     const next = (position + delta + total) % total;
     setSelection({ location: locate(next)!, position: next });
+    setNavigationRequest((request) => request + 1);
   }
   function close() {
     reset();
@@ -135,7 +140,7 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
   );
   const announcement = <div aria-live="polite" className="sr-only">{searching ? countText : ""}</div>;
   return (
-    <FindContext.Provider value={{ query: searching ? deferredQuery : "", active, register }}>
+    <FindContext.Provider value={{ query: searching ? deferredQuery : "", active, navigationRequest, register }}>
       {children(bar, searching, announcement)}
     </FindContext.Provider>
   );

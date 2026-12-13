@@ -43,7 +43,7 @@ const textOf = (message: Pick<AppendMessage, "content">) =>
 
 function MessageText({ text }: { text: string }) {
   const messageId = useAuiState((s) => s.message.id);
-  const { query, active, register } = useFind();
+  const { query, active, navigationRequest, register } = useFind();
   const matches = useMemo(() => findMatches(text, query), [text, query]);
   const index = active?.messageId === messageId ? active.index : undefined;
   const activeMark = useRef<HTMLElement>(null);
@@ -52,7 +52,7 @@ function MessageText({ text }: { text: string }) {
   const activeStart = index === undefined ? undefined : matches[index]?.start;
   useEffect(() => {
     if (activeStart !== undefined) activeMark.current?.scrollIntoView?.({ block: "nearest" });
-  }, [index, activeStart]);
+  }, [index, activeStart, navigationRequest, query]);
 
   return (
     <p style={{ whiteSpace: "pre-line" }}>
@@ -77,7 +77,7 @@ function MessageText({ text }: { text: string }) {
   );
 }
 
-function Bubble({ who, taskScoped, onCopy }: { who: "chat.you" | "chat.chela"; taskScoped: boolean; onCopy: (result: CopyResult) => void }) {
+function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"; taskScoped: boolean; beginCopy: () => (result: CopyResult) => void }) {
   const { t } = useTranslation();
   const aui = useAui();
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
@@ -96,7 +96,7 @@ function Bubble({ who, taskScoped, onCopy }: { who: "chat.you" | "chat.chela"; t
       {user ? <p className="sr-only">{t(who)}</p> : (
         <div className="mb-1 flex items-center gap-1.5 text-xs text-muted">
           <p className="flex items-center gap-1.5"><span aria-hidden="true" className="font-mono text-accent">❯</span>{t(who)}</p>
-          {!empty && <CopyButton label={t("copy.reply_label")} onResult={onCopy}
+          {!empty && <CopyButton label={t("copy.reply_label")} beginCopy={beginCopy}
             getText={() => textOf(aui.message().getState())} />}
         </div>
       )}
@@ -169,17 +169,22 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 
   const [toast, setToast] = useState<CopyResult | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
+  const latestCopy = useRef(0);
   useEffect(() => () => clearTimeout(toastTimer.current), []);
-  const onCopy = useCallback((result: CopyResult) => {
-    clearTimeout(toastTimer.current);
-    setToast(result);
-    toastTimer.current = setTimeout(() => setToast(null), COPY_FEEDBACK_MS);
+  const beginCopy = useCallback(() => {
+    const attempt = ++latestCopy.current;
+    return (result: CopyResult) => {
+      if (attempt !== latestCopy.current) return;
+      clearTimeout(toastTimer.current);
+      setToast(result);
+      toastTimer.current = setTimeout(() => setToast(null), COPY_FEEDBACK_MS);
+    };
   }, []);
   const { section } = useSection();
   const components = useMemo(() => ({
-    UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} onCopy={onCopy} />,
-    AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} onCopy={onCopy} />,
-  }), [taskScoped, onCopy]);
+    UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} beginCopy={beginCopy} />,
+    AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} beginCopy={beginCopy} />,
+  }), [taskScoped, beginCopy]);
   const restoreDraft = useRef<((text: string) => void) | null>(null);
   // The browser says there is no network: Send is refused (with its reason) and Enter keeps the draft. Stop still works.
   const online = useOnline();
