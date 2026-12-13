@@ -277,3 +277,10 @@ Gate Compliance: N/A, for these reasons: no bridge protocol frames, no `/api` ro
 - #280 does **not** touch `desktop/src-tauri/src/preferences.rs` or the preferences plumbing, so it has no conflict with #281/#282 there.
 - Shared touch points: `en.json` / `th.json` (new keys only, so append conflicts are trivial) and `a11y.test.tsx` (new `it` blocks). Whoever merges second rebases and keeps both sides.
 - If #282 (light theme) merges first, re-check the mark and toast colours against the light tokens (Pixel QA 9).
+
+
+## Owner decisions (นุด, 2026-12-14) — these OVERRIDE anything above
+- **Scope cut:** do NOT add fenced-code-block rendering or per-code-block Copy buttons. Those move to #285, which brings a full markdown renderer.
+- This PR is ⌘F find-in-conversation plus a Copy button for each whole assistant reply. Copy gives plain text.
+- Add the small 'Copied' toast inside the chat pane, as planned.
+- Drop every task, test and file in this plan that exists only for code blocks.
