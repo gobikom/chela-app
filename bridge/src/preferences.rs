@@ -1,5 +1,5 @@
-//! The choices a desktop host remembers for new tasks (plan item 3, D2/D3): UI language, Safety and
-//! model. The bridge never stores them; it only checks a `/manage` `preferences` command against
+//! The choices a desktop host remembers: UI language and appearance, Safety and model. The bridge
+//! never stores them; it only checks a `/manage` `preferences` command against
 //! these closed sets and shows the host's current values in the snapshot.
 
 use crate::models::ModelId;
@@ -12,6 +12,47 @@ use serde::{Deserialize, Serialize};
 pub enum Language {
     En,
     Th,
+}
+
+/// The UI theme; System follows the computer's appearance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    Dark,
+    Light,
+    System,
+}
+
+// Deserialize a string first: Serde's default enum deserializer also accepts tagged objects.
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        match String::deserialize(input)?.as_str() {
+            "dark" => Ok(Self::Dark),
+            "light" => Ok(Self::Light),
+            "system" => Ok(Self::System),
+            _ => Err(serde::de::Error::custom("invalid theme")),
+        }
+    }
+}
+
+/// The UI text size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSize {
+    S,
+    M,
+    L,
+}
+
+impl<'de> Deserialize<'de> for TextSize {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        match String::deserialize(input)?.as_str() {
+            "s" => Ok(Self::S),
+            "m" => Ok(Self::M),
+            "l" => Ok(Self::L),
+            _ => Err(serde::de::Error::custom("invalid text size")),
+        }
+    }
 }
 
 /// A remembered Safety level. There is deliberately no Full access variant: a saved value can only
@@ -43,6 +84,8 @@ pub struct Preferences {
     pub language: Option<Language>,
     pub sandbox: Option<SafetyPreference>,
     pub model: Option<ModelId>,
+    pub theme: Option<Theme>,
+    pub text_size: Option<TextSize>,
     pub model_reset: bool,
     pub first_run: bool,
 }
@@ -70,6 +113,37 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn appearances_are_closed_sets() {
+        for (json, value) in [
+            (r#""dark""#, Some(Theme::Dark)),
+            (r#""light""#, Some(Theme::Light)),
+            (r#""system""#, Some(Theme::System)),
+            ("null", None),
+        ] {
+            assert_eq!(serde_json::from_str::<Option<Theme>>(json).unwrap(), value);
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+        }
+        for (json, value) in [
+            (r#""s""#, Some(TextSize::S)),
+            (r#""m""#, Some(TextSize::M)),
+            (r#""l""#, Some(TextSize::L)),
+            ("null", None),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Option<TextSize>>(json).unwrap(),
+                value
+            );
+            assert_eq!(serde_json::to_string(&value).unwrap(), json);
+        }
+        for bad in [r#""Light""#, r#""blue""#, r#""""#, "1", r#"["s"]"#] {
+            assert!(serde_json::from_str::<Option<Theme>>(bad).is_err());
+            assert!(serde_json::from_str::<Option<TextSize>>(bad).is_err());
+        }
+        assert!(serde_json::from_str::<Option<Theme>>(r#"{"light":null}"#).is_err());
+        assert!(serde_json::from_str::<Option<TextSize>>(r#"{"l":null}"#).is_err());
     }
 
     #[test]

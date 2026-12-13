@@ -7,7 +7,7 @@
 //! record, a path or an OS message (#21).
 
 use chela_bridge::{
-    app::{Language, MAX_RECENT_FOLDERS, SafetyPreference},
+    app::{Language, MAX_RECENT_FOLDERS, SafetyPreference, TextSize, Theme},
     folder::{self, MAX_FOLDER},
     models,
 };
@@ -56,6 +56,8 @@ pub(crate) struct Record {
     /// No Full access variant: a saved value is the default or stricter.
     pub sandbox: Option<SafetyPreference>,
     pub model: Option<String>,
+    pub theme: Option<Theme>,
+    pub text_size: Option<TextSize>,
     /// Display forms, most recent first, at most [`MAX_RECENT_FOLDERS`].
     pub recent_folders: Vec<String>,
 }
@@ -67,6 +69,8 @@ struct OnDisk<'a> {
     language: Option<Language>,
     sandbox: Option<SafetyPreference>,
     model: Option<&'a str>,
+    theme: Option<Theme>,
+    text_size: Option<TextSize>,
     recent_folders: &'a [String],
 }
 
@@ -108,6 +112,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         Value::String(id) if models::check(&id).is_ok() => Some(id),
         _ => None,
     };
+    let theme = serde_json::from_value(take("theme")).ok().flatten();
+    let text_size = serde_json::from_value(take("text_size")).ok().flatten();
     let mut recent_folders: Vec<String> = Vec::new();
     if let Value::Array(items) = take("recent_folders") {
         for item in items {
@@ -124,6 +130,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         language,
         sandbox,
         model,
+        theme,
+        text_size,
         recent_folders,
     })
 }
@@ -134,6 +142,8 @@ fn encode(record: &Record) -> Result<Vec<u8>, SaveError> {
         language: record.language,
         sandbox: record.sandbox,
         model: record.model.as_deref(),
+        theme: record.theme,
+        text_size: record.text_size,
         recent_folders: &record.recent_folders,
     })
     .map_err(|_| SaveError::Encode)?;

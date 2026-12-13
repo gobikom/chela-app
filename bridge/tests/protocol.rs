@@ -604,7 +604,7 @@ fn changed_files_matches_its_contract_fixture() {
 /// own encoding of the snapshot and result frames is checked in `manager::tests` against the same files.
 #[test]
 fn preferences_frames_match_their_contract_fixtures() {
-    use chela_bridge::app::{Language, SafetyPreference, SandboxPreset};
+    use chela_bridge::app::{Language, SafetyPreference, SandboxPreset, TextSize, Theme};
     use chela_bridge::manager::WireCommand;
     let golden = |name: &str| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -618,14 +618,22 @@ fn preferences_frames_match_their_contract_fixtures() {
         language,
         sandbox,
         model,
+        theme,
+        text_size,
     } = command
     else {
         panic!("preferences command expected")
     };
     assert_eq!(request.value(), 0x0011_2233_aabb_ccdd);
     assert_eq!(
-        (language, sandbox, model),
-        (Some(Language::Th), Some(SafetyPreference::ReadOnly), None)
+        (language, sandbox, model, theme, text_size),
+        (
+            Some(Language::Th),
+            Some(SafetyPreference::ReadOnly),
+            None,
+            Some(Theme::Light),
+            Some(TextSize::L)
+        )
     );
     // The remembered Safety level is chela's own preset spelling.
     assert_eq!(
@@ -640,8 +648,11 @@ fn preferences_frames_match_their_contract_fixtures() {
         serde_json::from_value(preferences["language"].clone()).unwrap();
     let sandbox: Option<SafetyPreference> =
         serde_json::from_value(preferences["sandbox"].clone()).unwrap();
+    let theme: Option<Theme> = serde_json::from_value(preferences["theme"].clone()).unwrap();
+    let text_size: Option<TextSize> =
+        serde_json::from_value(preferences["text_size"].clone()).unwrap();
     assert_eq!(
-        json!({"language":language,"sandbox":sandbox,
+        json!({"language":language,"sandbox":sandbox,"theme":theme,"text_size":text_size,
             "model":preferences["model"],"model_reset":preferences["model_reset"],
             "first_run":preferences["first_run"]}),
         *preferences

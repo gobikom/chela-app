@@ -21,7 +21,7 @@ use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{
         ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver, TaskPending,
-        TaskReady, Teardown, WorkFolder,
+        TaskReady, Teardown, TextSize, Theme, WorkFolder,
     },
 };
 use std::{
@@ -586,8 +586,17 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             language,
             sandbox,
             model,
+            theme,
+            text_size,
             ..
-        } => managed(handle).apply_preferences(life(handle), *language, *sandbox, model.as_ref()),
+        } => managed(handle).apply_preferences(
+            life(handle),
+            *language,
+            *sandbox,
+            model.as_ref(),
+            *theme,
+            *text_size,
+        ),
         TaskCommand::Close { task } => {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;
@@ -715,10 +724,29 @@ impl Bridge {
     }
 }
 
+/// Extend the launch fragment without changing its existing token or the document route.
+fn append_appearance(launch: &mut Url, theme: Option<Theme>, text_size: Option<TextSize>) {
+    let theme = match theme.unwrap_or(Theme::Dark) {
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+        Theme::System => "system",
+    };
+    let size = match text_size.unwrap_or(TextSize::M) {
+        TextSize::S => "s",
+        TextSize::M => "m",
+        TextSize::L => "l",
+    };
+    let fragment = match launch.fragment() {
+        Some(fragment) if !fragment.is_empty() => format!("{fragment}&th={theme}&ts={size}"),
+        _ => format!("th={theme}&ts={size}"),
+    };
+    launch.set_fragment(Some(&fragment));
+}
+
 /// Main thread, Running published: builds the Chat hidden; `reveal` shows it later, so an end wins.
 fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     smoke_status("chat build"); // at entry: a late readiness that acts is visible to the smoke
-    let Ok(launch) = Url::parse(url) else {
+    let Ok(mut launch) = Url::parse(url) else {
         return fail(
             handle,
             life(handle).end(),
@@ -729,6 +757,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         .fragment()
         .and_then(|f| f.strip_prefix("t="))
         .map(str::to_owned);
+    let (theme, text_size) = managed(handle).appearance();
+    append_appearance(&mut launch, theme, text_size);
     let origin = launch.clone();
     let reload = launch.clone();
     // Paired Started/Finished provenance of this Chat window (see `nav::Doc`); the lock is never
@@ -1858,6 +1888,18 @@ fn finish(handle: &AppHandle, stop: Stop<Startup, TaskDriver>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_appearance_keeps_the_token_and_route() {
+        let mut launch = Url::parse("http://127.0.0.1:4321/?tasks=1#t=fixture").unwrap();
+        append_appearance(&mut launch, Some(Theme::Light), Some(TextSize::L));
+        assert_eq!(launch.query(), Some("tasks=1"));
+        assert_eq!(launch.fragment(), Some("t=fixture&th=light&ts=l"));
+
+        launch.set_fragment(Some("t=fixture"));
+        append_appearance(&mut launch, None, None);
+        assert_eq!(launch.fragment(), Some("t=fixture&th=dark&ts=m"));
+    }
 
     use crate::settings::Settings;
     use std::{cell::Cell, fs};

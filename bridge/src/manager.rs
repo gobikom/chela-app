@@ -12,7 +12,7 @@ use crate::{
     folder::{self, FolderError, TaskStart, WorkFolder},
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
     models::{self, Catalog, MAX_MODELS, ModelId, Provider},
-    preferences::{Language, Preferences, SafetyPreference},
+    preferences::{Language, Preferences, SafetyPreference, TextSize, Theme},
     wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset},
 };
 use axum::{
@@ -130,6 +130,8 @@ struct PreferencesEntry<'a> {
     language: Option<Language>,
     sandbox: Option<SafetyPreference>,
     model: Option<&'a str>,
+    theme: Option<Theme>,
+    text_size: Option<TextSize>,
     model_reset: bool,
     first_run: bool,
 }
@@ -140,6 +142,8 @@ impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
             language: value.language,
             sandbox: value.sandbox,
             model: value.model.as_ref().map(ModelId::as_str),
+            theme: value.theme,
+            text_size: value.text_size,
             model_reset: value.model_reset,
             first_run: value.first_run,
         }
@@ -267,6 +271,8 @@ fn check(
             language,
             sandbox,
             model,
+            theme,
+            text_size,
         } => {
             // A host that shows no preferences cannot save them.
             if snapshot.preferences.is_none() {
@@ -281,6 +287,8 @@ fn check(
                 language,
                 sandbox,
                 model,
+                theme,
+                text_size,
             }));
         }
         WireCommand::Create {

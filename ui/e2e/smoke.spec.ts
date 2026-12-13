@@ -394,6 +394,15 @@ test("Skills, Instructions and Connectors screens are read-only and axe-clean", 
   }
 });
 
+test("reads launch appearance before stripping the fragment and connects to management", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(`${MANAGED_ROUTE}&th=light&ts=l`);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
+  await expect(page).toHaveURL(/\/\?tasks=1$/);
+  await expect(page.getByText("Task controls connected")).toBeAttached();
+});
+
 const WELCOME_SIZES = [{ width: 1280, height: 800 }, { width: 960, height: 640 }] as const;
 for (const size of WELCOME_SIZES) for (const lang of ["en", "th"] as const) {
   test(`first-run Welcome (${lang} ${size.width}x${size.height}): four axe-clean steps, Esc skips and saves once, and it does not come back`, async ({ page }) => {

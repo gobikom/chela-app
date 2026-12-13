@@ -1,7 +1,13 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Preferences } from "../bridge/management";
+import type { PreferenceOutcome } from "../bridge/manager-client";
+import { applyAppearance, type Theme, type TextSize } from "../appearance";
+import { PreferencesProvider, usePreferences } from "./preferences";
+import { ModelCatalogProvider } from "./model-choice";
+import { SafetyModeProvider } from "./safety";
 import i18n from "../i18n";
 import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
@@ -21,10 +27,10 @@ class FixtureSocket {
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
-type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean; first_run?: boolean };
+type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean; first_run?: boolean; theme?: Theme | null; text_size?: TextSize | null };
 const NONE: Prefs = { language: null, sandbox: null, model: null, model_reset: false };
 /** The wire object: `first_run` defaults to false (item 7). */
-const wire = (prefs: Prefs) => ({ first_run: false, ...prefs });
+const wire = (prefs: Prefs) => ({ first_run: false, theme: null, text_size: null, ...prefs });
 
 function setup(preferences: Prefs | null = NONE, sandboxChoice = true) {
   let socket: FixtureSocket | undefined;
@@ -52,6 +58,59 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
+afterEach(() => applyAppearance({ theme: null, size: null }));
+
+it("fills appearance from snapshots and clears the attributes on null", () => {
+  const { snapshot } = setup({ ...NONE, theme: "light", text_size: "l" });
+  const html = document.documentElement;
+  expect(html).toHaveAttribute("data-theme", "light");
+  expect(html).toHaveAttribute("data-text-size", "l");
+  snapshot({ ...NONE, theme: "system", text_size: "s" });
+  expect(html).toHaveAttribute("data-theme", "system");
+  expect(html).toHaveAttribute("data-text-size", "s");
+  snapshot(NONE);
+  expect(html).not.toHaveAttribute("data-theme");
+  expect(html).not.toHaveAttribute("data-text-size");
+});
+
+it("applies local appearance immediately, saves it, and keeps touched fields after stale snapshots and denial", async () => {
+  function Controls() {
+    const prefs = usePreferences()!;
+    return <>
+      <button onClick={() => prefs.change({ theme: "light" })}>Theme fixture</button>
+      <button onClick={() => prefs.change({ textSize: "s" })}>Size fixture</button>
+      {prefs.notSavedSettings && <output>{en["settings.not_saved"]}</output>}
+    </>;
+  }
+  const save = vi.fn(() => "sent" as const);
+  const host: Preferences = { language: null, sandbox: null, model: GPT.id, modelReset: false, firstRun: false, theme: "dark", textSize: "m" };
+  const tree = (preferences = host, outcome: PreferenceOutcome | null = null) => (
+    <SafetyModeProvider mode="choose">
+      <ModelCatalogProvider models={[{ ...GPT, provider: "chatgpt" }]} defaultModel={GPT.id}>
+        <PreferencesProvider preferences={preferences} saving={false} inFlight={false} outcome={outcome} save={save}>
+          <Controls />
+        </PreferencesProvider>
+      </ModelCatalogProvider>
+    </SafetyModeProvider>
+  );
+  const { rerender } = render(tree());
+  const html = document.documentElement;
+  await go("Theme fixture");
+  expect(html).toHaveAttribute("data-theme", "light");
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m" });
+  rerender(tree({ ...host, textSize: "l" }, "denied"));
+  expect(html).toHaveAttribute("data-theme", "light");
+  expect(html).toHaveAttribute("data-text-size", "l");
+  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
+  await go("Size fixture");
+  expect(html).toHaveAttribute("data-text-size", "s");
+  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s" });
+  rerender(tree(host, "accepted"));
+  expect(html).toHaveAttribute("data-theme", "light");
+  expect(html).toHaveAttribute("data-text-size", "s");
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
 it("fills language, Safety and model from the first snapshot", async () => {
   setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false });
   await act(async () => {});
@@ -77,13 +136,13 @@ it("does not override a control the user changed; later snapshots still fill the
 });
 
 it("saves the full set on each change, with untouched fields taken from the snapshot", async () => {
-  const { management } = setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false });
+  const { management } = setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false, theme: "light", text_size: "l" });
   await go("ตั้งค่า");
   await tab("ความปลอดภัย");
   await userEvent.setup().click(screen.getByRole("radio", { name: /แก้ไขได้เฉพาะในโฟลเดอร์งาน/ }));
   const [save] = saves(management);
-  expect(Object.keys(save!).sort()).toEqual(["language", "model", "request", "sandbox", "type"]);
-  expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id });
+  expect(Object.keys(save!).sort()).toEqual(["language", "model", "request", "sandbox", "text_size", "theme", "type"]);
+  expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id, theme: "light", text_size: "l" });
 });
 
 it("sends the default model as null and a language change as its code", async () => {

@@ -70,7 +70,7 @@ export async function installFakeBridge(page: Page, { firstRun = false, savedPre
     holdPreviews: false, releasePreviews: () => {},
   };
   const created: string[] = [];
-  const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, model_reset: false, first_run: first });
+  const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(JSON.stringify(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {

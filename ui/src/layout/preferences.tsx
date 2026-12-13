@@ -1,20 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { applyAppearance, type Theme, type TextSize } from "../appearance";
 import type { PreferenceLanguage, Preferences } from "../bridge/management";
 import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/manager-client";
 import { useModelChoice } from "./model-choice";
 import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
-type Control = "language" | "sandbox" | "model";
+type Control = "language" | "sandbox" | "model" | "theme" | "textSize";
 /** What a control just changed to. A model is its id; the default model is sent as null. */
-type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string };
+type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize };
 
 type Api = {
   /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
   available: boolean;
   /** Tell the host about a change the person just made. Saves the full set, one at a time. */
   change: (change: Change) => void;
-  /** The last save of a Language or Safety change failed (it still works until the app closes). */
+  /** The last save of a Display or Safety change failed (it still works until the app closes). */
   notSavedSettings: boolean;
   /** The last save of a model change failed. */
   notSavedModel: boolean;
@@ -51,7 +52,7 @@ type Props = {
 };
 
 /**
- * Connects the Language, Safety and model choices to the host's `preferences.json` (managed mode only).
+ * Connects language, appearance, Safety and model choices to the host's `preferences.json` (managed mode only).
  * The snapshot is the source of truth, except for a control the person changed on this page: that one keeps its
  * local value. Shows nothing itself; a failed save reaches the Settings and AI services pages through the Api.
  */
@@ -61,7 +62,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const { setPreset } = useSafetyChoice();
   const { select, reset, defaultModel, models } = useModelChoice();
   const touched = useRef(new Set<Control>());
-  const values = useRef<{ language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string | null }>({});
+  const values = useRef<Omit<Change, "model"> & { model?: string | null }>({});
   const latest = useRef({ preferences, mode, save, defaultModel });
   latest.current = { preferences, mode, save, defaultModel };
   const queued = useRef<Set<Control> | null>(null);
@@ -76,7 +77,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const replay = useCallback((from?: HTMLElement | null) => { setOpener(from ?? null); setReplaying(true); }, []);
 
   // Fill in from the snapshot, but only when what the host holds changed, and never over a control the person changed.
-  const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${mode}` : null;
+  const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${preferences.theme}|${preferences.textSize}|${mode}` : null;
   useEffect(() => {
     if (!preferences || signature === applied.current) return;
     applied.current = signature;
@@ -94,6 +95,10 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       if (preferences.model) select(preferences.model);
       else reset();
     }
+    applyAppearance({
+      theme: touched.current.has("theme") ? undefined : preferences.theme,
+      size: touched.current.has("textSize") ? undefined : preferences.textSize,
+    });
   }, [preferences, signature, mode, i18n, setPreset, select, reset]);
 
   // The catalog dropped a model the person picked (the model choice resets itself): forget it here too, so a later
@@ -115,6 +120,8 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       language: touched.current.has("language") ? values.current.language ?? null : held.language,
       sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
       model: touched.current.has("model") ? values.current.model ?? null : held.model,
+      theme: touched.current.has("theme") ? values.current.theme ?? null : held.theme,
+      textSize: touched.current.has("textSize") ? values.current.textSize ?? null : held.textSize,
     });
     if (result === "busy") return; // another command is pending: try again when it ends
     queued.current = null;
@@ -153,6 +160,17 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       values.current.model = next.model === latest.current.defaultModel ? null : next.model;
       setModelPicked(true);
     }
+    if (next.theme !== undefined) {
+      touched.current.add("theme");
+      controls.add("theme");
+      values.current.theme = next.theme;
+    }
+    if (next.textSize !== undefined) {
+      touched.current.add("textSize");
+      controls.add("textSize");
+      values.current.textSize = next.textSize;
+    }
+    applyAppearance({ theme: next.theme, size: next.textSize });
     queued.current = controls;
     flush();
   }, [flush]);
@@ -160,7 +178,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
     change,
-    notSavedSettings: failed.includes("language") || failed.includes("sandbox"),
+    notSavedSettings: failed.some((control) => control !== "model"),
     notSavedModel: failed.includes("model"),
     modelGone: preferences?.modelReset === true && !modelPicked,
     firstRun: (preferences?.firstRun === true && !seen) || replaying,

@@ -1235,6 +1235,8 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             language: Some(Language::Th),
             sandbox: Some(SafetyPreference::WorkspaceWrite),
             model: models.get(&model(7)).cloned(),
+            theme: Some(crate::preferences::Theme::System),
+            text_size: Some(crate::preferences::TextSize::L),
             model_reset: true,
             // `false` is the longer encoding.
             first_run: false,
@@ -1262,7 +1264,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         };
         assert_eq!(
             frame["preferences"],
-            json!({"language":"th","sandbox":sandbox,"model":model(7),"model_reset":true,"first_run":false})
+            json!({"language":"th","sandbox":sandbox,"model":model(7),"theme":"system","text_size":"l","model_reset":true,"first_run":false})
         );
         // The frame as sent (`frame` re-encodes the parsed JSON, which keeps its escaping).
         let size = frame.to_string().len();
