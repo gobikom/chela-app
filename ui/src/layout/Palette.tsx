@@ -5,6 +5,9 @@ import { Icon, type IconName } from "../ui/icons";
 import { useSection, type Target } from "./AppShell";
 import { useLanguageChange } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
+import { isTypingIme } from "./shortcuts";
+
+export { isApple } from "./shortcuts";
 
 /** One open task as the palette lists it: only the title the tab already shows and its state words (rule #21). */
 export type PaletteTask = { id: string; title: string; state: string; select: () => void };
@@ -37,6 +40,7 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
   const closePalette = useCallback(() => setOpen(false), []);
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
+      if (isTypingIme(event)) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       // `code` too: on a Thai (or other non-Latin) layout Ctrl+K reports a different `key` ("า"), the physical key is the same.
       if (event.key.toLowerCase() !== "k" && event.code !== "KeyK") return;
@@ -68,11 +72,6 @@ export function usePaletteTasks(list: PaletteTask[]) {
     setTasks(latest.current.map((task) => ({ ...task, select: () => latest.current.find((now) => now.id === task.id)?.select() })));
     return () => setTasks([]);
   }, [signature, setTasks]);
-}
-
-/** True on Apple platforms, where the shortcut is written Cmd+K. */
-export function isApple(): boolean {
-  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 }
 
 // Stroke icons from mockup v6 that the shared icon set does not carry.
@@ -114,7 +113,7 @@ type Item = {
 };
 
 /** The screen's heading takes focus once it is drawn, also when that screen was already open (it only focuses itself on mount). */
-const focusScreen = () => { setTimeout(() => [...document.querySelectorAll<HTMLElement>("main h1")].find((h) => !h.closest("[hidden]"))?.focus(), 0); };
+export const focusScreen = () => { setTimeout(() => [...document.querySelectorAll<HTMLElement>("main h1")].find((h) => !h.closest("[hidden]"))?.focus(), 0); };
 
 const norm = (s: string) => s.normalize("NFC").toLocaleLowerCase();
 /** Every typed word must appear somewhere in the item's text. */
