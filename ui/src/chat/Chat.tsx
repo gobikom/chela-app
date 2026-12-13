@@ -152,7 +152,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
-      {promptStatus && <p role="status" className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}
+      <p role="status" className={promptStatus ? "text-xs text-muted" : "sr-only"}>{promptStatus ? t(`chat.prompt_${promptStatus}`) : ""}</p>
     </MessagePrimitive.Root>
   );
 }
@@ -316,6 +316,13 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const note =
     !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { code: error, defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
+  const statusLine = "px-4 pb-1 text-sm text-muted";
+  // No card: either a reconnect lost the ask, or its id is one the app must never answer (#200).
+  const lostAsk = waiting && cards.length === 0
+    ? t(pendingApprovals.some((id) => !answerable(id)) ? "approval.unanswerable" : "approval.lost") : "";
+  const liveOutcome = interactive && running && cards.length === 0 ? approvalOutcome : null;
+  const endedDenied = interactive && !running && lastEnd !== null && denied && !stoppedByYou;
+  const endedStopped = interactive && stoppedByYou && !running;
 
   // The status-only approval wait (a reconnect lost the ask, so no card) is its own status line, independent of `note`: an error or a failed Stop never hides it,
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
@@ -399,31 +406,22 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {silent && <Thinking since={turnStartedAt} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
-        {waiting && cards.length === 0 && (
-          <p role="status" className="px-4 pb-1 text-sm text-muted">
-            {/* No card: either a reconnect lost the ask, or its id is one the app must never answer (#200). */}
-            {t(pendingApprovals.some((id) => !answerable(id)) ? "approval.unanswerable" : "approval.lost")}
-          </p>
-        )}
+        <p role="status" className={lostAsk ? statusLine : "sr-only"}>
+          {lostAsk}
+        </p>
         {/* While the turn runs: how the last ask ended. The store clears it when the turn ends; a Deny then stays as
             the turn's result ("Not done" ✕), never ✓, unless the user's own Stop ended the turn. */}
-        {interactive && running && approvalOutcome !== null && cards.length === 0 && (
-          <p role="status" className="px-4 pb-1 text-sm text-muted">
-            {approvalOutcome === "denied" && <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>}
-            {t(`approval.outcome.${approvalOutcome}`)}
-          </p>
-        )}
-        {interactive && !running && lastEnd !== null && denied && !stoppedByYou && (
-          <p role="status" className="px-4 pb-1 text-sm text-muted">
-            <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>{t("approval.outcome.denied")}
-          </p>
-        )}
-        {interactive && stoppedByYou && !running && (
-          <p role="status" className="px-4 pb-1 text-sm text-muted">
-            {/* v6: a Stop is ■, never ✓. */}
-            <span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}
-          </p>
-        )}
+        <p role="status" className={liveOutcome ? statusLine : "sr-only"}>
+          {liveOutcome === "denied" && <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>}
+          {liveOutcome ? t(`approval.outcome.${liveOutcome}`) : ""}
+        </p>
+        <p role="status" className={endedDenied ? statusLine : "sr-only"}>
+          {endedDenied && <><span aria-hidden="true" className="mr-1.5 text-bad">✕</span>{t("approval.outcome.denied")}</>}
+        </p>
+        <p role="status" className={endedStopped ? statusLine : "sr-only"}>
+          {/* v6: a Stop is ■, never ✓. */}
+          {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
+        </p>
         {firstPrompt !== null && firstPromptFailed && (
           <NotSentCard id={`${composerId}-notsent`} text={firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
             onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />

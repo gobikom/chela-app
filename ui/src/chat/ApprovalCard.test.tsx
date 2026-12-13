@@ -202,6 +202,9 @@ describe("ApprovalCard", () => {
 
   it("Allow sends exactly the once reply, bound to the card's nonce, disables the buttons and Show, and says sending", async () => {
     withDetails();
+    expect(screen.getByRole("heading", { level: 3 })).toBeVisible();
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
     await userEvent.click(screen.getByRole("button", { name: "Allow" }));
     expect(send.mock.calls).toEqual([[reply("once")]]);
     expect(store.getState().answering).toBe("a1");
@@ -213,7 +216,7 @@ describe("ApprovalCard", () => {
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     await userEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("Sending your answer…")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Sending your answer…")).toBe(status);
     // A second press while sending sends nothing more (AC3.4: once).
     await userEvent.click(screen.getByRole("button", { name: "Allow" }));
     await userEvent.click(screen.getByRole("button", { name: "Deny" }));

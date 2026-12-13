@@ -128,27 +128,28 @@ function Preview({ path, state }: { path: string | null; state: ChangesGroup["pr
   const text = path !== null && state?.path === path && state.status === "text" ? state.text : null;
   // Mapping up to 64 KiB is done once per text, not on every render.
   const parts: PreviewPart[] = useMemo(() => (text === null ? [] : visible(text)), [text]);
-  if (path === null) return <p className="m-6 rounded-[14px] border border-dashed border-line2 p-[22px] text-center text-[13px] text-muted">{t("changes.preview.pick")}</p>;
-  const { name } = splitPath(path);
+  const name = path === null ? "" : splitPath(path).name;
   const shown = state?.path === path ? state : null;
+  const status = path === null ? ""
+    : shown === null || shown.status === "loading" ? t("changes.preview.loading")
+      : shown.status === "refused" ? t(`changes.preview.${shown.code}`)
+        : parts.length === 0 ? t("changes.preview.empty") : "";
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-b border-line px-4 py-3"><Path text={name} className="text-sm font-semibold" /></div>
-      <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
-        {(shown === null || shown.status === "loading") && <p role="status" className="m-0 text-[13px] text-muted">{t("changes.preview.loading")}</p>}
-        {shown?.status === "refused" && <p role="status" className="m-0 text-[13px] text-text2">{t(`changes.preview.${shown.code}`)}</p>}
-        {shown?.status === "text" && (parts.length === 0
-          ? <p role="status" className="m-0 text-[13px] text-muted">{t("changes.preview.empty")}</p>
-          : (
-            <div role="region" aria-labelledby={nameId} tabIndex={0} className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
-              <span id={nameId} className="sr-only">{name}</span>
-              <pre dir="ltr" className="m-0 whitespace-pre-wrap font-mono text-xs [overflow-wrap:anywhere]">
-                {parts.map((part, index) => part.marker
-                  ? <span key={index} className="rounded-sm bg-warn/[.12] px-0.5 text-warn">{part.text}</span>
-                  : part.text)}
-              </pre>
-            </div>
-          ))}
+    <div className={path === null ? "contents" : "flex min-h-0 flex-1 flex-col"}>
+      {path !== null && <div className="border-b border-line px-4 py-3"><Path text={name} className="text-sm font-semibold" /></div>}
+      <div className={path === null ? "contents" : "min-h-0 flex-1 overflow-auto px-4 py-3"}>
+        {path === null && <p className="m-6 rounded-[14px] border border-dashed border-line2 p-[22px] text-center text-[13px] text-muted">{t("changes.preview.pick")}</p>}
+        <p role="status" className={!status ? "sr-only" : `m-0 text-[13px] ${shown?.status === "refused" ? "text-text2" : "text-muted"}`}>{status}</p>
+        {shown?.status === "text" && parts.length > 0 && (
+          <div role="region" aria-labelledby={nameId} tabIndex={0} className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+            <span id={nameId} className="sr-only">{name}</span>
+            <pre dir="ltr" className="m-0 whitespace-pre-wrap font-mono text-xs [overflow-wrap:anywhere]">
+              {parts.map((part, index) => part.marker
+                ? <span key={index} className="rounded-sm bg-warn/[.12] px-0.5 text-warn">{part.text}</span>
+                : part.text)}
+            </pre>
+          </div>
+        )}
       </div>
       {shown?.status === "text" && <p className="m-0 border-t border-line px-4 py-2 text-xs text-muted">{t("changes.preview.note")}</p>}
     </div>

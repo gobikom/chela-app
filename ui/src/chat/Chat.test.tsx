@@ -329,8 +329,10 @@ describe("Chat", () => {
 
     it("shows the lost-request line from the bridge's status alone, with no turn, no message, no card and no control", () => {
       render(<Chat client={client} />, { wrapper });
+      const empty = screen.getAllByRole("status").filter((node) => node.textContent === "");
       status(true);
-      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      const line = screen.getByText(WAIT);
+      expect(empty).toContain(line);
       expect(useStore.getState().running).toBe(false);
       expect(useStore.getState().messages).toEqual([]);
       expect(screen.queryByRole("button", { name: /approve|allow|deny|don't allow/i })).toBeNull();
@@ -1325,12 +1327,9 @@ describe("a11y structure (item 6b)", () => {
 
   it("keeps the status region mounted while empty, then fills it (F7)", () => {
     render(<Chat client={client} />, { wrapper });
-    const region = () => screen.getAllByRole("status").find((el) => el.tagName === "P" && el.textContent !== "Connected")!;
-    const before = region();
-    expect(before).toHaveTextContent("");
+    const candidates = screen.getAllByRole("status").filter((el) => el.textContent === "");
     act(() => useStore.getState().setConnection("closed"));
-    expect(region()).toBe(before);
-    expect(before).not.toHaveTextContent("");
+    expect(candidates).toContain(screen.getByText(en["status.closed"], { selector: '[role="status"]' }));
   });
 
   it("an older bridge's raw chela error code is never rendered (#200)", async () => {
