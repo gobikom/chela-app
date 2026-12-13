@@ -463,6 +463,38 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
 });
 
+it("a stopped task still opens a listed file on its open socket while chat stays disabled (#268)", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => {
+    child.onopen?.();
+    child.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write" });
+    child.frame({ type: "changed_files", files: ["notes.md"], more: 0, outside: 0, unshown: 0, unlisted: false });
+    child.frame({ type: "agent_stopped", reason: "chela_ended" });
+  });
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "stopped" }] }));
+  expect(child.closed).toBe(false);
+  expect(screen.getByRole("textbox")).toBeDisabled();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Changes, 1 file" }));
+  await user.click(screen.getByRole("button", { name: /^notes\.md/ }));
+  const asked = child.sent.map((frame) => JSON.parse(frame) as { type: string; id: string; path: string }).filter((c) => c.type === "preview");
+  expect(asked).toEqual([{ type: "preview", id: expect.any(String), path: "notes.md" }]);
+  act(() => child.frame({ type: "preview", id: asked[0]!.id, path: "notes.md", text: "# kept" }));
+  expect(screen.getByText("# kept")).toBeVisible();
+  // The task's close ends the socket: terminal, no redial.
+  act(() => child.onclose?.({ code: 4001 }));
+  expect(sockets.size).toBe(2);
+});
+
 it("does not redial a naturally stopped task while management delivery is pending", () => {
   vi.useFakeTimers();
   try {

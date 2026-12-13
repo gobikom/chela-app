@@ -647,16 +647,29 @@ describe("file preview (#214): one request in flight, replies matched by id", ()
     expect(st().preview).toEqual({ path: "b.txt", status: "refused", code: "unavailable" });
   });
 
-  it("chela ending answers a loading preview and drops the waiting pick: from the stop, a tied error or a plain one", () => {
+  it("a preview in flight at agent_stopped still settles with its reply (#268)", () => {
     list(["a.txt", "b.txt"]);
     const a = pick("a.txt")!;
     pick("b.txt");
-    errorFor("agent_stopped", a);
-    expect(st().preview).toEqual({ path: "b.txt", status: "refused", code: "agent_stopped" });
-    expect([st().previewOut, st().previewNext]).toEqual([null, null]);
-    pick("a.txt");
     st().apply({ type: "agent_stopped", reason: "chela_ended" });
-    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "agent_stopped" });
+    // Nothing is cleared by the stop: the request is still out and the waiting pick is kept.
+    expect(st().preview).toEqual({ path: "b.txt", status: "loading" });
+    expect(st().previewOut).toEqual({ id: a, path: "a.txt" });
+    expect(st().previewNext).toBe("b.txt");
+    st().apply({ type: "preview", id: a, path: "a.txt", text: "alpha" });
+    expect(st().previewOut).toBeNull();
+    expect(st().previewDue()?.path).toBe("b.txt");
+    const b = st().previewOut!.id;
+    st().apply({ type: "preview", id: b, path: "b.txt", text: "beta" });
+    expect(st().preview).toEqual({ path: "b.txt", status: "text", text: "beta" });
+  });
+
+  it("a tied agent_stopped error (the task closed under the request) reads as unavailable; a plain one touches no preview", () => {
+    list(["a.txt"]);
+    const a = pick("a.txt")!;
+    errorFor("agent_stopped", a);
+    expect(st().previewOut).toBeNull();
+    expect(st().preview).toEqual({ path: "a.txt", status: "refused", code: "unavailable" });
     useStore.setState({ preview: { path: "a.txt", status: "text", text: "kept" } });
     errorFor("agent_stopped");
     expect(st().preview).toEqual({ path: "a.txt", status: "text", text: "kept" });

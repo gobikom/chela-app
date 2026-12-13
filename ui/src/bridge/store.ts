@@ -11,13 +11,12 @@ export type Message = {
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
 /**
  * The file preview of one task (#214): the listed `path` it is for and what is known of it. The text is untrusted file
- * content, kept as a string and drawn as a text node only. `agent_stopped` is the UI's own code for a request made after
- * chela ended. A preview is dropped as soon as its path is no longer in the changed-files list.
+ * content, kept as a string and drawn as a text node only. A preview is dropped as soon as its path is no longer in the changed-files list.
  */
 export type PreviewState =
   | { path: string; status: "loading" }
   | { path: string; status: "text"; text: string }
-  | { path: string; status: "refused"; code: PreviewRefusal | "agent_stopped" };
+  | { path: string; status: "refused"; code: PreviewRefusal };
 /** What kind of thing chela asks to do. A closed set derived from the tool id; the tool string itself is never kept. */
 export type ApprovalKind = "command" | "file" | "web" | "agent" | "connector" | "other";
 /**
@@ -156,8 +155,8 @@ export type State = {
   previewDue: () => { id: string; path: string } | null;
   /** A frame that was meant as the reply to request `id` could not be read: settles it (as unavailable) when it is the one in flight. */
   previewUnreadable: (id: string) => void;
-  /** A preview of `path` cannot be asked for (no live socket, or chela ended): show the fixed reason. */
-  previewFailed: (path: string, code: PreviewRefusal | "agent_stopped") => void;
+  /** A preview of `path` cannot be asked for (no live socket): show the fixed reason. */
+  previewFailed: (path: string, code: PreviewRefusal) => void;
   /** The user's Stop was sent for the running turn (no-op when none runs). */
   noteStop: () => void;
   /** The answer to ask `id` was written to the socket (no-op unless that ask is still open). */
@@ -214,15 +213,6 @@ function settled(s: State): Partial<State> {
   return {
     previewOut: null,
     ...(shown?.status === "loading" && shown.path === s.previewOut?.path && s.previewNext === null && { preview: { path: shown.path, status: "refused" as const, code: "unavailable" as const } }),
-  };
-}
-
-/** Chela ended: nothing will answer a loading preview or a waiting pick. */
-function ended(s: State): Partial<State> {
-  return {
-    previewOut: null,
-    previewNext: null,
-    ...(s.preview?.status === "loading" && { preview: { path: s.preview.path, status: "refused" as const, code: "agent_stopped" as const } }),
   };
 }
 
@@ -391,7 +381,6 @@ export function createTaskStore(): TaskStore {
             return {
               ...endTurn(s, false),
               stopped: event.reason,
-              ...ended(s),
             };
           case "error":
             // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
@@ -400,12 +389,11 @@ export function createTaskStore(): TaskStore {
             // one in flight and is ignored otherwise, and it is not the chat's error.
             if (event.id !== undefined) {
               if (s.previewOut?.id !== event.id) return {};
-              return event.code === "agent_stopped" ? ended(s) : settled(s);
+              // The task closed under the request (a preview is served after chela ends, until the close).
+              return settled(s);
             }
             return {
               error: event.code,
-              // chela ended: nothing will answer a loading preview.
-              ...(event.code === "agent_stopped" && ended(s)),
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
               ...(event.code === "events_lost" && settled(s)),

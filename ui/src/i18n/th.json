@@ -52,7 +52,6 @@
   "changes.preview.not_listed": "ไฟล์นี้ไม่อยู่ในรายการแล้ว",
   "changes.preview.busy": "กำลังโหลดตัวอย่างอื่นอยู่ ลองใหม่อีกสักครู่",
   "changes.preview.unavailable": "โหลดตัวอย่างไฟล์นี้ไม่ได้ ลองใหม่ภายหลัง",
-  "changes.preview.agent_stopped": "ดูตัวอย่างไฟล์ไม่ได้หลัง chela หยุดทำงานแล้ว",
   "changes.undo_all": "ย้อนกลับทั้งงานนี้",
   "changes.undo_needs_update": "การย้อนกลับต้องรอ chela เวอร์ชันถัดไป",
   "changes.note": "การย้อนกลับต้องรอ chela เวอร์ชันถัดไป ตอนนี้รายการนี้บอกได้แค่ว่าไฟล์ไหนเปลี่ยน",

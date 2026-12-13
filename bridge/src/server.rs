@@ -96,6 +96,14 @@ impl Controller {
             || self.child.try_terminal().is_some()
     }
 
+    /// Preview admission: a read-only `preview` survives chela's stop and ends only when the
+    /// task closes (close, quit, bridge stop), so it ignores `stopped` and the owner's retirement.
+    fn closed_for_preview(&self) -> bool {
+        self.is_closing()
+            || self.managed_stopping.load(Ordering::Relaxed)
+            || self.commands.is_closed()
+    }
+
     pub(crate) fn stop_managed_output(&self) {
         self.managed_stopping.store(true, Ordering::Relaxed);
     }
@@ -248,36 +256,30 @@ impl ControlRoute {
         }
     }
 
+    /// Like [`Self::rejects`], for the read-only `preview`: chela's stop does not refuse it.
+    fn rejects_preview(&self, controller: &Controller) -> bool {
+        match self {
+            Self::Legacy => controller.closed_for_preview(),
+            Self::Managed(listener_closed) => {
+                listener_closed.load(Ordering::Relaxed) || controller.closed_for_preview()
+            }
+        }
+    }
+
+    /// Ends when the task closes. A managed socket outlives chela's stop (a preview may still
+    /// be read); the desktop's tail-delivered signal is raised at the tail flush, not here.
     async fn wait_for_end(&self, controller: &Controller) {
         loop {
-            let now = Instant::now();
-            let mut next = now + FENCE_POLL;
             if controller.is_closing() {
                 return;
             }
-            if let Self::Managed(listener_closed) = self {
-                if listener_closed.load(Ordering::Relaxed)
-                    || controller.managed_stopping.load(Ordering::Relaxed)
-                    || controller.child.stop_selected()
-                {
-                    return;
-                }
-                // Sample the driver before the OS record: the driver can set
-                // stopped after reading that record and before sending its final event.
-                let stopped =
-                    controller.commands.is_closed() || controller.stopped.borrow().is_some();
-                let terminal = controller.child.try_terminal();
-                if let Some(deadline) = controller.drain_deadline() {
-                    if now >= deadline {
-                        tracing::warn!("managed controller output drain deadline elapsed");
-                        return;
-                    }
-                    next = next.min(deadline);
-                } else if stopped || terminal.is_some() {
-                    return;
-                }
+            if let Self::Managed(listener_closed) = self
+                && (listener_closed.load(Ordering::Relaxed)
+                    || controller.managed_stopping.load(Ordering::Relaxed))
+            {
+                return;
             }
-            tokio::time::sleep_until(next).await;
+            tokio::time::sleep(FENCE_POLL).await;
         }
     }
 }
@@ -346,8 +348,12 @@ fn changes_frame(changes: &mut watch::Receiver<ChangedFiles>) -> String {
     to_json(&changes.borrow_and_update().event())
 }
 
-async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute) {
-    while !route.rejects(controller) {
+async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute, preview: bool) {
+    while !(if preview {
+        route.rejects_preview(controller)
+    } else {
+        route.rejects(controller)
+    }) {
         tokio::time::sleep(FENCE_POLL).await;
     }
 }
@@ -387,13 +393,12 @@ where
         let _ = socket.send(managed_terminal_close()).now_or_never();
         return;
     }
-    let mut close_sent = false;
     let fenced = tokio::select! {
         biased;
         () = route.wait_for_end(&slot.0) => true,
-        () = serve_controller(&mut socket, &slot, &route, events, &mut close_sent) => false,
+        () = serve_controller(&mut socket, &slot, &route, events) => false,
     };
-    if fenced && route.managed() && !close_sent {
+    if fenced && route.managed() {
         // Signal retirement on a writable transport without extending the
         // drain deadline for a peer that cannot receive any more data.
         let _ = socket.send(managed_terminal_close()).now_or_never();
@@ -405,7 +410,6 @@ async fn serve_controller<S, E>(
     slot: &Slot,
     route: &ControlRoute,
     mut events: broadcast::Receiver<UiEvent>,
-    close_sent: &mut bool,
 ) where
     S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
     E: std::fmt::Display,
@@ -471,21 +475,33 @@ async fn serve_controller<S, E>(
         let mut final_event = false;
         let replies: Vec<String> = tokio::select! {
             frame = socket.next() => match frame {
-                Some(Ok(Message::Text(_) | Message::Binary(_)))
-                    if route.managed() && route.rejects(&slot.0) => vec![],
+                Some(Ok(Message::Binary(_))) if route.managed() && route.rejects(&slot.0) => vec![],
                 Some(Ok(Message::Text(raw))) => match parse_controller_command(raw.as_str(), route) {
+                    // After a stop the managed route drops everything except an admissible preview.
+                    Ok((command, _)) if route.managed()
+                        && route.rejects(&slot.0)
+                        && !(matches!(command, UiCommand::Preview { .. })
+                            && !route.rejects_preview(&slot.0)) => vec![],
+                    Err(_) if route.managed() && route.rejects(&slot.0) => vec![],
                     Ok((command, receipt)) => {
                         // A `preview` carries its own id: an error that answers it echoes it.
                         let tie = match &command {
                             UiCommand::Preview { id, .. } => Some(id.as_str()),
                             _ => None,
                         };
+                        let preview = tie.is_some();
                         let permit = tokio::select! {
                             biased;
-                            () = wait_for_admission_end(&slot.0, route), if route.managed() => continue,
+                            () = wait_for_admission_end(&slot.0, route, preview), if route.managed() => continue,
                             permit = slot.0.commands.reserve() => permit,
                         };
                         match permit {
+                            // `preview` is read-only: only the task's close refuses it.
+                            Ok(permit) if preview && !route.rejects_preview(&slot.0) => {
+                                permit.send(command);
+                                vec![]
+                            }
+                            _ if preview => vec![error_json_for("agent_stopped", tie)],
                             Ok(_) if !route.managed()
                                 && !route.rejects(&slot.0)
                                 && slot.0.retired_for_commands() =>
@@ -551,17 +567,9 @@ async fn serve_controller<S, E>(
             }
         }
         if final_event {
-            if socket.send(managed_terminal_close()).await.is_ok() {
-                *close_sent = true;
-                // Read the peer's close without admitting any more commands.
-                // Dropping a socket with unread TCP data can reset it and lose
-                // the tail. The outer drain fence bounds a peer that never closes.
-                while matches!(socket.next().await, Some(Ok(message)) if !matches!(message, Message::Close(_)))
-                {
-                    tokio::task::yield_now().await;
-                }
-            }
-            return;
+            // The terminal frame is flushed: the desktop's tail wait may resolve. The socket
+            // stays open (read-only: `preview` only) until the task closes.
+            slot.0.managed_active.send_replace(false);
         }
     }
 }

@@ -1,5 +1,5 @@
 ---
-status: pending-signoff
+status: completed
 runner: cargo + pnpm
 mode: full (Design-first, --alternatives 2, --no-interact)
 issue: gobikom/chela-app#268

@@ -136,6 +136,29 @@ describe("connect", () => {
     expect(sockets).toHaveLength(1);
   });
 
+  it("after agent_stopped the managed socket stays open for a preview; a later close is terminal, no redial (#268)", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = harness(true);
+    const socket = sockets[0]!;
+    socket.onopen!();
+    socket.onmessage!({ data: '{"type":"agent_stopped","reason":"chela_ended"}' });
+    const close = vi.spyOn(socket, "close");
+    vi.advanceTimersByTime(30_000);
+    expect(close).not.toHaveBeenCalled();
+    expect(useStore.getState().connection).toBe("open");
+    // A preview goes out on the same socket; a prompt does not.
+    expect(client.send({ type: "preview", id: "p1", path: "a.txt" })).toBe(true);
+    expect(socket.sent).toEqual(['{"type":"preview","id":"p1","path":"a.txt"}']);
+    expect(client.sendPrompt?.("late")).toBe(false);
+    socket.onclose!();
+    expect(useStore.getState().connection).toBe("terminal");
+    vi.advanceTimersByTime(30_000);
+    expect(sockets).toHaveLength(1);
+    client.retry();
+    expect(sockets).toHaveLength(1);
+    expect(client.send({ type: "preview", id: "p2", path: "a.txt" })).toBe(false);
+  });
+
   it("bounds a stopped task's open socket without admitting new commands or retrying", () => {
     vi.useFakeTimers();
     const { sockets, client } = harness(true);
