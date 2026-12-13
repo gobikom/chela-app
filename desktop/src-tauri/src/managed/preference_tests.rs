@@ -6,7 +6,7 @@ use super::*;
 use crate::preferences::FILE_NAME;
 use futures_util::SinkExt;
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -57,6 +57,8 @@ fn record(model: Option<&str>) -> Record {
         language: Some(Language::Th),
         sandbox: Some(SafetyPreference::ReadOnly),
         model: model.map(Into::into),
+        theme: Some(Theme::System),
+        text_size: Some(TextSize::S),
         recent_folders: vec!["~/gone".into(), "~/shop".into()],
     }
 }
@@ -95,6 +97,10 @@ fn restore_drops_safety_where_there_is_no_choice_and_keeps_the_language() {
     let (prefs, _, _) = restore(record(None), &catalog(), true, None);
     assert_eq!(prefs.sandbox, Some(SafetyPreference::ReadOnly));
     assert_eq!(prefs.language, Some(Language::Th));
+    assert_eq!(
+        (prefs.theme, prefs.text_size),
+        (Some(Theme::System), Some(TextSize::S))
+    );
     let (prefs, _, _) = restore(record(None), &catalog(), false, None);
     assert_eq!(prefs.sandbox, None);
     assert_eq!(prefs.language, Some(Language::Th));
@@ -136,7 +142,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":"th","sandbox":sandbox,"model":null,
+        json!({"version":1,"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,
             "recent_folders":[launch, "/no/such/folder/anywhere", "~/shop"]})
     );
     let life = life();
@@ -148,7 +154,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":"th","sandbox":sandbox,"model":null,"model_reset":true,"first_run":false})
+        json!({"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,"model_reset":true,"first_run":false})
     );
     assert_eq!(
         snapshot["recent_folders"],
@@ -158,7 +164,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     // A save that leaves the model at the default keeps the note; picking a model clears it (D4).
     let catalog = catalog();
     assert_eq!(
-        managed.apply_preferences(&life, Some(Language::En), None, None),
+        managed.apply_preferences(&life, Some(Language::En), None, None, None, None),
         Disposition::Accepted
     );
     let snapshot = receive(&mut socket, |v| {
@@ -167,7 +173,14 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     .await;
     assert_eq!(snapshot["preferences"]["model_reset"], true);
     assert_eq!(
-        managed.apply_preferences(&life, Some(Language::En), None, catalog.get(OTHER)),
+        managed.apply_preferences(
+            &life,
+            Some(Language::En),
+            None,
+            catalog.get(OTHER),
+            None,
+            None
+        ),
         Disposition::Accepted
     );
     let snapshot = receive(&mut socket, |v| {
@@ -195,11 +208,11 @@ async fn without_a_store_the_snapshot_has_no_preferences_and_nothing_is_written(
     .await;
     assert!(snapshot.get("preferences").is_none(), "{snapshot}");
     assert_eq!(
-        managed.set_preferences(Some(Language::Th), None, None),
+        managed.set_preferences(Some(Language::Th), None, None, None, None),
         Save::Refused
     );
     let command = json!({"type":"preferences","request":"0000000000000001",
-        "language":"th","sandbox":null,"model":null});
+        "language":"th","sandbox":null,"model":null,"theme":null,"text_size":null});
     socket
         .send(Message::text(command.to_string()))
         .await
@@ -234,35 +247,42 @@ async fn a_preferences_command_is_saved_and_published() {
     .await;
     assert_eq!(
         first["preferences"],
-        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":true})
+        json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"model_reset":false,"first_run":true})
     );
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     let command = json!({"type":"preferences","request":"0000000000000009",
-        "language":"th","sandbox":sandbox,"model":OTHER});
+        "language":"th","sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l"});
     socket
         .send(Message::text(command.to_string()))
         .await
         .unwrap();
-    let dispatch = timeout(LIMIT, async {
-        loop {
-            if managed.has_queued() == Some(true) {
-                break managed.take_command().unwrap();
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    // A busy reply proves that the earlier command reached the owner before we take it.
+    socket
+        .send(Message::text(command.to_string()))
+        .await
+        .unwrap();
+    let busy = receive(&mut socket, |v| v["type"] == "rejected").await;
+    assert_eq!(busy["reason"], "busy");
+    let dispatch = managed.take_command().unwrap();
     let TaskCommand::Preferences {
         language,
         sandbox: chosen,
         model,
+        theme,
+        text_size,
         ..
     } = dispatch.command()
     else {
         panic!("preferences expected")
     };
-    let disposition = managed.apply_preferences(&life, *language, *chosen, model.as_ref());
+    let disposition = managed.apply_preferences(
+        &life,
+        *language,
+        *chosen,
+        model.as_ref(),
+        *theme,
+        *text_size,
+    );
     assert_eq!(disposition, Disposition::Accepted);
     assert!(dispatch.complete(disposition));
     let result = receive(&mut socket, |v| v["type"] == "result").await;
@@ -277,7 +297,7 @@ async fn a_preferences_command_is_saved_and_published() {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":"th","sandbox":sandbox,"model":OTHER,"model_reset":false,"first_run":false})
+        json!({"language":"th","sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","model_reset":false,"first_run":false})
     );
     let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
         .unwrap()
@@ -285,7 +305,7 @@ async fn a_preferences_command_is_saved_and_published() {
         .to_owned();
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":"th","sandbox":sandbox,"model":OTHER,
+        json!({"version":1,"language":"th","sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l",
             "recent_folders":[launch]})
     );
     managed.close_listener();
@@ -312,25 +332,38 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     // A model from another catalog fails the re-check: nothing changes.
     let foreign = Catalog::new("glm-6", &[]).unwrap();
     assert_eq!(
-        managed.apply_preferences(&life, None, None, foreign.default_model()),
+        managed.apply_preferences(&life, None, None, foreign.default_model(), None, None),
         Disposition::Denied
     );
     assert_eq!(managed.launch_start(), TaskStart::default());
     // Safety where there is no choice fails the re-check too.
     if !SANDBOX_CHOICE {
         assert_eq!(
-            managed.set_preferences(None, Some(SafetyPreference::ReadOnly), None),
+            managed.set_preferences(None, Some(SafetyPreference::ReadOnly), None, None, None),
             Save::Refused
         );
     }
     // A valid change whose write fails: denied, but memory (and the launch options) keep it.
     let sandbox = SANDBOX_CHOICE.then_some(SafetyPreference::ReadOnly);
     assert_eq!(
-        managed.set_preferences(Some(Language::Th), sandbox, Some(other)),
+        managed.set_preferences(
+            Some(Language::Th),
+            sandbox,
+            Some(other),
+            Some(Theme::Light),
+            Some(TextSize::L)
+        ),
         Save::MemoryOnly
     );
     assert_eq!(
-        managed.apply_preferences(&life, Some(Language::Th), sandbox, Some(other)),
+        managed.apply_preferences(
+            &life,
+            Some(Language::Th),
+            sandbox,
+            Some(other),
+            Some(Theme::Light),
+            Some(TextSize::L)
+        ),
         Disposition::Denied
     );
     let start = managed.launch_start();
@@ -345,9 +378,15 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     .await;
     assert_eq!(snapshot["preferences"]["language"], "th");
     assert_eq!(snapshot["preferences"]["model"], OTHER);
+    assert_eq!(snapshot["preferences"]["theme"], "light");
+    assert_eq!(snapshot["preferences"]["text_size"], "l");
+    assert_eq!(
+        managed.appearance(),
+        (Some(Theme::Light), Some(TextSize::L))
+    );
     // The default model is stored as null.
     assert_eq!(
-        managed.set_preferences(None, None, catalog.default_model()),
+        managed.set_preferences(None, None, catalog.default_model(), None, None),
         Save::MemoryOnly
     );
     assert_eq!(managed.launch_start(), TaskStart::default());
@@ -579,7 +618,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     let life = life();
     // The defaults, exactly what the snapshot shows.
     assert_eq!(
-        managed.apply_preferences(&life, None, None, None),
+        managed.apply_preferences(&life, None, None, None, None, None),
         Disposition::Accepted
     );
     let snapshot = receive(&mut socket, |v| {
@@ -588,7 +627,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":false})
+        json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"model_reset":false,"first_run":false})
     );
     let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
         .unwrap()
@@ -596,7 +635,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
         .to_owned();
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":null,"sandbox":null,"model":null,
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,
             "recent_folders":[launch]})
     );
     managed.close_listener();
@@ -605,18 +644,18 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     // rewrite, which shows the write happened), and the first run stays over.
     write(
         &prefs,
-        json!({"version":1,"language":"th","sandbox":null,"model":null,
+        json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,
             "recent_folders":[launch],"extra":true}),
     );
     let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
     assert_eq!(shown["first_run"], false);
     assert_eq!(
-        managed.set_preferences(Some(Language::Th), None, None),
+        managed.set_preferences(Some(Language::Th), None, None, None, None),
         Save::Written
     );
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":"th","sandbox":null,"model":null,
+        json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,
             "recent_folders":[launch]})
     );
     managed.close_listener();
@@ -636,7 +675,7 @@ async fn a_refused_save_keeps_the_first_run() {
     let life = life();
     let foreign = Catalog::new("glm-6", &[]).unwrap();
     assert_eq!(
-        managed.apply_preferences(&life, None, None, foreign.default_model()),
+        managed.apply_preferences(&life, None, None, foreign.default_model(), None, None),
         Disposition::Denied
     );
     assert!(!prefs.join(FILE_NAME).exists());
@@ -661,7 +700,7 @@ async fn a_failed_write_ends_the_first_run_for_this_session_only() {
     fs::write(&prefs, b"").unwrap();
     let life = life();
     assert_eq!(
-        managed.apply_preferences(&life, Some(Language::Th), None, None),
+        managed.apply_preferences(&life, Some(Language::Th), None, None, None, None),
         Disposition::Denied
     );
     let snapshot = receive(&mut socket, |v| {

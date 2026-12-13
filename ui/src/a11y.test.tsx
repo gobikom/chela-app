@@ -385,7 +385,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       ["with Safety choice", choice],
       ["Safety unavailable", { ...choice, sandbox_choice: false }],
     ] as const)("first-run Welcome, every step (%s)", async (_name, extra) => {
-      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: true };
       const { task } = managed({ ...extra, preferences });
       act(() => task(first).frame(info));
       const u = userEvent.setup();
@@ -401,7 +401,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await check(); // step 3: Safety
     });
     it("first-run Welcome step 1 with an API-key service in the catalog, disclosure open", async () => {
-      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: true };
       const { task } = managed({ ...choice, models: [CLAUDE, GPT, GROK, { id: "api/gpt-6", provider: "openai" }], preferences });
       act(() => task(first).frame(info));
       const u = userEvent.setup();
@@ -410,7 +410,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await check();
     });
     it("Welcome replayed from Settings > About, every step", async () => {
-      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: false };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: false };
       const { task } = managed({ ...choice, preferences });
       act(() => task(first).frame(info));
       await rail("settings");
@@ -424,7 +424,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       }
     });
     it("first-run Welcome step 2 with the native picker: button, failure, then a chosen folder", async () => {
-      const preferences = { language: null, sandbox: null, model: null, model_reset: false, first_run: true };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: true };
       let pick: () => Promise<unknown> = () => Promise.reject(new Error("denied"));
       stubIpc(() => pick());
       const { task } = managed({ ...choice, preferences });

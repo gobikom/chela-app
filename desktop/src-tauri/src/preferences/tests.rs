@@ -13,6 +13,8 @@ fn full() -> Record {
         language: Some(Language::Th),
         sandbox: Some(SafetyPreference::ReadOnly),
         model: Some("chatgpt-codex/gpt-6.2".into()),
+        theme: Some(Theme::Light),
+        text_size: Some(TextSize::L),
         recent_folders: vec!["~/shop".into(), "/srv/data".into()],
     }
 }
@@ -65,6 +67,8 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             language: Some(Language::Th),
             sandbox: Some(SafetyPreference::ReadOnly),
             model: Some("glm-5.2".into()),
+            theme: None,
+            text_size: None,
             recent_folders: vec!["~/shop".into()],
         })
     );
@@ -94,6 +98,8 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             language: Some(Language::Th),
             sandbox: Some(SafetyPreference::ReadOnly),
             model: Some("glm-5.2".into()),
+            theme: None,
+            text_size: None,
             recent_folders: vec!["~/shop".into()],
         };
         match key {
@@ -103,6 +109,21 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             _ => expected.recent_folders.clear(),
         }
         assert_eq!(record, expected, "{key}: {bad}");
+    }
+}
+
+#[test]
+fn invalid_appearance_fields_drop_independently() {
+    for (theme, text_size, expected) in [
+        (json!("neon"), json!(7), (None, None)),
+        (json!("neon"), json!("s"), (None, Some(TextSize::S))),
+        (json!("system"), json!(7), (Some(Theme::System), None)),
+    ] {
+        let bytes =
+            json!({"version":1,"language":"th","theme":theme,"text_size":text_size}).to_string();
+        let record = decode(bytes.as_bytes()).unwrap();
+        assert_eq!(record.language, Some(Language::Th));
+        assert_eq!((record.theme, record.text_size), expected);
     }
 }
 
@@ -141,12 +162,20 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
     keys.sort();
     assert_eq!(
         keys,
-        ["language", "model", "recent_folders", "sandbox", "version"]
+        [
+            "language",
+            "model",
+            "recent_folders",
+            "sandbox",
+            "text_size",
+            "theme",
+            "version"
+        ]
     );
     assert_eq!(
         value,
         json!({"version":1,"language":"th","sandbox":"read-only",
-            "model":"chatgpt-codex/gpt-6.2","recent_folders":["~/shop","/srv/data"]})
+            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","recent_folders":["~/shop","/srv/data"]})
     );
     // Defaults are written as nulls and an empty list.
     store.save(&Record::default()).unwrap();
@@ -154,7 +183,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
         serde_json::from_slice(&fs::read(dir.path().join(FILE_NAME)).unwrap()).unwrap();
     assert_eq!(
         value,
-        json!({"version":1,"language":null,"sandbox":null,"model":null,"recent_folders":[]})
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"recent_folders":[]})
     );
 }
 
@@ -232,6 +261,8 @@ fn the_worst_case_record_fits_the_size_limit() {
         language: Some(Language::Th),
         sandbox: Some(SafetyPreference::WorkspaceWrite),
         model: Some("m".repeat(models::MAX_MODEL_BYTES)),
+        theme: Some(Theme::System),
+        text_size: Some(TextSize::L),
         recent_folders: vec![worst; MAX_RECENT_FOLDERS],
     };
     let bytes = encode(&record).unwrap();

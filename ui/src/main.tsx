@@ -4,12 +4,14 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
+import { applyAppearance, readAppearance } from "./appearance";
 import { takeToken } from "./bridge/client";
 import { isManagedWorkspace } from "./workspace-route";
 import "./i18n";
 import "./index.css";
 
-// Read once, before StrictMode can run the effect twice: the hash is stripped on first read.
+// Read both before rendering: the token reader removes the entire launch fragment.
+applyAppearance(readAppearance(location.hash));
 const token = takeToken();
 const managed = isManagedWorkspace(location);
 

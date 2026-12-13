@@ -974,11 +974,15 @@ async fn dispatched_command(owner: &Owner) -> Command {
             language,
             sandbox,
             model,
+            theme,
+            text_size,
         } => Command::Preferences {
             request: request.clone(),
             language: *language,
             sandbox: *sandbox,
             model: model.clone(),
+            theme: *theme,
+            text_size: *text_size,
         },
     };
     assert!(work.complete(Disposition::Accepted));
@@ -1304,6 +1308,8 @@ fn management_contract_fixtures_match_the_rust_types() {
             language: Some(Language::Th),
             sandbox: Some(SafetyPreference::ReadOnly),
             model: None,
+            theme: Some(Theme::Light),
+            text_size: Some(TextSize::L),
         }
     );
     let Ok(Checked::Ready(command)) = check(command, true, &with_preferences()) else {
@@ -1318,6 +1324,8 @@ fn management_contract_fixtures_match_the_rust_types() {
         language: Some(Language::Th),
         sandbox: Some(SafetyPreference::ReadOnly),
         model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
+        theme: Some(Theme::Light),
+        text_size: Some(TextSize::L),
         model_reset: false,
         first_run: false,
     };
@@ -1524,8 +1532,7 @@ fn with_preferences() -> Snapshot {
 /// The snapshot frame of [`with_preferences`].
 fn preferences_frame() -> Value {
     let mut frame = models_frame();
-    frame["preferences"] =
-        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":false});
+    frame["preferences"] = json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"model_reset":false,"first_run":false});
     frame
 }
 
@@ -1537,6 +1544,7 @@ async fn dispatched_preferences(
         language,
         sandbox,
         model,
+        ..
     } = dispatched_command(owner).await
     else {
         panic!("preferences expected")
@@ -1575,7 +1583,7 @@ async fn a_preferences_command_reaches_the_owner_and_gets_its_own_result() {
         ),
     ];
     for (fields, expected) in cases {
-        let mut frame = json!({"type":"preferences","request":ID});
+        let mut frame = json!({"type":"preferences","request":ID,"theme":null,"text_size":null});
         frame
             .as_object_mut()
             .unwrap()
@@ -1653,7 +1661,7 @@ async fn preferences_rules_reject_with_fixed_codes_before_any_submit() {
         let (owner, transport) = manager_owner::channel(with_preferences());
         let mut client = Client::start_checked(&transport, host(choice), |_| {});
         assert_eq!(client.next().await, preferences_frame());
-        let mut frame = json!({"type":"preferences","request":ID});
+        let mut frame = json!({"type":"preferences","request":ID,"theme":null,"text_size":null});
         frame
             .as_object_mut()
             .unwrap()
@@ -1674,7 +1682,7 @@ async fn preferences_without_safety_choice_still_save_language_and_model() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(false), |_| {});
     assert_eq!(client.next().await, preferences_frame());
-    let frame = json!({"type":"preferences","request":ID,"language":"th","sandbox":null,
+    let frame = json!({"type":"preferences","request":ID,"theme":null,"text_size":null,"language":"th","sandbox":null,
         "model":"chatgpt-codex/gpt-6.2"});
     client.input.send(Message::text(frame.to_string())).unwrap();
     assert_eq!(
@@ -1701,7 +1709,8 @@ async fn a_host_without_preferences_refuses_the_command_and_omits_the_key() {
             json!({"language":"th","sandbox":"read-only","model":null}),
             json!({"language":null,"sandbox":null,"model":null}),
         ] {
-            let mut frame = json!({"type":"preferences","request":ID});
+            let mut frame =
+                json!({"type":"preferences","request":ID,"theme":null,"text_size":null});
             frame
                 .as_object_mut()
                 .unwrap()
@@ -1724,8 +1733,7 @@ async fn preferences_share_the_single_receipt_with_create_and_close() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(true), |_| {});
     assert_eq!(client.next().await, preferences_frame());
-    let save =
-        json!({"type":"preferences","request":ID,"language":"th","sandbox":null,"model":null});
+    let save = json!({"type":"preferences","request":ID,"theme":null,"text_size":null,"language":"th","sandbox":null,"model":null});
     client.submit("create").await; // pending, not dispatched
     assert_eq!(
         create_reply(&mut client, &save).await,
@@ -1767,8 +1775,7 @@ async fn an_unanswered_save_yields_unknown_once() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(true), |_| {});
     assert_eq!(client.next().await, preferences_frame());
-    let save =
-        json!({"type":"preferences","request":ID,"language":null,"sandbox":null,"model":null});
+    let save = json!({"type":"preferences","request":ID,"theme":null,"text_size":null,"language":null,"sandbox":null,"model":null});
     client.input.send(Message::text(save.to_string())).unwrap();
     // The following busy reply proves the save was admitted (no sleep as a barrier).
     assert_eq!(
@@ -1797,6 +1804,8 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         language: Some(Language::En),
         sandbox: Some(SafetyPreference::WorkspaceWrite),
         model: catalog.get("chatgpt-codex/gpt-6.2").cloned(),
+        theme: None,
+        text_size: None,
         model_reset: false,
         first_run: false,
     };
@@ -1808,7 +1817,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
     let mut expected = models_frame();
     expected["sandbox_choice"] = json!(true);
     expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
-        "model":"chatgpt-codex/gpt-6.2","model_reset":false,"first_run":false});
+        "model":"chatgpt-codex/gpt-6.2","theme":null,"text_size":null,"model_reset":false,"first_run":false});
     assert_eq!(client.next().await, expected);
     // The same model id from a catalog this snapshot does not carry.
     let other = Catalog::new("glm-5.2", &[]).unwrap();
@@ -1821,7 +1830,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         ..with_models()
     }));
     expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
-        "model":null,"model_reset":true,"first_run":false});
+        "model":null,"theme":null,"text_size":null,"model_reset":true,"first_run":false});
     assert_eq!(client.next().await, expected);
     // A host that offers no Safety choice never shows a saved one.
     assert!(owner.publish(Snapshot {
@@ -1830,7 +1839,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
     }));
     let mut expected = models_frame();
     expected["preferences"] = json!({"language":"en","sandbox":null,
-        "model":"chatgpt-codex/gpt-6.2","model_reset":false,"first_run":false});
+        "model":"chatgpt-codex/gpt-6.2","theme":null,"text_size":null,"model_reset":false,"first_run":false});
     assert_eq!(client.next().await, expected);
     // The host's first-run flag is carried as is (item 7, AC3/AC4).
     assert!(owner.publish(Snapshot {
@@ -1841,8 +1850,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         ..with_models()
     }));
     let mut expected = models_frame();
-    expected["preferences"] =
-        json!({"language":null,"sandbox":null,"model":null,"model_reset":false,"first_run":true});
+    expected["preferences"] = json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"model_reset":false,"first_run":true});
     assert_eq!(client.next().await, expected);
     owner.close();
     client.closed().await;

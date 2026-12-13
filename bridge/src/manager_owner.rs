@@ -5,7 +5,7 @@ use crate::admission::StartupFailures;
 use crate::folder::TaskStart;
 pub use crate::manager_receipt::Disposition;
 use crate::models::{Catalog, ModelId};
-use crate::preferences::{Language, Preferences, SafetyPreference};
+use crate::preferences::{Language, Preferences, SafetyPreference, TextSize, Theme};
 use crate::wire::SandboxPreset;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
@@ -76,6 +76,10 @@ pub enum WireCommand {
         /// A model id; the carrier accepts it only if the snapshot's catalog offers it.
         #[serde(deserialize_with = "required")]
         model: Option<String>,
+        #[serde(deserialize_with = "required")]
+        theme: Option<Theme>,
+        #[serde(deserialize_with = "required")]
+        text_size: Option<TextSize>,
     },
 }
 
@@ -104,6 +108,8 @@ pub enum Command {
         language: Option<Language>,
         sandbox: Option<SafetyPreference>,
         model: Option<ModelId>,
+        theme: Option<Theme>,
+        text_size: Option<TextSize>,
     },
 }
 
@@ -539,39 +545,54 @@ mod tests {
     #[test]
     fn preferences_keys_are_required_nullable_and_closed() {
         let decode = |json: &str| serde_json::from_str::<WireCommand>(json);
+        let defaults = serde_json::json!({"type":"preferences","request":"0000000000000001",
+            "language":null,"sandbox":null,"model":null,"theme":null,"text_size":null});
         assert_eq!(
-            decode(r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null,"model":null}"#)
-                .unwrap(),
+            decode(&defaults.to_string()).unwrap(),
             WireCommand::Preferences {
                 request: 1.into(),
                 language: None,
                 sandbox: None,
                 model: None,
+                theme: None,
+                text_size: None,
             }
         );
         assert_eq!(
-            decode(r#"{"type":"preferences","request":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2"}"#)
+            decode(r#"{"type":"preferences","request":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2","theme":"light","text_size":"l"}"#)
                 .unwrap(),
             WireCommand::Preferences {
                 request: 1.into(),
                 language: Some(Language::En),
                 sandbox: Some(SafetyPreference::WorkspaceWrite),
                 model: Some("glm-5.2".into()),
+                theme: Some(Theme::Light),
+                text_size: Some(TextSize::L),
             }
         );
-        for bad in [
-            // Full access is not a remembered Safety level.
-            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":"danger-full-access","model":null}"#,
-            // Every key must be present, even as null.
-            r#"{"type":"preferences","request":"0000000000000001","sandbox":null,"model":null}"#,
-            r#"{"type":"preferences","request":"0000000000000001","language":null,"model":null}"#,
-            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null}"#,
-            r#"{"type":"preferences","language":null,"sandbox":null,"model":null}"#,
-            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null,"model":null,"model_reset":false}"#,
-            r#"{"type":"preferences","request":"0000000000000001","language":"fr","sandbox":null,"model":null}"#,
-            r#"{"type":"preferences","request":"0000000000000001","language":null,"sandbox":null,"model":7}"#,
+        for key in [
+            "request",
+            "language",
+            "sandbox",
+            "model",
+            "theme",
+            "text_size",
         ] {
-            assert!(decode(bad).is_err(), "{bad}");
+            let mut bad = defaults.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!(decode(&bad.to_string()).is_err(), "missing {key}");
+        }
+        for (key, value) in [
+            ("sandbox", serde_json::json!("danger-full-access")),
+            ("language", serde_json::json!("fr")),
+            ("model", serde_json::json!(7)),
+            ("model_reset", serde_json::json!(false)),
+            ("theme", serde_json::json!("Light")),
+            ("text_size", serde_json::json!("xl")),
+        ] {
+            let mut bad = defaults.clone();
+            bad[key] = value;
+            assert!(decode(&bad.to_string()).is_err(), "invalid {key}");
         }
     }
 

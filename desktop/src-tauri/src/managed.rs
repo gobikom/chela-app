@@ -10,7 +10,7 @@ use chela_bridge::{
         Catalog, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
         MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE, SafetyPreference,
         Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady, TaskServer,
-        TaskSnapshot, TaskStart, TaskStatus, Teardown, WorkFolder,
+        TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
     },
 };
 use std::{
@@ -48,6 +48,8 @@ impl Session {
                 .model
                 .as_ref()
                 .map(|m| m.as_str().to_owned()),
+            theme: self.preferences.theme,
+            text_size: self.preferences.text_size,
             recent_folders: self.recent.iter().cloned().collect(),
         }
     }
@@ -134,6 +136,8 @@ fn restore(
         language: record.language,
         sandbox: record.sandbox.filter(|_| sandbox_choice),
         model,
+        theme: record.theme,
+        text_size: record.text_size,
         model_reset,
         // `start` sets it from the file's absence; a loaded record means the file exists.
         first_run: false,
@@ -283,6 +287,8 @@ impl Managed {
         language: Option<Language>,
         sandbox: Option<SafetyPreference>,
         model: Option<&ModelId>,
+        theme: Option<Theme>,
+        text_size: Option<TextSize>,
     ) -> Save {
         {
             let mut session = self.session();
@@ -310,6 +316,8 @@ impl Managed {
                 language,
                 sandbox,
                 model,
+                theme,
+                text_size,
                 model_reset,
                 first_run: false,
             };
@@ -319,6 +327,12 @@ impl Managed {
         } else {
             Save::MemoryOnly
         }
+    }
+
+    pub(crate) fn appearance(&self) -> (Option<Theme>, Option<TextSize>) {
+        self.session().as_ref().map_or((None, None), |session| {
+            (session.preferences.theme, session.preferences.text_size)
+        })
     }
 
     /// Whether this session's catalog offers `model`: `apply` re-checks what the carrier
@@ -347,8 +361,10 @@ impl Managed {
         language: Option<Language>,
         sandbox: Option<SafetyPreference>,
         model: Option<&ModelId>,
+        theme: Option<Theme>,
+        text_size: Option<TextSize>,
     ) -> Disposition {
-        let saved = self.set_preferences(language, sandbox, model);
+        let saved = self.set_preferences(language, sandbox, model, theme, text_size);
         if saved != Save::Refused {
             self.publish(life);
         }
