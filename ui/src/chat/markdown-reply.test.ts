@@ -55,6 +55,21 @@ it.each([
   } finally { lex.mockRestore(); }
 });
 
+it.each([
+  ["a longer closer", "```text\ncode\n```` \t\n", "- ".repeat(100)],
+  ["an invalid backtick info string", "```te`xt\n", "> ".repeat(100)],
+  ["an unclosed fence in a completed quote", "> ~~~text\n> code\n", "- ".repeat(100)],
+])("bounds real containers after %s", (_name, before, markers) => {
+  const method = markers.startsWith(">") ? "blockquote" : "list";
+  const tokenize = vi.spyOn(Tokenizer.prototype, method).mockReturnValue(undefined);
+  try {
+    expect(lexReply(`${before}${markers}fixture`)).toBeNull();
+    // Marked can probe the list method at a quote's outer block start; only
+    // the candidate containing the deep prefixes must not reach the base parser.
+    expect(tokenize.mock.calls.some(([src]) => src.startsWith(markers))).toBe(false);
+  } finally { tokenize.mockRestore(); }
+});
+
 it("bounds padded table cells before Marked expands sparse rows", () => {
   const header = `|${" h |".repeat(100)}\n|${" --- |".repeat(100)}\n`;
   expect(lexReply(header + "| x |\n".repeat(19))?.nodes[0]?.kind).toBe("table");
@@ -66,6 +81,22 @@ it("bounds padded table cells before Marked expands sparse rows", () => {
     expect(lexReply(source)).toBeNull();
     expect(table).not.toHaveBeenCalled();
   } finally { table.mockRestore(); }
+});
+
+it.each([
+  ["two columns", "| a | b |"],
+  ["two columns with an escaped pipe", String.raw`| a\|b | c |`],
+  ["four columns with an even backslash run", String.raw`| a\\|b | c | d |`],
+])("does not charge a sparse non-table with %s in its header", (_name, header) => {
+  const reply = lexReply(`${header}\n| --- | --- | --- |\n${"| x |\n".repeat(700)}`);
+  expect(reply?.nodes.map((node) => node.kind)).toEqual(["para"]);
+  expect(reply?.projection).toContain("| x |");
+});
+
+it("still bounds sparse tables with odd and even backslash runs before pipes", () => {
+  const header = String.raw`| a\|b | c\\|d |` + "\n| --- | --- | --- |\n";
+  expect(lexReply(header + "| x |\n")?.nodes[0]?.kind).toBe("table");
+  expect(lexReply(header + "| x |\n".repeat(700))).toBeNull();
 });
 
 it("falls back when the render work budget is exceeded even without tables", () => {

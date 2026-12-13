@@ -7,31 +7,85 @@ const MAX_TABLE_CELLS = 2_048;
 const MAX_RENDER_UNITS = 8_192;
 const LIMIT = new Error("Markdown work limit");
 
-// Marked repeatedly strips container prefixes. Bound that work before passing it any input.
-function tooDeep(text: string): boolean {
+// Marked repeatedly strips container prefixes. Bound that work before it recurses.
+function tooDeep(line: string): boolean {
   const prefix = / {1,2}|\t|>|(?:[-+*]|\d{1,9}[.)])[ \t]/y;
-  for (const line of text.split(/\r\n?|\n/)) {
-    prefix.lastIndex = 0;
-    let depth = 0;
-    for (let match; (match = prefix.exec(line));) {
-      if (match[0] !== " " && ++depth > MAX_PREFIX_DEPTH) return true;
-    }
+  let depth = 0;
+  for (let match; (match = prefix.exec(line));) {
+    if (match[0] !== " " && ++depth > MAX_PREFIX_DEPTH) return true;
   }
   return false;
 }
 
+function exceedsPrescanDepth(text: string): boolean {
+  for (const line of text.split(/\r\n?|\n/)) {
+    if (tooDeep(line)) return true;
+    // Once a fence is possible, defer to Marked's block boundaries. A line-based
+    // guess could mistake code for containers, or leave a fake fence open across
+    // a real list/quote. The tokenizer checks depth before descending instead.
+    if (line.includes("```") || line.includes("~~~")) break;
+  }
+  return false;
+}
+
+// Count cells the same way as Marked's splitCells: an odd run of backslashes
+// escapes a pipe, and blank cells at either edge are discarded.
+function headerWidth(header: string, content: RegExp): number {
+  let first = -1;
+  let last = -1;
+  let width = 1;
+  for (const { index } of header.matchAll(/\|/g)) {
+    let start = index;
+    while (start > 0 && header[start - 1] === "\\") start--;
+    if ((index - start) % 2 !== 0) continue;
+    if (first === -1) first = index;
+    last = index;
+    width++;
+  }
+  if (first === -1) return content.test(header) ? 1 : 0;
+  if (!content.test(header.slice(0, first))) width--;
+  if (!content.test(header.slice(last + 1))) width--;
+  return width;
+}
+
 class BoundedTokenizer extends Tokenizer {
   private cells = 0;
+  private depth = 0;
+
+  override space(src: string) {
+    // Marked calls this at each block start; a fence consumes its literal body
+    // in one token, including nested fences, without checking those lines here.
+    if (tooDeep(src)) throw LIMIT;
+    return super.space(src);
+  }
+
+  private container<T>(src: string, parse: () => T): T {
+    // Marked can also replay a list/quote directly, without going through space().
+    if (this.depth >= MAX_PREFIX_DEPTH || tooDeep(src)) throw LIMIT;
+    this.depth++;
+    try { return parse(); } finally { this.depth--; }
+  }
+
+  override list(src: string) {
+    if (!this.rules.block.list.test(src)) return;
+    return this.container(src, () => super.list(src));
+  }
+
+  override blockquote(src: string) {
+    if (!this.rules.other.blockquoteStart.test(src)) return;
+    return this.container(src, () => super.blockquote(src));
+  }
 
   override table(src: string) {
     const { other, block } = this.rules;
     const candidate = other.tableHeader.exec(src);
     if (!candidate || !other.tableDelimiter.test(candidate[2]!)) return;
+    const width = candidate[2]!.replace(other.tableAlignChars, "").split("|").length;
+    if (headerWidth(candidate[1]!, other.tableContent) !== width) return;
     const table = block.table.exec(src);
     if (!table) return;
     // Use Marked's own boundaries (including inside lists/quotes). Its delimiter
     // gives the padded width; count rows before super.table allocates any cells.
-    const width = table[2]!.replace(other.tableAlignChars, "").split("|").length;
     const body = table[3] ?? "";
     let rows = 0;
     if (other.tableContent.test(body)) {
@@ -68,7 +122,7 @@ export type Reply = { nodes: RenderNode[]; projection: string };
 
 /** Lex only; the projection and React renderer share the same text leaves (UTF-16 offsets). */
 export function lexReply(text: string): Reply | null {
-  if (text.length > MD_MAX_CHARS || tooDeep(text)) return null;
+  if (text.length > MD_MAX_CHARS || exceedsPrescanDepth(text)) return null;
   let projection = "";
   let boundary = false;
   let renderUnits = 0;

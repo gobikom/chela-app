@@ -129,6 +129,19 @@ it("B7/B12 isolates code and copies the exact lexer text without formatting", as
   } finally { write.mockRestore(); }
 });
 
+it.each([
+  ["backticks", "```text", "```", "", ""],
+  ["tildes with backticks in the info string", "~~~te`xt", "~~~~ \t", "", ""],
+  ["a shorter, different, or annotated fence inside", "````text", "`````", "```\n~~~~\n```` text\n", ""],
+  ["an unclosed fence", "```text", "", "", ""],
+  ["a fence inside a quote", "> ```text", "> ```", "", "> "],
+])("keeps deeply indented literal code and its Copy control (%s)", (_name, open, close, before, prefix) => {
+  const text = before + " ".repeat(130) + "fixture";
+  const { container } = render(<Fixture source={`${open}\n${before}${prefix}${" ".repeat(130)}fixture${close ? `\n${close}` : ""}`} />);
+  expect(container.querySelector("pre code")?.textContent).toBe(text);
+  expect(screen.getByRole("button", { name: en["copy.code_label"] })).toBeVisible();
+});
+
 it("B13/B14/B16 draws Thai and a keyboard-focusable, labelled table with column headers", async () => {
   await i18n.changeLanguage("th");
   try {
