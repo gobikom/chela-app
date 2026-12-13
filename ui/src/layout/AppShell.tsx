@@ -4,7 +4,10 @@ import { Changes } from "./Changes";
 import { totalOf, type ChangesGroup } from "./changes-data";
 import { Customize, type CustomizeTab } from "./Customize";
 import { ModelChoiceProvider } from "./model-choice";
-import { Palette, PaletteProvider, isApple, usePalette } from "./Palette";
+import { Palette, PaletteProvider, usePalette } from "./Palette";
+import { GlobalShortcuts } from "./GlobalShortcuts";
+import { ShortcutsSheet, ShortcutsSheetProvider } from "./ShortcutsSheet";
+import { glyphs, shortcut } from "./shortcuts";
 import { Settings, type SettingsTab } from "./Settings";
 import { SafetyProvider } from "./safety";
 import { Icon, type IconName } from "../ui/icons";
@@ -219,11 +222,11 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
       </button>
       <div ref={slot} className="flex min-w-0 items-center gap-1.5" />
       <span className="flex-1" />
-      <button type="button" data-header="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={(event) => openPalette(event.currentTarget)}
+      <button type="button" data-header="search" aria-haspopup="dialog" aria-keyshortcuts={shortcut.palette.aria} onClick={(event) => openPalette(event.currentTarget)}
         className="inline-flex min-h-[30px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line2 bg-ctl px-3.5 text-[13.5px] font-medium text-muted hover:bg-ctl-h hover:text-fg">
         <Icon name="search" size={14} />
         {t("header.search")}
-        <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] leading-[1.3]">{isApple() ? "⌘K" : "Ctrl K"}</kbd>
+        <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] leading-[1.3]">{glyphs(shortcut.palette)[0]}</kbd>
       </button>
       {!online && (
         <span data-offline-chip className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-bad/[.14] px-[9px] py-0.5 text-xs font-semibold leading-normal text-bad">
@@ -280,12 +283,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     <SafetyProvider>
     <ModelChoiceProvider>
     <PaletteProvider>
+    <ShortcutsSheetProvider>
     <div className="grid h-screen min-h-[640px] min-w-[960px] grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
       <Header slot={setHeaderSlot} />
       <Rail />
       <main className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col"><OfflineBanner />{children}</main>
     </div>
     <Palette />
+    <GlobalShortcuts />
+    <ShortcutsSheet />
+    </ShortcutsSheetProvider>
     </PaletteProvider>
     </ModelChoiceProvider>
     </SafetyProvider>

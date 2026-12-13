@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useDeferredValue, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { isApple, otherModalOpen, usePalette } from "../layout/Palette";
+import { otherModalOpen, usePalette } from "../layout/Palette";
+import { isTypingIme, matchKey, primaryMod, shortcut } from "../layout/shortcuts";
 import { Icon } from "../ui/icons";
 
 type Location = { messageId: string; index: number };
@@ -50,10 +51,9 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
+      if (event.defaultPrevented || isTypingIme(event) || event.altKey || event.shiftKey) return;
       // On Apple platforms Ctrl+F moves the cursor in text fields.
-      if (!(event.metaKey || (event.ctrlKey && !isApple()))) return;
-      if (event.key.toLowerCase() !== "f" && event.code !== "KeyF") return;
+      if (!primaryMod(event) || !matchKey(event, shortcut.find)) return;
       if (!visible || !rootRef.current || rootRef.current.closest("[hidden]") || paletteOpen || otherModalOpen()) return;
       event.preventDefault();
       if (open) {
