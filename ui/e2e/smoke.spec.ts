@@ -433,6 +433,51 @@ test("command palette: opens by shortcut and by Search, arrows + Enter run, Esc 
   }
 });
 
+for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) {
+  test(`keyboard shortcuts: modal, focus return and axe in EN and TH at ${size.width}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    const search = page.locator('[data-header="search"]');
+    await expect(search).toBeEnabled();
+    await search.focus();
+    const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await page.keyboard.press("ControlOrMeta+/");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+    await expectAxeClean(page, `shortcuts English ${size.width}`);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(search).toBeFocused();
+
+    await page.locator('[data-task-action="new"]').click();
+    const composer = page.getByRole("textbox", { name: "Message to chela" });
+    await expect(composer).toBeFocused();
+    await page.keyboard.press("Shift+?");
+    await expect(composer).toHaveValue("?");
+    await expect(dialog).toBeHidden();
+    await search.focus();
+    await page.keyboard.press("Shift+?");
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+/");
+    await expect(dialog).toBeHidden();
+    await expect(search).toBeFocused();
+
+    await page.keyboard.press("ControlOrMeta+k");
+    await expect(page.getByRole("combobox")).toBeFocused();
+    await page.keyboard.type("thai");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("lang", "th");
+    await page.keyboard.press("ControlOrMeta+/");
+    const thai = page.getByRole("dialog", { name: "แป้นพิมพ์ลัด" });
+    await expect(thai).toBeVisible();
+    await expect(thai.getByRole("button", { name: "ปิด" })).toBeFocused();
+    await expectAxeClean(page, `shortcuts Thai ${size.width}`);
+    await page.keyboard.press("Escape");
+    await expect(thai).toBeHidden();
+  });
+}
+
 test("command palette: the Thai key layout, inert background, forced-colors focus", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
