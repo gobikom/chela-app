@@ -33,6 +33,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         }],
         default_model: Some("glm-5.2"),
         preferences: None,
+        setup_check: None,
     })
     .unwrap();
     assert_eq!(
@@ -48,6 +49,52 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
             "default_model": "glm-5.2"
         })
     );
+}
+
+#[test]
+fn setup_check_absent_preserves_snapshot_bytes() {
+    let snapshot = Event::Snapshot {
+        tasks: &[],
+        failed: None,
+        recent_folders: &[],
+        sandbox_choice: false,
+        models: vec![],
+        default_model: None,
+        preferences: None,
+        setup_check: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        r#"{"type":"snapshot","tasks":[],"recent_folders":[],"sandbox_choice":false,"models":[],"default_model":null}"#
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn setup_check_is_carried_in_the_desktop_snapshot() {
+    use crate::setup_check::{ChelaCode, ChelaVersion, ConfigCode, FolderCode, SignInCode};
+    let check = SetupCheck {
+        chela: ChelaCode::Works,
+        version: ChelaVersion {
+            major: 1,
+            minor: 51,
+            patch: 0,
+        },
+        config: ConfigCode::Complete,
+        sign_in: SignInCode::NoProblemSeen,
+        folder: FolderCode::Ok,
+    };
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start(&transport, false);
+    assert_eq!(client.next().await, empty());
+    assert!(owner.publish(Snapshot {
+        setup_check: Some(check),
+        ..Snapshot::default()
+    }));
+    let mut expected = empty();
+    expected["setup_check"] = serde_json::to_value(check).unwrap();
+    assert_eq!(client.next().await, expected);
+    owner.close();
+    client.closed().await;
 }
 
 /// The snapshot frame of `Snapshot::default()`.
@@ -1256,6 +1303,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         models: entries,
         default_model: catalog.default_model().map(ModelId::as_str),
         preferences: None,
+        setup_check: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1274,6 +1322,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         models: Vec::new(),
         default_model: None,
         preferences: None,
+        setup_check: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1344,6 +1393,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         models: entries,
         default_model: catalog.default_model().map(ModelId::as_str),
         preferences: Some(PreferencesEntry::from(&preferences)),
+        setup_check: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),

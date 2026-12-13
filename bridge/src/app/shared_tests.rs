@@ -483,6 +483,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         sandbox_choice: true,
         models: crate::models::Catalog::new("glm-5.2", &[]).unwrap(),
         preferences: None,
+        setup_check: None,
     }));
     receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true,"models":[{"id":"glm-5.2","provider":"zai"}],"default_model":"glm-5.2"})).await;
     timeout(
@@ -1248,6 +1249,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             sandbox_choice: true,
             models,
             preferences: Some(preferences),
+            setup_check: None,
         };
         assert!(management.publish(snapshot));
         let frame = next_frame(&mut ws).await;

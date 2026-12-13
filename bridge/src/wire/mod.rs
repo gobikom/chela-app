@@ -19,7 +19,7 @@ pub use start::{
     SANDBOX_REFUSED, SUPPORTED, SandboxPreset, confines, folder_confined, start, start_with,
     supported_version, supports_login_grok,
 };
-pub(crate) use start::{Handshake, prepare};
+pub(crate) use start::{Handshake, prepare, supports};
 
 /// One chela stdout line may not exceed this (B15).
 pub const MAX_LINE: usize = 1 << 20;
