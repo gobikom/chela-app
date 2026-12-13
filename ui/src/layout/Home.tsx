@@ -158,6 +158,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
     return { ...task, folder, name, words: stateLabel(task.state), title: tabTitle(task.number, folder, name) };
   });
   const shown = rows.filter((row) => matches(query, `${row.title} ${row.words}`));
+  const showPinSlot = shown.some((row) => row.pinned);
   return (
     <section aria-labelledby="home-tasks-title" data-home-tasks className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
@@ -187,7 +188,11 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
             <li key={row.id} className="flex min-w-0 items-center">
               <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
                 className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
-                {row.pinned && <span className="shrink-0"><span aria-hidden="true">📌</span><span className="sr-only">{t("tasks.pinned")}</span></span>}
+                {showPinSlot && (
+                  <span className="inline-flex w-[14px] shrink-0 text-muted">
+                    {row.pinned && <><Icon name="pin" size={14} /><span className="sr-only">{t("tasks.pinned")}</span></>}
+                  </span>
+                )}
                 <StatusIcon state={row.state} />
                 <span className="flex min-w-0 flex-1 whitespace-pre text-[14px] font-medium" title={tabTitle(row.number, row.folder, row.name, true)}>
                   {/* The folder name is its own clipped box, so what is cut off never sits over the words beside it. */}

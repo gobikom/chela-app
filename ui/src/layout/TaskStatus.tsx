@@ -5,6 +5,7 @@ import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
 import type { Client } from "../bridge/client";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import type { ChangedFiles, PreviewState } from "../bridge/store";
+import { Icon } from "../ui/icons";
 import { basename } from "./folder";
 import { unsafeName } from "./drawable";
 
@@ -29,7 +30,7 @@ const META: Record<TabState, { glyph: string; tint: string }> = {
   stopped: { glyph: "■", tint: "bg-ctl-h text-text2" },
   denied: { glyph: "✕", tint: "bg-bad/[.14] text-bad" },
   closing: { glyph: "", tint: "bg-ctl-h text-text2" },
-  blocked: { glyph: "⚠", tint: "bg-bad/[.14] text-bad" },
+  blocked: { glyph: "", tint: "bg-bad/[.14] text-bad" },
   ready: { glyph: "•", tint: "bg-ctl-h text-text2" },
 };
 
@@ -122,7 +123,7 @@ export function StatusIcon({ state }: { state: TabState }) {
       className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] text-[11px] font-extrabold ${tint}`}>
       {state === "run" || state === "starting" || state === "closing"
         ? <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-        : glyph}
+        : state === "blocked" ? <Icon name="alert" size={12} /> : glyph}
     </span>
   );
 }

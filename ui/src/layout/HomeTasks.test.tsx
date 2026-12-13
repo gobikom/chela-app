@@ -57,6 +57,57 @@ it("lists only the open tasks: icon, Task N · folder, the state in words, an Op
   expect(list().textContent).not.toMatch(/Continue|Follow-up|transcript/i);
 });
 
+async function pinFirstTask() {
+  managed(WITH_MODEL, [initial, other]);
+  const u = user();
+  await u.click(plusButton());
+  const firstRow = rows()[0]!.closest("li")!;
+  await u.click(within(firstRow).getByRole("button", { name: /^More actions/ }));
+  await u.click(screen.getByRole("menuitem", { name: "Pin to top" }));
+  return u;
+}
+
+it("renders a muted SVG pin and keeps the screen-reader label", async () => {
+  await pinFirstTask();
+  const pinned = within(list()).getByRole("button", { name: /^Pinned\s*Task 1/ });
+  const label = within(pinned).getByText(en["tasks.pinned"]);
+  expect(label).toHaveClass("sr-only");
+  const icon = label.parentElement!.querySelector("svg");
+  expect(icon).toHaveAttribute("stroke", "currentColor");
+  expect(label.parentElement).toHaveClass("text-muted");
+  expect(icon).toHaveAttribute("width", "14");
+  expect(icon).toHaveAttribute("aria-hidden", "true");
+  expect(pinned).not.toHaveTextContent("📌");
+});
+
+it("reserves the same leading slot on every row only while a pinned row matches the search", async () => {
+  const u = await pinFirstTask();
+  const slot = (row: HTMLButtonElement) => row.querySelector("[data-state]")!.previousElementSibling;
+  const pinnedSlot = slot(rows()[0]!);
+  const unpinnedSlot = slot(rows()[1]!);
+  expect(pinnedSlot).toHaveClass("w-[14px]", "shrink-0");
+  expect(unpinnedSlot).toHaveClass("w-[14px]", "shrink-0");
+  expect(unpinnedSlot).toBeEmptyDOMElement();
+
+  await u.type(search(), "Task 2");
+  expect(rows()).toHaveLength(1);
+  expect(slot(rows()[0]!)).toBeNull();
+
+  await u.clear(search());
+  const firstRow = rows()[0]!.closest("li")!;
+  await u.click(within(firstRow).getByRole("button", { name: /^More actions/ }));
+  await u.click(screen.getByRole("menuitem", { name: "Unpin" }));
+  expect(rows().map(slot)).toEqual([null, null]);
+});
+
+it("uses a stroke icon for the blocked status instead of an emoji-capable glyph", async () => {
+  managed(WITH_MODEL, [{ ...initial, phase: "stopped" }]);
+  await user().click(plusButton());
+  const status = rows()[0]!.querySelector("[data-state='blocked']")!;
+  expect(status.querySelector("svg")).toHaveAttribute("stroke", "currentColor");
+  expect(status).not.toHaveTextContent("⚠");
+});
+
 it("a row opens its task tab, by click and by keyboard", async () => {
   managed(WITH_MODEL, [initial, other], { [first]: "~/Documents/shop", [second]: "~/Downloads" });
   const u = user();
