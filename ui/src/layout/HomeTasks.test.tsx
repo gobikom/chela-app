@@ -175,7 +175,9 @@ it("raw task text never reaches the list: only fixed words and the folder's name
   act(() => task(first).frame({ type: "turn_started" }));
   act(() => task(first).frame({ type: "text", text: "SECRET-MARKER-RAW" }));
   await user().click(plusButton());
-  expect(document.body.textContent).not.toContain("SECRET-MARKER-RAW");
+  // The task stays mounted off-screen; the list, not the hidden conversation, is the boundary.
+  expect(list()).toBeVisible();
+  expect(list().textContent).not.toContain("SECRET-MARKER-RAW");
 });
 
 it("the no-service note claims only what is known, and carries the sign-in help inline (no button to nowhere)", async () => {

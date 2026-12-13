@@ -147,6 +147,15 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       expect(within(bar).getByText(i18n.t(key, { current: 1, total: 1 }))).toBeVisible();
       await check();
     });
+    it("markdown reply", async () => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      act(() => socket()!.frame({ type: "text", text: "# หัวข้อ\n\n- item\n\n| ชื่อ |\n| --- |\n| ค่า |\n\n```ts\nconst x = 1;\n```\n\n[docs](https://example.com)\n\n![alt](/api/x)" }));
+      expect(screen.getByRole("heading", { level: 3, name: "หัวข้อ" })).toBeVisible();
+      expect(screen.getByRole("table")).toBeVisible();
+      await check();
+      expect((await a11yViolations(document.body)).soft.map((f) => f.id)).toEqual([]);
+    });
     it("reply with a Copied toast", async () => {
       userEvent.setup();
       const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);

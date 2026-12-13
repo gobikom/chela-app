@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { installFakeBridge, MANAGED_ROUTE, type FakeBridge } from "./fake-bridge";
+import { installFakeBridge, MANAGED_ROUTE, MARKDOWN_REPLY, type FakeBridge } from "./fake-bridge";
 
 // v6 batch 5c: the Thai design pass. Every v6 screen in Thai at the 960x640 minimum window: no fixed text is clipped,
 // cut with an ellipsis, spilled out of its control or pushed past the window. Thai has no spaces between words, so a
@@ -326,9 +326,10 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
 
   test("TH: task view — chat, approval card, error cards, Workspace activity, task chips", async ({ page }) => {
     await thai(page);
-    const bridge = await installFakeBridge(page, { models: MODELS });
+    const bridge = await installFakeBridge(page, { models: MODELS, reply: MARKDOWN_REPLY });
     await page.goto(MANAGED_ROUTE);
     await startTask(page, bridge);
+    await expect(page.getByRole("heading", { level: 3, name: "แผนสำหรับโฟลเดอร์" })).toBeVisible();
     await check(page, "task-chat");
 
     await page.locator('[data-chips="task"] > button').first().click();

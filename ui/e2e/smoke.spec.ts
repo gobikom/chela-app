@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
+import { installFakeBridge, MANAGED_ROUTE, MARKDOWN_REPLY, REPLY } from "./fake-bridge";
 
 // Every WCAG 2.0/2.1 A and AA rule, color-contrast included (it is tagged wcag2aa). The AAA
 // color-contrast-enhanced rule is not part of these tags: the target is AA.
@@ -76,9 +76,54 @@ test("renames, pins and hides a finished task at the desktop minimum width", asy
   expect(bridge.managed).toHaveLength(sent);
 });
 
+test("Find follows rendered Markdown spacing and stops at image placeholder breaks", async ({ page }) => {
+  const reply = [
+    "alpha   **beta** before ![diagram](/api/x)   after",
+    "early ![](/api/x) late",
+  ].join("\n\n");
+  await installFakeBridge(page, { reply });
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  const markdown = page.locator('[data-md="reply"]');
+  await expect(markdown).toBeVisible();
+  expect(await markdown.innerText()).toContain("alpha beta before\nImage not shown: diagram\nafter");
+  expect(await markdown.innerText()).toMatch(/early\nImage not shown: *\nlate/);
+  await page.keyboard.press("ControlOrMeta+f");
+  const find = page.getByRole("searchbox", { name: "Find text" });
+  await find.fill("alpha beta");
+  await expect(markdown.locator("mark")).toHaveText(["alpha", "beta"]);
+  for (const query of ["before diagram", "diagram after", "early late"]) {
+    await find.fill(query);
+    await expect(markdown.locator("mark")).toHaveCount(0);
+  }
+});
+
+test("streaming Markdown fallback restores keyboard focus without stopping the turn", async ({ page }) => {
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "text", text: "```ts\nfixture\n```" });
+  const log = page.getByRole("log");
+  const code = log.getByRole("button", { name: "Copy code" });
+  await expect(code).toBeVisible();
+  await log.getByRole("button", { name: "Copy reply" }).last().focus();
+  await page.keyboard.press("Tab");
+  await expect(code).toBeFocused();
+  const sent = bridge.sent.length;
+  bridge.push({ type: "text", text: "x".repeat(60_000) });
+  bridge.push({ type: "text", text: "x".repeat(60_000) });
+  await expect(code).toHaveCount(0);
+  await expect(log).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
+  expect(bridge.sent.slice(sent).some((frame) => frame.type === "interrupt")).toBe(false);
+});
+
 /** The whole AC7 flow on whichever viewport and motion setting the project gave the page. */
 async function runFlow(page: Page, label: string, { screenshots = false, narrow = false } = {}) {
-  const bridge = await installFakeBridge(page);
+  const bridge = await installFakeBridge(page, { reply: MARKDOWN_REPLY });
   await page.goto(MANAGED_ROUTE);
   await expect(page.getByText("Task controls connected")).toBeVisible();
   await expectAxeClean(page, `${label}: managed route, no task`);
@@ -94,6 +139,16 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
 
   // Home's message was delivered as the task's first prompt, once.
   await expect(page.getByText(REPLY)).toBeVisible();
+  const markdown = page.locator('[data-md="reply"]');
+  await expect(markdown.getByRole("heading", { level: 3, name: "แผนสำหรับโฟลเดอร์" })).toBeVisible();
+  await expect(markdown.getByText("ตัวหนา", { exact: true })).toBeVisible();
+  const table = markdown.getByRole("region", { name: "Table in reply" });
+  await expect(table.getByRole("columnheader", { name: "ชื่อ" })).toBeVisible();
+  expect(await table.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expect(markdown.getByRole("button", { name: "Copy code" })).toBeVisible();
+  await expect(markdown.locator('bdi[data-md="url"]')).toHaveText("https://example.com");
+  await expect(markdown.getByText("Image not shown: ตัวอย่าง")).toBeVisible();
+  await expect(markdown.locator("a, img, [href], [src]")).toHaveCount(0);
   // The polite region is sr-only; assert its text, not its visibility.
   await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
   expect(bridge.sent.filter((c) => c.type === "managed_prompt")).toEqual([{ type: "managed_prompt", id: 1, text: "Plan my folder" }]);

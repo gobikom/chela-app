@@ -1,5 +1,9 @@
 export type Match = { start: number; end: number };
 
+export function findMarkClass(active: boolean): string {
+  return `rounded-sm bg-warn/30 text-fg${active ? " outline outline-2 outline-accent" : ""}`;
+}
+
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const MAX_MATCHES = 1000;
 
