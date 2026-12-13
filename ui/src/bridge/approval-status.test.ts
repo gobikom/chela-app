@@ -109,3 +109,4 @@ describe("approval status", () => {
     expect(useStore.getState().approvalStatus).toBe(false);
   });
 });
+import { it, expect } from 'vitest'; it('T3 throwaway fail', () => { expect(1).toBe(2) });
