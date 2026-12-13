@@ -5,6 +5,11 @@ export type TextSize = (typeof TEXT_SIZES)[number];
 
 type Appearance = { theme: Theme | null; size: TextSize | null };
 
+/** Without a desktop launch choice the browser follows the OS. */
+export function currentTheme(): Theme {
+  return THEMES.find((theme) => theme === document.documentElement.dataset.theme) ?? "system";
+}
+
 /** Read the launch appearance without consuming the fragment (the token reader does that). */
 export function readAppearance(hash: string): Appearance {
   const params = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);

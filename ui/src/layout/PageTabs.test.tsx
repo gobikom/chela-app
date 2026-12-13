@@ -46,7 +46,7 @@ it("Settings: AI services, Safety, Language & display, About, each reachable and
   await user.click(screen.getByRole("tab", { name: "Safety" }));
   expect(screen.getByRole("tabpanel", { name: "Safety" })).toHaveTextContent(/Safety levels can't be chosen on this computer yet\./);
   await user.click(screen.getByRole("tab", { name: "Language & display" }));
-  expect(screen.getByRole("radiogroup", { name: "Language" })).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Language" })).toBeInTheDocument();
   expect(screen.getByText("Dark")).toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "About" }));
   expect(screen.getByText(/chela app 0\./)).toBeInTheDocument();

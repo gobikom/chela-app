@@ -70,7 +70,7 @@ for (const lang of ["en", "th"] as const) {
       if (lang === "th") {
         await page.locator('[data-rail="settings"]').click();
         await page.getByRole("tab", { name: "Language & display" }).click();
-        await page.getByText("ไทย", { exact: true }).click();
+        await page.getByRole("combobox", { name: "Language" }).selectOption("th");
         await expect(page.locator("html")).toHaveAttribute("lang", "th");
         await page.getByRole("tab", { name: "บริการ AI" }).click();
       } else {

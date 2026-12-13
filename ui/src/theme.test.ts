@@ -1,13 +1,16 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8");
 const html = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
-const root = css.match(/:root\s*{([^}]*)}/)![1]!;
+const dark = css.match(/:root\s*{([^}]*)}/)![1]!;
+const light = css.match(/:root\[data-theme="light"\]\s*{([^}]*)}/)![1]!;
+const systemLight = css.match(/@media \(prefers-color-scheme: light\)\s*{\s*:root:not\(\[data-theme="dark"\]\)\s*{([^}]*)}/)![1]!;
 
-function token(name: string): [number, number, number] {
-  const m = root.match(new RegExp(`--${name}:\\s*([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%`));
+function token(palette: string, name: string): [number, number, number] {
+  const m = palette.match(new RegExp(`--${name}:\\s*([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%`));
   if (!m) throw new Error(`token --${name} missing`);
   return [Number(m[1]), Number(m[2]) / 100, Number(m[3]) / 100];
 }
@@ -28,23 +31,42 @@ const contrast = (a: Rgb, b: Rgb) => {
   const [x, y] = [luminanceOf(a), luminanceOf(b)].sort((p, q) => q - p);
   return (x! + 0.05) / (y! + 0.05);
 };
-const ratio = (a: string, b: string) => contrast(rgb(token(a)), rgb(token(b)));
-/** `fg` at `alpha` composited over the solid token `bg` (what a `bg-fg/10` tint paints on that surface). */
-const over = (fg: string, alpha: number, bg: string): Rgb => {
-  const f = rgb(token(fg));
-  const b = rgb(token(bg));
-  return [0, 1, 2].map((i) => f[i]! * alpha + b[i]! * (1 - alpha)) as Rgb;
-};
 const SURFACES = ["bg", "panel", "raised"];
 
-describe("theme contrast", () => {
-  it("uses the v6 text tokens: muted #a8a8a1 and dim #9c9c95 (P0-13)", () => {
-    const hex = (name: string) => rgb(token(name)).map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
-    expect(hex("muted")).toBe("a8a8a1");
-    expect(hex("dim")).toBe("9c9c95");
-    expect(hex("accent-t")).toBe("67e8f9");
-    expect(hex("bg")).toBe("0c0c0c");
-  });
+it("pins exactly one inline stylesheet to its SHA-256 in the bridge's style-src", () => {
+  const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi)];
+  expect(styles).toHaveLength(1);
+  const digest = createHash("sha256").update(styles[0]![1]!, "utf8").digest("base64");
+  const headers = readFileSync(resolve(process.cwd(), "../bridge/src/server/headers.rs"), "utf8");
+  expect(headers.match(/'sha256-[A-Za-z0-9+/]{43}='/g)).toEqual([`'sha256-${digest}'`]);
+  expect(headers).toContain("style-src 'self' {INLINE_STYLE_HASH};");
+});
+
+it("gives the checked Theme option a system-color border in forced colors without focus or hover", () => {
+  expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.theme-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
+});
+
+it("uses identical light tokens for explicit Light and System on a light OS", () => {
+  expect(systemLight.replace(/\s+/g, " ").trim()).toBe(light.replace(/\s+/g, " ").trim());
+});
+
+it("keeps the dark v6 hex values (P0-13)", () => {
+  const hex = (name: string) => rgb(token(dark, name)).map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("");
+  expect(hex("muted")).toBe("a8a8a1");
+  expect(hex("dim")).toBe("9c9c95");
+  expect(hex("accent-t")).toBe("67e8f9");
+  expect(hex("bg")).toBe("0c0c0c");
+});
+
+describe.each([["dark", dark], ["light", light]])("%s theme contrast", (_name, palette) => {
+  const color = (name: string) => rgb(token(palette, name));
+  const ratio = (a: string, b: string) => contrast(color(a), color(b));
+  /** Composite a tinted token over a solid surface. */
+  const over = (fg: string, alpha: number, bg: string): Rgb => {
+    const f = color(fg);
+    const b = color(bg);
+    return [0, 1, 2].map((i) => f[i]! * alpha + b[i]! * (1 - alpha)) as Rgb;
+  };
   it("meets 4.5:1 for the v6 secondary tokens on every surface, tab states and chips included", () => {
     for (const text of ["text2", "dim", "accent-t", "ok", "bad"]) {
       for (const surface of [...SURFACES, "card", "ctl", "ctl-h"]) expect(ratio(text, surface), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
@@ -52,7 +74,7 @@ describe("theme contrast", () => {
     expect(ratio("muted", "ctl-h")).toBeGreaterThanOrEqual(4.5);
     // Status icon tints (tab): text over its own 12-14% tint on the selected-tab surface.
     for (const [text, alpha] of [["warn", 0.12], ["accent-t", 0.12], ["ok", 0.12], ["bad", 0.14]] as const) {
-      expect(contrast(rgb(token(text)), over(text, alpha, "ctl-h")), `${text} icon on tint`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(color(text), over(text, alpha, "ctl-h")), `${text} icon on tint`).toBeGreaterThanOrEqual(4.5);
     }
   });
   it("meets WCAG text contrast for muted text", () => {
@@ -62,6 +84,7 @@ describe("theme contrast", () => {
   it("meets 3:1 non-text contrast for control borders", () => {
     expect(ratio("control-border", "panel")).toBeGreaterThanOrEqual(3);
     expect(ratio("control-border", "bg")).toBeGreaterThanOrEqual(3);
+    expect(contrast(color("control-border"), over("warn", 0.12, "bg"))).toBeGreaterThanOrEqual(3);
   });
   it("meets WCAG text contrast for body text on every surface", () => {
     for (const surface of ["bg", "panel", "raised"]) expect(ratio("fg", surface)).toBeGreaterThanOrEqual(4.5);
@@ -85,11 +108,12 @@ describe("theme contrast", () => {
   it("meets 4.5:1 for text on alpha-tinted chips and the selected-radio card", () => {
     for (const surface of SURFACES) {
       // Attention chip, rail current item (bg-accent/10) and the amber chip (bg-warn/10).
-      expect(contrast(rgb(token("accent")), over("accent", 0.1, surface)), `accent on accent/10 over ${surface}`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(rgb(token("warn")), over("warn", 0.1, surface)), `warn on warn/10 over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(color("accent"), over("accent", 0.1, surface)), `accent on accent/10 over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(color("warn"), over("warn", 0.1, surface)), `warn on warn/10 over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(color("fg"), over("warn", 0.3, surface)), `find mark on ${surface}`).toBeGreaterThanOrEqual(4.5);
     }
     // Selected radio card (bg-accent/5) sits on a panel.
-    expect(contrast(rgb(token("muted")), over("accent", 0.05, "panel"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color("muted"), over("accent", 0.05, "panel"))).toBeGreaterThanOrEqual(4.5);
   });
   it("keeps a 3:1 selected-tab cue: the accent bar against the raised tab background (F1)", () => {
     expect(ratio("accent", "raised")).toBeGreaterThanOrEqual(3);
@@ -97,13 +121,14 @@ describe("theme contrast", () => {
     expect(ratio("raised", "bg")).toBeLessThan(3);
   });
   it("keeps decorative chip borders and the disabled rail item as measured (AC3)", () => {
-    // Decorative: the chip carries a text label, so its border is not the only cue (warn/40 and accent/40 over raised).
+    // Decorative outlines are stronger on white; their labels and selection cues carry the meaning.
+    const opacity = Number(palette.match(/--signal-border-opacity:\s*([\d.]+);/)?.[1]);
     for (const tint of ["warn", "accent"]) {
-      const border = contrast(over(tint, 0.4, "raised"), rgb(token("raised")));
-      expect(border, `${tint}/40 border vs raised`).toBeGreaterThanOrEqual(2.4);
+      const border = contrast(over(tint, opacity, "raised"), color("raised"));
+      expect(border, `${tint} border vs raised`).toBeGreaterThanOrEqual(2.4);
     }
     // Disabled rail item: muted at opacity 60 over bg. Inactive controls are exempt from 1.4.3, but it must stay readable.
-    const disabled = contrast(over("muted", 0.6, "bg"), rgb(token("bg")));
+    const disabled = contrast(over("muted", 0.6, "bg"), color("bg"));
     expect(disabled).toBeGreaterThanOrEqual(3);
   });
   it("keeps the focus ring (accent) at 3:1 on every surface", () => {

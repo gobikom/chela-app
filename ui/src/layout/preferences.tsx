@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { applyAppearance, type Theme, type TextSize } from "../appearance";
+import { applyAppearance, currentTheme, type Theme, type TextSize } from "../appearance";
 import type { PreferenceLanguage, Preferences } from "../bridge/management";
 import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/manager-client";
 import { useModelChoice } from "./model-choice";
@@ -11,6 +11,7 @@ type Control = "language" | "sandbox" | "model" | "theme" | "textSize";
 type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize };
 
 type Api = {
+  theme: Theme;
   /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
   available: boolean;
   /** Tell the host about a change the person just made. Saves the full set, one at a time. */
@@ -68,6 +69,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const queued = useRef<Set<Control> | null>(null);
   const sent = useRef<Set<Control> | null>(null);
   const applied = useRef<string | null>(null);
+  const [theme, setTheme] = useState(currentTheme);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [modelPicked, setModelPicked] = useState(false);
   const [seen, setSeen] = useState(false);
@@ -95,8 +97,10 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       if (preferences.model) select(preferences.model);
       else reset();
     }
+    const theme = touched.current.has("theme") ? undefined : preferences.theme ?? "dark";
+    if (theme !== undefined) setTheme(theme);
     applyAppearance({
-      theme: touched.current.has("theme") ? undefined : preferences.theme,
+      theme,
       size: touched.current.has("textSize") ? undefined : preferences.textSize,
     });
   }, [preferences, signature, mode, i18n, setPreset, select, reset]);
@@ -164,6 +168,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       touched.current.add("theme");
       controls.add("theme");
       values.current.theme = next.theme;
+      setTheme(next.theme);
     }
     if (next.textSize !== undefined) {
       touched.current.add("textSize");
@@ -177,6 +182,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
 
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
+    theme,
     change,
     notSavedSettings: failed.some((control) => control !== "model"),
     notSavedModel: failed.includes("model"),
@@ -186,6 +192,6 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     replaying,
     replay,
     opener,
-  }), [hasPreferences, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, theme, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

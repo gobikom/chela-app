@@ -49,7 +49,7 @@ async function start(page: Page, lang: "en" | "th") {
   if (lang === "th") {
     await page.locator('[data-rail="settings"]').click();
     await page.getByRole("tab", { name: "Language & display" }).click();
-    await page.getByText("ไทย", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Language" }).selectOption("th");
     await expect(page.locator("html")).toHaveAttribute("lang", "th");
     await page.locator("[data-brand]").click();
   }

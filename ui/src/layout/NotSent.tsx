@@ -18,7 +18,7 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
   const BUTTON = "min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-[13px] font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
   const describedBy = [!boxEmpty && reasonId, written && cautionId].filter(Boolean).join(" ") || undefined;
   return (
-    <section data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2 flex flex-col gap-2 rounded-xl border border-warn/40 bg-warn/[.08] px-3.5 py-3 text-start">
+    <section data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2 flex flex-col gap-2 rounded-xl border border-warn/[var(--signal-border-opacity)] bg-warn/[.08] px-3.5 py-3 text-start">
       <div className="flex items-start justify-between gap-2">
         <h2 id={`${id}-title`} role="alert" className="text-sm font-semibold text-warn">{t(written ? "notsent.maybe_title" : "notsent.title")}</h2>
         <button type="button" aria-label={t("notsent.dismiss_label")} title={t("notsent.dismiss")} onClick={onDismiss} data-dismiss

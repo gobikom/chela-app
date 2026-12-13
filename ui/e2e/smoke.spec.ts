@@ -21,6 +21,8 @@ async function expectAxeClean(page: Page, step: string) {
   expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
   const undecided = (incomplete.find((r) => r.id === "color-contrast")?.nodes ?? [])
     .filter((n) => !(NON_TEXT.test(n.any[0]?.message ?? "") && (/aria-hidden="true"/.test(n.html) || /^<kbd[ >]/.test(n.html))))
+    // The fixed Anthropic logotype is decorative; the provider name beside it is still measured.
+    .filter((n) => !(/aria-hidden="true"/.test(n.html) && n.html.includes("border-[#d97757]")))
     .map((n) => n.target.join(" "))
     .filter((target) => !CONTRAST_INCOMPLETE_ALLOWED.some((a) => target.includes(a.target)));
   expect(undecided, `axe could not decide color-contrast at: ${step}`).toEqual([]);
@@ -110,9 +112,8 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   }
   await page.getByRole("tab", { name: "Language & display" }).click();
 
-  // The radio is visually hidden; a user clicks its label.
-  await page.getByText("ไทย", { exact: true }).click();
-  await expect(page.getByRole("radio", { name: "ไทย" })).toBeChecked();
+  await page.getByRole("combobox", { name: "Language" }).selectOption("th");
+  await expect(page.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
   await expect(page.getByRole("heading", { name: "ตั้งค่า", level: 1 })).toBeVisible();
   await expectAxeClean(page, `${label}: settings TH`);
@@ -124,6 +125,31 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   if (narrow) await expectNoHorizontalScroll(page, `${label}: task TH`);
   if (screenshots) await page.screenshot({ path: "e2e/out/task-th.png" });
 }
+
+test("System follows the OS live; explicit themes override the OS", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  const html = page.locator("html");
+  await expect(html).toHaveCSS("background-color", "rgb(250, 250, 248)");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("tab", { name: "Language & display" }).click();
+  const group = page.getByRole("radiogroup", { name: "Theme" });
+  await expect(group.getByRole("radio", { name: "System" })).toBeChecked();
+  await page.getByText("Dark", { exact: true }).click();
+  await expect(html).toHaveCSS("color-scheme", "dark");
+  await expect(html).toHaveCSS("background-color", "rgb(12, 12, 12)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByText("Light", { exact: true }).click();
+  await expect(html).toHaveCSS("color-scheme", "light");
+  await expect(html).toHaveCSS("background-color", "rgb(250, 250, 248)");
+  await expectAxeClean(page, "Light Display");
+  await page.getByText("System", { exact: true }).click();
+  await expect(html).toHaveCSS("color-scheme", "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(html).toHaveCSS("color-scheme", "light");
+  await expect(group.getByRole("radio", { name: "System" })).toBeChecked();
+});
 
 test("managed flow: new task, reply, settings, language, back (1280x800)", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -188,7 +214,7 @@ test("tooltips: hover shows the label, the pointer can move onto it, Escape dism
 async function useThai(page: Page) {
   await page.locator('[data-rail="settings"]').click();
   await page.getByRole("tab", { name: "Language & display" }).click();
-  await page.getByText("ไทย", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Language" }).selectOption("th");
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
 }
 

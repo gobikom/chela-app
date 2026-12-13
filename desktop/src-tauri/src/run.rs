@@ -128,8 +128,65 @@ const CHAT_MIN: (f64, f64) = (960., 640.);
 /// macOS: keeps the content view (and the webview) below the title bar; see `build_chat`.
 #[cfg(target_os = "macos")]
 const CHAT_TITLE_BAR: tauri::TitleBarStyle = tauri::TitleBarStyle::Transparent;
-/// The UI is dark-only: the native title bar stays dark even when the system is in light mode.
-const CHAT_THEME: Option<tauri::Theme> = Some(tauri::Theme::Dark);
+/// No saved preference keeps the original dark appearance; System leaves native chrome unforced.
+fn native_theme(theme: Option<Theme>) -> Option<tauri::Theme> {
+    match theme.unwrap_or(Theme::Dark) {
+        Theme::Dark => Some(tauri::Theme::Dark),
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::System => None,
+    }
+}
+
+fn chat_background(
+    saved: Option<Theme>,
+    system_theme: impl FnOnce() -> Option<tauri::Theme>,
+) -> tauri::webview::Color {
+    match native_theme(saved).or_else(system_theme) {
+        Some(tauri::Theme::Light) => tauri::webview::Color(250, 250, 248, 255),
+        _ => tauri::webview::Color(12, 12, 12, 255),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum ThemeChange {
+    Reassert(tauri::Theme),
+    Background(tauri::webview::Color),
+}
+
+fn theme_change_action(saved: Option<Theme>, reported: tauri::Theme) -> Option<ThemeChange> {
+    match native_theme(saved) {
+        Some(theme) if theme != reported => Some(ThemeChange::Reassert(theme)),
+        // set_theme can emit its own ThemeChanged; the matching event is already handled.
+        Some(_) => None,
+        None => Some(ThemeChange::Background(chat_background(saved, || {
+            Some(reported)
+        }))),
+    }
+}
+
+fn set_chat_theme(chat: &WebviewWindow, theme: Option<tauri::Theme>) {
+    if chat.set_theme(theme).is_err() {
+        stop_log::warning("chela-app: could not update the window theme\n".into());
+    }
+}
+
+fn set_chat_background(chat: &WebviewWindow, color: tauri::webview::Color) {
+    // Tauri's combined setter updates both the window and the webview.
+    if chat.set_background_color(Some(color)).is_err() {
+        stop_log::warning("chela-app: could not update the chat background\n".into());
+    }
+}
+
+pub(crate) fn chat_theme_changed(handle: &AppHandle, reported: tauri::Theme) {
+    let saved = managed(handle).appearance().0;
+    if let Some(chat) = handle.get_webview_window("chat") {
+        match theme_change_action(saved, reported) {
+            Some(ThemeChange::Reassert(theme)) => set_chat_theme(&chat, Some(theme)),
+            Some(ThemeChange::Background(color)) => set_chat_background(&chat, color),
+            None => {}
+        }
+    }
+}
 
 /// One complete source per launch: the three core environment values, else `config.json`.
 /// The list is `config.json`'s extra `models` (always empty from the environment).
@@ -589,14 +646,37 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             theme,
             text_size,
             ..
-        } => managed(handle).apply_preferences(
-            life(handle),
-            *language,
-            *sandbox,
-            model.as_ref(),
-            *theme,
-            *text_size,
-        ),
+        } => {
+            let preferences = managed(handle);
+            let before = preferences.appearance().0;
+            let disposition = preferences.apply_preferences(
+                life(handle),
+                *language,
+                *sandbox,
+                model.as_ref(),
+                *theme,
+                *text_size,
+            );
+            // A refused save leaves memory alone. A disk failure still keeps the choice in memory.
+            if before != preferences.appearance().0 {
+                let app = handle.clone();
+                if handle
+                    .run_on_main_thread(move || {
+                        if let Some(chat) = app.get_webview_window("chat") {
+                            // Use the latest choice if another save arrived before this callback.
+                            let saved = managed(&app).appearance().0;
+                            set_chat_theme(&chat, native_theme(saved));
+                            let color = chat_background(saved, || chat.theme().ok());
+                            set_chat_background(&chat, color);
+                        }
+                    })
+                    .is_err()
+                {
+                    stop_log::warning("chela-app: could not update the chat appearance\n".into());
+                }
+            }
+            disposition
+        }
         TaskCommand::Close { task } => {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;
@@ -758,6 +838,12 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         .and_then(|f| f.strip_prefix("t="))
         .map(str::to_owned);
     let (theme, text_size) = managed(handle).appearance();
+    let native = native_theme(theme);
+    let background = chat_background(theme, || {
+        handle
+            .get_webview_window("setup")
+            .and_then(|w| w.theme().ok())
+    });
     append_appearance(&mut launch, theme, text_size);
     let origin = launch.clone();
     let reload = launch.clone();
@@ -775,7 +861,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     let builder = builder.title_bar_style(CHAT_TITLE_BAR);
     let built = builder
         .title("chela-app")
-        .theme(CHAT_THEME)
+        .theme(native)
+        .background_color(background)
         .inner_size(CHAT_SIZE.0, CHAT_SIZE.1)
         .min_inner_size(CHAT_MIN.0, CHAT_MIN.1)
         .visible(false)
@@ -1914,8 +2001,67 @@ mod tests {
     }
 
     #[test]
-    fn chat_window_title_bar_is_always_dark() {
-        assert!(matches!(CHAT_THEME, Some(tauri::Theme::Dark)));
+    fn chat_window_theme_matches_saved_choice_and_defaults_to_dark() {
+        for (saved, native) in [
+            (None, Some(tauri::Theme::Dark)),
+            (Some(Theme::Dark), Some(tauri::Theme::Dark)),
+            (Some(Theme::Light), Some(tauri::Theme::Light)),
+            (Some(Theme::System), None),
+        ] {
+            assert_eq!(native_theme(saved), native);
+        }
+    }
+
+    #[test]
+    fn explicit_theme_reasserts_on_opposite_event_but_not_on_its_echo() {
+        use tauri::Theme::{Dark, Light};
+
+        for (saved, desired, opposite) in [
+            (None, Dark, Light),
+            (Some(Theme::Dark), Dark, Light),
+            (Some(Theme::Light), Light, Dark),
+        ] {
+            assert_eq!(
+                theme_change_action(saved, opposite),
+                Some(ThemeChange::Reassert(desired))
+            );
+            assert_eq!(theme_change_action(saved, desired), None);
+        }
+    }
+
+    #[test]
+    fn system_theme_events_update_background_without_reasserting_theme() {
+        use tauri::Theme::{Dark, Light};
+        use tauri::webview::Color;
+
+        for (reported, color) in [
+            (Light, Color(250, 250, 248, 255)),
+            (Dark, Color(12, 12, 12, 255)),
+        ] {
+            assert_eq!(
+                theme_change_action(Some(Theme::System), reported),
+                Some(ThemeChange::Background(color))
+            );
+        }
+    }
+
+    #[test]
+    fn chat_background_maps_saved_and_system_appearance_to_palette() {
+        use tauri::Theme::{Dark, Light};
+        use tauri::webview::Color;
+
+        let dark = Color(12, 12, 12, 255);
+        let light = Color(250, 250, 248, 255);
+        for (saved, os, expected) in [
+            (None, Some(Light), dark),
+            (Some(Theme::Dark), Some(Light), dark),
+            (Some(Theme::Light), Some(Dark), light),
+            (Some(Theme::System), Some(Light), light),
+            (Some(Theme::System), Some(Dark), dark),
+            (Some(Theme::System), None, dark),
+        ] {
+            assert_eq!(chat_background(saved, || os), expected);
+        }
     }
 
     /// The sizes count the web viewport only when the title bar sits outside the content view

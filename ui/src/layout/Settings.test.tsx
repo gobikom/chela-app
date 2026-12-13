@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
+import { applyAppearance } from "../appearance";
 import i18n from "../i18n";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
@@ -11,10 +12,10 @@ import { SafetyModeProvider, type SafetyMode } from "./safety";
 import { Settings } from "./Settings";
 
 const { version } = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as { version: string };
-const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
 const row = (label: string) => screen.getByText(label, { selector: "span" }).closest("[data-row]")!;
 
 beforeEach(async () => {
+  applyAppearance({ theme: null });
   localStorage.clear();
   await i18n.changeLanguage("en");
 });
@@ -34,17 +35,16 @@ it("has one h1 and four page tabs; the default tab is AI services, with no fake 
   for (const role of ["switch", "combobox", "checkbox", "textbox"]) expect(screen.queryAllByRole(role), role).toHaveLength(0);
 });
 
-it("Language & display: only the two Language radios are interactive, Theme is plain Dark text", async () => {
-  const { container } = render(<AppShell><Settings /></AppShell>);
+it("Language & display: a native Language dropdown and exactly three Theme radios", async () => {
+  render(<AppShell><Settings /></AppShell>);
   await tab("Language & display");
-  const panel = screen.getByRole("tabpanel", { name: "Language & display" });
-  const focusable = Array.from(panel.querySelectorAll(FOCUSABLE)).filter((el) => el.getAttribute("tabindex") !== "-1");
-  expect(focusable.map((el) => (el as HTMLInputElement).type)).toEqual(["radio", "radio"]);
-  expect(screen.getAllByRole("radio")).toHaveLength(2);
-  const theme = row("Theme");
-  expect(theme).toHaveTextContent(/^ThemeDark$/);
-  expect(theme.querySelectorAll(FOCUSABLE)).toHaveLength(0);
-  expect(container.querySelectorAll("[role=switch]")).toHaveLength(0);
+  expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
+  const theme = screen.getByRole("radiogroup", { name: "Theme" });
+  expect(theme).toHaveAccessibleDescription("System follows your computer's appearance.");
+  expect(screen.getAllByRole("radio")).toHaveLength(3);
+  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Dark" })).not.toBeChecked();
+  expect(screen.getByRole("radio", { name: "Light" })).not.toBeChecked();
   expect(screen.getByText("Changes every screen right away.")).toBeInTheDocument();
 });
 
@@ -62,13 +62,16 @@ it("About: Version from ui/package.json, then one muted, non-focusable 'more soo
   }
 });
 
-it("switches language from the checked radio with the arrow keys", async () => {
+it("changes the CLI theme with native arrow keys and keeps the choice across tabs", async () => {
   render(<AppShell><Settings /></AppShell>);
   await tab("Language & display");
-  screen.getByRole("radio", { name: "English" }).focus();
-  await userEvent.setup().keyboard("{ArrowRight}");
-  expect(screen.getByRole("radio", { name: "ไทย" })).toBeChecked();
-  expect(i18n.language).toBe("th");
+  screen.getByRole("radio", { name: "System" }).focus();
+  await userEvent.setup().keyboard("{ArrowLeft}");
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  await tab("About");
+  await tab("Language & display");
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
 });
 
 it("renders fully in Thai", async () => {
@@ -77,8 +80,9 @@ it("renders fully in Thai", async () => {
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("ตั้งค่า");
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["บริการ AI", "ความปลอดภัย", "ภาษาและการแสดงผล", "เกี่ยวกับ"]);
   await tab("ภาษาและการแสดงผล");
-  expect(screen.getByRole("radiogroup", { name: "ภาษา" })).toBeInTheDocument();
-  expect(row("ธีม")).toHaveTextContent("มืด");
+  expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
+  expect(screen.getByRole("radiogroup", { name: "ธีม" })).toHaveAccessibleDescription(/เลือกตามเครื่อง/);
+  expect(screen.getByRole("radio", { name: "ตามเครื่อง" })).toBeChecked();
   await tab("เกี่ยวกับ");
   expect(row("เวอร์ชัน").lastChild).toHaveTextContent(/^chela app /);
   expect(screen.getByText("การตั้งค่าอื่น ๆ จะมีเพิ่มเร็ว ๆ นี้")).toBeInTheDocument();

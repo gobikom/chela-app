@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
@@ -6,6 +6,7 @@ import { Button } from "../ui/Button";
 import { PageTabs } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
+import { ThemeSwitch } from "./AppearanceSwitch";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
@@ -13,12 +14,12 @@ import { CARD, NOTE, Page } from "./screen";
 
 export type SettingsTab = "ai" | "safety" | "display" | "about";
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function Row({ label, hint, labelId, hintId, children }: { label: string; hint?: string; labelId?: string; hintId?: string; children: ReactNode }) {
   return (
     <div data-row className="flex min-h-[58px] flex-wrap items-center gap-3 px-4 py-3 text-sm">
       <div className="flex min-w-0 grow flex-col">
-        <span>{label}</span>
-        {hint && <span className="text-[13px] text-muted">{hint}</span>}
+        <span id={labelId}>{label}</span>
+        {hint && <span id={hintId} className="text-[13px] text-muted">{hint}</span>}
       </div>
       {children}
     </div>
@@ -30,6 +31,8 @@ export function Settings() {
   const { t } = useTranslation();
   const heading = useHeadingFocus();
   const preferences = usePreferences();
+  const themeLabel = useId();
+  const themeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
   const { settingsTab, setSettingsTab } = useSection();
   const tabs = [
@@ -52,7 +55,9 @@ export function Settings() {
         {settingsTab === "display" && (
           <div className={CARD}>
             <Row label={t("lang.label")} hint={t("settings.lang_hint")}><LanguageSwitch /></Row>
-            <Row label={t("settings.theme")}><span className="text-[13px] text-muted">{t("settings.theme_dark")}</span></Row>
+            <Row label={t("settings.theme")} hint={t("settings.theme_hint")} labelId={themeLabel} hintId={themeHint}>
+              <ThemeSwitch labelledBy={themeLabel} describedBy={themeHint} />
+            </Row>
           </div>
         )}
         {settingsTab === "about" && (
