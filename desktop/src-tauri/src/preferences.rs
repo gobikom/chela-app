@@ -58,6 +58,7 @@ pub(crate) struct Record {
     pub model: Option<String>,
     pub theme: Option<Theme>,
     pub text_size: Option<TextSize>,
+    pub notifications: Option<bool>,
     /// Display forms, most recent first, at most [`MAX_RECENT_FOLDERS`].
     pub recent_folders: Vec<String>,
 }
@@ -71,6 +72,7 @@ struct OnDisk<'a> {
     model: Option<&'a str>,
     theme: Option<Theme>,
     text_size: Option<TextSize>,
+    notifications: Option<bool>,
     recent_folders: &'a [String],
 }
 
@@ -114,6 +116,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
     };
     let theme = serde_json::from_value(take("theme")).ok().flatten();
     let text_size = serde_json::from_value(take("text_size")).ok().flatten();
+    let notifications = match take("notifications") {
+        Value::Bool(enabled) => Some(enabled),
+        _ => None,
+    };
     let mut recent_folders: Vec<String> = Vec::new();
     if let Value::Array(items) = take("recent_folders") {
         for item in items {
@@ -132,6 +138,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         model,
         theme,
         text_size,
+        notifications,
         recent_folders,
     })
 }
@@ -144,6 +151,7 @@ fn encode(record: &Record) -> Result<Vec<u8>, SaveError> {
         model: record.model.as_deref(),
         theme: record.theme,
         text_size: record.text_size,
+        notifications: record.notifications,
         recent_folders: &record.recent_folders,
     })
     .map_err(|_| SaveError::Encode)?;

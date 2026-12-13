@@ -50,6 +50,7 @@ impl Session {
                 .map(|m| m.as_str().to_owned()),
             theme: self.preferences.theme,
             text_size: self.preferences.text_size,
+            notifications: self.preferences.notifications,
             recent_folders: self.recent.iter().cloned().collect(),
         }
     }
@@ -138,6 +139,7 @@ fn restore(
         model,
         theme: record.theme,
         text_size: record.text_size,
+        notifications: record.notifications,
         model_reset,
         // `start` sets it from the file's absence; a loaded record means the file exists.
         first_run: false,
@@ -289,6 +291,7 @@ impl Managed {
         model: Option<&ModelId>,
         theme: Option<Theme>,
         text_size: Option<TextSize>,
+        notifications: Option<bool>,
     ) -> Save {
         {
             let mut session = self.session();
@@ -318,6 +321,7 @@ impl Managed {
                 model,
                 theme,
                 text_size,
+                notifications,
                 model_reset,
                 first_run: false,
             };
@@ -333,6 +337,14 @@ impl Managed {
         self.session().as_ref().map_or((None, None), |session| {
             (session.preferences.theme, session.preferences.text_size)
         })
+    }
+
+    // PR 2 consumes this in the notifier; PR 1 only stores the preference.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn notifications_on(&self) -> bool {
+        self.session()
+            .as_ref()
+            .is_some_and(|session| session.preferences.notifications == Some(true))
     }
 
     /// Whether this session's catalog offers `model`: `apply` re-checks what the carrier
@@ -355,6 +367,7 @@ impl Managed {
     /// `TaskCommand::Preferences` on the acting thread: apply, publish what memory now holds, and
     /// map the outcome. A failed disk write is `Denied`, but memory and the snapshot keep the new
     /// values, so the UI and the desktop agree for this session (plan Q6).
+    #[allow(clippy::too_many_arguments)] // The six fields of the full preferences command, plus life.
     pub(crate) fn apply_preferences(
         &self,
         life: &Life<Startup, TaskDriver, ChildObservation>,
@@ -363,8 +376,9 @@ impl Managed {
         model: Option<&ModelId>,
         theme: Option<Theme>,
         text_size: Option<TextSize>,
+        notifications: Option<bool>,
     ) -> Disposition {
-        let saved = self.set_preferences(language, sandbox, model, theme, text_size);
+        let saved = self.set_preferences(language, sandbox, model, theme, text_size, notifications);
         if saved != Save::Refused {
             self.publish(life);
         }

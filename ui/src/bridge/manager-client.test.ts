@@ -312,7 +312,7 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
   const socket = sockets[0]!;
   const golden = (name: string) =>
     readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
-  const choice = { language: "th", sandbox: "read-only", model: null, theme: "light", textSize: "l" } as const;
+  const choice = { language: "th", sandbox: "read-only", model: null, theme: "light", textSize: "l", notifications: true } as const;
   // Before any snapshot (offline), and on a host without preferences (unsupported), nothing is sent.
   expect(manager.savePreferences(choice)).toBe("offline");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "connecting", preferenceOutcome: "not_sent" }));
@@ -323,7 +323,8 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
   expect(socket.sent).toEqual([]);
   socket.frame(JSON.parse(golden("snapshot_preferences")) as object);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
-    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", modelReset: false, firstRun: false },
+    status: "ready", fault: null,
+    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, modelReset: false, firstRun: false },
   }));
   expect(manager.savePreferences(choice)).toBe("sent");
   const sent = socket.sent[0]!;
@@ -343,6 +344,18 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
   manager.close();
 });
 
+it("accepts notifications in the first snapshot of a fresh connection", () => {
+  const socket = new Socket();
+  const update = vi.fn();
+  const manager = connectManager({ token: "fixture", update, open: () => socket as unknown as WebSocket });
+  const raw = readFileSync(resolve(process.cwd(), "../contract/fixtures/management/snapshot_preferences.json"), "utf8");
+  socket.frame(JSON.parse(raw) as object);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    status: "ready", fault: null, preferences: expect.objectContaining({ notifications: true }),
+  }));
+  manager.close();
+});
+
 it("keeps preference outcomes apart from the task outcome", () => {
   vi.useFakeTimers();
   const sockets: Socket[] = [];
@@ -357,10 +370,10 @@ it("keeps preference outcomes apart from the task outcome", () => {
       return socket as unknown as WebSocket;
     },
   });
-  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: false } };
+  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false } };
   const first = sockets[0]!;
   first.frame(snapshot);
-  const choice = { language: "en", sandbox: null, model: null, theme: null, textSize: null } as const;
+  const choice = { language: "en", sandbox: null, model: null, theme: null, textSize: null, notifications: null } as const;
   // A task outcome stays put while saves come and go.
   expect(manager.create()).toBe(true);
   first.frame({ type: "rejected", reason: "busy" });
@@ -414,10 +427,10 @@ function savingFixture() {
       return socket as unknown as WebSocket;
     },
   });
-  sockets[0]!.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: false } });
+  sockets[0]!.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false } });
   return { manager, sockets, update };
 }
-const CHOICE = { language: "en", sandbox: null, model: null, theme: null, textSize: null } as const;
+const CHOICE = { language: "en", sandbox: null, model: null, theme: null, textSize: null, notifications: null } as const;
 
 it("reports an offline save as not_sent, after a disconnect and on a closing socket", () => {
   const { manager, sockets, update } = savingFixture();
@@ -427,7 +440,7 @@ it("reports an offline save as not_sent, after a disconnect and on a closing soc
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, preferenceOutcome: "not_sent" }));
   vi.advanceTimersByTime(1);
   const second = sockets[1]!;
-  second.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: false } });
+  second.frame({ type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false } });
   second.readyState = WebSocket.CLOSING;
   expect(manager.savePreferences(CHOICE)).toBe("offline");
   expect(second.sent).toEqual([]);

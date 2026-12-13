@@ -86,6 +86,7 @@ pub struct Preferences {
     pub model: Option<ModelId>,
     pub theme: Option<Theme>,
     pub text_size: Option<TextSize>,
+    pub notifications: Option<bool>,
     pub model_reset: bool,
     pub first_run: bool,
 }

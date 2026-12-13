@@ -645,6 +645,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             model,
             theme,
             text_size,
+            notifications,
             ..
         } => {
             let preferences = managed(handle);
@@ -656,6 +657,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
                 model.as_ref(),
                 *theme,
                 *text_size,
+                *notifications,
             );
             // A refused save leaves memory alone. A disk failure still keeps the choice in memory.
             if before != preferences.appearance().0 {

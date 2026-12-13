@@ -15,6 +15,7 @@ fn full() -> Record {
         model: Some("chatgpt-codex/gpt-6.2".into()),
         theme: Some(Theme::Light),
         text_size: Some(TextSize::L),
+        notifications: Some(true),
         recent_folders: vec!["~/shop".into(), "/srv/data".into()],
     }
 }
@@ -69,6 +70,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             model: Some("glm-5.2".into()),
             theme: None,
             text_size: None,
+            notifications: None,
             recent_folders: vec!["~/shop".into()],
         })
     );
@@ -100,6 +102,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             model: Some("glm-5.2".into()),
             theme: None,
             text_size: None,
+            notifications: None,
             recent_folders: vec!["~/shop".into()],
         };
         match key {
@@ -109,6 +112,27 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             _ => expected.recent_folders.clear(),
         }
         assert_eq!(record, expected, "{key}: {bad}");
+    }
+}
+
+#[test]
+fn notifications_are_an_optional_boolean_and_drop_independently() {
+    let mut old: Value = serde_json::from_slice(&encode(&full()).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("notifications");
+    let mut expected = full();
+    expected.notifications = None;
+    assert_eq!(decode(old.to_string().as_bytes()), Ok(expected.clone()));
+    for (value, notifications) in [
+        (json!("true"), None),
+        (json!(1), None),
+        (json!({}), None),
+        (Value::Null, None),
+        (json!(false), Some(false)),
+        (json!(true), Some(true)),
+    ] {
+        old["notifications"] = value;
+        expected.notifications = notifications;
+        assert_eq!(decode(old.to_string().as_bytes()), Ok(expected.clone()));
     }
 }
 
@@ -175,6 +199,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
         [
             "language",
             "model",
+            "notifications",
             "recent_folders",
             "sandbox",
             "text_size",
@@ -185,7 +210,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
     assert_eq!(
         value,
         json!({"version":1,"language":"th","sandbox":"read-only",
-            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","recent_folders":["~/shop","/srv/data"]})
+            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"recent_folders":["~/shop","/srv/data"]})
     );
     // Defaults are written as nulls and an empty list.
     store.save(&Record::default()).unwrap();
@@ -193,7 +218,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
         serde_json::from_slice(&fs::read(dir.path().join(FILE_NAME)).unwrap()).unwrap();
     assert_eq!(
         value,
-        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"recent_folders":[]})
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"recent_folders":[]})
     );
 }
 
@@ -273,6 +298,7 @@ fn the_worst_case_record_fits_the_size_limit() {
         model: Some("m".repeat(models::MAX_MODEL_BYTES)),
         theme: Some(Theme::System),
         text_size: Some(TextSize::L),
+        notifications: Some(true),
         recent_folders: vec![worst; MAX_RECENT_FOLDERS],
     };
     let bytes = encode(&record).unwrap();

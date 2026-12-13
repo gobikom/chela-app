@@ -16,7 +16,7 @@ const first = "0000000000000001";
 const initial = { task: first, request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
-const prefs = (extra: object = {}) => ({ language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: true, ...extra });
+const prefs = (extra: object = {}) => ({ language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: true, ...extra });
 const info = { type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: GPT.id, provider: "chatgpt" };
 
 function setup({ preferences = prefs() as object | null, sandboxChoice = true, models = [CLAUDE, GPT] as object[], taskInfo = info as object } = {}) {
