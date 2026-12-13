@@ -104,6 +104,12 @@ impl Controller {
             || self.commands.is_closed()
     }
 
+    /// Test-only: the terminal frame was flushed (the tail signal), as opposed to the drain deadline passing.
+    #[cfg(test)]
+    pub(crate) fn managed_tail_flushed(&self) -> bool {
+        !*self.managed_active.borrow()
+    }
+
     pub(crate) fn stop_managed_output(&self) {
         self.managed_stopping.store(true, Ordering::Relaxed);
     }
@@ -418,7 +424,8 @@ async fn serve_controller<S, E>(
 {
     // A legacy socket attached after chela's stop (a re-attach) is not offered a preview (#268, S15);
     // only the socket that was open at the stop keeps one. A managed generation cannot re-attach at all.
-    let attached_after_stop = !route.managed() && slot.0.stopped.borrow().is_some();
+    // The child may be OS-retired before the driver has published `stopped`: that window counts too.
+    let attached_after_stop = !route.managed() && slot.0.retired_for_commands();
     let mut approval = slot.0.approval.subscribe();
     let mut changes = slot.0.changes.subscribe();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
@@ -548,6 +555,8 @@ async fn serve_controller<S, E>(
             },
             event = events.recv() => match event {
                 Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
+                // Replies on the task-wide broadcast answer the old socket's requests: this one asked for none.
+                Ok(UiEvent::Preview { .. }) if attached_after_stop => vec![],
                 Ok(event) => {
                     if let UiEvent::Preview { id, text: Some(_), .. } = &event {
                         content_of = Some(id.clone());

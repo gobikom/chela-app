@@ -235,6 +235,12 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
         }
         // The terminal frame was flushed: the observer resolves while the socket stays open.
         timeout(LIMIT, finished).await.unwrap();
+        // Resolved by the flush signal, not by the fallback deadline: the attached socket never
+        // ended, so only the flush could have lowered the flag (no clock involved).
+        assert!(
+            output.0.managed_tail_flushed(),
+            "the observer resolved without the tail flush"
+        );
     })
     .await
     .expect("the tail ends at agent_stopped and the observer resolves while the socket stays open");

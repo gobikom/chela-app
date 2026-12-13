@@ -1254,4 +1254,76 @@ mod tests {
         assert_eq!(close, Some(4001));
         server.abort();
     }
+
+    /// #268 (A): the child is OS-retired but the driver has not published `stopped`: a socket
+    /// attaching in that window is not offered a preview either.
+    #[tokio::test]
+    async fn legacy_attach_in_the_retired_but_unpublished_window_refuses_preview() {
+        let (mut task, port, server) = legacy_fixture().await;
+        task.publish_natural_exit();
+        assert!(task.controller.stopped.borrow().is_none());
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"preview","id":"p8","path":"a.txt"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::json!({"type":"error","code":"agent_stopped","id":"p8"})
+        );
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        server.abort();
+    }
+
+    /// #268 (B): a socket attached after the stop forwards no preview reply from the task-wide
+    /// broadcast (those answer the old socket's requests).
+    #[tokio::test]
+    async fn socket_attached_after_stop_forwards_no_preview_frame() {
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        fixture.publish_natural_exit();
+        let slot = Slot::new(controller.clone(), false);
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut socket = TestSocket::Writable(&reads, &writes, false);
+        let events = controller.events.subscribe();
+        let mut serving = std::pin::pin!(serve_controller(
+            &mut socket,
+            &slot,
+            &ControlRoute::Legacy,
+            events
+        ));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let before = writes.lock().unwrap().len();
+        for reply in [
+            UiEvent::Preview {
+                id: "old".into(),
+                path: "a.txt".into(),
+                text: Some("BODY".into()),
+                refused: None,
+            },
+            UiEvent::Preview {
+                id: "old2".into(),
+                path: String::new(),
+                text: None,
+                refused: Some("not_listed"),
+            },
+        ] {
+            controller.events.send(reply).unwrap();
+        }
+        // A marker event after them proves they were consumed (in order) and not written.
+        controller.events.send(UiEvent::TurnStarted).unwrap();
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), before + 1);
+        assert!(matches!(&writes[before], Message::Text(t) if t.as_str().contains("turn_started")));
+    }
 }
