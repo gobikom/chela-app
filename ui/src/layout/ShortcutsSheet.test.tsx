@@ -25,23 +25,29 @@ afterEach(async () => {
 });
 
 it.each([
-  ["en", [
-    "Next match (in the Find field)", "Previous match (in the Find field)",
-    "Go to the first task tab or sidebar control", "Go to the last task tab or sidebar control",
-  ]],
-  ["th", [
-    "ไปยังผลการค้นหาถัดไป (ในช่องค้นหา)", "ไปยังผลการค้นหาก่อนหน้า (ในช่องค้นหา)",
-    "ไปยังแท็บงานแรกหรือปุ่มแรกในแถบด้านข้าง", "ไปยังแท็บงานสุดท้ายหรือปุ่มสุดท้ายในแถบด้านข้าง",
-  ]],
-] as const)("lists contextual Find and navigation rows (%s)", async (lang, labels) => {
+  ["en", ["Next match (in the Find field)", "Previous match (in the Find field)"]],
+  ["th", ["ไปยังผลการค้นหาถัดไป (ในช่องค้นหา)", "ไปยังผลการค้นหาก่อนหน้า (ในช่องค้นหา)"]],
+] as const)("lists contextual Find rows (%s)", async (lang, labels) => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   await i18n.changeLanguage(lang);
   const { dialog } = await open();
-  const keys = ["⏎", "⇧⏎", "Home", "End"];
+  const keys = ["⏎", "⇧⏎"];
   labels.forEach((label, index) => {
     const term = within(dialog).getByText(label, { selector: "dt" });
     expect(term.nextElementSibling?.querySelector("kbd")).toHaveTextContent(keys[index]!);
   });
+});
+
+it.each([
+  ["en", "Home", "Jump to the first tab or the first item in a list or menu"],
+  ["en", "End", "Jump to the last tab or the last item in a list or menu"],
+  ["th", "Home", "ไปที่แท็บแรก หรือไปที่ตัวเลือกแรกในรายการหรือเมนู"],
+  ["th", "End", "ไปที่แท็บสุดท้าย หรือไปที่ตัวเลือกสุดท้ายในรายการหรือเมนู"],
+])("explains navigation in tabs, lists and menus (%s, %s)", async (lang, key, label) => {
+  await i18n.changeLanguage(lang);
+  const { dialog } = await open();
+  const term = within(dialog).getByText(label, { selector: "dt" });
+  expect(term.nextElementSibling?.querySelector("kbd")).toHaveTextContent(key);
 });
 
 it.each([
