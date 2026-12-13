@@ -274,7 +274,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
                     onMouseDown={(event) => event.preventDefault()}
                     onMouseMove={() => { if (n !== active) setIndex(n); }}
                     onClick={() => run(item)}
-                    className={`relative flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-start ${on ? "bg-accent/[.12] outline outline-1 -outline-offset-1 outline-accent/40 before:absolute before:inset-y-1.5 before:start-0 before:w-[3px] before:rounded-full before:bg-accent before:content-[''] forced-colors:outline-2 forced-colors:outline-[Highlight]" : "hover:bg-ctl"} ${item.reason ? "text-muted" : "text-fg"}`}>
+                    className={`relative flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-start ${on ? "bg-accent/[.12] outline outline-1 -outline-offset-1 outline-accent/[var(--signal-border-opacity)] before:absolute before:inset-y-1.5 before:start-0 before:w-[3px] before:rounded-full before:bg-accent before:content-[''] forced-colors:outline-2 forced-colors:outline-[Highlight]" : "hover:bg-ctl"} ${item.reason ? "text-muted" : "text-fg"}`}>
                     <span className="text-muted"><GlyphIcon name={item.icon} /></span>
                     <span className="flex min-w-0 grow flex-col leading-[1.35]">
                       <span lang={item.lang} className={`truncate ${on ? "font-semibold" : ""}`}>{item.label}</span>

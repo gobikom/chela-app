@@ -11,7 +11,7 @@ use axum::{
 
 /// sha256 of the one inline `<style>` in `ui/index.html` (the dark paint before the CSS
 /// loads). A test recomputes it from the file, so editing that block fails the build.
-pub const INLINE_STYLE_HASH: &str = "'sha256-POoD2WY4YlpdASworWbo/JgqTcxqJBvJqMmEMoDLva8='";
+pub const INLINE_STYLE_HASH: &str = "'sha256-RZeQOYuFakS7xx6+Lwvag4+OsSRifWRkHxHw9n7pjJ4='";
 
 /// The policy for a bridge listening on `127.0.0.1:{port}`. Each directive is the narrowest
 /// the Vite build needs:
