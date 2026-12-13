@@ -1249,7 +1249,18 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             sandbox_choice: true,
             models,
             preferences: Some(preferences),
-            setup_check: None,
+            // Longest wire values: maximal-width version parts and longest state/code pairs.
+            setup_check: Some(SetupCheck {
+                chela: ChelaCode::NoGrokLogin,
+                version: ChelaVersion {
+                    major: 9999,
+                    minor: 9999,
+                    patch: 9999,
+                },
+                config: ConfigCode::Changed,
+                sign_in: SignInCode::NoProblemSeen,
+                folder: FolderCode::NotWritable,
+            }),
         };
         assert!(management.publish(snapshot));
         let frame = next_frame(&mut ws).await;
@@ -1267,6 +1278,15 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         assert_eq!(
             frame["preferences"],
             json!({"language":"th","sandbox":sandbox,"model":model(7),"theme":"system","text_size":"l","model_reset":true,"first_run":false})
+        );
+        assert_eq!(
+            frame["setup_check"],
+            json!({
+                "chela": {"state": "warn", "code": "no_grok_login", "version": {"major": 9999, "minor": 9999, "patch": 9999}},
+                "config": {"state": "warn", "code": "changed"},
+                "sign_in": {"state": "ok", "code": "no_problem_seen"},
+                "folder": {"state": "fail", "code": "not_writable"}
+            })
         );
         // The frame as sent (`frame` re-encodes the parsed JSON, which keeps its escaping).
         let size = frame.to_string().len();

@@ -14,7 +14,13 @@ pub struct ChelaVersion {
 impl ChelaVersion {
     pub fn from_start(start: &Value) -> Option<Self> {
         let version = Version::parse(start.get("version")?.as_str()?).ok()?;
-        if !supports(&version) {
+        // Diagnostics have a narrower wire format than the launch readiness policy.
+        const MAX_PART: u64 = 9999;
+        if !supports(&version)
+            || [version.major, version.minor, version.patch]
+                .into_iter()
+                .any(|part| part > MAX_PART)
+        {
             return None;
         }
         Some(Self {
