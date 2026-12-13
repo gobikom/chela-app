@@ -10,7 +10,7 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
@@ -28,9 +28,9 @@ import { ApprovalCard } from "./ApprovalCard";
 import { COPY_FEEDBACK_MS, CopyButton, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { FindProvider, useFind } from "./FindBar";
-import { findMatches } from "./find-text";
+import { findMarkClass, findMatches } from "./find-text";
 import { Markdown } from "./Markdown";
-import { lexReply } from "./markdown-reply";
+import { lexReply, MD_MAX_CHARS } from "./markdown-reply";
 import { Thinking } from "./Thinking";
 
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
@@ -45,11 +45,44 @@ const convert = (m: Message): ThreadMessageLike => ({
 const textOf = (message: Pick<AppendMessage, "content">) =>
   message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 
+function useMarkdownReply(text: string, assistant: boolean, running: boolean) {
+  const [sample, setSample] = useState(text);
+  const latest = useRef(text);
+  useLayoutEffect(() => { latest.current = text; }, [text]);
+  const pending = assistant && sample !== text;
+  useEffect(() => {
+    if (!pending) return;
+    if (!running) {
+      setSample(latest.current);
+      return;
+    }
+    // Do not restart on subsequent chunks: publish the newest snapshot at most four times a second.
+    const timer = setTimeout(() => setSample(latest.current), 250);
+    return () => clearTimeout(timer);
+  }, [pending, running, sample]);
+  const source = running ? sample : text;
+  const supported = assistant && text.length <= MD_MAX_CHARS;
+  return useMemo(() => supported ? lexReply(source) : null, [source, supported]);
+}
+
 function MessageText({ text }: { text: string }) {
   const messageId = useAuiState((s) => s.message.id);
   const role = useAuiState((s) => s.message.role);
+  const running = useAuiState((s) => s.part.status.type === "running");
   const beginCopy = useContext(CopyResultContext);
-  const tree = useMemo(() => role === "assistant" ? lexReply(text) : null, [role, text]);
+  const tree = useMarkdownReply(text, role === "assistant", running);
+  const markdown = useRef<HTMLDivElement | null>(null);
+  const focusReturn = useRef<HTMLElement | null>(null);
+  const markdownRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node && markdown.current?.contains(document.activeElement)) {
+      focusReturn.current = markdown.current.closest<HTMLElement>('[role="log"]');
+    }
+    markdown.current = node;
+  }, []);
+  useLayoutEffect(() => {
+    if (!tree && document.activeElement === document.body) focusReturn.current?.focus({ preventScroll: true });
+    focusReturn.current = null;
+  }, [tree]);
   const searchable = tree?.projection ?? text;
   const { query, active, navigationRequest, register } = useFind();
   const matches = useMemo(() => findMatches(searchable, query), [searchable, query]);
@@ -63,7 +96,7 @@ function MessageText({ text }: { text: string }) {
   }, [index, activeStart, navigationRequest, query]);
 
   const streaming = <MessagePartPrimitive.InProgress><span style={{ fontFamily: "revert" }}>{" \u25CF"}</span></MessagePartPrimitive.InProgress>;
-  if (tree) return <div><Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={beginCopy} />{streaming}</div>;
+  if (tree) return <div ref={markdownRef}><Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={beginCopy} />{streaming}</div>;
 
   return (
     <p style={{ whiteSpace: "pre-line" }}>
@@ -73,7 +106,7 @@ function MessageText({ text }: { text: string }) {
             <Fragment key={start}>
               {text.slice(matches[i - 1]?.end ?? 0, start)}
               <mark ref={index === i ? activeMark : undefined} data-active={index === i ? "" : undefined}
-                className={`rounded-sm bg-warn/30 text-fg${index === i ? " outline outline-2 outline-accent" : ""}`}>
+                className={findMarkClass(index === i)}>
                 {text.slice(start, end)}
               </mark>
             </Fragment>

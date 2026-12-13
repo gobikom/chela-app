@@ -74,6 +74,51 @@ test("renames, pins and hides a finished task at the desktop minimum width", asy
   expect(bridge.managed).toHaveLength(sent);
 });
 
+test("Find follows rendered Markdown spacing and stops at image placeholder breaks", async ({ page }) => {
+  const reply = [
+    "alpha   **beta** before ![diagram](/api/x)   after",
+    "early ![](/api/x) late",
+  ].join("\n\n");
+  await installFakeBridge(page, { reply });
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  const markdown = page.locator('[data-md="reply"]');
+  await expect(markdown).toBeVisible();
+  expect(await markdown.innerText()).toContain("alpha beta before\nImage not shown: diagram\nafter");
+  expect(await markdown.innerText()).toMatch(/early\nImage not shown: *\nlate/);
+  await page.keyboard.press("ControlOrMeta+f");
+  const find = page.getByRole("searchbox", { name: "Find text" });
+  await find.fill("alpha beta");
+  await expect(markdown.locator("mark")).toHaveText(["alpha", "beta"]);
+  for (const query of ["before diagram", "diagram after", "early late"]) {
+    await find.fill(query);
+    await expect(markdown.locator("mark")).toHaveCount(0);
+  }
+});
+
+test("streaming Markdown fallback restores keyboard focus without stopping the turn", async ({ page }) => {
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "text", text: "```ts\nfixture\n```" });
+  const log = page.getByRole("log");
+  const code = log.getByRole("button", { name: "Copy code" });
+  await expect(code).toBeVisible();
+  await log.getByRole("button", { name: "Copy reply" }).last().focus();
+  await page.keyboard.press("Tab");
+  await expect(code).toBeFocused();
+  const sent = bridge.sent.length;
+  bridge.push({ type: "text", text: "x".repeat(60_000) });
+  bridge.push({ type: "text", text: "x".repeat(60_000) });
+  await expect(code).toHaveCount(0);
+  await expect(log).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
+  expect(bridge.sent.slice(sent).some((frame) => frame.type === "interrupt")).toBe(false);
+});
+
 /** The whole AC7 flow on whichever viewport and motion setting the project gave the page. */
 async function runFlow(page: Page, label: string, { screenshots = false, narrow = false } = {}) {
   const bridge = await installFakeBridge(page, { reply: MARKDOWN_REPLY });

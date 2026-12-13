@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { Icon } from "../ui/icons";
 import { CopyButton, type CopyResult } from "./CopyButton";
-import type { Match } from "./find-text";
+import { findMarkClass, type Match } from "./find-text";
 import type { Reply, RenderNode } from "./markdown-reply";
 
 export function Markdown({ tree, matches, activeIndex, activeRef, beginCopy }: {
@@ -37,7 +37,7 @@ export function Markdown({ tree, matches, activeIndex, activeRef, beginCopy }: {
       pieces.push(<Fragment key={i}>
         {projection.slice(cursor, from)}
         <mark ref={active && from === match.start ? activeRef : undefined} data-active={active ? "" : undefined}
-          className={`rounded-sm bg-accent/25 text-fg${active ? " outline outline-2 outline-accent" : ""}`}>
+          className={findMarkClass(active)}>
           {projection.slice(from, to)}
         </mark>
       </Fragment>);
@@ -65,7 +65,7 @@ export function Markdown({ tree, matches, activeIndex, activeRef, beginCopy }: {
       case "hr": return <hr className="my-2 border-line" />;
       case "br": return <br />;
       case "literalBlock": return <p className="my-2 whitespace-pre-wrap">{draw(node.body)}</p>;
-      case "codespan": return <code className="rounded-[6px] border border-line bg-ctl px-1 font-mono text-[13.5px]">
+      case "codespan": return <code className="whitespace-pre-wrap rounded-[6px] border border-line bg-ctl px-1 font-mono text-[13.5px]">
         <bdi dir="ltr">{draw(node.body)}</bdi>
       </code>;
       case "code": return <div className="my-2 rounded-md border border-line bg-panel">

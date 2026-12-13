@@ -85,6 +85,30 @@ it.each(destinations)("B2/B3 link %s is inert and LTR", (url) => {
   expect(container.querySelector("button, a, [href]")).toBeNull();
 });
 
+it("makes literal hidden URL characters visible and searchable without making the address actionable", () => {
+  const { container } = render(<Fixture source={"[label](https://example.com/a\u202Etxt\u200B)"} query={"a\\u{202E}txt\\u{200B}"} />);
+  const address = container.querySelector('bdi[data-md="url"][dir="ltr"]');
+  expect(address?.textContent).toBe("https://example.com/a\\u{202E}txt\\u{200B}");
+  expect(address?.querySelector("mark")?.textContent).toBe("a\\u{202E}txt\\u{200B}");
+  expect(container.querySelector("a, button, [href]")).toBeNull();
+});
+
+it("also makes hidden characters visible in an auto-generated URL label", () => {
+  const { container } = render(<Fixture source={"www.example.com/a\u202Etxt"} />);
+  expect(container.textContent).toBe("www.example.com/a\\u{202E}txt http://www.example.com/a\\u{202E}txt");
+});
+
+it.each(["diagram", ""])("matches visible spacing but not across an image block (alt: %s)", (alt) => {
+  const source = `alpha   **beta** before ![${alt}](/api/x)   after`;
+  const { container, rerender } = render(<Fixture source={source} query="alpha beta" />);
+  expect(container.textContent).toBe(`alpha beta beforeImage not shown: ${alt}after`);
+  expect([...container.querySelectorAll("mark")].map((node) => node.textContent)).toEqual(["alpha ", "beta"]);
+  for (const query of ["before after", "diagram after"]) {
+    rerender(<Fixture source={source} query={query} />);
+    expect(container.querySelector("mark")).toBeNull();
+  }
+});
+
 it.each(images)("B4/B5 image %s is only a placeholder", (url) => {
   const { container } = render(<Fixture source={`![<alt>](${url})`} />);
   expect(container.textContent).toBe("Image not shown: <alt>");

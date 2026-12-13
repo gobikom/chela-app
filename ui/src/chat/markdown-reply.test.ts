@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { Lexer } from "marked";
+import { Lexer, Tokenizer } from "marked";
 import { lexReply, MD_MAX_CHARS } from "./markdown-reply";
 import { findMatches } from "./find-text";
 
@@ -37,6 +37,41 @@ it("B11 caps length and silently falls back on lexer failure", () => {
   expect(lexReply("a".repeat(MD_MAX_CHARS + 1))).toBeNull();
   const lexer = vi.spyOn(Lexer.prototype, "lex").mockImplementation(() => { throw new Error("fixture"); });
   try { expect(lexReply("**fallback**")).toBeNull(); } finally { lexer.mockRestore(); }
+});
+
+it.each([
+  ["8k nested unordered", "- ".repeat(4_000) + "x"],
+  ["98k nested unordered", "- ".repeat(49_000) + "x"],
+  ["nested quotes", ">".repeat(6_000) + "x"],
+  ["mixed ordered prefixes", "> 1) ".repeat(33) + "x"],
+  ["nested indentation", "  ".repeat(65) + "- x"],
+])("rejects %s before calling the lexer", (_name, source) => {
+  // The stub prevents a mutation of the guard from making the test run the expensive lexer.
+  const lex = vi.spyOn(Lexer.prototype, "lex").mockReturnValue(Object.assign([], { links: {} }));
+  try {
+    expect(source.length).toBeLessThan(MD_MAX_CHARS);
+    expect(lexReply(source)).toBeNull();
+    expect(lex).not.toHaveBeenCalled();
+  } finally { lex.mockRestore(); }
+});
+
+it("bounds padded table cells before Marked expands sparse rows", () => {
+  const header = `|${" h |".repeat(100)}\n|${" --- |".repeat(100)}\n`;
+  expect(lexReply(header + "| x |\n".repeat(19))?.nodes[0]?.kind).toBe("table");
+  // The original tokenizer must never receive the oversized table, even in a quote.
+  const table = vi.spyOn(Tokenizer.prototype, "table");
+  try {
+    const source = (header + "| x |\n".repeat(300)).trimEnd().split("\n").map((line) => `> ${line}`).join("\n");
+    expect(source.length).toBeLessThan(MD_MAX_CHARS);
+    expect(lexReply(source)).toBeNull();
+    expect(table).not.toHaveBeenCalled();
+  } finally { table.mockRestore(); }
+});
+
+it("falls back when the render work budget is exceeded even without tables", () => {
+  const blocks = "---\n\n";
+  expect(lexReply(blocks.repeat(100))?.nodes).toHaveLength(100);
+  expect(lexReply(blocks.repeat(9_000))).toBeNull();
 });
 
 it("preserves UTF-16 offsets through formatting and grapheme expansion", () => {

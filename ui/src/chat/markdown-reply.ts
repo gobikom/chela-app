@@ -1,6 +1,56 @@
-import { Lexer, type MarkedToken, type Token, type Tokens } from "marked";
+import { Lexer, Tokenizer, type MarkedToken, type Token, type Tokens } from "marked";
+import { spoofable } from "../bridge/management";
 
 export const MD_MAX_CHARS = 100_000;
+const MAX_PREFIX_DEPTH = 64;
+const MAX_TABLE_CELLS = 2_048;
+const MAX_RENDER_UNITS = 8_192;
+const LIMIT = new Error("Markdown work limit");
+
+// Marked repeatedly strips container prefixes. Bound that work before passing it any input.
+function tooDeep(text: string): boolean {
+  const prefix = / {1,2}|\t|>|(?:[-+*]|\d{1,9}[.)])[ \t]/y;
+  for (const line of text.split(/\r\n?|\n/)) {
+    prefix.lastIndex = 0;
+    let depth = 0;
+    for (let match; (match = prefix.exec(line));) {
+      if (match[0] !== " " && ++depth > MAX_PREFIX_DEPTH) return true;
+    }
+  }
+  return false;
+}
+
+class BoundedTokenizer extends Tokenizer {
+  private cells = 0;
+
+  override table(src: string) {
+    const { other, block } = this.rules;
+    const candidate = other.tableHeader.exec(src);
+    if (!candidate || !other.tableDelimiter.test(candidate[2]!)) return;
+    const table = block.table.exec(src);
+    if (!table) return;
+    // Use Marked's own boundaries (including inside lists/quotes). Its delimiter
+    // gives the padded width; count rows before super.table allocates any cells.
+    const width = table[2]!.replace(other.tableAlignChars, "").split("|").length;
+    const body = table[3] ?? "";
+    let rows = 0;
+    if (other.tableContent.test(body)) {
+      rows = 1;
+      const trimmed = body.replace(other.tableRowBlankLine, "");
+      for (let i = 0; i < trimmed.length; i++) if (trimmed[i] === "\n") rows++;
+    }
+    this.cells += width * (1 + rows);
+    if (this.cells > MAX_TABLE_CELLS) throw LIMIT;
+    return super.table(src);
+  }
+}
+
+function visibleUrl(url: string): string {
+  if (!spoofable(url)) return url;
+  return Array.from(url, (char) => spoofable(char)
+    ? `\\u{${char.codePointAt(0)!.toString(16).toUpperCase()}}`
+    : char).join("");
+}
 type Leaf = { kind: "text"; start: number; end: number };
 type Children = { children: RenderNode[] };
 type Level = 3 | 4 | 5 | 6;
@@ -18,31 +68,58 @@ export type Reply = { nodes: RenderNode[]; projection: string };
 
 /** Lex only; the projection and React renderer share the same text leaves (UTF-16 offsets). */
 export function lexReply(text: string): Reply | null {
-  if (text.length > MD_MAX_CHARS) return null;
+  if (text.length > MD_MAX_CHARS || tooDeep(text)) return null;
   let projection = "";
   let boundary = false;
-  function leaf(value: string): Leaf {
+  let renderUnits = 0;
+  function spend(units = 1) {
+    renderUnits += units;
+    if (renderUnits > MAX_RENDER_UNITS) throw LIMIT;
+  }
+  let endSpace: Leaf | undefined;
+  function trimEndSpace() {
+    if (!endSpace) return;
+    projection = projection.slice(0, -1);
+    endSpace.end--;
+    endSpace = undefined;
+  }
+  function leaf(value: string, preserve = false): Leaf {
+    spend();
+    if (!preserve) {
+      value = value.replace(/[ \t\r\n\f]+/g, " ");
+      if (boundary || !projection || endSpace) value = value.replace(/^ /, "");
+    }
     if (value && boundary) {
       if (projection && !projection.endsWith("\n")) projection += "\n";
       boundary = false;
     }
     const start = projection.length;
     projection += value;
-    return { kind: "text", start, end: projection.length };
+    const result: Leaf = { kind: "text", start, end: projection.length };
+    if (value) endSpace = !preserve && value.endsWith(" ") ? result : undefined;
+    return result;
+  }
+  function lineBoundary() {
+    trimEndSpace();
+    boundary = true;
   }
   function block(node: () => RenderNode): RenderNode {
-    boundary = true;
+    lineBoundary();
     const result = node();
-    boundary = true;
+    lineBoundary();
     return result;
   }
   const children = (tokens: Token[]) => tokens.flatMap((token) => convert(token as MarkedToken));
-  const cells = (row: Tokens.TableCell[]) => row.map((cell) => {
-    boundary = true;
-    return children(cell.tokens);
-  });
+  const cells = (row: Tokens.TableCell[]) => {
+    spend(row.length + 1); // Cells and their row also create DOM nodes, even when empty.
+    return row.map((cell) => {
+      lineBoundary();
+      return children(cell.tokens);
+    });
+  };
 
   function convert(token: MarkedToken): RenderNode | RenderNode[] {
+    spend();
     switch (token.type) {
       case "space": return [];
       case "paragraph": return block(() => ({ kind: "para", children: children(token.tokens) }));
@@ -51,23 +128,31 @@ export function lexReply(text: string): Reply | null {
       case "list": return block(() => ({ kind: "list", ordered: token.ordered,
         start: Math.max(0, Math.min(1_000_000, Math.trunc(Number(token.start)))), children: children(token.items) }));
       case "list_item": return block(() => ({ kind: "item", children: children(token.tokens) }));
-      case "table": return block(() => ({ kind: "table", align: token.align, header: cells(token.header), rows: token.rows.map(cells) }));
-      case "code": return block(() => ({ kind: "code", lang: token.lang, text: token.text, body: leaf(token.text) }));
-      case "codespan": return { kind: "codespan", body: leaf(token.text) };
+      case "table":
+        spend(4);
+        return block(() => ({ kind: "table", align: token.align, header: cells(token.header), rows: token.rows.map(cells) }));
+      case "code":
+        spend(8);
+        return block(() => ({ kind: "code", lang: token.lang, text: token.text, body: leaf(token.text, true) }));
+      case "codespan":
+        spend();
+        return { kind: "codespan", body: leaf(token.text, true) };
       case "hr": return block(() => ({ kind: "hr" }));
-      case "br": leaf("\n"); return { kind: "br" };
+      case "br": trimEndSpace(); leaf("\n", true); boundary = true; return { kind: "br" };
       case "strong": case "em": case "del": return { kind: token.type, children: children(token.tokens) };
       case "link": {
         // An autolink whose label is already its address need only show that address once.
-        const label = token.autolink && token.text === token.href ? [] : children(token.tokens);
+        const label = token.autolink
+          ? token.text === token.href ? [] : [leaf(visibleUrl(token.text))]
+          : children(token.tokens);
         if (label.length) label.push(leaf(" "));
-        return { kind: "link", children: label, url: leaf(token.href) };
+        return { kind: "link", children: label, url: leaf(visibleUrl(token.href)) };
       }
       case "image":
-        // The localized placeholder interrupts the prose but is not itself searchable.
-        boundary = true;
-        return { kind: "image", alt: leaf(token.text) };
-      case "html": return token.block ? block(() => ({ kind: "literalBlock", body: leaf(token.raw) })) : leaf(token.raw);
+        // The localized block placeholder interrupts prose on both sides, even with no alt text.
+        spend(4);
+        return block(() => ({ kind: "image", alt: leaf(token.text) }));
+      case "html": return token.block ? block(() => ({ kind: "literalBlock", body: leaf(token.raw, true) })) : leaf(token.raw);
       // Marked can decode numeric character references in inline text. Draw the literal source.
       case "text": return token.tokens ? children(token.tokens) : leaf(token.raw);
       case "escape": return leaf(token.text);
@@ -76,7 +161,8 @@ export function lexReply(text: string): Reply | null {
   }
 
   try {
-    const nodes = children(new Lexer({ gfm: true, breaks: true }).lex(text));
+    const nodes = children(new Lexer({ gfm: true, breaks: true, tokenizer: new BoundedTokenizer() }).lex(text));
+    trimEndSpace();
     return { nodes, projection };
   } catch {
     return null;

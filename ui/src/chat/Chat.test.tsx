@@ -6,6 +6,8 @@ import i18n from "../i18n";
 import { connect } from "../bridge/client";
 import { MALFORMED_APPROVAL_ID, createTaskStore } from "../bridge/store";
 import { SHOW_APPROVAL_DETAILS } from "./ApprovalCard";
+import { Lexer } from "marked";
+import { MD_MAX_CHARS } from "./markdown-reply";
 import { Chat } from "./Chat";
 import { parseEvent } from "../protocol";
 import { TaskOwner } from "../bridge/owner";
@@ -1113,7 +1115,7 @@ describe("find and copy", () => {
     expect(screen.getByRole("textbox")).toHaveFocus();
   });
 
-  it("retains the active match and composer focus when a chunk adds matches, then clamps if it disappears", () => {
+  it("retains the active match and composer focus when a chunk adds matches, then clamps if it disappears", async () => {
     render(<Chat client={client} />, { wrapper });
     start();
     feed("ONE one");
@@ -1122,14 +1124,14 @@ describe("find and copy", () => {
     fireEvent.keyDown(findField(), { key: "Enter" });
     screen.getByRole("textbox").focus();
     feed(" One");
-    expect(announced("2 of 3")).toBeInTheDocument();
+    expect(await screen.findByText("2 of 3", { selector: '[aria-live="polite"]' })).toBeInTheDocument();
     expect(active()?.textContent).toBe("one");
     expect(screen.getByRole("textbox")).toHaveFocus();
     act(() => useStore.setState((state) => ({ messages: state.messages.map((message) => ({ ...message, text: "ONE" })) })));
-    expect(announced("1 of 1")).toBeInTheDocument();
+    expect(await screen.findByText("1 of 1", { selector: '[aria-live="polite"]' })).toBeInTheDocument();
     expect(active()?.textContent).toBe("ONE");
     feed(" one");
-    expect(announced("1 of 2")).toBeInTheDocument();
+    expect(await screen.findByText("1 of 2", { selector: '[aria-live="polite"]' })).toBeInTheDocument();
     expect(active()?.textContent).toBe("ONE");
     act(() => useStore.setState({ messages: [] }));
     expect(announced("No matches")).toBeInTheDocument();
@@ -1149,21 +1151,64 @@ describe("find and copy", () => {
     }
   });
 
-  it("finds a table cell and a streamed code match without losing the active match", () => {
+  it("coalesces streamed chunks and lexes the final text on turn end without losing the active match", () => {
+    const lex = vi.spyOn(Lexer.prototype, "lex");
     render(<Chat client={client} />, { wrapper });
     start();
-    feed("| name |\n| --- |\n| MATCH |\n\n```ts\nmatch");
+    const first = "| name |\n| --- |\n| MATCH |\n\n```ts\nmatch";
+    feed(first);
     openFind();
     search("match");
     expect(announced("1 of 2")).toBeInTheDocument();
     expect(active()?.closest("td")).not.toBeNull();
     fireEvent.keyDown(findField(), { key: "Enter" });
     expect(active()?.closest("pre")).not.toBeNull();
-    feed("\nMatch\n```");
+    lex.mockClear();
+    feed("\nMatch");
+    feed("\n```");
+    expect(lex).not.toHaveBeenCalled();
+    expect(announced("2 of 2")).toBeInTheDocument();
+    expect(screen.getByText("●")).toBeVisible();
+    act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
+    expect(lex).toHaveBeenCalledExactlyOnceWith(`${first}\nMatch\n\`\`\``);
     expect(announced("2 of 3")).toBeInTheDocument();
     expect(active()?.textContent).toBe("match");
     expect(active()?.closest("pre")).not.toBeNull();
-    expect(screen.getByText("●")).toBeVisible();
+  });
+
+  it.each([true, false])("only returns focus from a removed Markdown control (inside: %s)", async (inside) => {
+    const user = userEvent.setup();
+    render(<Chat client={client} />, { wrapper });
+    start();
+    feed("```ts\nfixture\n```");
+    screen.getByRole("button", { name: en["copy.reply_label"] }).focus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: en["copy.code_label"] })).toHaveFocus();
+    if (!inside) screen.getByRole("textbox").focus();
+    feed("x".repeat(MD_MAX_CHARS));
+    expect(screen.queryByRole("button", { name: en["copy.code_label"] })).toBeNull();
+    expect(inside ? log() : screen.getByRole("textbox")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(client.send).not.toHaveBeenCalled();
+    expect(useStore.getState().running).toBe(true);
+  });
+
+  it("uses identical active and inactive Find marks in plain text and Markdown", () => {
+    useStore.getState().addUser("match");
+    render(<Chat client={client} />, { wrapper });
+    feed("**match**");
+    openFind();
+    search("match");
+    const marks = [...log().querySelectorAll("mark")];
+    expect(marks).toHaveLength(2);
+    const [plain, markdown] = marks;
+    expect(plain).toHaveClass("bg-warn/30 text-fg outline outline-2 outline-accent");
+    expect(markdown).toHaveClass("bg-warn/30 text-fg");
+    const activeClass = plain!.className;
+    const inactiveClass = markdown!.className;
+    fireEvent.keyDown(findField(), { key: "Enter" });
+    expect(markdown!.className).toBe(activeClass);
+    expect(plain!.className).toBe(inactiveClass);
   });
 
   it("keeps user Markdown literal and copies code and reply source separately", async () => {
