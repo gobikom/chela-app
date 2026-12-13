@@ -45,6 +45,7 @@ export type FakeBridge = {
   releasePreviews: () => void;
 };
 type Options = {
+  reply?: string;
   /** Desktop first launch: the snapshot carries `preferences.first_run: true` and the launch task is already open. */
   firstRun?: boolean;
   /** Not the first launch, but the host can save preferences (the snapshot carries `preferences.first_run: false`). */
@@ -67,7 +68,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { firstRun = false, savedPreferences = false, catalog = false, models }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, models }: Options = {}): Promise<FakeBridge> {
   const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, managed: [], hold: false, release: () => {},
@@ -116,7 +117,7 @@ export async function installFakeBridge(page: Page, { firstRun = false, savedPre
       if (command.type === "managed_prompt") {
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
         ws.send(JSON.stringify({ type: "turn_started" }));
-        ws.send(JSON.stringify({ type: "text", text: MARKDOWN_REPLY }));
+        ws.send(JSON.stringify({ type: "text", text: reply }));
         ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
       }
       if (command.type === "preview") {

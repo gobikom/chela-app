@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
+import { installFakeBridge, MANAGED_ROUTE, MARKDOWN_REPLY, REPLY } from "./fake-bridge";
 
 // Every WCAG 2.0/2.1 A and AA rule, color-contrast included (it is tagged wcag2aa). The AAA
 // color-contrast-enhanced rule is not part of these tags: the target is AA.
@@ -76,7 +76,7 @@ test("renames, pins and hides a finished task at the desktop minimum width", asy
 
 /** The whole AC7 flow on whichever viewport and motion setting the project gave the page. */
 async function runFlow(page: Page, label: string, { screenshots = false, narrow = false } = {}) {
-  const bridge = await installFakeBridge(page);
+  const bridge = await installFakeBridge(page, { reply: MARKDOWN_REPLY });
   await page.goto(MANAGED_ROUTE);
   await expect(page.getByText("Task controls connected")).toBeVisible();
   await expectAxeClean(page, `${label}: managed route, no task`);
