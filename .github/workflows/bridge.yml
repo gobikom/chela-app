@@ -55,7 +55,7 @@ jobs:
             if ! [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || ! git rev-parse --verify --quiet "$GITHUB_SHA^2" >/dev/null; then
               echo "gate: GITHUB_SHA is not a merge commit in fetched history; failing open (run=true)" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
-            if ! files=$(git -c core.quotepath=off diff --name-only --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" 2>/dev/null); then
+            if ! files=$(git -c core.quotepath=off diff --ignore-submodules=none --name-only --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" 2>/dev/null); then
               echo "gate: could not diff PR; failing open (run=true)" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
             run=false
