@@ -191,8 +191,8 @@ it("is one tab stop with vertical arrow, Home and End navigation", async () => {
   byName("New task").focus();
   expect(byName("New task")).toHaveFocus();
   for (const [key, name] of [
-    ["{ArrowDown}", "Changes"], ["{End}", "Settings"], ["{ArrowDown}", "New task"],
-    ["{Home}", "New task"], ["{ArrowUp}", "Settings"],
+    ["{ArrowDown}", "Changes"], ["{End}", "Settings"], ["{Home}", "New task"],
+    ["{ArrowUp}", "Settings"], ["{ArrowDown}", "New task"],
   ] as const) {
     await user.keyboard(key);
     expect(byName(name)).toHaveFocus();

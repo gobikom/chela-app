@@ -115,7 +115,7 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
       event.preventDefault();
       event.stopPropagation();
       close();
-    } else if (event.key === "Enter") {
+    } else if (matchKey(event, event.shiftKey ? shortcut.find_previous : shortcut.find_next)) {
       event.preventDefault();
       move(event.shiftKey ? -1 : 1);
     }

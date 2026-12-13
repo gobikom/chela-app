@@ -65,6 +65,28 @@ it("S2: every source aria-keyshortcuts attribute maps to a registry entry", () =
   expect(attributes).toBeGreaterThanOrEqual(3);
 });
 
+it("S3: registry keys used by matchKey have bindings in the relevant handlers", () => {
+  // Target the handlers that consume registry keys, not every onKeyDown in the app.
+  const handlers = {
+    "layout/Palette.tsx": ["palette"],
+    "layout/GlobalShortcuts.tsx": ["help"],
+    "chat/FindBar.tsx": ["find", "find_next", "find_previous"],
+    "layout/AppShell.tsx": ["first_item", "last_item"],
+    "layout/ManagedDeck.tsx": ["first_item", "last_item"],
+  };
+  const checked = new Set<string>();
+  for (const [path, ids] of Object.entries(handlers)) {
+    const source = readFileSync(join(process.cwd(), "src", path), "utf8");
+    const bindings = [...source.matchAll(/\bmatchKey\(event, ([^)]+)\)/g)]
+      .flatMap(([, argument]) => [...argument!.matchAll(/\bshortcut\.(\w+)/g)].map(([, id]) => id));
+    for (const id of ids) {
+      expect(bindings).toContain(id);
+      checked.add(id);
+    }
+  }
+  expect(checked).toEqual(new Set(SHORTCUTS.filter((entry) => entry.key !== undefined).map((entry) => entry.id)));
+});
+
 it("matches by character or physical key, not unrelated keys", () => {
   expect(matchKey(new KeyboardEvent("keydown", { key: "F" }), shortcut.find)).toBe(true);
   expect(matchKey(new KeyboardEvent("keydown", { key: "ฝ", code: "Slash" }), shortcut.help)).toBe(true);

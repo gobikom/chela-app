@@ -1,6 +1,6 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { expectNoA11yViolations } from "../test/axe";
 import { ShortcutsSheet, ShortcutsSheetProvider, useShortcutsSheet } from "./ShortcutsSheet";
@@ -19,7 +19,41 @@ async function open() {
 }
 
 beforeEach(() => i18n.changeLanguage("en"));
-afterEach(() => i18n.changeLanguage("en"));
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await i18n.changeLanguage("en");
+});
+
+it.each([
+  ["en", [
+    "Next match (in the Find field)", "Previous match (in the Find field)",
+    "Go to the first task tab or sidebar control", "Go to the last task tab or sidebar control",
+  ]],
+  ["th", [
+    "ไปยังผลการค้นหาถัดไป (ในช่องค้นหา)", "ไปยังผลการค้นหาก่อนหน้า (ในช่องค้นหา)",
+    "ไปยังแท็บงานแรกหรือปุ่มแรกในแถบด้านข้าง", "ไปยังแท็บงานสุดท้ายหรือปุ่มสุดท้ายในแถบด้านข้าง",
+  ]],
+] as const)("lists contextual Find and navigation rows (%s)", async (lang, labels) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  await i18n.changeLanguage(lang);
+  const { dialog } = await open();
+  const keys = ["⏎", "⇧⏎", "Home", "End"];
+  labels.forEach((label, index) => {
+    const term = within(dialog).getByText(label, { selector: "dt" });
+    expect(term.nextElementSibling?.querySelector("kbd")).toHaveTextContent(keys[index]!);
+  });
+});
+
+it.each([
+  ["en", "Allow (only while the card is focused and its details show the full command)"],
+  ["th", "อนุญาต (เฉพาะเมื่อโฟกัสอยู่ในการ์ดและเปิดรายละเอียดจนเห็นคำสั่งแบบเต็ม)"],
+])("explains the full-command requirement for the Linux Allow shortcut (%s)", async (lang, label) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  await i18n.changeLanguage(lang);
+  const { dialog } = await open();
+  const term = within(dialog).getByText(label, { selector: "dt" });
+  expect(term.nextElementSibling?.querySelector("kbd")).toHaveTextContent("Ctrl ⏎");
+});
 
 it("names and describes the modal, focuses Close, and traps Tab in both directions", async () => {
   const { user, dialog } = await open();

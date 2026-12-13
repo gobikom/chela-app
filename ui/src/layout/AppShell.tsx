@@ -7,7 +7,7 @@ import { ModelChoiceProvider } from "./model-choice";
 import { Palette, PaletteProvider, usePalette } from "./Palette";
 import { GlobalShortcuts } from "./GlobalShortcuts";
 import { ShortcutsSheet, ShortcutsSheetProvider } from "./ShortcutsSheet";
-import { glyphs, shortcut } from "./shortcuts";
+import { glyphs, matchKey, shortcut } from "./shortcuts";
 import { Settings, type SettingsTab } from "./Settings";
 import { SafetyProvider } from "./safety";
 import { Icon, type IconName } from "../ui/icons";
@@ -171,7 +171,9 @@ function Rail() {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const last = SLOTS.length - 1;
-    const next = { ArrowDown: focus === last ? 0 : focus + 1, ArrowUp: focus === 0 ? last : focus - 1, Home: 0, End: last }[event.key];
+    const next = matchKey(event, shortcut.first_item) ? 0
+      : matchKey(event, shortcut.last_item) ? last
+        : { ArrowDown: focus === last ? 0 : focus + 1, ArrowUp: focus === 0 ? last : focus - 1 }[event.key];
     if (next === undefined) return;
     event.preventDefault();
     setFocus(next);

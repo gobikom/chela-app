@@ -21,7 +21,8 @@ export function GlobalShortcuts() {
         }
       } else {
         // Thai Kedmanee reports ฦ, not ?, for Shift+Slash.
-        if (event.code !== shortcut.help.code || !event.shiftKey || event.metaKey || event.ctrlKey) return;
+        if (event.metaKey || event.ctrlKey) return;
+        if (event.key !== "?" && !(event.shiftKey && event.code === shortcut.help.code)) return;
         if (isEditable(event.target) || paletteOpen || otherModalOpen()) return;
         openSheet();
       }

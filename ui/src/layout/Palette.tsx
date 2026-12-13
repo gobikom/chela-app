@@ -5,7 +5,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { useSection, type Target } from "./AppShell";
 import { useLanguageChange } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
-import { isTypingIme } from "./shortcuts";
+import { isTypingIme, matchKey, shortcut } from "./shortcuts";
 
 export { isApple } from "./shortcuts";
 
@@ -43,7 +43,7 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
       if (isTypingIme(event)) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       // `code` too: on a Thai (or other non-Latin) layout Ctrl+K reports a different `key` ("า"), the physical key is the same.
-      if (event.key.toLowerCase() !== "k" && event.code !== "KeyK") return;
+      if (!matchKey(event, shortcut.palette)) return;
       if (open) { event.preventDefault(); setOpen(false); return; }
       // Never on top of another modal or popover (New task, Welcome, a chip's popover): that one owns the keyboard.
       if (otherModalOpen()) return;
@@ -57,9 +57,9 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
   return <PaletteContext.Provider value={value}>{children}</PaletteContext.Provider>;
 }
 
-/** A dialog is open and is not the palette itself: a modal (Welcome) or a chip's popover (folder / safety, model), which are non-modal `role=dialog` layers. */
+/** A dialog or menu owns the keyboard, excluding the palette itself. */
 export function otherModalOpen(): boolean {
-  return document.querySelector('[aria-modal="true"]:not([data-palette]), [role="dialog"]:not([data-palette]), dialog[open]') !== null;
+  return document.querySelector('[aria-modal="true"]:not([data-palette]), [role="dialog"]:not([data-palette]), dialog[open], [role="menu"]') !== null;
 }
 
 /** Registers the open tasks with the palette (and clears them on unmount). `select` may change every render. */

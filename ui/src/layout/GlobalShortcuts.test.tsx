@@ -1,10 +1,12 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { GlobalShortcuts } from "./GlobalShortcuts";
 import { Palette, PaletteProvider } from "./Palette";
 import { ShortcutsSheet, ShortcutsSheetProvider } from "./ShortcutsSheet";
+import { TaskMenu } from "./TaskMenu";
+import type { TaskId } from "../bridge/management";
 
 const chord = { key: "/", code: "Slash", metaKey: true };
 const question = { key: "?", code: "Slash", shiftKey: true };
@@ -41,6 +43,33 @@ it.each([true, false])("G3: ignores both triggers under another dialog (modal=%s
   expect(key(question)).toBe(false);
   expect(sheet()).toBeNull();
   expect(inside).toHaveFocus();
+});
+
+it.each([["Command+/", chord], ["?", question]] as const)("leaves the real task menu and its focus alone on %s", (_, trigger) => {
+  setup(<TaskMenu id={"0000000000000001" as TaskId} title="Task 1" state="done" onHide={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "More actions for Task 1" }));
+  const menu = screen.getByRole("menu");
+  const item = within(menu).getByRole("menuitem", { name: "Rename…" });
+  expect(item).toHaveFocus();
+  expect(key(trigger)).toBe(false);
+  expect(sheet()).toBeNull();
+  expect(screen.getByRole("menu")).toBe(menu);
+  expect(item).toHaveFocus();
+});
+
+it("matches a logical ? on a different physical key without stealing it from text fields", () => {
+  setup();
+  const azerty = { key: "?", code: "KeyM", shiftKey: true };
+  screen.getByRole("textbox", { name: "Message" }).focus();
+  expect(key(azerty)).toBe(false);
+  const opener = screen.getByRole("button", { name: "Opener" });
+  opener.focus();
+  expect(key({ ...azerty, altKey: true })).toBe(false);
+  expect(key({ ...azerty, metaKey: true })).toBe(false);
+  expect(key({ ...azerty, ctrlKey: true })).toBe(false);
+  expect(sheet()).toBeNull();
+  expect(key(azerty)).toBe(true);
+  expect(sheet()).toBeVisible();
 });
 
 it("G4: leaves plain Esc alone and respects consumed and Alt-modified triggers", () => {
