@@ -136,6 +136,55 @@ describe("connect", () => {
     expect(sockets).toHaveLength(1);
   });
 
+  it("after agent_stopped the managed socket stays open for a preview; a later close is terminal, no redial (#268)", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = harness(true);
+    const socket = sockets[0]!;
+    socket.onopen!();
+    socket.onmessage!({ data: '{"type":"agent_stopped","reason":"chela_ended"}' });
+    const close = vi.spyOn(socket, "close");
+    vi.advanceTimersByTime(30_000);
+    expect(close).not.toHaveBeenCalled();
+    expect(useStore.getState().connection).toBe("open");
+    // A preview goes out on the same socket; a prompt does not.
+    expect(client.send({ type: "preview", id: "p1", path: "a.txt" })).toBe(true);
+    expect(socket.sent).toEqual(['{"type":"preview","id":"p1","path":"a.txt"}']);
+    expect(client.sendPrompt?.("late")).toBe(false);
+    socket.onclose!();
+    expect(useStore.getState().connection).toBe("terminal");
+    vi.advanceTimersByTime(30_000);
+    expect(sockets).toHaveLength(1);
+    client.retry();
+    expect(sockets).toHaveLength(1);
+    expect(client.send({ type: "preview", id: "p2", path: "a.txt" })).toBe(false);
+  });
+
+  it("halt cancels a queued redial and dials no more, but leaves an open socket usable for a preview (#268)", () => {
+    vi.useFakeTimers();
+    const queued = harness(true);
+    queued.sockets[0]!.onopen!();
+    queued.sockets[0]!.onclose!(); // dropped without agent_stopped: a redial is queued
+    expect(useStore.getState().connection).toBe("closed");
+    queued.client.halt();
+    vi.advanceTimersByTime(60_000);
+    expect(queued.sockets).toHaveLength(1);
+    expect(useStore.getState().connection).toBe("terminal");
+    queued.client.retry();
+    expect(queued.sockets).toHaveLength(1);
+
+    const open = harness(true);
+    open.sockets[0]!.onopen!();
+    const close = vi.spyOn(open.sockets[0]!, "close");
+    open.client.halt();
+    vi.advanceTimersByTime(60_000);
+    expect(close).not.toHaveBeenCalled();
+    expect(open.client.send({ type: "preview", id: "p1", path: "a.txt" })).toBe(true);
+    open.sockets[0]!.onclose!();
+    vi.advanceTimersByTime(60_000);
+    expect(open.sockets).toHaveLength(1);
+    expect(useStore.getState().connection).toBe("terminal");
+  });
+
   it("bounds a stopped task's open socket without admitting new commands or retrying", () => {
     vi.useFakeTimers();
     const { sockets, client } = harness(true);

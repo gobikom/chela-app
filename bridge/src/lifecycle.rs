@@ -1,5 +1,6 @@
 //! Drives one chela child: one driver task is the only writer to chela's stdin.
-//! I-L: after the child exits, UI commands get `error{agent_stopped}`; no auto-restart.
+//! I-L: after the child exits, UI commands other than `preview` get `error{agent_stopped}`
+//! (a `preview` is served until the task closes); no auto-restart.
 //! Terminal state is state, not an event: `Handle::stopped` holds the reason once chela
 //! is gone, so a controller that connects late or lags still learns it.
 //! Invariant: chela's exit is reported as confirmed (`Teardown::Exited`) only after its OS
@@ -364,6 +365,7 @@ pub fn spawn_with_preview_limits(
             approval: approval.clone(),
             sandbox_unavailable: sandbox_unavailable.clone(),
             changes: changes.clone(),
+            closing: closing.clone(),
             root,
             watch,
             preview,
@@ -396,6 +398,8 @@ struct Shared {
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
+    /// The task is closing (`Handle::abort`): the one thing that refuses a preview (#268).
+    closing: Arc<AtomicBool>,
     /// The task's canonical work folder, for `Session::with_root`.
     root: Option<PathBuf>,
     /// Set when the folder is compared before and after each turn (#215).
@@ -482,7 +486,7 @@ fn preview_request(
         Ok(pending) => pending,
         Err(refusal) => return reply(out, id, path, Err(refusal)),
     };
-    let (out, changes) = (out.clone(), state.changes.clone());
+    let (out, changes, closing) = (out.clone(), state.changes.clone(), state.closing.clone());
     let source = source.clone();
     tokio::spawn(async move {
         let result = pending.result().await;
@@ -496,6 +500,8 @@ fn preview_request(
             Ok(_) if !listed.files.contains(&path) || source.secret(&path) => {
                 Err(Refusal::NotListed)
             }
+            // No content leaves once the task is closing (#268): the read finished too late.
+            Ok(_) if closing.load(Ordering::Relaxed) => Err(Refusal::Unavailable),
             other => other,
         };
         reply(&out, id, path, result);
@@ -892,8 +898,8 @@ async fn drive(
                 // A preview only reads the folder and writes nothing to chela, so it takes no claim.
                 let command = match command {
                     UiCommand::Preview { id, path } => {
-                        // Queued before a stop, dispatched after it: the same gate as any command.
-                        if exit.claim_command().filter(|_| !stopped).is_none() {
+                        // Read-only, so chela's stop does not refuse it (#268): only the task's close.
+                        if state.closing.load(Ordering::Relaxed) {
                             fail_for("agent_stopped", id);
                             continue;
                         }
@@ -1135,6 +1141,7 @@ mod tests {
             approval: watch::channel(false).0,
             sandbox_unavailable: flag.clone(),
             changes: watch::channel(ChangedFiles::default()).0,
+            closing: Arc::default(),
             root: None,
             watch: None,
             preview: None,
@@ -1168,6 +1175,7 @@ mod tests {
                 ..ChangedFiles::default()
             })
             .0,
+            closing: Arc::default(),
             root: None,
             watch: None,
             preview: pinned.then(|| crate::preview::Source {
@@ -1503,6 +1511,7 @@ mod tests {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             changes: changes.clone(),
+            closing: Arc::default(),
             root: None,
             watch: Some(FolderWatch {
                 pin,
@@ -1560,15 +1569,10 @@ mod tests {
             let (pipe, chela, input) = pipe_fixture(VecDeque::new());
             let (send, commands) = mpsc::channel(1);
             let (out, mut events) = broadcast::channel(8);
-            let state = Shared {
-                stopped: watch::channel(None).0,
-                approval: watch::channel(false).0,
-                sandbox_unavailable: watch::channel(false).0,
-                changes: watch::channel(ChangedFiles::default()).0,
-                root: None,
-                watch: None,
-                preview: None,
-            };
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+            let state = preview_state(dir.path(), &[], true);
+            let changes = state.changes.clone();
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
                 exit.clone(),
@@ -1613,18 +1617,44 @@ mod tests {
                 matches!(&event, UiEvent::Error { code, .. } if code == "agent_stopped"),
                 "unexpected event after retirement (explicit={explicit}): {event:?}"
             );
-            // A preview queued behind the stop meets the same gate.
+            // The turn is over, so no later event moves the list: list the file now.
+            changes.send_modify(|c| c.files.push("a.txt".into()));
+            // A preview queued behind the stop is read-only: it is served (#268).
             send.send(UiCommand::Preview {
                 id: "q9".into(),
                 path: "a.txt".into(),
             })
             .await
             .unwrap();
-            let (_, event) = receive(events).await;
-            assert!(
-                matches!(&event, UiEvent::Error { code, id } if code == "agent_stopped" && id.as_deref() == Some("q9")),
-                "a preview after retirement (explicit={explicit}): {event:?}"
+            let (mut events, event) = receive(events).await;
+            assert_eq!(
+                event,
+                UiEvent::Preview {
+                    id: "q9".into(),
+                    path: "a.txt".into(),
+                    text: Some("x".into()),
+                    refused: None,
+                },
+                "a preview after retirement (explicit={explicit})"
             );
+            // Every write is still refused, with no id, and reaches nothing.
+            for command in [
+                prompt(),
+                UiCommand::Interrupt {},
+                UiCommand::ApprovalReply {
+                    id: "i".into(),
+                    nonce: "n".into(),
+                    decision: "approve".into(),
+                },
+            ] {
+                send.send(command).await.unwrap();
+                let (next, event) = receive(events).await;
+                events = next;
+                assert!(
+                    matches!(&event, UiEvent::Error { code, id } if code == "agent_stopped" && id.is_none()),
+                    "a write after retirement (explicit={explicit}): {event:?}"
+                );
+            }
             drop(send);
             timeout(Duration::from_secs(3), &mut driver.0)
                 .await
@@ -1636,6 +1666,185 @@ mod tests {
                 "only the control reached the pipe"
             );
         }
+    }
+
+    /// #268: a preview admitted before chela's stop and dispatched after it is served.
+    #[tokio::test]
+    async fn preview_queued_before_stop_is_served_after_it() {
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(1);
+        let (out, mut events) = broadcast::channel(8);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let state = preview_state(dir.path(), &["a.txt"], true);
+        let mut driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        let permit = send.reserve().await.unwrap();
+        assert!(supervisor.publish(State::Terminal(Terminal::Exited {
+            status: ExitStatus::from_raw(0),
+            stop: None,
+            recovered: false,
+        })));
+        permit.send(UiCommand::Preview {
+            id: "q1".into(),
+            path: "a.txt".into(),
+        });
+        let served = timeout(Duration::from_secs(30), async {
+            loop {
+                // Anything else (a stop notice) is not the reply.
+                if let UiEvent::Preview { text, refused, .. } = events.recv().await.unwrap() {
+                    break (text, refused);
+                }
+            }
+        })
+        .await
+        .expect("no preview reply");
+        assert_eq!(served, (Some("x".to_owned()), None));
+        drop(send);
+        timeout(Duration::from_secs(3), &mut driver.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finish_pipe(pipe).await, b"", "nothing reached the pipe");
+    }
+
+    /// #268: the task's close refuses a preview with its own id, and the launch pin is
+    /// released exactly once, after the read that still held it has ended.
+    #[tokio::test]
+    async fn preview_after_close_is_refused_and_pin_released_once() {
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(4);
+        let (out, mut events) = broadcast::channel(8);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("close-slow.txt"), "x").unwrap();
+        let state = preview_state(dir.path(), &["close-slow.txt"], true);
+        let pin = Arc::downgrade(&state.preview.as_ref().unwrap().pin);
+        let closing = state.closing.clone();
+        let mut driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        let hold = crate::preview::stall_reads_of("close-slow.txt");
+        send.send(UiCommand::Preview {
+            id: "p1".into(),
+            path: "close-slow.txt".into(),
+        })
+        .await
+        .unwrap();
+        // The command is handled in order: the read is in flight once the next one is busy.
+        send.send(UiCommand::Preview {
+            id: "p0".into(),
+            path: "close-slow.txt".into(),
+        })
+        .await
+        .unwrap();
+        let busy = timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&busy, UiEvent::Preview { id, refused: Some("busy"), .. } if id == "p0"));
+        closing.store(true, Ordering::Relaxed);
+        send.send(UiCommand::Preview {
+            id: "p2".into(),
+            path: "close-slow.txt".into(),
+        })
+        .await
+        .unwrap();
+        let refused = timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&refused, UiEvent::Error { code, id } if code == "agent_stopped" && id.as_deref() == Some("p2")),
+            "{refused:?}"
+        );
+        // The driver ends with the supervisor on a close; the stalled read still holds the pin.
+        drop(send);
+        timeout(Duration::from_secs(3), &mut driver.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(pin.upgrade().is_some(), "the in-flight read holds the pin");
+        drop(hold);
+        timeout(Duration::from_secs(30), async {
+            while pin.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pin was released after the read ended");
+        drop(pipe);
+    }
+
+    /// #268: the FIRST request, already in flight when the task starts closing, never delivers text.
+    #[tokio::test]
+    async fn preview_in_flight_at_close_is_never_delivered_as_text() {
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (_pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(4);
+        let (out, mut events) = broadcast::channel(8);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("inflight-close.txt"), "BODY").unwrap();
+        let state = preview_state(dir.path(), &["inflight-close.txt"], true);
+        let closing = state.closing.clone();
+        let _driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        let hold = crate::preview::stall_reads_of("inflight-close.txt");
+        for id in ["first", "probe"] {
+            send.send(UiCommand::Preview {
+                id: id.into(),
+                path: "inflight-close.txt".into(),
+            })
+            .await
+            .unwrap();
+        }
+        // `busy` for the probe proves the first read is in flight (in order, no clock).
+        let busy = timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&busy, UiEvent::Preview { id, refused: Some("busy"), .. } if id == "probe")
+        );
+        closing.store(true, Ordering::Relaxed);
+        drop(hold);
+        let reply = timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reply,
+            UiEvent::Preview {
+                id: "first".into(),
+                path: "inflight-close.txt".into(),
+                text: None,
+                refused: Some("unavailable"),
+            }
+        );
     }
 
     #[tokio::test]
@@ -1658,6 +1867,7 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
+                closing: Arc::default(),
                 root: None,
                 watch: None,
                 preview: None,

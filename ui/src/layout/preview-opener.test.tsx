@@ -28,13 +28,13 @@ it("a socket that cannot take it reads as unavailable, and nothing is left loadi
   expect(store.getState().previewOut).toBeNull();
 });
 
-it("after chela stopped nothing is sent: the reason is agent_stopped", () => {
+it("after chela stopped the request is still sent (a preview is read-only, #268)", () => {
   const send = vi.fn(() => true);
   const { store, open } = setup(send);
   store.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
   open("a.md");
-  expect(send).not.toHaveBeenCalled();
-  expect(store.getState().preview).toEqual({ path: "a.md", status: "refused", code: "agent_stopped" });
+  expect(send).toHaveBeenCalledWith({ type: "preview", id: expect.any(String), path: "a.md" });
+  expect(store.getState().preview).toEqual({ path: "a.md", status: "loading" });
 });
 
 it("with no client at all it reads as unavailable", () => {

@@ -341,7 +341,6 @@ const REASONS = {
   not_listed: ["This file is no longer in the list.", "ไฟล์นี้ไม่อยู่ในรายการแล้ว"],
   busy: ["Still loading another preview. Try again in a moment.", "กำลังโหลดตัวอย่างอื่นอยู่ ลองใหม่อีกสักครู่"],
   unavailable: ["Couldn't load a preview of this file. Try again later.", "โหลดตัวอย่างไฟล์นี้ไม่ได้ ลองใหม่ภายหลัง"],
-  agent_stopped: ["Previews aren't available after chela stops.", "ดูตัวอย่างไฟล์ไม่ได้หลัง chela หยุดทำงานแล้ว"],
 } as const;
 
 for (const [code, [en, th]] of Object.entries(REASONS)) {

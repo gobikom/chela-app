@@ -392,6 +392,9 @@ mod tests {
             next(timeout(LIMIT, socket.next()).await.unwrap())["type"],
             "agent_stopped"
         );
+        // The socket stays open after the tail (read-only); the task's close ends it.
+        barrier(&mut socket).await;
+        task.closing.store(true, Ordering::Relaxed);
         assert!(matches!(
             timeout(LIMIT, socket.next()).await.unwrap(),
             Some(Ok(ClientMessage::Close(_)))
@@ -737,19 +740,20 @@ mod tests {
         assert!(!task.is_finished());
         let observer = controller.clone();
         let cutoff = deadline + Duration::from_millis(5);
-        tokio::time::timeout_at(cutoff, async {
-            let (ended, ()) = tokio::join!(task, observer.wait_for_managed_output());
-            ended.unwrap();
-        })
-        .await
-        .expect("the stalled writer and its observation share the original deadline");
-        assert!(!*controller.managed_active.borrow());
+        tokio::time::timeout_at(cutoff, observer.wait_for_managed_output())
+            .await
+            .expect("the observation ends at the original deadline despite the stalled writer");
+        // The socket outlives the stop (preview); only the task's close ends it, stalled writer or not.
+        assert!(!task.is_finished());
+        fixture.closing.store(true, Ordering::Relaxed);
+        task.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn managed_pending_reservation_yields_to_the_ordered_tail() {
         let mut fixture = fixture();
-        let controller = &fixture.controller;
+        let controller = fixture.controller.clone();
+        let controller = &controller;
         let queued = UiCommand::Prompt {
             text: "already queued".into(),
         };
@@ -789,16 +793,23 @@ mod tests {
             controller.events.send(event).unwrap();
             Message::text(json)
         })
-        .chain([Message::Close(Some(axum::extract::ws::CloseFrame {
-            code: 4001,
-            reason: "".into(),
-        }))])
         .collect::<Vec<_>>();
         let early = controller.drain_deadline().unwrap() - FENCE_POLL;
-        tokio::time::timeout_at(early, active)
-            .await
-            .expect("full queue held the tail until the deadline");
+        // The tail is flushed ahead of the deadline: the observation resolves, the socket stays open.
+        tokio::select! {
+            biased;
+            observed = tokio::time::timeout_at(early, controller.wait_for_managed_output()) => {
+                observed.expect("full queue held the tail until the deadline");
+            }
+            () = &mut active => panic!("the socket ended before the task closed"),
+        }
         assert_eq!(&writes.lock().unwrap()[3..], expected);
+        fixture.closing.store(true, Ordering::Relaxed);
+        active.await;
+        assert!(matches!(
+            writes.lock().unwrap().last(),
+            Some(Message::Close(Some(frame))) if frame.code == 4001
+        ));
         assert_eq!(fixture.received.len(), capacity);
         for _ in 0..capacity {
             assert_eq!(fixture.received.try_recv().unwrap(), queued);
@@ -806,7 +817,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn managed_drain_deadline_sends_terminal_close_without_agent_event() {
+    async fn managed_drain_deadline_resolves_without_agent_event_and_socket_stays_open() {
         let fixture = fixture();
         let controller = &fixture.controller;
         let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
@@ -817,9 +828,23 @@ mod tests {
         ));
         assert!(futures_util::poll!(&mut active).is_pending());
         fixture.publish_natural_exit();
-        tokio::time::timeout_at(controller.drain_deadline().unwrap() + FENCE_POLL, active)
-            .await
-            .unwrap();
+        let deadline = controller.drain_deadline().unwrap() + FENCE_POLL;
+        tokio::select! {
+            biased;
+            observed = tokio::time::timeout_at(deadline, controller.wait_for_managed_output()) => {
+                observed.expect("the drain observation ends at its deadline");
+            }
+            () = &mut active => panic!("the socket ended before the task closed"),
+        }
+        assert!(
+            !writes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, Message::Close(_)))
+        );
+        fixture.closing.store(true, Ordering::Relaxed);
+        active.await;
         assert!(matches!(
             writes.lock().unwrap().last(),
             Some(Message::Close(Some(frame))) if frame.code == 4001
@@ -827,7 +852,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn managed_peer_without_close_reply_releases_slot_at_drain_cutoff() {
+    async fn managed_tail_flush_releases_the_drain_without_closing_the_socket() {
         let fixture = fixture();
         let controller = &fixture.controller;
         let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
@@ -845,17 +870,21 @@ mod tests {
             })
             .unwrap();
         assert!(futures_util::poll!(&mut active).is_pending());
+        // The terminal frame is flushed: the tail signal is raised, with no close handshake.
         assert!(matches!(
             writes.lock().unwrap().last(),
-            Some(Message::Close(_))
+            Some(Message::Text(text)) if text.as_str().contains("agent_stopped")
         ));
-        let deadline = controller.drain_deadline().unwrap();
-        tokio::time::sleep_until(deadline - FENCE_POLL).await;
-        assert!(futures_util::poll!(&mut active).is_pending());
-        tokio::time::timeout_at(deadline + FENCE_POLL, active)
-            .await
-            .unwrap();
         assert!(!*controller.managed_active.borrow());
+        assert!(
+            !writes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|m| matches!(m, Message::Close(_)))
+        );
+        fixture.closing.store(true, Ordering::Relaxed);
+        active.await;
         assert_eq!(
             writes
                 .lock()
@@ -868,7 +897,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn managed_explicit_stop_listener_close_and_unconfirmed_exit_skip_the_drain() {
+    async fn managed_explicit_stop_listener_close_and_task_close_end_the_socket() {
         for action in 0..3 {
             let fixture = fixture();
             let controller = fixture.controller.clone();
@@ -880,24 +909,16 @@ mod tests {
                 ControlRoute::Managed(listener.clone()),
             ));
             timeout(LIMIT, started).await.unwrap().unwrap();
-            let terminal = if action == 2 {
-                Terminal::Unconfirmed {
-                    stop: None,
-                    last: crate::child_owner::Failure::SupervisorEnded,
-                    recovered: false,
-                }
-            } else {
-                Terminal::Exited {
-                    status: std::process::ExitStatus::default(),
-                    stop: None,
-                    recovered: false,
-                }
+            let terminal = Terminal::Exited {
+                status: std::process::ExitStatus::default(),
+                stop: None,
+                recovered: false,
             };
             assert!(fixture.supervisor.publish(ChildState::Terminal(terminal)));
             match action {
                 0 => controller.stop_managed_output(),
                 1 => listener.store(true, Ordering::Relaxed),
-                _ => {}
+                _ => fixture.closing.store(true, Ordering::Relaxed),
             }
             timeout(FENCE_POLL * 2, task)
                 .await
@@ -973,6 +994,10 @@ mod tests {
                 })
                 .is_ok()
         );
+        // The terminal frame arrives, the socket stays open; the task's close ends it (4001).
+        assert_eq!(frame(&mut a_socket).await["type"], "agent_stopped");
+        barrier(&mut a_socket).await;
+        a.closing.store(true, Ordering::Relaxed);
         let close_code = timeout(LIMIT, async {
             while let Some(Ok(message)) = a_socket.next().await {
                 if let ClientMessage::Close(Some(frame)) = message {
@@ -1002,5 +1027,303 @@ mod tests {
         assert!(!routes.has_live_controller());
         assert_eq!(status(connect(port, "0000000000000002", true).await), 404);
         server.abort();
+    }
+
+    /// #268: after chela's natural exit the managed socket stays open and read-only: a
+    /// `preview` is forwarded, every write is dropped without a receipt, and the task's
+    /// close ends the socket with 4001.
+    #[tokio::test]
+    async fn managed_socket_stays_open_after_natural_exit_for_preview_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Routes::default());
+        let mut task = fixture();
+        assert!(routes.install(1, task.controller.clone()));
+        let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut socket = connect(port, "0000000000000001", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        task.publish_natural_exit();
+        task.controller
+            .events
+            .send(UiEvent::AgentStopped {
+                reason: crate::protocol::StopReason::ChelaEnded,
+            })
+            .unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "agent_stopped");
+        for write in [
+            r#"{"type":"prompt","text":"late"}"#,
+            r#"{"type":"managed_prompt","id":7,"text":"late"}"#,
+            r#"{"type":"interrupt"}"#,
+            r#"{"type":"approval_reply","id":"i","nonce":"n","decision":"approve"}"#,
+        ] {
+            socket.send(ClientMessage::text(write)).await.unwrap();
+        }
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"preview","id":"p1","path":"a.txt"}"#,
+            ))
+            .await
+            .unwrap();
+        // Pong comes next: no receipt, no error frame answered a dropped write.
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Ok(UiCommand::Preview {
+                id: "p1".into(),
+                path: "a.txt".into()
+            })
+        );
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        // The task's close ends the socket.
+        task.closing.store(true, Ordering::Relaxed);
+        let close = timeout(LIMIT, async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let ClientMessage::Close(Some(frame)) = message {
+                    return Some(u16::from(frame.code));
+                }
+            }
+            None
+        })
+        .await
+        .unwrap();
+        assert_eq!(close, Some(4001));
+        server.abort();
+    }
+
+    /// #268: on the legacy socket only `preview` is forwarded after the stop; at the task's
+    /// close a preview is refused with its own id.
+    #[tokio::test]
+    async fn legacy_admission_after_stop_forwards_only_preview() {
+        let (mut task, port, server) = legacy_fixture().await;
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        task.publish_natural_exit();
+        assert!(task.controller.child.try_terminal().is_some());
+        let stopped = serde_json::json!({"type":"error","code":"agent_stopped"});
+        for write in [
+            r#"{"type":"prompt","text":"late"}"#,
+            r#"{"type":"interrupt"}"#,
+            r#"{"type":"approval_reply","id":"i","nonce":"n","decision":"approve"}"#,
+        ] {
+            socket.send(ClientMessage::text(write)).await.unwrap();
+            assert_eq!(frame(&mut socket).await, stopped, "{write}");
+        }
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"preview","id":"p1","path":"a.txt"}"#,
+            ))
+            .await
+            .unwrap();
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Ok(UiCommand::Preview {
+                id: "p1".into(),
+                path: "a.txt".into()
+            })
+        );
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        task.closing.store(true, Ordering::Relaxed);
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"preview","id":"p2","path":"a.txt"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::json!({"type":"error","code":"agent_stopped","id":"p2"})
+        );
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        server.abort();
+    }
+
+    /// #268: once the task closes, a preview reply that still carries file text is not written.
+    /// Driven through `serve_controller` itself with polls only: no clock, no race with the fence.
+    #[tokio::test]
+    async fn queued_preview_content_is_not_written_after_close_begins() {
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        let slot = Slot::new(controller.clone(), false);
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut socket = TestSocket::Writable(&reads, &writes, false);
+        let events = controller.events.subscribe();
+        let mut serving = std::pin::pin!(serve_controller(
+            &mut socket,
+            &slot,
+            &ControlRoute::Legacy,
+            events
+        ));
+        // Attach frames (3) and the answer to the fixture's first read; then it waits.
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let before = writes.lock().unwrap().len();
+        // The reply was queued before the close fence was set; the fence is read at the write.
+        controller
+            .events
+            .send(UiEvent::Preview {
+                id: "p1".into(),
+                path: "a.txt".into(),
+                text: Some("SECRET-BODY".into()),
+                refused: None,
+            })
+            .unwrap();
+        fixture.closing.store(true, Ordering::Relaxed);
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), before + 1);
+        let Message::Text(text) = &writes[before] else {
+            panic!("a text frame")
+        };
+        assert!(!text.as_str().contains("SECRET-BODY"));
+        let reply: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(
+            reply,
+            serde_json::json!({"type":"preview","id":"p1","path":"","refused":"unavailable"})
+        );
+    }
+
+    /// #268 S15: a legacy socket attached after the stop is told the stop and is not offered a preview.
+    #[tokio::test]
+    async fn legacy_reattach_after_stop_refuses_preview_with_its_id() {
+        let (mut task, port, server) = legacy_fixture().await;
+        task.controller
+            .stopped
+            .send_replace(Some(crate::protocol::StopReason::ChelaEnded));
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "agent_stopped");
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"preview","id":"p9","path":"a.txt"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::json!({"type":"error","code":"agent_stopped","id":"p9"})
+        );
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        server.abort();
+    }
+
+    /// #268: a managed socket ends (4001) once the driver is gone, so a stopped task's socket does not linger.
+    #[tokio::test]
+    async fn managed_socket_ends_when_the_driver_is_gone() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Routes::default());
+        let task = fixture();
+        assert!(routes.install(1, task.controller.clone()));
+        let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut socket = connect(port, "0000000000000001", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        drop(task.received);
+        let close = timeout(LIMIT, async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let ClientMessage::Close(Some(frame)) = message {
+                    return Some(u16::from(frame.code));
+                }
+            }
+            None
+        })
+        .await
+        .unwrap();
+        assert_eq!(close, Some(4001));
+        server.abort();
+    }
+
+    /// #268 (A): the child is OS-retired but the driver has not published `stopped`: a socket
+    /// attaching in that window is not offered a preview either.
+    #[tokio::test]
+    async fn legacy_attach_in_the_retired_but_unpublished_window_refuses_preview() {
+        let (mut task, port, server) = legacy_fixture().await;
+        task.publish_natural_exit();
+        assert!(task.controller.stopped.borrow().is_none());
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"preview","id":"p8","path":"a.txt"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::json!({"type":"error","code":"agent_stopped","id":"p8"})
+        );
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        server.abort();
+    }
+
+    /// #268 (B): a socket attached after the stop forwards no preview reply from the task-wide
+    /// broadcast (those answer the old socket's requests).
+    #[tokio::test]
+    async fn socket_attached_after_stop_forwards_no_preview_frame() {
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        fixture.publish_natural_exit();
+        let slot = Slot::new(controller.clone(), false);
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut socket = TestSocket::Writable(&reads, &writes, false);
+        let events = controller.events.subscribe();
+        let mut serving = std::pin::pin!(serve_controller(
+            &mut socket,
+            &slot,
+            &ControlRoute::Legacy,
+            events
+        ));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let before = writes.lock().unwrap().len();
+        for reply in [
+            UiEvent::Preview {
+                id: "old".into(),
+                path: "a.txt".into(),
+                text: Some("BODY".into()),
+                refused: None,
+            },
+            UiEvent::Preview {
+                id: "old2".into(),
+                path: String::new(),
+                text: None,
+                refused: Some("not_listed"),
+            },
+        ] {
+            controller.events.send(reply).unwrap();
+        }
+        // A marker event after them proves they were consumed (in order) and not written.
+        controller.events.send(UiEvent::TurnStarted).unwrap();
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), before + 1);
+        assert!(matches!(&writes[before], Message::Text(t) if t.as_str().contains("turn_started")));
     }
 }

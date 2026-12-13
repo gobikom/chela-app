@@ -225,7 +225,8 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       expect(pane().getByText(i18n.t("changes.preview.pick"))).toBeInTheDocument();
       await u.click(screen.getByRole("button", { name: new RegExp("^notes\\.md") }));
       act(() => task(first).frame({ type: "agent_stopped", reason: "chela_ended" }));
-      expect(pane().getByText(i18n.t("changes.preview.agent_stopped"))).toBeInTheDocument();
+      // The request is still out: it settles with its reply, whether chela has ended or not (#268).
+      expect(pane().getByText(i18n.t("changes.preview.loading"))).toBeInTheDocument();
       await check();
     });
     it("Changes with no open task", async () => {

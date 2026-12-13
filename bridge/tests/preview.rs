@@ -2,6 +2,7 @@
 //! boundary case B1-B16 of the plan where a socket can reach it; the cases that need a seam
 //! inside the read (a folder swapped mid-read, a stalled mount, a file growing mid-read, the
 //! per-task busy flag) are unit tests next to the code (`preview::tests`, `lifecycle::tests`).
+//! #268: the preview also works after chela has ended, until the task closes; writes do not.
 //! Every wait is on a positive event with a 20 s bound; none is a fixed sleep.
 #![cfg(unix)]
 mod support;
@@ -585,28 +586,77 @@ async fn preview_read_only_unavailable() {
     assert_eq!(ask(&mut ws, "a.txt").await, refused("", "unavailable"));
 }
 
-/// Once chela has ended, the existing admission gate answers every command, a preview included,
-/// with `agent_stopped` (the list stays on screen, its files cannot be opened). Pinned here so a
-/// change to that gate is a deliberate one (see the PR's open questions).
-#[tokio::test]
-async fn preview_after_chela_has_ended_gets_the_stop_error() {
+/// A rig whose chela has ended (it sent `process_end`), connected past the stop.
+async fn ended(
+    paths: &[&str],
+    sandbox: Option<wire::SandboxPreset>,
+    fixture: impl FnOnce(&Path),
+) -> (Rig, Ws) {
     let tail = r#"printf '%s\n' '{"type":"process_end"}'"#;
-    let (_rig, mut ws, seen) =
-        listed(&["a.txt"], NONE, tail, |work| put(work, "a.txt", b"x")).await;
+    let (rig, mut ws, seen) = listed(paths, sandbox, tail, fixture).await;
     if !seen.iter().any(|t| t == "agent_stopped") {
         frame_of(&mut ws, "agent_stopped").await;
     }
-    send(
-        &mut ws,
-        &json!({"type":"preview","id":"r-stopped","path":"a.txt"}).to_string(),
-    )
-    .await;
-    let error = frame_of(&mut ws, "error").await;
-    assert_eq!(error["code"], "agent_stopped");
+    (rig, ws)
+}
+
+/// #268: the list stays on screen after chela has ended, and a listed file still opens (until
+/// the task closes), under the same read rules.
+#[tokio::test]
+async fn preview_after_chela_has_ended_reads_the_listed_file() {
+    let (_rig, mut ws) = ended(&["a.txt"], NONE, |work| put(work, "a.txt", b"x")).await;
     assert_eq!(
-        error["id"], "r-stopped",
-        "the stop error is tied to its request"
+        ask(&mut ws, "a.txt").await,
+        json!({"type":"preview","path":"a.txt","text":"x"})
     );
+}
+
+/// #268: the #214 refusals are the same after the stop.
+#[tokio::test]
+async fn preview_after_chela_has_ended_still_refuses_unlisted_and_secret() {
+    let (_rig, mut ws) = ended(&["a.txt", ".env"], NONE, |work| {
+        put(work, "a.txt", b"x");
+        put(work, ".env", b"TOKEN=1");
+        put(work, "b.txt", b"unlisted");
+    })
+    .await;
+    assert_eq!(ask(&mut ws, ".env").await, refused(".env", "secret"));
+    for path in ["b.txt", "../a.txt"] {
+        assert_eq!(
+            ask(&mut ws, path).await,
+            refused("", "not_listed"),
+            "{path}"
+        );
+    }
+}
+
+/// #268: a read-only task has no pin, so no preview after the stop either.
+#[tokio::test]
+async fn preview_read_only_unavailable_after_stop() {
+    let (_rig, mut ws) = ended(&["a.txt"], Some(wire::SandboxPreset::ReadOnly), |work| {
+        put(work, "a.txt", b"a")
+    })
+    .await;
+    assert_eq!(ask(&mut ws, "a.txt").await, refused("", "unavailable"));
+}
+
+/// #268: only `preview` is admitted after the stop; every write is refused and reaches nothing.
+#[tokio::test]
+async fn writes_after_chela_has_ended_are_refused() {
+    let (rig, mut ws) = ended(&["a.txt"], NONE, |work| put(work, "a.txt", b"x")).await;
+    for write in [
+        r#"{"type":"prompt","text":"late"}"#,
+        r#"{"type":"interrupt"}"#,
+        r#"{"type":"approval_reply","id":"i","nonce":"n","decision":"approve"}"#,
+    ] {
+        send(&mut ws, write).await;
+        let error = frame_of(&mut ws, "error").await;
+        assert_eq!(error["code"], "agent_stopped", "{write}");
+        assert!(error.get("id").is_none(), "{write}");
+    }
+    // Admission is in order: once this reply is back, a write would have reached chela by now.
+    assert_eq!(ask(&mut ws, "a.txt").await["text"], "x");
+    assert!(rig.recorded().is_empty(), "nothing was written to chela");
 }
 
 /// The shared wire fixtures (also read by the UI tests) are exactly what the bridge sends and

@@ -58,16 +58,13 @@ export function tabState(input: {
 
 /**
  * Asks the bridge for a listed file's preview over this task's socket. The store shows it as loading, or as refused
- * with a fixed reason when chela has ended or the socket cannot take the command. The path is never logged.
+ * with a fixed reason when the socket cannot take the command. It works after chela has ended, until the task closes
+ * (#268). The path is never logged.
  */
 export function usePreviewOpener(client: Pick<Client, "send"> | null) {
   const owner = useOwnerStore();
   return useCallback((path: string) => {
     const state = owner.getState();
-    if (state.stopped !== null) {
-      state.previewFailed(path, "agent_stopped");
-      return;
-    }
     // One request at a time: a pick made while one is in flight waits, and is sent by the client when it settles.
     const id = state.previewAsk(path);
     if (id !== null && client?.send({ type: "preview", id, path }) !== true) state.previewFailed(path, "unavailable");

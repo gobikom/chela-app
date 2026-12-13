@@ -52,7 +52,6 @@
   "changes.preview.not_listed": "This file is no longer in the list.",
   "changes.preview.busy": "Still loading another preview. Try again in a moment.",
   "changes.preview.unavailable": "Couldn't load a preview of this file. Try again later.",
-  "changes.preview.agent_stopped": "Previews aren't available after chela stops.",
   "changes.undo_all": "Undo all from this task",
   "changes.undo_needs_update": "Undo needs a chela update",
   "changes.note": "Undo needs a chela update. Until then, this list only shows which files changed.",

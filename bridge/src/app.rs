@@ -209,9 +209,10 @@ pub struct ManagedOutput(Arc<server::Controller>);
 impl ManagedOutput {
     /// Call after observing a confirmed natural exit and before withdrawing its
     /// route or publishing a stopped snapshot. Keep the driver and listener
-    /// alive during the wait. Resolves when the attached managed socket ends or
-    /// the fixed deadline from OS retirement expires. This is not a client
-    /// delivery acknowledgement. Other outcomes return immediately.
+    /// alive during the wait. Resolves when the terminal tail was flushed to the
+    /// attached managed socket (it stays open for `preview` until the task closes),
+    /// the socket ended, or the fixed deadline from OS retirement expires. This is
+    /// not a client delivery acknowledgement. Other outcomes return immediately.
     pub async fn wait_after_natural_exit(&self) {
         self.0.wait_for_managed_output().await;
     }

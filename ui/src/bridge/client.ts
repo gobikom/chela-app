@@ -30,6 +30,11 @@ export type Client = {
   retry: () => void;
   /** Retire the client but let an already-open socket deliver its final frames. */
   drain: () => void;
+  /**
+   * The task is known to be stopped (a snapshot says so) though no `agent_stopped` came: cancel any queued redial and
+   * never dial again, but leave an open socket alone, since a preview may still use it (#268).
+   */
+  halt: () => void;
   close: () => void;
 };
 
@@ -68,6 +73,8 @@ export function connect({
   let attempt = 0;
   let closed = false;
   let retired = false;
+  // chela ended (managed): no redial and no prompt, but the open socket still carries a preview until the task closes.
+  let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stable: ReturnType<typeof setTimeout> | undefined;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -108,6 +115,16 @@ export function connect({
       disconnect();
       store().setConnection("terminal");
     }
+  };
+
+  const halt = () => {
+    if (closed || retired || stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    timer = undefined;
+    clearTimeout(stable);
+    // No socket to carry a preview: the retry that was queued will not come.
+    if (!ws) store().setConnection("terminal");
   };
 
   // One preview request is in flight at a time: when it settles, only the latest waiting pick is sent (with its own id).
@@ -177,7 +194,11 @@ export function connect({
         }
         store().apply(frame.event);
         pumpPreview(current);
-        if (stopReconnectOnAgentStop && type === "agent_stopped") drain();
+        if (stopReconnectOnAgentStop && type === "agent_stopped") {
+          stopped = true;
+          clearTimeout(timer);
+          clearTimeout(stable);
+        }
         return;
       }
       if (frame?.kind === "unknown-type" || frame?.kind === "managed-prompt-queued") {
@@ -219,7 +240,7 @@ export function connect({
       clearTimeout(drainTimer);
       settlePrompt("unknown");
       if (closed) return;
-      if (retired || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
+      if (retired || stopped || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
         retired = true;
         store().setConnection("terminal");
         return;
@@ -241,7 +262,7 @@ export function connect({
 
   const sendPrompt = (text: string): boolean | "too_long" => {
     if (new TextEncoder().encode(text).length > MAX_MANAGED_PROMPT_BYTES) return "too_long";
-    if (retired || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
+    if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
       ws.send(JSON.stringify({ type: "managed_prompt", id, text }));
@@ -261,11 +282,12 @@ export function connect({
     },
     ...(stopReconnectOnAgentStop && { sendPrompt }),
     retry: () => {
-      if (closed || retired || ws || timer !== undefined) return;
+      if (closed || retired || stopped || ws || timer !== undefined) return;
       attempt = 0;
       dial();
     },
     drain,
+    halt,
     close: () => {
       closed = true;
       clearTimeout(timer);

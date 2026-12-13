@@ -89,7 +89,9 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
   }, [store, token, url, open]);
   useLayoutEffect(() => {
     if (task.phase === "stopped") {
-      if (active.current) active.current.drain();
+      // The socket stays open for a preview until the task closes (the bridge ends it); it no longer redials.
+      // No `agent_stopped` may have arrived (an abnormal disconnect): cancel any queued redial, keep an open socket.
+      if (active.current) active.current.halt();
       else store.getState().setConnection("terminal");
     } else if (url && ready) {
       const { connection, stopped } = store.getState();
@@ -115,7 +117,7 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
     >
       <TaskOwner store={store}>
         <TaskReporter id={task.task} visible={selected && section === "tasks"} phase={task.phase}
-          interactive={ready && client !== null} client={ready ? client : null} onReport={onReport} />
+          interactive={ready && client !== null} client={ready || task.phase === "stopped" ? client : null} onReport={onReport} />
         {/* The task's own header row: where it works and how much it may change, plus Close. */}
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />

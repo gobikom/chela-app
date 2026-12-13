@@ -803,3 +803,20 @@ for (const lang of ["en", "th"] as const) {
     await expectAxeClean(page, `preview ${lang} dropped`);
   });
 }
+
+test("a listed file still opens after chela has stopped, and the chat stays closed (#268)", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  await expect(page.getByText("14 files changed in this task")).toBeVisible();
+  bridge.push({ type: "changed_files", files: ["notes/todo.md"], more: 0, outside: 0, unshown: 0, unlisted: false });
+  bridge.push({ type: "agent_stopped", reason: "chela_ended" });
+  await expect(page.getByRole("alert").filter({ hasText: "chela stopped." })).toBeVisible();
+  await page.locator('[data-rail="changes"]').click();
+  const pane = page.getByRole("complementary", { name: "Preview" });
+  await page.getByRole("button", { name: /^todo\.md/ }).click();
+  await expect(pane.locator("pre")).toHaveText("# Todo\n- one\n");
+  expect(bridge.sent.filter((c) => c.type === "preview")).toHaveLength(1);
+  await expectAxeClean(page, "preview after stop");
+});

@@ -463,6 +463,78 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
 });
 
+it("a stopped task still opens a listed file on its open socket while chat stays disabled (#268)", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => {
+    child.onopen?.();
+    child.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write" });
+    child.frame({ type: "changed_files", files: ["notes.md"], more: 0, outside: 0, unshown: 0, unlisted: false });
+    child.frame({ type: "agent_stopped", reason: "chela_ended" });
+  });
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "stopped" }] }));
+  expect(child.closed).toBe(false);
+  expect(screen.getByRole("textbox")).toBeDisabled();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Changes, 1 file" }));
+  await user.click(screen.getByRole("button", { name: /^notes\.md/ }));
+  const asked = child.sent.map((frame) => JSON.parse(frame) as { type: string; id: string; path: string }).filter((c) => c.type === "preview");
+  expect(asked).toEqual([{ type: "preview", id: expect.any(String), path: "notes.md" }]);
+  act(() => child.frame({ type: "preview", id: asked[0]!.id, path: "notes.md", text: "# kept" }));
+  expect(screen.getByText("# kept")).toBeVisible();
+  // The task's close ends the socket: terminal, no redial.
+  act(() => child.onclose?.({ code: 4001 }));
+  expect(sockets.size).toBe(2);
+});
+
+it("a stopped snapshot without agent_stopped cancels the queued redial and keeps an open socket (#268)", () => {
+  vi.useFakeTimers();
+  try {
+    const sockets = new Map<string, FixtureSocket>();
+    const open = vi.fn((url: string) => {
+      const socket = new FixtureSocket();
+      sockets.set(url, socket);
+      return socket as unknown as WebSocket;
+    });
+    render(<ManagedApp token="fixture" open={open} />);
+    const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+    act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+    const child = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+    // The socket drops without a stop frame: a redial is queued.
+    act(() => { child.onopen?.(); child.onclose?.(); });
+    act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "stopped" }] }));
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(open).toHaveBeenCalledTimes(2); // /manage and the one task socket: no redial into a 404 loop
+
+    // A socket that is still open is not closed by the snapshot.
+    const peer = new Map<string, FixtureSocket>();
+    const open2 = vi.fn((url: string) => {
+      const socket = new FixtureSocket();
+      peer.set(url, socket);
+      return socket as unknown as WebSocket;
+    });
+    cleanup();
+    render(<ManagedApp token="fixture" open={open2} />);
+    act(() => peer.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [initial] }));
+    const live = peer.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+    act(() => live.onopen?.());
+    act(() => peer.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [{ ...initial, phase: "stopped" }] }));
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(live.closed).toBe(false);
+    expect(open2).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not redial a naturally stopped task while management delivery is pending", () => {
   vi.useFakeTimers();
   try {

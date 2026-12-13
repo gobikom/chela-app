@@ -342,10 +342,6 @@ impl Observer {
         .then_some(record.retirement_started)
     }
 
-    pub(crate) fn stop_selected(&self) -> bool {
-        self.0.stop_cause.load(Ordering::Relaxed) & STOP_CAUSE_MASK != NO_STOP
-    }
-
     /// Orders the start of a command against stop selection and terminal publication.
     /// A caller checks again before dispatch if a queue separates admission from dispatch.
     pub(crate) fn claim_command(&self) -> Option<CommandClaim> {

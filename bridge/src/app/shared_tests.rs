@@ -200,10 +200,6 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
         child.observe_until(Instant::now() + LIMIT),
     );
     assert!(child.exit().unwrap().stop.is_none());
-    // Let the old polling close fence become eligible before polling Tokio again.
-    std::thread::sleep(Duration::from_millis(25));
-    let early = tokio::time::Instant::from_std(child.0.natural_exit_at().unwrap())
-        + Duration::from_millis(400);
     let mut finished = std::pin::pin!(output.wait_after_natural_exit());
     // The real controller is still attached and cannot run on this thread.
     assert!(
@@ -221,28 +217,57 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     assert!(
         matches!(denied.downcast_ref::<Error>(), Some(Error::Http(response)) if response.status().as_u16() == 404)
     );
+    // The tail ends at `agent_stopped`: the socket is not closed after it (a preview may follow).
     let mut events = Vec::new();
-    tokio::time::timeout_at(early, async {
+    timeout(LIMIT, async {
         loop {
             match socket.next().await {
                 Some(Ok(Message::Text(text))) => {
-                    events.push(serde_json::from_str::<Value>(&text).unwrap())
+                    let event = serde_json::from_str::<Value>(&text).unwrap();
+                    let last = event["type"] == "agent_stopped";
+                    events.push(event);
+                    if last {
+                        break;
+                    }
                 }
-                Some(Ok(Message::Close(_))) => {
-                    assert!(
-                        futures_util::poll!(&mut finished).is_pending(),
-                        "observer returned before the peer completed the close handshake"
-                    );
-                    socket.flush().await.unwrap();
-                    break;
-                }
-                other => panic!("expected a tail event or Close, got {other:?}"),
+                other => panic!("expected a tail event, got {other:?}"),
             }
         }
-        timeout(Duration::from_millis(50), finished).await.unwrap();
+        // The terminal frame was flushed: the observer resolves while the socket stays open.
+        timeout(LIMIT, finished).await.unwrap();
+        // Resolved by the flush signal, not by the fallback deadline: the attached socket never
+        // ended, so only the flush could have lowered the flag (no clock involved).
+        assert!(
+            output.0.managed_tail_flushed(),
+            "the observer resolved without the tail flush"
+        );
     })
     .await
-    .expect("tail, Close and observer completion before the fallback deadline");
+    .expect("the tail ends at agent_stopped and the observer resolves while the socket stays open");
+    // A preview is still answered on the same socket (this folder lists no file: `not_listed`).
+    socket
+        .send(Message::text(
+            r#"{"type":"preview","id":"p1","path":"a.txt"}"#,
+        ))
+        .await
+        .unwrap();
+    let reply = timeout(LIMIT, async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let event = serde_json::from_str::<Value>(&text).unwrap();
+                    if event["id"] == "p1" {
+                        return event;
+                    }
+                }
+                other => panic!("expected the preview reply, got {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(reply["type"], "preview", "{reply}");
+    assert_eq!(reply["refused"], "not_listed", "{reply}");
     assert!(
         !events.iter().any(|event| event["type"] == "error"),
         "{events:?}"
@@ -260,7 +285,9 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     );
     assert!(events.contains(&json!({"type":"text","text":"reply-exit"})));
     assert_eq!(received(dir.path()), ["finish"]);
-    assert_reaped(fixture_pid(dir.path()), driver.stop().await);
+    // Closing the task closes the socket (4001).
+    let (teardown, ()) = tokio::join!(driver.stop(), closed(&mut socket));
+    assert_reaped(fixture_pid(dir.path()), teardown);
 
     let peer_dir = tempfile::tempdir_in(dir.path()).unwrap();
     let (startup, pending) = server
