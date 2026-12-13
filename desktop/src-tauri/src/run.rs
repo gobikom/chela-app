@@ -128,8 +128,21 @@ const CHAT_MIN: (f64, f64) = (960., 640.);
 /// macOS: keeps the content view (and the webview) below the title bar; see `build_chat`.
 #[cfg(target_os = "macos")]
 const CHAT_TITLE_BAR: tauri::TitleBarStyle = tauri::TitleBarStyle::Transparent;
-/// The UI is dark-only: the native title bar stays dark even when the system is in light mode.
-const CHAT_THEME: Option<tauri::Theme> = Some(tauri::Theme::Dark);
+/// No saved preference keeps the original dark appearance; System leaves native chrome unforced.
+fn native_theme(theme: Option<Theme>) -> Option<tauri::Theme> {
+    match theme.unwrap_or(Theme::Dark) {
+        Theme::Dark => Some(tauri::Theme::Dark),
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::System => None,
+    }
+}
+
+fn chat_background(theme: Option<tauri::Theme>) -> tauri::webview::Color {
+    match theme {
+        Some(tauri::Theme::Light) => tauri::webview::Color(250, 250, 248, 255),
+        _ => tauri::webview::Color(12, 12, 12, 255),
+    }
+}
 
 /// One complete source per launch: the three core environment values, else `config.json`.
 /// The list is `config.json`'s extra `models` (always empty from the environment).
@@ -589,14 +602,38 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             theme,
             text_size,
             ..
-        } => managed(handle).apply_preferences(
-            life(handle),
-            *language,
-            *sandbox,
-            model.as_ref(),
-            *theme,
-            *text_size,
-        ),
+        } => {
+            let managed = managed(handle);
+            let before = native_theme(managed.appearance().0);
+            let disposition = managed.apply_preferences(
+                life(handle),
+                *language,
+                *sandbox,
+                model.as_ref(),
+                *theme,
+                *text_size,
+            );
+            // A refused save leaves memory alone. A disk failure still keeps the choice in memory.
+            let after = native_theme(managed.appearance().0);
+            if before != after {
+                let app = handle.clone();
+                if handle
+                    .run_on_main_thread(move || {
+                        if let Some(chat) = app.get_webview_window("chat")
+                            && chat.set_theme(after).is_err()
+                        {
+                            stop_log::warning(
+                                "chela-app: could not update the window theme\n".into(),
+                            );
+                        }
+                    })
+                    .is_err()
+                {
+                    stop_log::warning("chela-app: could not update the window theme\n".into());
+                }
+            }
+            disposition
+        }
         TaskCommand::Close { task } => {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;
@@ -758,6 +795,12 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         .and_then(|f| f.strip_prefix("t="))
         .map(str::to_owned);
     let (theme, text_size) = managed(handle).appearance();
+    let native = native_theme(theme);
+    let background = chat_background(native.or_else(|| {
+        handle
+            .get_webview_window("setup")
+            .and_then(|w| w.theme().ok())
+    }));
     append_appearance(&mut launch, theme, text_size);
     let origin = launch.clone();
     let reload = launch.clone();
@@ -775,7 +818,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     let builder = builder.title_bar_style(CHAT_TITLE_BAR);
     let built = builder
         .title("chela-app")
-        .theme(CHAT_THEME)
+        .theme(native)
+        .background_color(background)
         .inner_size(CHAT_SIZE.0, CHAT_SIZE.1)
         .min_inner_size(CHAT_MIN.0, CHAT_MIN.1)
         .visible(false)
@@ -1914,8 +1958,19 @@ mod tests {
     }
 
     #[test]
-    fn chat_window_title_bar_is_always_dark() {
-        assert!(matches!(CHAT_THEME, Some(tauri::Theme::Dark)));
+    fn chat_window_theme_matches_saved_choice_and_defaults_to_dark() {
+        for (saved, native) in [
+            (None, Some(tauri::Theme::Dark)),
+            (Some(Theme::Dark), Some(tauri::Theme::Dark)),
+            (Some(Theme::Light), Some(tauri::Theme::Light)),
+            (Some(Theme::System), None),
+        ] {
+            assert_eq!(native_theme(saved), native);
+        }
+        let tauri::webview::Color(r, g, b, a) = chat_background(Some(tauri::Theme::Light));
+        assert_eq!((r, g, b, a), (250, 250, 248, 255));
+        let tauri::webview::Color(r, g, b, a) = chat_background(None);
+        assert_eq!((r, g, b, a), (12, 12, 12, 255));
     }
 
     /// The sizes count the web viewport only when the title bar sits outside the content view
