@@ -80,6 +80,7 @@ describe.each([["dark", dark], ["light", light]])("%s theme contrast", (_name, p
   it("meets 3:1 non-text contrast for control borders", () => {
     expect(ratio("control-border", "panel")).toBeGreaterThanOrEqual(3);
     expect(ratio("control-border", "bg")).toBeGreaterThanOrEqual(3);
+    expect(contrast(color("control-border"), over("warn", 0.12, "bg"))).toBeGreaterThanOrEqual(3);
   });
   it("meets WCAG text contrast for body text on every surface", () => {
     for (const surface of ["bg", "panel", "raised"]) expect(ratio("fg", surface)).toBeGreaterThanOrEqual(4.5);

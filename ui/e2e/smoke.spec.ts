@@ -21,6 +21,8 @@ async function expectAxeClean(page: Page, step: string) {
   expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
   const undecided = (incomplete.find((r) => r.id === "color-contrast")?.nodes ?? [])
     .filter((n) => !(NON_TEXT.test(n.any[0]?.message ?? "") && (/aria-hidden="true"/.test(n.html) || /^<kbd[ >]/.test(n.html))))
+    // The fixed Anthropic logotype is decorative; the provider name beside it is still measured.
+    .filter((n) => !(/aria-hidden="true"/.test(n.html) && n.html.includes("border-[#d97757]")))
     .map((n) => n.target.join(" "))
     .filter((target) => !CONTRAST_INCOMPLETE_ALLOWED.some((a) => target.includes(a.target)));
   expect(undecided, `axe could not decide color-contrast at: ${step}`).toEqual([]);
