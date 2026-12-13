@@ -45,6 +45,35 @@ async function startTaskWithKeyboard(page: Page, message = "Plan my folder") {
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
 }
 
+test("renames, pins and hides a finished task at the desktop minimum width", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTaskWithKeyboard(page);
+  const tab = page.getByRole("tab", { name: /^Task 1.*Done/ });
+  await expect(tab).toBeVisible();
+  const more = page.getByRole("button", { name: /^More actions for Task 1/ });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Invoices");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(tab).toHaveAccessibleName(/^Task 1 · Invoices\s*, Done$/);
+  const sent = bridge.managed.length;
+  await page.locator('[data-task-action="new"]').click();
+  await more.click();
+  await page.getByRole("menuitem", { name: "Pin to top" }).click();
+  await expect(page.getByRole("button", { name: /Pinned Task 1 · Invoices/ })).toBeVisible();
+  await more.click();
+  await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
+  await expect(tab).toHaveCount(0);
+  await page.getByRole("checkbox", { name: "Show hidden (1)" }).check();
+  await expect(page.getByText("Hidden", { exact: true })).toBeVisible();
+  await more.click();
+  await page.getByRole("menuitem", { name: "Show again" }).click();
+  await expect(tab).toBeVisible();
+  expect(bridge.managed).toHaveLength(sent);
+});
+
 /** The whole AC7 flow on whichever viewport and motion setting the project gave the page. */
 async function runFlow(page: Page, label: string, { screenshots = false, narrow = false } = {}) {
   const bridge = await installFakeBridge(page);

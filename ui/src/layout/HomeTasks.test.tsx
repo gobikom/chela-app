@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -138,6 +138,40 @@ it("the no-service note claims only what is known, and carries the sign-in help 
   expect(within(note).getByText("chela login grok")).toBeVisible();
   expect(within(note).getAllByRole("button")).toHaveLength(2);
   expect(within(note).queryByRole("button", { name: /set up/i })).toBeNull();
+});
+
+it("renames with IME-safe Enter, renders literal text, searches by name and resets to the folder", async () => {
+  managed(WITH_MODEL, [initial], { [first]: "~/shop" });
+  const u = user();
+  await u.click(plusButton());
+  const rename = async () => {
+    await u.click(within(list()).getByRole("button", { name: /^More actions/ }));
+    await u.click(screen.getByRole("menuitem", { name: "Rename…" }));
+    return screen.getByRole("textbox", { name: "Name" });
+  };
+  const input = await rename();
+  expect(input).toHaveFocus();
+  expect(input).toHaveAttribute("maxlength", "200");
+  const name = "<img src=x onerror=alert(1)>";
+  fireEvent.change(input, { target: { value: name } });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+  expect(input).toBeVisible();
+  expect(rows()[0]).toHaveTextContent("Task 1 · shop");
+  fireEvent.change(input, { target: { value: "ก่".repeat(61) } });
+  await u.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(en["tasks.rename.too_long"]);
+  fireEvent.change(input, { target: { value: name } });
+  await u.keyboard("{Enter}");
+  expect(rows()[0]?.querySelector("bdi")).toHaveTextContent(name);
+  expect(rows()[0]?.querySelector("bdi")).toHaveAttribute("dir", "auto");
+  expect(list().querySelector("img")).toBeNull();
+  await u.type(search(), "onerror");
+  expect(rows()).toHaveLength(1);
+  await u.clear(search());
+  await rename();
+  await u.click(screen.getByRole("button", { name: "Use folder name" }));
+  expect(rows()[0]).toHaveTextContent("Task 1 · shop");
 });
 
 it("the Copy buttons copy the two constant commands", async () => {
