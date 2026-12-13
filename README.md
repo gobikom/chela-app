@@ -123,3 +123,4 @@ The desktop app remembers four choices between launches: the language, the Safet
 ## License
 
 All rights reserved. The source is public to read only; see [LICENSE](LICENSE). Third-party dependencies keep their own licenses.
+
