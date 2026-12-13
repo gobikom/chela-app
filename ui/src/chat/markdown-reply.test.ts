@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { Lexer } from "marked";
-import { lexReply, MD_MAX_CHARS } from "./markdown";
+import { lexReply, MD_MAX_CHARS } from "./markdown-reply";
 import { findMatches } from "./find-text";
 
 it("projects visible text, not markdown punctuation", () => {

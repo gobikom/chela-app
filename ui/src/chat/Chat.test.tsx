@@ -1135,6 +1135,52 @@ describe("find and copy", () => {
     expect(announced("No matches")).toBeInTheDocument();
   });
 
+  it("finds one match across Markdown formatting and ignores invisible punctuation", () => {
+    render(<Chat client={client} />, { wrapper });
+    feed("**bo**ld\n\n| head |\n| --- |\n| cell |");
+    openFind();
+    search("bold");
+    expect(announced("1 of 1")).toBeInTheDocument();
+    expect([...log().querySelectorAll("mark[data-active]")].map((mark) => mark.textContent)).toEqual(["bo", "ld"]);
+    for (const syntax of ["**", "| ---"]) {
+      search(syntax);
+      expect(announced(en["find.none"])).toBeInTheDocument();
+      expect(log().querySelector("mark")).toBeNull();
+    }
+  });
+
+  it("finds a table cell and a streamed code match without losing the active match", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    feed("| name |\n| --- |\n| MATCH |\n\n```ts\nmatch");
+    openFind();
+    search("match");
+    expect(announced("1 of 2")).toBeInTheDocument();
+    expect(active()?.closest("td")).not.toBeNull();
+    fireEvent.keyDown(findField(), { key: "Enter" });
+    expect(active()?.closest("pre")).not.toBeNull();
+    feed("\nMatch\n```");
+    expect(announced("2 of 3")).toBeInTheDocument();
+    expect(active()?.textContent).toBe("match");
+    expect(active()?.closest("pre")).not.toBeNull();
+    expect(screen.getByText("●")).toBeVisible();
+  });
+
+  it("keeps user Markdown literal and copies code and reply source separately", async () => {
+    userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    useStore.getState().addUser("**plain user text**");
+    render(<Chat client={client} />, { wrapper });
+    const source = "**formatted**\n\n```ts\n  code\t \n```";
+    feed(source);
+    expect(screen.getByText("**plain user text**")).toBeVisible();
+    expect(screen.getByText("formatted").tagName).toBe("STRONG");
+    fireEvent.click(screen.getByRole("button", { name: en["copy.code_label"] }));
+    expect(await screen.findByText(en["copy.copied"], { selector: '[role="status"]' })).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: en["copy.reply_label"] })); });
+    expect(write.mock.calls).toEqual([["  code\t "], [source]]);
+  });
+
   it("highlights literal text without creating elements, and copies the latest whole reply exactly", async () => {
     vi.useFakeTimers();
     userEvent.setup();

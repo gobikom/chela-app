@@ -10,7 +10,7 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
@@ -29,7 +29,11 @@ import { COPY_FEEDBACK_MS, CopyButton, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { FindProvider, useFind } from "./FindBar";
 import { findMatches } from "./find-text";
+import { Markdown } from "./Markdown";
+import { lexReply } from "./markdown-reply";
 import { Thinking } from "./Thinking";
+
+const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
 
 const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
@@ -43,8 +47,12 @@ const textOf = (message: Pick<AppendMessage, "content">) =>
 
 function MessageText({ text }: { text: string }) {
   const messageId = useAuiState((s) => s.message.id);
+  const role = useAuiState((s) => s.message.role);
+  const beginCopy = useContext(CopyResultContext);
+  const tree = useMemo(() => role === "assistant" ? lexReply(text) : null, [role, text]);
+  const searchable = tree?.projection ?? text;
   const { query, active, navigationRequest, register } = useFind();
-  const matches = useMemo(() => findMatches(text, query), [text, query]);
+  const matches = useMemo(() => findMatches(searchable, query), [searchable, query]);
   const index = active?.messageId === messageId ? active.index : undefined;
   const activeMark = useRef<HTMLElement>(null);
   useEffect(() => { register(messageId, matches.length); }, [messageId, matches.length, register]);
@@ -53,6 +61,9 @@ function MessageText({ text }: { text: string }) {
   useEffect(() => {
     if (activeStart !== undefined) activeMark.current?.scrollIntoView?.({ block: "nearest" });
   }, [index, activeStart, navigationRequest, query]);
+
+  const streaming = <MessagePartPrimitive.InProgress><span style={{ fontFamily: "revert" }}>{" \u25CF"}</span></MessagePartPrimitive.InProgress>;
+  if (tree) return <div><Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={beginCopy} />{streaming}</div>;
 
   return (
     <p style={{ whiteSpace: "pre-line" }}>
@@ -70,9 +81,7 @@ function MessageText({ text }: { text: string }) {
           {text.slice(matches.at(-1)!.end)}
         </>
       )}
-      <MessagePartPrimitive.InProgress>
-        <span style={{ fontFamily: "revert" }}>{" \u25CF"}</span>
-      </MessagePartPrimitive.InProgress>
+      {streaming}
     </p>
   );
 }
@@ -101,8 +110,10 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         </div>
       )}
       <div className={user ? "max-w-[80%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-line bg-raised px-4 py-3 text-sm"
-        : "whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]"}>
-        <MessagePrimitive.Parts components={{ Text: MessageText }} />
+        : "min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere]"}>
+        <CopyResultContext.Provider value={beginCopy}>
+          <MessagePrimitive.Parts components={{ Text: MessageText }} />
+        </CopyResultContext.Provider>
       </div>
       {failure ? (
         <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
@@ -325,6 +336,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
       <ThreadPrimitive.Root className="flex h-full flex-col">
+        <h2 className="sr-only">{t("chat.log")}</h2>
         {findBar}
         <ThreadPrimitive.Viewport
           id={`${composerId}-log`}
