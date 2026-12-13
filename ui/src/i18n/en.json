@@ -16,7 +16,6 @@
   "find.next": "Next match",
   "find.close": "Close find",
   "copy.reply_label": "Copy reply",
-  "copy.copy": "Copy",
   "copy.copied": "Copied",
   "copy.failed": "Couldn't copy. Select the text and copy it yourself.",
   "tabs.titled": "Task {{number}} · {{folder}}",

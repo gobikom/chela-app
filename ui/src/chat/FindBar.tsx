@@ -85,6 +85,13 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
     }
   }
   const active = locate(position);
+  useEffect(() => {
+    if (!selection) return;
+    if (!active) setSelection(undefined);
+    else if (active.messageId !== selection.location.messageId || active.index !== selection.location.index || position !== selection.position) {
+      setSelection({ location: active, position });
+    }
+  }, [active, position, selection]);
 
   function move(delta: number) {
     if (!total) return;

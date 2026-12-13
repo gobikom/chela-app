@@ -37,7 +37,7 @@ export function CopyButton({ label, getText, onResult }: {
   return (
     <button type="button" aria-label={copied ? t("copy.copied") : label} onClick={() => void copy()}
       className="rounded-md border border-control bg-raised px-2 py-1 text-xs font-semibold text-fg motion-safe:transition-colors hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-      {t(copied ? "copy.copied" : "copy.copy")}
+      {copied ? t("copy.copied") : label}
     </button>
   );
 }

@@ -1070,6 +1070,11 @@ describe("find and copy", () => {
     act(() => useStore.setState((state) => ({ messages: state.messages.map((message) => ({ ...message, text: "ONE" })) })));
     expect(announced("1 of 1")).toBeInTheDocument();
     expect(active()?.textContent).toBe("ONE");
+    feed(" one");
+    expect(announced("1 of 2")).toBeInTheDocument();
+    expect(active()?.textContent).toBe("ONE");
+    act(() => useStore.setState({ messages: [] }));
+    expect(announced("No matches")).toBeInTheDocument();
   });
 
   it("highlights literal text without creating elements, and copies the latest whole reply exactly", async () => {
@@ -1108,6 +1113,23 @@ describe("find and copy", () => {
     fireEvent.click(screen.getByRole("button", { name: en["copy.reply_label"] }));
     expect(await screen.findByText(en["copy.failed"], { selector: '[role="status"]' })).toBeVisible();
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it("does not show stale feedback from an earlier clipboard attempt", async () => {
+    userEvent.setup();
+    let finish!: () => void;
+    vi.spyOn(navigator.clipboard, "writeText")
+      .mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("denied"));
+    render(<Chat client={client} />, { wrapper });
+    feed("sample reply");
+    const button = screen.getByRole("button", { name: en["copy.reply_label"] });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    const status = await screen.findByText(en["copy.failed"], { selector: '[role="status"]' });
+    await act(async () => { finish(); });
+    expect(status).toHaveTextContent(en["copy.failed"]);
+    expect(button).toHaveAccessibleName(en["copy.reply_label"]);
   });
 
   it("closes safely when the composer is disabled", () => {
