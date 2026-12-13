@@ -450,13 +450,15 @@ fn start_counted(
 /// Test-only: paths whose reads hold still until removed (a hung mount).
 #[cfg(test)]
 static STALLED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+static RELEASED: std::sync::Condvar = std::sync::Condvar::new();
 
+/// Blocks until the guard of `stall_reads_of(rel)` drops (woken by it; no clock involved).
 #[cfg(test)]
 fn stall(rel: &str) {
-    let held = || STALLED.lock().unwrap().iter().any(|p| p == rel);
-    let end = std::time::Instant::now() + Duration::from_secs(60);
-    while held() && std::time::Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(5));
+    let mut held = STALLED.lock().unwrap();
+    while held.iter().any(|p| p == rel) {
+        held = RELEASED.wait(held).unwrap();
     }
 }
 
@@ -467,6 +469,7 @@ pub(crate) fn stall_reads_of(rel: &str) -> impl Drop + use<> {
     impl Drop for Release {
         fn drop(&mut self) {
             STALLED.lock().unwrap().retain(|p| *p != self.0);
+            RELEASED.notify_all();
         }
     }
     STALLED.lock().unwrap().push(rel.to_owned());

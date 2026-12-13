@@ -547,3 +547,7 @@ Why A: otherwise the files the last turn changed can be missing from the list. S
 - B: reply `error agent_stopped` like the legacy route.
 
 Why A: there is no UI path that sends them, and A changes nothing.
+
+## Accepted residuals (review of PR #284)
+- **(a) Evicted row under socket backpressure (codex 2).** A preview queued while its row was listed can still be delivered after the final folder comparison evicts the row, when the controller socket is under backpressure. This predates #268 and is a list-accuracy issue (owner's #264 rule). A follow-up issue is to be filed. #268 does not change it. Content is fenced at task close (reply task and socket write), not at eviction.
+- **(b) One claimed write after retirement (codex 4).** One previously claimed write can still reach the pipe after retirement (the existing test `one_previously_claimed_write_can_reach_the_pipe_after_retirement`). The after-stop guarantee is at command dispatch (the driver's `claim_command`), not at pipe delivery.

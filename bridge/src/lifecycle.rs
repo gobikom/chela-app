@@ -486,7 +486,7 @@ fn preview_request(
         Ok(pending) => pending,
         Err(refusal) => return reply(out, id, path, Err(refusal)),
     };
-    let (out, changes) = (out.clone(), state.changes.clone());
+    let (out, changes, closing) = (out.clone(), state.changes.clone(), state.closing.clone());
     let source = source.clone();
     tokio::spawn(async move {
         let result = pending.result().await;
@@ -500,6 +500,8 @@ fn preview_request(
             Ok(_) if !listed.files.contains(&path) || source.secret(&path) => {
                 Err(Refusal::NotListed)
             }
+            // No content leaves once the task is closing (#268): the read finished too late.
+            Ok(_) if closing.load(Ordering::Relaxed) => Err(Refusal::Unavailable),
             other => other,
         };
         reply(&out, id, path, result);
@@ -1788,6 +1790,61 @@ mod tests {
         .await
         .expect("the pin was released after the read ended");
         drop(pipe);
+    }
+
+    /// #268: the FIRST request, already in flight when the task starts closing, never delivers text.
+    #[tokio::test]
+    async fn preview_in_flight_at_close_is_never_delivered_as_text() {
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (_pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(4);
+        let (out, mut events) = broadcast::channel(8);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("inflight-close.txt"), "BODY").unwrap();
+        let state = preview_state(dir.path(), &["inflight-close.txt"], true);
+        let closing = state.closing.clone();
+        let _driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        let hold = crate::preview::stall_reads_of("inflight-close.txt");
+        for id in ["first", "probe"] {
+            send.send(UiCommand::Preview {
+                id: id.into(),
+                path: "inflight-close.txt".into(),
+            })
+            .await
+            .unwrap();
+        }
+        // `busy` for the probe proves the first read is in flight (in order, no clock).
+        let busy = timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&busy, UiEvent::Preview { id, refused: Some("busy"), .. } if id == "probe")
+        );
+        closing.store(true, Ordering::Relaxed);
+        drop(hold);
+        let reply = timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reply,
+            UiEvent::Preview {
+                id: "first".into(),
+                path: "inflight-close.txt".into(),
+                text: None,
+                refused: Some("unavailable"),
+            }
+        );
     }
 
     #[tokio::test]

@@ -1151,4 +1151,107 @@ mod tests {
         );
         server.abort();
     }
+
+    /// #268: once the task closes, a preview reply that still carries file text is not written.
+    /// Driven through `serve_controller` itself with polls only: no clock, no race with the fence.
+    #[tokio::test]
+    async fn queued_preview_content_is_not_written_after_close_begins() {
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        let slot = Slot::new(controller.clone(), false);
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut socket = TestSocket::Writable(&reads, &writes, false);
+        let events = controller.events.subscribe();
+        let mut serving = std::pin::pin!(serve_controller(
+            &mut socket,
+            &slot,
+            &ControlRoute::Legacy,
+            events
+        ));
+        // Attach frames (3) and the answer to the fixture's first read; then it waits.
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let before = writes.lock().unwrap().len();
+        // The reply was queued before the close fence was set; the fence is read at the write.
+        controller
+            .events
+            .send(UiEvent::Preview {
+                id: "p1".into(),
+                path: "a.txt".into(),
+                text: Some("SECRET-BODY".into()),
+                refused: None,
+            })
+            .unwrap();
+        fixture.closing.store(true, Ordering::Relaxed);
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), before + 1);
+        let Message::Text(text) = &writes[before] else {
+            panic!("a text frame")
+        };
+        assert!(!text.as_str().contains("SECRET-BODY"));
+        let reply: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        assert_eq!(
+            reply,
+            serde_json::json!({"type":"preview","id":"p1","path":"","refused":"unavailable"})
+        );
+    }
+
+    /// #268 S15: a legacy socket attached after the stop is told the stop and is not offered a preview.
+    #[tokio::test]
+    async fn legacy_reattach_after_stop_refuses_preview_with_its_id() {
+        let (mut task, port, server) = legacy_fixture().await;
+        task.controller
+            .stopped
+            .send_replace(Some(crate::protocol::StopReason::ChelaEnded));
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "agent_stopped");
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"preview","id":"p9","path":"a.txt"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::json!({"type":"error","code":"agent_stopped","id":"p9"})
+        );
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+        server.abort();
+    }
+
+    /// #268: a managed socket ends (4001) once the driver is gone, so a stopped task's socket does not linger.
+    #[tokio::test]
+    async fn managed_socket_ends_when_the_driver_is_gone() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Routes::default());
+        let task = fixture();
+        assert!(routes.install(1, task.controller.clone()));
+        let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut socket = connect(port, "0000000000000001", true).await.unwrap();
+        assert_eq!(frame(&mut socket).await["type"], "approval_status");
+        assert_eq!(frame(&mut socket).await, info());
+        assert_eq!(frame(&mut socket).await, no_changes());
+        drop(task.received);
+        let close = timeout(LIMIT, async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let ClientMessage::Close(Some(frame)) = message {
+                    return Some(u16::from(frame.code));
+                }
+            }
+            None
+        })
+        .await
+        .unwrap();
+        assert_eq!(close, Some(4001));
+        server.abort();
+    }
 }

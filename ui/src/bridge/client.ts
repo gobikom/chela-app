@@ -30,6 +30,11 @@ export type Client = {
   retry: () => void;
   /** Retire the client but let an already-open socket deliver its final frames. */
   drain: () => void;
+  /**
+   * The task is known to be stopped (a snapshot says so) though no `agent_stopped` came: cancel any queued redial and
+   * never dial again, but leave an open socket alone, since a preview may still use it (#268).
+   */
+  halt: () => void;
   close: () => void;
 };
 
@@ -110,6 +115,16 @@ export function connect({
       disconnect();
       store().setConnection("terminal");
     }
+  };
+
+  const halt = () => {
+    if (closed || retired || stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    timer = undefined;
+    clearTimeout(stable);
+    // No socket to carry a preview: the retry that was queued will not come.
+    if (!ws) store().setConnection("terminal");
   };
 
   // One preview request is in flight at a time: when it settles, only the latest waiting pick is sent (with its own id).
@@ -272,6 +287,7 @@ export function connect({
       dial();
     },
     drain,
+    halt,
     close: () => {
       closed = true;
       clearTimeout(timer);

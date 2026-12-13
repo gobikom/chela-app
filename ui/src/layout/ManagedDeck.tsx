@@ -90,7 +90,9 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
   useLayoutEffect(() => {
     if (task.phase === "stopped") {
       // The socket stays open for a preview until the task closes (the bridge ends it); it no longer redials.
-      if (!active.current) store.getState().setConnection("terminal");
+      // No `agent_stopped` may have arrived (an abnormal disconnect): cancel any queued redial, keep an open socket.
+      if (active.current) active.current.halt();
+      else store.getState().setConnection("terminal");
     } else if (url && ready) {
       const { connection, stopped } = store.getState();
       if (!active.current && connection !== "terminal" && stopped === null) {

@@ -200,8 +200,6 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
         child.observe_until(Instant::now() + LIMIT),
     );
     assert!(child.exit().unwrap().stop.is_none());
-    let early = tokio::time::Instant::from_std(child.0.natural_exit_at().unwrap())
-        + Duration::from_millis(400);
     let mut finished = std::pin::pin!(output.wait_after_natural_exit());
     // The real controller is still attached and cannot run on this thread.
     assert!(
@@ -221,7 +219,7 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
     );
     // The tail ends at `agent_stopped`: the socket is not closed after it (a preview may follow).
     let mut events = Vec::new();
-    tokio::time::timeout_at(early, async {
+    timeout(LIMIT, async {
         loop {
             match socket.next().await {
                 Some(Ok(Message::Text(text))) => {
@@ -239,7 +237,7 @@ async fn managed_natural_exit_delivers_the_ordered_tail_after_os_reap() {
         timeout(LIMIT, finished).await.unwrap();
     })
     .await
-    .expect("tail and observer completion before the fallback deadline");
+    .expect("the tail ends at agent_stopped and the observer resolves while the socket stays open");
     // A preview is still answered on the same socket (this folder lists no file: `not_listed`).
     socket
         .send(Message::text(

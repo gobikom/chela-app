@@ -273,9 +273,11 @@ impl ControlRoute {
             if controller.is_closing() {
                 return;
             }
+            // The driver ending (no receiver left) also ends the socket: nothing can answer on it.
             if let Self::Managed(listener_closed) = self
                 && (listener_closed.load(Ordering::Relaxed)
-                    || controller.managed_stopping.load(Ordering::Relaxed))
+                    || controller.managed_stopping.load(Ordering::Relaxed)
+                    || controller.commands.is_closed())
             {
                 return;
             }
@@ -414,6 +416,9 @@ async fn serve_controller<S, E>(
     S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
     E: std::fmt::Display,
 {
+    // A legacy socket attached after chela's stop (a re-attach) is not offered a preview (#268, S15);
+    // only the socket that was open at the stop keeps one. A managed generation cannot re-attach at all.
+    let attached_after_stop = !route.managed() && slot.0.stopped.borrow().is_some();
     let mut approval = slot.0.approval.subscribe();
     let mut changes = slot.0.changes.subscribe();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
@@ -473,6 +478,8 @@ async fn serve_controller<S, E>(
     }
     loop {
         let mut final_event = false;
+        // The id of a preview reply that carries file text: it is not written once the task closes.
+        let mut content_of: Option<String> = None;
         let replies: Vec<String> = tokio::select! {
             frame = socket.next() => match frame {
                 Some(Ok(Message::Binary(_))) if route.managed() && route.rejects(&slot.0) => vec![],
@@ -483,6 +490,9 @@ async fn serve_controller<S, E>(
                         && !(matches!(command, UiCommand::Preview { .. })
                             && !route.rejects_preview(&slot.0)) => vec![],
                     Err(_) if route.managed() && route.rejects(&slot.0) => vec![],
+                    Ok((UiCommand::Preview { id, .. }, _)) if attached_after_stop => {
+                        vec![error_json_for("agent_stopped", Some(id.as_str()))]
+                    }
                     Ok((command, receipt)) => {
                         // A `preview` carries its own id: an error that answers it echoes it.
                         let tie = match &command {
@@ -539,6 +549,9 @@ async fn serve_controller<S, E>(
             event = events.recv() => match event {
                 Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
                 Ok(event) => {
+                    if let UiEvent::Preview { id, text: Some(_), .. } = &event {
+                        content_of = Some(id.clone());
+                    }
                     final_event = route.managed() && matches!(event, UiEvent::AgentStopped { .. });
                     vec![to_json(&event)]
                 },
@@ -562,6 +575,17 @@ async fn serve_controller<S, E>(
             },
         };
         for json in replies {
+            // Checked at the write itself: once the close begins, no file text goes out (an id-tied
+            // refusal does instead).
+            let json = match &content_of {
+                Some(id) if slot.0.closed_for_preview() => to_json(&UiEvent::Preview {
+                    id: id.clone(),
+                    path: String::new(),
+                    text: None,
+                    refused: Some("unavailable"),
+                }),
+                _ => json,
+            };
             if socket.send(Message::text(json)).await.is_err() {
                 return;
             }
