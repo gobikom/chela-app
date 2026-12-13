@@ -1,6 +1,7 @@
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
+  MessagePartPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
   useExternalStoreRuntime,
@@ -9,7 +10,7 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
@@ -24,7 +25,10 @@ import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
 import { TipButton } from "../ui/Tooltip";
 import { ApprovalCard } from "./ApprovalCard";
+import { COPY_FEEDBACK_MS, CopyButton, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
+import { FindProvider, useFind } from "./FindBar";
+import { findMatches } from "./find-text";
 import { Thinking } from "./Thinking";
 
 const convert = (m: Message): ThreadMessageLike => ({
@@ -34,11 +38,48 @@ const convert = (m: Message): ThreadMessageLike => ({
   metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure } },
 });
 
-const textOf = (message: AppendMessage) =>
+const textOf = (message: Pick<AppendMessage, "content">) =>
   message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 
-function Bubble({ who, taskScoped }: { who: "chat.you" | "chat.chela"; taskScoped: boolean }) {
+function MessageText({ text }: { text: string }) {
+  const messageId = useAuiState((s) => s.message.id);
+  const { query, active, register } = useFind();
+  const matches = useMemo(() => findMatches(text, query), [text, query]);
+  const index = active?.messageId === messageId ? active.index : undefined;
+  const activeMark = useRef<HTMLElement>(null);
+  useEffect(() => { register(messageId, matches.length); }, [messageId, matches.length, register]);
+  useEffect(() => () => register(messageId, 0), [messageId, register]);
+  const activeStart = index === undefined ? undefined : matches[index]?.start;
+  useEffect(() => {
+    if (activeStart !== undefined) activeMark.current?.scrollIntoView?.({ block: "nearest" });
+  }, [index, activeStart]);
+
+  return (
+    <p style={{ whiteSpace: "pre-line" }}>
+      {matches.length === 0 ? <MessagePartPrimitive.Text /> : (
+        <>
+          {matches.map(({ start, end }, i) => (
+            <Fragment key={start}>
+              {text.slice(matches[i - 1]?.end ?? 0, start)}
+              <mark ref={index === i ? activeMark : undefined} data-active={index === i ? "" : undefined}
+                className={`rounded-sm bg-warn/30 text-fg${index === i ? " outline outline-2 outline-accent" : ""}`}>
+                {text.slice(start, end)}
+              </mark>
+            </Fragment>
+          ))}
+          {text.slice(matches.at(-1)!.end)}
+        </>
+      )}
+      <MessagePartPrimitive.InProgress>
+        <span style={{ fontFamily: "revert" }}>{" \u25CF"}</span>
+      </MessagePartPrimitive.InProgress>
+    </p>
+  );
+}
+
+function Bubble({ who, taskScoped, onCopy }: { who: "chat.you" | "chat.chela"; taskScoped: boolean; onCopy: (result: CopyResult) => void }) {
   const { t } = useTranslation();
+  const aui = useAui();
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
@@ -53,13 +94,15 @@ function Bubble({ who, taskScoped }: { who: "chat.you" | "chat.chela"; taskScope
   return (
     <MessagePrimitive.Root className={user ? "mb-4 flex flex-col items-end" : "mb-4"}>
       {user ? <p className="sr-only">{t(who)}</p> : (
-        <p className="mb-1 flex items-center gap-1.5 text-xs text-muted">
-          <span aria-hidden="true" className="font-mono text-accent">❯</span>{t(who)}
-        </p>
+        <div className="mb-1 flex items-center gap-1.5 text-xs text-muted">
+          <p className="flex items-center gap-1.5"><span aria-hidden="true" className="font-mono text-accent">❯</span>{t(who)}</p>
+          {!empty && <CopyButton label={t("copy.reply_label")} onResult={onCopy}
+            getText={() => textOf(aui.message().getState())} />}
+        </div>
       )}
       <div className={user ? "max-w-[80%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-line bg-raised px-4 py-3 text-sm"
         : "whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]"}>
-        <MessagePrimitive.Parts />
+        <MessagePrimitive.Parts components={{ Text: MessageText }} />
       </div>
       {failure ? (
         <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
@@ -83,10 +126,11 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
+  visible?: boolean;
   taskScoped?: boolean;
   showStopHint?: boolean;
   /** The chips under the message box (a task's locked folder and Safety, its model, Skills). */
@@ -123,10 +167,19 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
   const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
 
+  const [toast, setToast] = useState<CopyResult | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+  const onCopy = useCallback((result: CopyResult) => {
+    clearTimeout(toastTimer.current);
+    setToast(result);
+    toastTimer.current = setTimeout(() => setToast(null), COPY_FEEDBACK_MS);
+  }, []);
+  const { section } = useSection();
   const components = useMemo(() => ({
-    UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} />,
-    AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} />,
-  }), [taskScoped]);
+    UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} onCopy={onCopy} />,
+    AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} onCopy={onCopy} />,
+  }), [taskScoped, onCopy]);
   const restoreDraft = useRef<((text: string) => void) | null>(null);
   // The browser says there is no network: Send is refused (with its reason) and Enter keeps the draft. Stop still works.
   const online = useOnline();
@@ -264,8 +317,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <DraftKeeper keep={restoreDraft} />
+      <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
+        {(findBar, searching, findAnnouncement) => (
       <ThreadPrimitive.Root className="flex h-full flex-col">
+        {findBar}
         <ThreadPrimitive.Viewport
+          id={`${composerId}-log`}
+          autoScroll={!searching}
+          scrollToBottomOnRunStart={!searching}
           ref={conversation}
           tabIndex={0}
           role="log"
@@ -340,6 +399,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div aria-live="polite" className="sr-only">
           {askAnnounce}
         </div>
+        {findAnnouncement}
+        <div role="status" className={toast ? `mx-4 self-end rounded-md border border-line bg-raised px-2 py-1 text-xs ${toast === "failed" ? "text-warn" : "text-fg"}` : "sr-only"}>
+          {toast === "copied" ? t("copy.copied") : toast === "failed" ? t("copy.failed") : ""}
+        </div>
         <ComposerPrimitive.Root className={`m-3 ${COMPOSER_BOX} focus-within:outline focus-within:outline-2 focus-within:outline-accent`}>
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
@@ -375,6 +438,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           </div>
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
+        )}
+      </FindProvider>
     </AssistantRuntimeProvider>
   );
 }

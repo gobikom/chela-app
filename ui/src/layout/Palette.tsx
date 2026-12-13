@@ -54,7 +54,7 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
 }
 
 /** A dialog is open and is not the palette itself: a modal (Welcome) or a chip's popover (folder / safety, model), which are non-modal `role=dialog` layers. */
-function otherModalOpen(): boolean {
+export function otherModalOpen(): boolean {
   return document.querySelector('[aria-modal="true"]:not([data-palette]), [role="dialog"]:not([data-palette]), dialog[open]') !== null;
 }
 

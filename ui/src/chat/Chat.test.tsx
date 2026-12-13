@@ -224,7 +224,7 @@ describe("Chat", () => {
     render(<Chat client={client} />, { wrapper });
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     act(() => useStore.getState().setConnection("failed"));
-    expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+    expect(screen.getByText(en["status.failed"])).toHaveAttribute("role", "status");
     client.retry.mockImplementationOnce(() => { useStore.getState().setConnection("connecting"); });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
@@ -290,14 +290,14 @@ describe("Chat", () => {
         act(() => useStore.getState().setConnection(c));
         expect(screen.queryByText(/Connected/)).toBeNull();
       }
-      expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+      expect(screen.getByText(en["status.failed"])).toHaveAttribute("role", "status");
     });
 
     it("yields to an error on an open socket and returns when the error clears", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().fail("send_failed"));
       expect(screen.queryByText(/Connected/)).toBeNull();
-      expect(screen.getByRole("status")).toHaveTextContent("That message was not sent.");
+      expect(screen.getByText(en["error.send_failed"])).toHaveAttribute("role", "status");
       act(() => useStore.getState().addUser("again"));
       expect(screen.getByText("Connected")).toBeInTheDocument();
     });

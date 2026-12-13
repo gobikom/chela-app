@@ -132,6 +132,7 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
               client={ready ? (client ?? offline) : offline}
               composerId={initial ? "composer-input" : `composer-${task.task}`}
               interactive={ready && client !== null}
+              visible={selected && section === "tasks"}
               taskScoped
               showStopHint={ready || task.phase === "stopped"}
               bar={<><TaskContextChip /><SkillsChip /><TaskModelLabel /></>}
