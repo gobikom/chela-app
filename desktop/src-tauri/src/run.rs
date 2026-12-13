@@ -11,7 +11,7 @@ use crate::{
     nav,
     preferences::PreferencesStore,
     settings::{SettingsError, SettingsStore},
-    setup_cmd, stop_log,
+    setup_check, setup_cmd, stop_log,
 };
 #[cfg(all(test, target_os = "linux"))]
 use chela_bridge::app::TaskStart;
@@ -20,8 +20,8 @@ use chela_bridge::app::{self, Running};
 use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{
-        ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver, TaskPending,
-        TaskReady, Teardown, TextSize, Theme, WorkFolder,
+        ChelaVersion, ChildObservation, Config, Disposition, Startup, TaskCommand, TaskDriver,
+        TaskPending, TaskReady, Teardown, TextSize, Theme, WorkFolder,
     },
 };
 use std::{
@@ -510,6 +510,7 @@ async fn observe<T>(
 
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
 /// `sign_in`: the help for a `sign_in_required` failure ([`setup_cmd::sign_in_help`]).
+#[allow(clippy::result_large_err)] // Keep the refused startup owned by the admission path.
 fn on_ready(
     handle: &AppHandle,
     ready: Result<TaskReady, String>,
@@ -544,11 +545,16 @@ fn on_ready(
         smoke_status("ready late");
         return;
     };
+    let version = ready.chela_version();
+    let mut cwd = None;
     let activated = {
         // Attaching starts the task controller and requires the runtime context.
         let rt = tauri::async_runtime::handle();
         let _ctx = rt.inner().enter();
-        life.activate(|startup| managed(handle).attach(id, startup, ready))
+        life.activate(|startup| {
+            cwd = startup.canonical_work_folder().map(Path::to_path_buf);
+            managed(handle).attach(id, startup, ready)
+        })
     };
     smoke_status(match &activated {
         Activated::Published => "ready published",
@@ -560,6 +566,9 @@ fn on_ready(
             Some((url, port)) => {
                 managed(handle).publish(life);
                 build_chat(handle, &url, port);
+                if let Some(cwd) = cwd {
+                    schedule_setup_check(handle.clone(), cwd, version);
+                }
             }
             None => fail(handle, life.end(), "the bridge did not report its address"),
         },
@@ -569,6 +578,24 @@ fn on_ready(
             stop_log::warning("chela-app: chela became ready after the attempt ended\n".into())
         }
     }
+}
+
+fn schedule_setup_check(handle: AppHandle, cwd: PathBuf, version: Option<ChelaVersion>) {
+    let reads_file = reads_config_file();
+    let config_dir = reads_file
+        .then(|| handle.path().app_config_dir().ok())
+        .flatten();
+    tauri::async_runtime::spawn(async move {
+        let Some(check) = setup_check::gather(config_dir, reads_file, cwd, version).await else {
+            return;
+        };
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if managed(&app).set_setup_check(check) {
+                managed(&app).publish(life(&app));
+            }
+        });
+    });
 }
 
 fn schedule_management(handle: AppHandle) {
@@ -733,6 +760,7 @@ fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending, folder: Optio
     });
 }
 
+#[allow(clippy::result_large_err)] // Keep the refused startup owned by the admission path.
 fn on_task_ready(
     handle: &AppHandle,
     id: TaskId,
