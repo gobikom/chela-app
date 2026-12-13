@@ -65,7 +65,7 @@ export function Markdown({ tree, matches, activeIndex, activeRef, beginCopy }: {
       case "hr": return <hr className="my-2 border-line" />;
       case "br": return <br />;
       case "literalBlock": return <p className="my-2 whitespace-pre-wrap">{draw(node.body)}</p>;
-      case "codespan": return <code className="whitespace-pre-wrap rounded-[6px] border border-line bg-ctl px-1 font-mono text-[13.5px]">
+      case "codespan": return <code className="whitespace-pre-wrap rounded-[6px] border border-line bg-ctl px-1 font-mono text-13.5">
         <bdi dir="ltr">{draw(node.body)}</bdi>
       </code>;
       case "code": return <div className="my-2 rounded-md border border-line bg-panel">
@@ -75,7 +75,7 @@ export function Markdown({ tree, matches, activeIndex, activeRef, beginCopy }: {
           </bdi>
           <CopyButton icon label={t("copy.code_label")} getText={() => node.text} beginCopy={beginCopy} />
         </div>
-        <pre dir="ltr" className="overflow-x-auto p-3 font-mono text-[13.5px]" tabIndex={0}><code><bdi dir="ltr">{draw(node.body)}</bdi></code></pre>
+        <pre dir="ltr" className="overflow-x-auto p-3 font-mono text-13.5" tabIndex={0}><code><bdi dir="ltr">{draw(node.body)}</bdi></code></pre>
       </div>;
       case "link": return <>{children(node.children)}<bdi dir="ltr" data-md="url" className="select-text text-muted">{draw(node.url)}</bdi></>;
       case "image": return <span data-md="image" className="flex items-baseline gap-1.5 text-muted">

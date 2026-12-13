@@ -18,7 +18,7 @@ export function Page({ title, intro, heading, children }: {
       <div className="mx-auto flex w-full max-w-[900px] flex-col gap-[22px] px-9 pb-16 pt-7">
         <div className="flex min-w-0 flex-col">
           <h1 ref={heading} tabIndex={-1} className="h1 outline-none">{title}</h1>
-          {intro && <span className="text-[13px] text-muted">{intro}</span>}
+          {intro && <span className="text-13 text-muted">{intro}</span>}
         </div>
         {children}
       </div>

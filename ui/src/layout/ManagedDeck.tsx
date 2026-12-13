@@ -514,7 +514,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
               aria-controls={`panel-${task.task}`}
               aria-selected={on}
               title={`${title} — ${words}`}
-              className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-[13px] font-medium motion-safe:transition-colors hover:bg-ctl hover:text-fg ${on ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}
+              className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-13 font-medium motion-safe:transition-colors hover:bg-ctl hover:text-fg ${on ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}
               tabIndex={selected ? 0 : -1}
               onClick={() => { setRequested(task.task); show("tasks"); }}
               onKeyDown={(event) => {

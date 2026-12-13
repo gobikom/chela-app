@@ -53,14 +53,14 @@ function allowKeys(): string {
 /** v6 `kbd`: the shortcut hint inside a button. Full colour (no opacity) so it keeps the button's contrast. */
 function Kbd({ children }: { children: string }) {
   return (
-    <kbd aria-hidden="true" className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] font-normal leading-[1.3]">
+    <kbd aria-hidden="true" className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 font-normal leading-[1.3]">
       {children}
     </kbd>
   );
 }
 
 const button =
-  "inline-flex min-h-[34px] items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-[13.5px] " +
+  "inline-flex min-h-[34px] items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-13.5 " +
   "motion-safe:transition-colors aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 
 const pre = "m-0 whitespace-pre-wrap rounded-[12px] border border-line bg-bg px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]";
@@ -161,24 +161,24 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       className="mb-4 flex min-w-0 flex-col gap-[10px] rounded-[16px] border border-warn/35 bg-gradient-to-b from-warn/[.06] to-transparent p-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-warn/[.12] px-[9px] py-0.5 text-xs font-semibold leading-normal text-warn">
-          <span aria-hidden="true" className="w-3 text-center text-[11px] leading-none">!</span>
+          <span aria-hidden="true" className="w-3 text-center text-11 leading-none">!</span>
           {t("approval.chip")}
         </span>
         {total > 1 && <span id={position} className="text-xs text-muted">{t("approval.position", { index, total })}</span>}
       </div>
       <h2 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h2>
-      <p className="m-0 text-[13.5px] text-text2">{t(`approval.caution.${ask.kind}`)}</p>
-      {notWhole && <p id={partial} className="m-0 text-[13.5px] text-warn">{t(warning)}</p>}
+      <p className="m-0 text-13.5 text-text2">{t(`approval.caution.${ask.kind}`)}</p>
+      {notWhole && <p id={partial} className="m-0 text-13.5 text-warn">{t(warning)}</p>}
       {visible && (
         <>
           <button type="button" aria-expanded={open} aria-controls={details} aria-disabled={sending || undefined}
             onClick={() => { if (!sending) setOpen((v) => !v); }}
-            className="inline-flex min-h-[28px] items-center self-start whitespace-nowrap rounded-[8px] border border-control bg-transparent px-2 text-[13px] text-muted hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-50">
+            className="inline-flex min-h-[28px] items-center self-start whitespace-nowrap rounded-[8px] border border-control bg-transparent px-2 text-13 text-muted hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-50">
             {t(open ? "approval.hide" : "approval.show")}
           </button>
           {open && view !== null && (
             <div id={details} className="flex min-w-0 flex-col gap-1">
-              {view.kind === "unsafe" ? <p className="m-0 text-[13.5px] text-warn">{t("approval.unsafe_details")}</p> : (
+              {view.kind === "unsafe" ? <p className="m-0 text-13.5 text-warn">{t("approval.unsafe_details")}</p> : (
                 <>
                   {view.kind === "whole" ? (
                     <pre className={pre}><bdi dir="ltr">{view.text}</bdi></pre>
@@ -204,8 +204,8 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
           className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
           {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
         </button>
-        {sending && <span role="status" className="text-[13px] text-muted">{t("approval.sending")}</span>}
-        {stopping && !sending && <span role="status" className="text-[13px] text-muted">{t("approval.stopping")}</span>}
+        {sending && <span role="status" className="text-13 text-muted">{t("approval.sending")}</span>}
+        {stopping && !sending && <span role="status" className="text-13 text-muted">{t("approval.stopping")}</span>}
         <span className="grow" />
         <button type="button" aria-disabled={blocked || undefined} aria-keyshortcuts="Escape" onClick={() => answer("reject")}
           className={`${button} border border-control bg-ctl px-3.5 font-medium text-bad hover:bg-ctl-h`}>

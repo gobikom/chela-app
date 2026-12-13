@@ -6,14 +6,14 @@ import { PopoverPanel } from "./PopoverPanel";
 import { TipButton } from "../ui/Tooltip";
 import { usePreferences } from "./preferences";
 
-const CHIP = "inline-flex min-h-[30px] max-w-[220px] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-[12.5px] font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
+const CHIP = "inline-flex min-h-[30px] max-w-[220px] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
 const NOTE = "px-2.5 py-1 text-xs text-muted";
 
 /** One-letter mark of a service, drawn beside the model name (decoration: the service is also named in words). */
 function Mark({ letter }: { letter: string }) {
   // Drawn by CSS, not DOM text: the chip's name already says the service, and a visible letter that is not in that name
   // fails WCAG 2.5.3 (Label in Name).
-  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-[10px] font-extrabold text-accent-t after:content-[attr(data-letter)]" />;
+  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-10 font-extrabold text-accent-t after:content-[attr(data-letter)]" />;
 }
 
 /**
@@ -59,7 +59,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
   const service = t(`ai.provider.${selected.provider}`);
   if (!choice.canChoose) {
     return (
-      <span data-chip="model" title={selected.id} className="inline-flex min-h-[30px] items-center gap-1.5 px-2.5 text-[12.5px] text-text2">
+      <span data-chip="model" title={selected.id} className="inline-flex min-h-[30px] items-center gap-1.5 px-2.5 text-12.5 text-text2">
         <Mark letter={service.charAt(0)} />
         <span className="sr-only">{`${t("model.chip_label")}: `}</span>
         <span className="truncate">{name}</span>
@@ -75,15 +75,15 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
         className={CHIP}>
         <Mark letter={service.charAt(0)} />
         <span className="min-w-0 truncate">{name}</span>
-        <span aria-hidden="true" className="text-[10px] text-dim">▾</span>
+        <span aria-hidden="true" className="text-10 text-dim">▾</span>
       </button>
       {anchor !== null && (
         <PopoverPanel anchor={anchor} label={t("model.for_new")} onClose={() => setAnchor(null)} width={320}>
-          <span id={`${id}-t`} className="px-2.5 pt-1.5 text-[11.5px] font-bold uppercase tracking-[.04em] text-muted">{t("model.for_new")}</span>
+          <span id={`${id}-t`} className="px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted">{t("model.for_new")}</span>
           <div role="radiogroup" aria-labelledby={`${id}-t`} className="flex flex-col gap-px">
             {choice.models.map((model) => (
               <label key={model.id} title={model.id}
-                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
+                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
                 <input type="radio" name={`${id}-model`} value={model.id} checked={model.id === selected.id}
                   aria-labelledby={`${id}-${model.id}-n`}
                   onChange={() => { choice.select(model.id); preferences?.change({ model: model.id }); closeToChip(); }}
@@ -114,7 +114,7 @@ export function TaskModelLabel() {
   const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
   return (
     <TipButton data-chip="task-model" title={info.model} reason={t("model.fixed")} side="above-start"
-      className="inline-flex min-h-[30px] cursor-not-allowed items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] text-text2">
+      className="inline-flex min-h-[30px] cursor-not-allowed items-center gap-1.5 rounded-[9px] px-2.5 text-12.5 text-text2">
       {service !== null && <Mark letter={service.charAt(0)} />}
       <span className="sr-only">{`${t("model.chip_label")}: `}</span>
       <span className="truncate">{modelLabel(info.model)}</span>

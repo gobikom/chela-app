@@ -260,11 +260,11 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
           aria-haspopup="listbox" aria-activedescendant={shown.length > 0 ? optionId(active) : undefined} autoComplete="off" spellCheck={false}
           placeholder={t("palette.placeholder")} value={query}
           onChange={(event) => { setQuery(event.target.value); setIndex(0); }}
-          className="w-full border-0 border-b border-line bg-transparent px-4 py-3.5 text-[15px] text-fg outline-none placeholder:text-muted focus-visible:outline-none focus-visible:[box-shadow:inset_0_-2px_0_hsl(var(--accent))] forced-colors:focus-visible:outline forced-colors:focus-visible:outline-2 forced-colors:focus-visible:-outline-offset-2 forced-colors:focus-visible:outline-[Highlight]" />
+          className="w-full border-0 border-b border-line bg-transparent px-4 py-3.5 text-15 text-fg outline-none placeholder:text-muted focus-visible:outline-none focus-visible:[box-shadow:inset_0_-2px_0_hsl(var(--accent))] forced-colors:focus-visible:outline forced-colors:focus-visible:outline-2 forced-colors:focus-visible:-outline-offset-2 forced-colors:focus-visible:outline-[Highlight]" />
         {shown.length > 0 && <div id={listId} role="listbox" aria-label={t("palette.label")} className="min-h-0 overflow-auto p-1.5">
           {groups.map((g) => (
             <div key={g.group} role="group" aria-labelledby={`${uid}-h-${g.group}`}>
-              <span id={`${uid}-h-${g.group}`} data-palette-heading className="block px-2.5 pb-1 pt-2 text-[11.5px] font-bold uppercase tracking-[.06em] text-muted">{labels[g.group]}</span>
+              <span id={`${uid}-h-${g.group}`} data-palette-heading className="block px-2.5 pb-1 pt-2 text-11.5 font-bold uppercase tracking-[.06em] text-muted">{labels[g.group]}</span>
               {g.items.map((item, offset) => {
                 const n = g.first + offset;
                 const on = n === active;
@@ -300,5 +300,5 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
 }
 
 function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] leading-[1.3]">{children}</kbd>;
+  return <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{children}</kbd>;
 }

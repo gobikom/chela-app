@@ -45,7 +45,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
   const quiet = state.status === "ready" && state.fault === null && !alarm;
   const notice = (
     <>
-      <p ref={status} role="status" tabIndex={-1} className={quiet ? "sr-only" : `shrink-0 px-5 py-1.5 text-[13px] ${alarm ? "text-warn" : "text-muted"}`}>
+      <p ref={status} role="status" tabIndex={-1} className={quiet ? "sr-only" : `shrink-0 px-5 py-1.5 text-13 ${alarm ? "text-warn" : "text-muted"}`}>
         {[
           t(`tabs.manager.${state.status}`),
           state.fault === "protocol" && t("tabs.manager.protocol"),

@@ -15,7 +15,7 @@ function UndoAll() {
   const { t } = useTranslation();
   return (
     <TipButton label={t("changes.undo_all")} reason={t("changes.undo_needs_update")} side="below-end"
-      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-dashed border-line2 bg-transparent px-3.5 text-[13.5px] font-medium text-dim opacity-70">
+      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-dashed border-line2 bg-transparent px-3.5 text-13.5 font-medium text-dim opacity-70">
       <Icon name="undo" size={14} />
       {t("changes.undo_all")}
     </TipButton>
@@ -77,7 +77,7 @@ function FolderCards({ files, labelledBy }: { files: string[]; labelledBy: strin
         <li key={dir} className="flex min-w-0 flex-col gap-1 rounded-[14px] border border-line bg-card p-2.5">
           <span className="flex min-w-0 items-center gap-2">
             <span aria-hidden="true" className="text-accent"><Icon name="folder" size={15} /></span>
-            {dir ? <Path text={dir} className="min-w-0 flex-1 text-[12.5px] font-semibold" /> : <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold">{t("changes.folder_root")}</span>}
+            {dir ? <Path text={dir} className="min-w-0 flex-1 text-12.5 font-semibold" /> : <span className="min-w-0 flex-1 truncate text-12.5 font-semibold">{t("changes.folder_root")}</span>}
           </span>
           <span className="text-xs text-muted">{t("changes.group_count", { count })}</span>
         </li>
@@ -103,7 +103,7 @@ function Group({ group, view, showPaths, picked, onOpen }: {
           {tabTitle(group.number, group.folder, group.name, true)}
           <span className="sr-only">{`, ${stateLabel(group.state)}`}</span>
         </h2>
-        <span className="text-[13px] text-muted">{group.readOnly ? t("safety.read_only") : t("changes.group_count", { count: total })}</span>
+        <span className="text-13 text-muted">{group.readOnly ? t("safety.read_only") : t("changes.group_count", { count: total })}</span>
         <span className="flex-1" />
         {total > 0 && <UndoAll />}
       </div>
@@ -128,17 +128,17 @@ function Preview({ path, state }: { path: string | null; state: ChangesGroup["pr
   const text = path !== null && state?.path === path && state.status === "text" ? state.text : null;
   // Mapping up to 64 KiB is done once per text, not on every render.
   const parts: PreviewPart[] = useMemo(() => (text === null ? [] : visible(text)), [text]);
-  if (path === null) return <p className="m-6 rounded-[14px] border border-dashed border-line2 p-[22px] text-center text-[13px] text-muted">{t("changes.preview.pick")}</p>;
+  if (path === null) return <p className="m-6 rounded-[14px] border border-dashed border-line2 p-[22px] text-center text-13 text-muted">{t("changes.preview.pick")}</p>;
   const { name } = splitPath(path);
   const shown = state?.path === path ? state : null;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="border-b border-line px-4 py-3"><Path text={name} className="text-sm font-semibold" /></div>
       <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
-        {(shown === null || shown.status === "loading") && <p role="status" className="m-0 text-[13px] text-muted">{t("changes.preview.loading")}</p>}
-        {shown?.status === "refused" && <p role="status" className="m-0 text-[13px] text-text2">{t(`changes.preview.${shown.code}`)}</p>}
+        {(shown === null || shown.status === "loading") && <p role="status" className="m-0 text-13 text-muted">{t("changes.preview.loading")}</p>}
+        {shown?.status === "refused" && <p role="status" className="m-0 text-13 text-text2">{t(`changes.preview.${shown.code}`)}</p>}
         {shown?.status === "text" && (parts.length === 0
-          ? <p role="status" className="m-0 text-[13px] text-muted">{t("changes.preview.empty")}</p>
+          ? <p role="status" className="m-0 text-13 text-muted">{t("changes.preview.empty")}</p>
           : (
             <div role="region" aria-labelledby={nameId} tabIndex={0} className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
               <span id={nameId} className="sr-only">{name}</span>
@@ -208,13 +208,13 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex min-w-0 flex-1 flex-col">
               <h1 ref={heading} tabIndex={-1} className="h1 outline-none">{t("changes.title")}</h1>
-              <span className="text-[13px] text-muted max-[1100px]:hidden">{t("changes.intro")}</span>
+              <span className="text-13 text-muted max-[1100px]:hidden">{t("changes.intro")}</span>
             </div>
             <div role="group" aria-label={t("changes.view")} className="inline-flex flex-wrap rounded-[9px] bg-bg p-[3px]">
               {views.map(({ id, label }, index) => (
                 <button key={id} ref={(el) => { segs.current[index] = el; }} type="button" aria-pressed={view === id} onClick={() => setView(id)}
                   onKeyDown={(event) => onSegKey(event, index)}
-                  className={`min-h-[28px] whitespace-nowrap rounded-[7px] px-3 text-[12.5px] font-medium hover:text-fg ${view === id ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}>
+                  className={`min-h-[28px] whitespace-nowrap rounded-[7px] px-3 text-12.5 font-medium hover:text-fg ${view === id ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}>
                   {label}
                 </button>
               ))}
@@ -227,7 +227,7 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
               <option value={ALL}>{t("changes.all_tasks")}</option>
               {changeGroups.map((group) => <option key={group.id} value={group.id}>{tabTitle(group.number, group.folder, group.name, true)}</option>)}
             </select>
-            <p role="status" className="m-0 min-w-0 text-[13px] text-muted">{total > 0 || somethingElse ? t("changes.total", { count: total }) : t("changes.none")}</p>
+            <p role="status" className="m-0 min-w-0 text-13 text-muted">{total > 0 || somethingElse ? t("changes.total", { count: total }) : t("changes.none")}</p>
           </div>
         </div>
         <div role="region" aria-label={t("changes.list_label")} tabIndex={0}
@@ -235,7 +235,7 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
           {shown.length === 0
             ? <p className="m-3 rounded-[14px] border border-dashed border-line2 p-[22px] text-center text-muted">{t("changes.no_tasks")}</p>
             : shown.map((group) => <Group key={group.id} group={group} view={view} showPaths={showPaths} onOpen={openFile} picked={picked?.id === group.id ? picked.path : null} />)}
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px] text-text2">
+          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-line bg-card px-3.5 py-2.5 text-13 text-text2">
             <span aria-hidden="true" className="mt-0.5 text-muted"><Icon name="info" /></span>
             <span>{t("changes.note")}</span>
           </div>

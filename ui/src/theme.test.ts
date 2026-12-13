@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -44,6 +44,14 @@ it("pins exactly one inline stylesheet to its SHA-256 in the bridge's style-src"
 
 it("gives the checked Theme option a system-color border in forced colors without focus or hover", () => {
   expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.theme-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
+});
+
+it("uses scale-aware font sizes instead of hard px text classes", () => {
+  const src = resolve(process.cwd(), "src");
+  const offenders = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"))
+    .filter((file) => /text-\[[0-9.]+px\]/.test(readFileSync(resolve(src, file), "utf8")));
+  expect(offenders).toEqual([]);
 });
 
 it("uses identical light tokens for explicit Light and System on a light OS", () => {

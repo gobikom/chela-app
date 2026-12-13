@@ -19,7 +19,7 @@ function Row({ label, hint, labelId, hintId, children }: { label: string; hint?:
     <div data-row className="flex min-h-[58px] flex-wrap items-center gap-3 px-4 py-3 text-sm">
       <div className="flex min-w-0 grow flex-col">
         <span id={labelId}>{label}</span>
-        {hint && <span id={hintId} className="text-[13px] text-muted">{hint}</span>}
+        {hint && <span id={hintId} className="text-13 text-muted">{hint}</span>}
       </div>
       {children}
     </div>
@@ -47,7 +47,7 @@ export function Settings() {
         {settingsTab === "ai" && <AiServices />}
         {settingsTab === "safety" && (
           <div>
-            <p className="mb-3 text-[13px] text-muted">{t("settings.safety_intro")}</p>
+            <p className="mb-3 text-13 text-muted">{t("settings.safety_intro")}</p>
             <SafetyChoiceSection />
             {preferences?.available && <p className={NOTE}>{t("settings.remembered")}</p>}
           </div>

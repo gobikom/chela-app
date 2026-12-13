@@ -13,7 +13,7 @@ const NOTE = "mt-2 text-sm text-muted";
 /** True only where the sandbox really limits changes to the task folder: not for Full access, not when the level is unknown. */
 function Boundary() {
   const { t } = useTranslation();
-  return <p data-safety-boundary className="mt-3 rounded-xl bg-card px-3.5 py-2.5 text-[13px] text-text2">{t("settings.never_outside")}</p>;
+  return <p data-safety-boundary className="mt-3 rounded-xl bg-card px-3.5 py-2.5 text-13 text-text2">{t("settings.never_outside")}</p>;
 }
 
 /** The one Safety line of the single-task page: what this task started with, read-only. */

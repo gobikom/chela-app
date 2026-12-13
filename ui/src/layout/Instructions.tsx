@@ -9,7 +9,7 @@ export function Instructions() {
   const { t } = useTranslation();
   return (
     <div>
-      <p className="text-[13px] text-muted">{t("instructions.intro")}</p>
+      <p className="text-13 text-muted">{t("instructions.intro")}</p>
       <h2 className={SECTION}>{t("instructions.global_title")}</h2>
       <p className="text-sm">{t("instructions.global")}</p>
       <p className="mt-2"><code className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs text-fg">{GLOBAL_FILE}</code></p>
