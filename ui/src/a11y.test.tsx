@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in EN and TH. color-contrast is not
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
@@ -97,6 +97,37 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       act(() => socket()!.onopen?.());
       await check();
     });
+    it.each([["sample", "find.count"], ["absent", "find.none"]])("find bar after searching for %s", async (query, key) => {
+      const { socket } = cli();
+      act(() => socket()!.onopen?.());
+      act(() => socket()!.frame({ type: "text", text: "sample reply" }));
+      fireEvent.keyDown(document, { key: "f", metaKey: true });
+      const bar = screen.getByRole("search", { name: i18n.t("find.label") });
+      fireEvent.change(within(bar).getByRole("searchbox"), { target: { value: query } });
+      expect(within(bar).getByText(i18n.t(key, { current: 1, total: 1 }))).toBeVisible();
+      await check();
+    });
+    it("reply with a Copied toast", async () => {
+      userEvent.setup();
+      const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+      try {
+        const { socket } = cli();
+        act(() => socket()!.onopen?.());
+        act(() => socket()!.frame({ type: "text", text: "sample reply" }));
+        vi.useFakeTimers();
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: i18n.t("copy.reply_label") })); });
+        // Discard the feedback timers without firing them; axe itself uses real timers.
+        vi.useRealTimers();
+        const toast = screen.getByText(i18n.t("copy.copied"), { selector: '[role="status"]' });
+        expect(toast).toBeVisible();
+        await check();
+        expect(toast).toBeVisible();
+        expect(toast).toHaveTextContent(i18n.t("copy.copied"));
+      } finally {
+        vi.useRealTimers();
+        write.mockRestore();
+      }
+    });
     it("connection failed with Retry", async () => {
       const { store } = cli();
       act(() => store.getState().setConnection("failed"));
@@ -144,6 +175,14 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
   describe("Managed", () => {
     it("no task", async () => {
       managed(choice, []);
+      await check();
+    });
+    it("find bar on the visible task with another task hidden", async () => {
+      managed(choice, [initial, other]);
+      fireEvent.keyDown(document, { key: "f", metaKey: true });
+      const panel = screen.getByRole("tabpanel");
+      expect(within(panel).getByRole("search", { name: i18n.t("find.label") })).toBeVisible();
+      expect(screen.getAllByRole("search", { hidden: true })).toHaveLength(1);
       await check();
     });
     it("two tasks, attention chip on the hidden one", async () => {

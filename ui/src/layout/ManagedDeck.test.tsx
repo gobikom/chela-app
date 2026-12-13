@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -48,6 +48,28 @@ it("exposes one main landmark for the managed workspace, separate from its heade
   // The task tabs live in the header (v6), not in main.
   expect(within(header).getByRole("tablist", { name: "Tasks" })).toBeVisible();
   expect(within(main).getByRole("tabpanel", { name: /^Task 1/ })).toBeVisible();
+});
+
+it("opens find only in the selected task and does not retain searches when switching", async () => {
+  const event = managementEvent(JSON.stringify({ type: "snapshot", tasks: [initial, other] }));
+  if (!event || event.type !== "snapshot") throw new Error("valid fixture");
+  const open = () => new FixtureSocket() as unknown as WebSocket;
+  render(<ManagedDeck token="fixture" connected inFlight={false} startupFailures={[]} open={open}
+    create={vi.fn()} close={vi.fn()} tasks={event.tasks} />);
+  const user = userEvent.setup();
+  const secondTab = screen.getByRole("tab", { name: /^Task 2/ });
+  await user.click(secondTab);
+  fireEvent.keyDown(document, { key: "f", metaKey: true });
+  const panel = screen.getByRole("tabpanel", { name: /^Task 2/ });
+  const input = within(panel).getByRole("searchbox");
+  expect(input).toHaveFocus();
+  expect(screen.getAllByRole("search", { hidden: true })).toHaveLength(1);
+  fireEvent.change(input, { target: { value: "sample" } });
+  await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+  expect(screen.queryByRole("search", { hidden: true })).not.toBeInTheDocument();
+  await user.click(secondTab);
+  fireEvent.keyDown(document, { key: "f", metaKey: true });
+  expect(within(panel).getByRole("searchbox")).toHaveValue("");
 });
 
 it("keeps roving tab focus, selected panel and keyboard activation in sync", async () => {

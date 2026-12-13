@@ -10,6 +10,7 @@ import { Chat } from "./Chat";
 import { parseEvent } from "../protocol";
 import { TaskOwner } from "../bridge/owner";
 import en from "../i18n/en.json";
+import { Palette, PaletteProvider } from "../layout/Palette";
 
 const useStore = createTaskStore();
 const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={useStore}>{children}</TaskOwner>;
@@ -224,7 +225,7 @@ describe("Chat", () => {
     render(<Chat client={client} />, { wrapper });
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     act(() => useStore.getState().setConnection("failed"));
-    expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+    expect(screen.getByText(en["status.failed"])).toHaveAttribute("role", "status");
     client.retry.mockImplementationOnce(() => { useStore.getState().setConnection("connecting"); });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
@@ -290,14 +291,14 @@ describe("Chat", () => {
         act(() => useStore.getState().setConnection(c));
         expect(screen.queryByText(/Connected/)).toBeNull();
       }
-      expect(screen.getByRole("status")).toHaveTextContent("Could not connect to chela.");
+      expect(screen.getByText(en["status.failed"])).toHaveAttribute("role", "status");
     });
 
     it("yields to an error on an open socket and returns when the error clears", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().fail("send_failed"));
       expect(screen.queryByText(/Connected/)).toBeNull();
-      expect(screen.getByRole("status")).toHaveTextContent("That message was not sent.");
+      expect(screen.getByText(en["error.send_failed"])).toHaveAttribute("role", "status");
       act(() => useStore.getState().addUser("again"));
       expect(screen.getByText("Connected")).toBeInTheDocument();
     });
@@ -968,6 +969,260 @@ describe("Chat", () => {
       expect(screen.getByRole("textbox").closest("form")!.querySelector("button"))
         .toBe(screen.getByRole("button", { name: "Send" }));
     });
+  });
+});
+
+describe("find and copy", () => {
+  const findField = () => screen.getByRole<HTMLInputElement>("searchbox", { name: en["find.input"] });
+  const openFind = (key: KeyboardEventInit = { key: "f", metaKey: true }) => fireEvent.keyDown(document, key);
+  const search = (value: string) => fireEvent.change(findField(), { target: { value } });
+  const log = () => screen.getByRole("log");
+  const active = () => log().querySelector("mark[data-active]");
+  const announced = (text: string) => screen.getByText(text, { selector: '[aria-live="polite"]' });
+  const feed = (text: string) => act(() => useStore.getState().apply({ type: "text", text }));
+  const start = () => act(() => useStore.getState().apply({ type: "turn_started" }));
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([{ key: "f", metaKey: true }, { key: "f", ctrlKey: true }, { key: "ด", code: "KeyF", metaKey: true }])(
+    "opens and refocuses find using $key ($code)", (key) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(key.ctrlKey ? "Linux x86_64" : "MacIntel");
+      render(<Chat client={client} />, { wrapper });
+      expect(openFind(key)).toBe(false);
+      expect(findField()).toHaveFocus();
+      expect(announced("No matches")).toBeInTheDocument();
+      search("sample");
+      screen.getByRole("textbox").focus();
+      openFind();
+      expect(findField()).toHaveFocus();
+      expect(findField().selectionStart).toBe(0);
+      expect(findField().selectionEnd).toBe("sample".length);
+    },
+  );
+
+  it("leaves Ctrl+F to the focused composer on macOS", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    render(<Chat client={client} />, { wrapper });
+    const composer = screen.getByRole("textbox");
+    composer.focus();
+    expect(fireEvent.keyDown(composer, { key: "f", code: "KeyF", ctrlKey: true })).toBe(true);
+    expect(composer).toHaveFocus();
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+    expect(fireEvent.keyDown(composer, { key: "f", code: "KeyF", metaKey: true })).toBe(false);
+    expect(findField()).toHaveFocus();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])("leaves composing Find and Escape keys alone (%o)", (ime) => {
+    render(<Chat client={client} />, { wrapper });
+    const composer = screen.getByRole("textbox");
+    composer.focus();
+    const shortcut = { key: "Process", code: "KeyF", metaKey: true, ...ime };
+    expect(fireEvent.keyDown(composer, shortcut)).toBe(true);
+    expect(composer).toHaveFocus();
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+
+    openFind();
+    const field = findField();
+    expect(fireEvent.keyDown(field, { key: "Escape", ...ime })).toBe(true);
+    expect(field).toHaveFocus();
+    expect(findField()).toBe(field);
+    composer.focus();
+    expect(fireEvent.keyDown(composer, shortcut)).toBe(true);
+    expect(composer).toHaveFocus();
+  });
+
+  it("ignores modified shortcuts, dialogs and the open palette", async () => {
+    render(<PaletteProvider><Chat client={client} /><Palette /></PaletteProvider>, { wrapper });
+    for (const key of [{ key: "f" }, { key: "f", metaKey: true, altKey: true }, { key: "f", metaKey: true, shiftKey: true }]) {
+      expect(fireEvent.keyDown(document, key)).toBe(true);
+    }
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    try { expect(openFind()).toBe(true); } finally { dialog.remove(); }
+    fireEvent.keyDown(document, { key: "k", metaKey: true });
+    expect(await screen.findByRole("dialog")).toBeVisible();
+    expect(openFind()).toBe(true);
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+  });
+
+  it("navigates across messages in order, wraps, announces, and ignores IME Enter", async () => {
+    useStore.getState().addUser("one MATCH");
+    render(<Chat client={client} />, { wrapper });
+    start();
+    feed("two match three Match");
+    openFind();
+    search("match");
+    expect(announced("1 of 3")).toBeInTheDocument();
+    expect(active()).toHaveTextContent("MATCH");
+    const field = findField();
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+    expect(announced("1 of 3")).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(announced("2 of 3")).toBeInTheDocument();
+    expect(active()?.textContent).toBe("match");
+    const next = screen.getByRole("button", { name: en["find.next"] });
+    expect(next).toHaveAttribute("aria-controls", log().id);
+    fireEvent.click(next);
+    expect(announced("3 of 3")).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(announced("1 of 3")).toBeInTheDocument();
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(announced("3 of 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: en["find.prev"] }));
+    expect(announced("2 of 3")).toBeInTheDocument();
+  });
+
+  it("scrolls the only hit into view again for Enter, Next, and a query edit at the same offset", () => {
+    const scroll = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    try {
+      render(<Chat client={client} />, { wrapper });
+      feed("only match");
+      openFind();
+      search("match");
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.contexts[0]).toBe(active());
+      fireEvent.keyDown(findField(), { key: "Enter" });
+      expect(scroll).toHaveBeenCalledTimes(2);
+      expect(scroll.mock.contexts[1]).toBe(active());
+      fireEvent.click(screen.getByRole("button", { name: en["find.next"] }));
+      expect(scroll).toHaveBeenCalledTimes(3);
+      expect(scroll.mock.contexts[2]).toBe(active());
+      search("mat");
+      expect(scroll).toHaveBeenCalledTimes(4);
+      expect(scroll.mock.contexts[3]).toBe(active());
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
+  it("closes with Escape or Close and returns focus without stopping the running reply", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    openFind();
+    fireEvent.keyDown(findField(), { key: "Escape" });
+    expect(screen.queryByRole("search")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    expect(client.send).not.toHaveBeenCalled();
+    expect(useStore.getState().running).toBe(true);
+    openFind();
+    fireEvent.click(screen.getByRole("button", { name: en["find.close"] }));
+    expect(screen.getByRole("textbox")).toHaveFocus();
+  });
+
+  it("retains the active match and composer focus when a chunk adds matches, then clamps if it disappears", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    feed("ONE one");
+    openFind();
+    search("one");
+    fireEvent.keyDown(findField(), { key: "Enter" });
+    screen.getByRole("textbox").focus();
+    feed(" One");
+    expect(announced("2 of 3")).toBeInTheDocument();
+    expect(active()?.textContent).toBe("one");
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    act(() => useStore.setState((state) => ({ messages: state.messages.map((message) => ({ ...message, text: "ONE" })) })));
+    expect(announced("1 of 1")).toBeInTheDocument();
+    expect(active()?.textContent).toBe("ONE");
+    feed(" one");
+    expect(announced("1 of 2")).toBeInTheDocument();
+    expect(active()?.textContent).toBe("ONE");
+    act(() => useStore.setState({ messages: [] }));
+    expect(announced("No matches")).toBeInTheDocument();
+  });
+
+  it("highlights literal text without creating elements, and copies the latest whole reply exactly", async () => {
+    vi.useFakeTimers();
+    userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    useStore.getState().addUser("not copied");
+    render(<Chat client={client} />, { wrapper });
+    start();
+    const literal = "<img src=x> กี่\n  ";
+    feed(literal);
+    openFind();
+    search("<img");
+    expect(active()?.textContent).toBe("<img");
+    expect(log().querySelector("img")).toBeNull();
+    search("่");
+    expect(active()?.textContent).toBe("กี่");
+    const button = screen.getByRole("button", { name: en["copy.reply_label"] });
+    feed("last chunk\n");
+    await act(async () => { fireEvent.click(button); });
+    expect(write).toHaveBeenCalledExactlyOnceWith(`${literal}last chunk\n`);
+    expect(screen.getByText(en["copy.copied"], { selector: '[role="status"]' })).toBeVisible();
+    expect(button).toHaveAccessibleName(en["copy.copied"]);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(screen.queryByText(en["copy.copied"])).not.toBeInTheDocument();
+    expect(button).toHaveAccessibleName(en["copy.reply_label"]);
+  });
+
+  it("shows clipboard failure without logging reply text or the error", async () => {
+    userEvent.setup();
+    const reply = "synthetic reply";
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error(reply));
+    const error = vi.spyOn(console, "error");
+    render(<Chat client={client} />, { wrapper });
+    feed(reply);
+    fireEvent.click(screen.getByRole("button", { name: en["copy.reply_label"] }));
+    expect(await screen.findByText(en["copy.failed"], { selector: '[role="status"]' })).toBeVisible();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("does not show stale feedback from an earlier clipboard attempt", async () => {
+    userEvent.setup();
+    let finish!: () => void;
+    vi.spyOn(navigator.clipboard, "writeText")
+      .mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("denied"));
+    render(<Chat client={client} />, { wrapper });
+    feed("sample reply");
+    const button = screen.getByRole("button", { name: en["copy.reply_label"] });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    const status = await screen.findByText(en["copy.failed"], { selector: '[role="status"]' });
+    await act(async () => { finish(); });
+    expect(status).toHaveTextContent(en["copy.failed"]);
+    expect(button).toHaveAccessibleName(en["copy.reply_label"]);
+  });
+
+  it("keeps the shared toast for the latest Copy click across replies", async () => {
+    vi.useFakeTimers();
+    userEvent.setup();
+    let rejectFirst!: (error: Error) => void;
+    let rejectSecond!: (error: Error) => void;
+    vi.spyOn(navigator.clipboard, "writeText")
+      .mockReturnValueOnce(new Promise<void>((_, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(new Promise<void>((_, reject) => { rejectSecond = reject; }));
+    render(<Chat client={client} />, { wrapper });
+    feed("first reply");
+    act(() => useStore.getState().addUser("next prompt"));
+    start();
+    feed("second reply");
+    const [first, second] = screen.getAllByRole("button", { name: en["copy.reply_label"] });
+    if (!first || !second) throw new Error("Expected two reply Copy buttons");
+    fireEvent.click(first);
+    await act(async () => { fireEvent.click(second); });
+    const toast = screen.getByText(en["copy.copied"], { selector: '[role="status"]' });
+    expect(second).toHaveAccessibleName(en["copy.copied"]);
+    await act(async () => { rejectFirst(new Error("denied")); });
+    expect(toast).toHaveTextContent(en["copy.copied"]);
+    expect(first).toHaveAccessibleName(en["copy.reply_label"]);
+    fireEvent.click(second);
+    await act(async () => { rejectSecond(new Error("denied")); });
+    expect(toast).toHaveTextContent(en["copy.failed"]);
+  });
+
+  it("closes safely when the composer is disabled", () => {
+    render(<Chat client={client} interactive={false} />, { wrapper });
+    openFind();
+    fireEvent.keyDown(findField(), { key: "Escape" });
+    expect(log()).toHaveFocus();
   });
 });
 
