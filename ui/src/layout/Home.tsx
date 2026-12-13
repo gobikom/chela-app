@@ -4,6 +4,7 @@ import type { TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 import { HomeComposer } from "./Composer";
+import { TaskMenu } from "./TaskMenu";
 import { unsafeName } from "./drawable";
 import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
@@ -25,12 +26,14 @@ const LOGIN_SERVICES = [
   { provider: "grok", command: "chela login grok" },
 ] as const;
 
-export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState };
+export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState; name?: string | null; pinned?: boolean; hidden?: boolean };
 
 export type HomeProps = {
   /** The open tasks (at most two), in tab order. Past tasks do not exist here. */
   openTasks: HomeTask[];
   onOpenTask: (id: TaskId) => void;
+  hiddenCount?: number;
+  onHideTask?: () => void;
   draft: string;
   onDraft: (text: string) => void;
   folder: string | null;
@@ -62,7 +65,7 @@ export type HomeProps = {
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened }: HomeProps) {
   const { t } = useTranslation();
   const online = useOnline();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
@@ -88,7 +91,7 @@ export function Home({ openTasks, onOpenTask, draft, onDraft, folder, recent, on
           <NotSentCard key={task} id={`home-notsent-${task}`} text={text} written={written} boxEmpty={draft === ""}
             onPut={() => onPutNotSent(task)} onDismiss={() => onDismissNotSent(task)} />
         ))}
-        {full && <p role="status" className="rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px] text-warn" data-home-full>{t("home.full")}</p>}
+        {full && <p role="status" className="rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px] text-warn" data-home-full>{hiddenCount > 0 ? t("home.full_hidden", { count: hiddenCount }) : t("home.full")}</p>}
         {noService && (
           <div data-home-noservice className="flex flex-col gap-2 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px]">
             <p role="status" className="flex gap-2 text-warn"><span aria-hidden="true">⚠</span><span>{t("home.noservice.text")}</span></p>
@@ -122,7 +125,7 @@ export function Home({ openTasks, onOpenTask, draft, onDraft, folder, recent, on
             </button>
           ))}
         </section>
-        <OpenTasks tasks={openTasks} onOpen={onOpenTask} />
+        <OpenTasks tasks={openTasks} onOpen={onOpenTask} hiddenCount={hiddenCount} onHide={onHideTask} />
       </div>
     </div>
   );
@@ -140,23 +143,30 @@ function matches(query: string, text: string): boolean {
  * chip. A row opens its tab. The folder is a name from the computer: drawn in `<bdi>` as plain text, cut with an
  * ellipsis (never wrapped, never scrolled; the full text is in `title`), and not drawn at all when it could spoof.
  */
-function OpenTasks({ tasks, onOpen }: { tasks: HomeTask[]; onOpen: (id: TaskId) => void }) {
+function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; onOpen: (id: TaskId) => void; hiddenCount: number; onHide?: () => void }) {
   const { t } = useTranslation();
+  const [showHidden, setShowHidden] = useState(false);
+  const visible = tasks.filter((task) => !task.hidden || (hiddenCount > 0 && showHidden));
   const [query, setQuery] = useState("");
   // Once the person has used the search, every change (even clearing it) says how many tasks are shown.
   const [used, setUsed] = useState(false);
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
-  const rows = tasks.map((task) => {
+  const rows = visible.map((task) => {
     const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
-    return { ...task, folder, words: stateLabel(task.state), title: tabTitle(task.number, folder) };
+    const name = task.name && !unsafeName(task.name) ? task.name : null;
+    return { ...task, folder, name, words: stateLabel(task.state), title: tabTitle(task.number, folder, name) };
   });
   const shown = rows.filter((row) => matches(query, `${row.title} ${row.words}`));
   return (
     <section aria-labelledby="home-tasks-title" data-home-tasks className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
-        <h2 id="home-tasks-title" className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("home.tasks.title")}</h2>
-        {tasks.length > 0 && (
+        <h2 id="home-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("home.tasks.title")}</h2>
+        {hiddenCount > 0 && <label className="inline-flex items-center gap-2 text-[13px] text-muted">
+          <input type="checkbox" checked={showHidden} onChange={(event) => { setUsed(true); setShowHidden(event.target.checked); }} />
+          {t("home.tasks.show_hidden", { count: hiddenCount })}
+        </label>}
+        {visible.length > 0 && (
           <div role="search" className="relative inline-flex items-center">
             <span aria-hidden="true" className="pointer-events-none absolute start-2.5 text-muted"><Icon name="search" size={14} /></span>
             <input type="text" value={query} onChange={(event) => { setUsed(true); setQuery(event.target.value); }} aria-label={t("home.tasks.search")}
@@ -169,22 +179,26 @@ function OpenTasks({ tasks, onOpen }: { tasks: HomeTask[]; onOpen: (id: TaskId) 
       <p role="status" className="sr-only">{used ? t("home.tasks.shown", { count: shown.length }) : ""}</p>
       {tasks.length === 0 ? (
         <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-[13px] text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</p>
-      ) : shown.length === 0 ? (
+      ) : visible.length === 0 ? null : shown.length === 0 ? (
         <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-[13px] text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</p>
       ) : (
         <ul className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card p-0">
           {shown.map((row) => (
-            <li key={row.id}>
+            <li key={row.id} className="flex min-w-0 items-center">
               <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
-                className="flex min-h-[48px] w-full items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+                {row.pinned && <span className="shrink-0"><span aria-hidden="true">📌</span><span className="sr-only">{t("tasks.pinned")}</span></span>}
                 <StatusIcon state={row.state} />
                 <span className="flex min-w-0 flex-1 whitespace-pre text-[14px] font-medium" title={row.title}>
                   {/* The folder name is its own clipped box, so what is cut off never sits over the words beside it. */}
-                  {row.folder === null ? row.title : <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi></>}
+                  {row.name !== null ? <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi></>
+                    : row.folder === null ? row.title : <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi></>}
                 </span>
+                {row.hidden && <span className="shrink-0 rounded-full bg-ctl-h px-2 py-0.5 text-xs text-text2">{t("tasks.hidden_badge")}</span>}
                 <span className="shrink-0 whitespace-nowrap text-[13px] text-muted">{row.words}</span>
                 <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.tasks.open")}</span>
               </button>
+              {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={row.title} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
             </li>
           ))}
         </ul>

@@ -13,6 +13,8 @@ export type ChangesGroup = {
   number: number;
   /** The work folder's name, or null when unknown or not safe to draw. */
   folder: string | null;
+  /** Session-only display name, when set by a managed task. */
+  name?: string | null;
   state: TabState;
   changes: ChangedFiles | null;
   readOnly: boolean;

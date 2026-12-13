@@ -19,7 +19,9 @@ import { TaskModelLabel } from "./ModelChip";
 import { usePaletteTasks } from "./Palette";
 import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
-import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport } from "./TaskStatus";
+import { TaskMenu } from "./TaskMenu";
+import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
+import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
@@ -41,10 +43,13 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
+  state: TabState;
+  folder: string | null;
+  onHide: () => void;
   token: string;
   open?: Open;
   selected: boolean;
@@ -72,6 +77,8 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
 }) {
   const { t } = useTranslation();
   const { section } = useSection();
+  const tabTitle = useTabTitle();
+  const { labels } = useTaskLabels();
   const [store] = useState(createTaskStore);
   const [client, setClient] = useState<Client | null>(null);
   const active = useRef<Client | null>(null);
@@ -119,11 +126,14 @@ function Panel({ task, number, token, open, selected, initial, closeReason, firs
         {/* The task's own header row: where it works and how much it may change, plus Close. */}
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
+          <div className="ms-auto flex shrink-0 items-center gap-1.5">
+          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name)} state={state} onHide={onHide} />}
           <TipButton data-task-action="close" aria-label={t("tabs.close", { number })} label={t("tabs.close", { number })}
             reason={closeReason} side="below-end" onActivate={onClose}
-            className={`ms-auto grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${closeReason ? "text-dim" : "text-muted"}`}>
+            className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${closeReason ? "text-dim" : "text-muted"}`}>
             <Icon name="x" size={14} />
           </TipButton>
+          </div>
         </div>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
@@ -177,7 +187,16 @@ type Props = {
   notice?: ReactNode;
 };
 
-export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [] }: Props) {
+export function ManagedDeck(props: Props) {
+  const [reports, setReports] = useState<Record<TaskId, TaskReport>>({});
+  const ids = useMemo(() => props.tasks.map((task) => task.task), [props.tasks]);
+  return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
+}
+
+function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], reports, setReports }: Props & {
+  reports: Record<TaskId, TaskReport>;
+  setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
+}) {
   const { t } = useTranslation();
   const { section, show } = useSection();
   const safetyMode = useSafetyMode();
@@ -216,7 +235,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   // New task and Close wait for any command, a preferences save included (one command at a time).
   const busy = inFlight || saving;
   // Per-task report (attention, tab state, changed files, folder), sent by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
-  const [reports, setReports] = useState<Record<TaskId, TaskReport>>({});
+  const { labels } = useTaskLabels();
   const onReport = useCallback((id: TaskId, next: TaskReport | null) => {
     setReports((all) => {
       const now = all[id];
@@ -229,7 +248,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
       if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.data === next.data && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
-  }, []);
+  }, [setReports]);
   const attentionOf = (id: TaskId) => reports[id]?.attention ?? null;
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
@@ -237,10 +256,17 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   // Each open task's changed files, in tab order: the rail badge and the Changes screen read this one registry.
   useChangesRegistry(useMemo(() => tasks.map((task, index) => {
     const report = reports[task.task];
-    return { id: task.task, number: index + 1, folder: report?.folder ?? null, state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
-  }), [tasks, reports]));
+    return { id: task.task, number: index + 1, folder: report?.folder ?? null, name: labels[task.task]?.name ?? null, state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
+  }), [tasks, reports, labels]));
   const [requested, setRequested] = useState<TaskId | null>(null);
-  const current = tasks.find((task) => task.task === requested) ?? tasks[0];
+  const current = tasks.find((task) => task.task === requested && (section === "tasks" || !labels[task.task]?.hidden))
+    ?? tasks.find((task) => !labels[task.task]?.hidden);
+  const ordered = orderTasks(tasks, labels);
+  const displayed = ordered.filter((task) => !labels[task.task]?.hidden || task === current);
+  const moveHomeAfterHide = () => {
+    flushSync(() => { setRequested(null); show("home"); });
+    document.getElementById("home-tasks-title")?.focus();
+  };
   const exitUnconfirmed = current?.phase === "unconfirmed" || current?.phase === "failed_unconfirmed";
   const empty = useRef<HTMLDivElement>(null);
   const newTask = useRef<HTMLButtonElement>(null);
@@ -460,7 +486,7 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
     return {
       id: task.task,
-      title: tabTitle(index + 1, reports[task.task]?.folder ?? null),
+      title: tabTitle(index + 1, reports[task.task]?.folder ?? null, labels[task.task]?.name),
       state: stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
@@ -469,11 +495,11 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
   const headerContent = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
-        {tasks.map((task, index) => {
+        {displayed.map((task, index) => {
           const selected = current?.task === task.task;
           const report = reports[task.task];
           const state = report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
-          const title = tabTitle(index + 1, report?.folder ?? null);
+          const title = tabTitle(tasks.indexOf(task) + 1, report?.folder ?? null, labels[task.task]?.name);
           const words = stateLabel(state);
           const on = selected && section === "tasks";
           return (
@@ -494,9 +520,9 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
                 event.preventDefault();
                 const direction = key === "ArrowLeft" ? -1 : 1;
                 const nextIndex = key === "Home" ? 0
-                  : key === "End" ? tasks.length - 1
-                    : (index + direction + tasks.length) % tasks.length;
-                const next = tasks[nextIndex];
+                  : key === "End" ? displayed.length - 1
+                    : (index + direction + displayed.length) % displayed.length;
+                const next = displayed[nextIndex];
                 if (!next) return;
                 setRequested(next.task);
                 show("tasks");
@@ -578,6 +604,9 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
           selected={current?.task === task.task}
           initial={task.request === null}
           number={index + 1}
+          state={reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null })}
+          folder={reports[task.task]?.folder ?? null}
+          onHide={moveHomeAfterHide}
           closeReason={!connected ? t("tabs.reason.offline") : busy ? t("tabs.reason.busy") : task.phase === "closing" ? t("tabs.reason.closing") : task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped" ? t("tabs.reason.close_unavailable") : null}
           firstPrompt={held[task.task]?.text ?? null}
           firstPromptSent={held[task.task]?.sent === true}
@@ -597,10 +626,13 @@ export function ManagedDeck({ tasks, token, open, connected, inFlight, saving = 
       ))}
       </TaskView>
       {homeOn && (
-        <Home openTasks={tasks.map((task, index) => ({
-            id: task.task, number: index + 1, folder: reports[task.task]?.folder ?? null,
+        <Home openTasks={ordered.map((task) => ({
+            id: task.task, number: tasks.indexOf(task) + 1, folder: reports[task.task]?.folder ?? null,
+            ...labels[task.task],
             state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
           }))}
+          hiddenCount={tasks.filter((task) => labels[task.task]?.hidden).length}
+          onHideTask={() => document.getElementById("home-tasks-title")?.focus()}
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={homeFolder} recent={recent}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
