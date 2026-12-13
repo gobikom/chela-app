@@ -81,7 +81,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       task(first).frame({ type: "turn_ended", stop_reason: "done" });
     });
     const u = userEvent.setup();
-    const title = (name?: string) => name ? i18n.t("tabs.titled", { number: 1, folder: name }) : i18n.t("tabs.named", { number: 1 });
+    const title = (name?: string) => name ? i18n.t("tabs.titled", { number: 1, folder: `\u2068${name}\u2069` }) : i18n.t("tabs.named", { number: 1 });
     const more = (name?: string) => screen.getByRole("button", { name: i18n.t("tasks.menu.label", { title: title(name) }) });
     const select = (key: string) => u.click(screen.getByRole("menuitem", { name: i18n.t(key) }));
     await u.click(plusButton());

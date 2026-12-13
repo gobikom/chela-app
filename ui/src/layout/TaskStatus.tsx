@@ -136,8 +136,9 @@ export function useStateLabel() {
 /** "Task 2 · Shop", or "Task 2" when the folder is unknown or not safe to draw. */
 export function useTabTitle() {
   const { t } = useTranslation();
-  return (number: number, folder: string | null, name: string | null = null) => {
-    const display = name && !unsafeName(name) ? name : folder;
+  return (number: number, folder: string | null, name: string | null = null, isolateName = false) => {
+    // Plain-text titles (including native options and tooltips) cannot contain a <bdi>.
+    const display = name && !unsafeName(name) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
     return display ? t("tabs.titled", { number, folder: display }) : t("tabs.named", { number });
   };
 }

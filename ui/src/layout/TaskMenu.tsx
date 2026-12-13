@@ -90,7 +90,7 @@ function RenameDialog({ anchor, title, name, onClose, onSave }: {
     else setError(result.reason);
   };
   return (
-    <Popover anchor={anchor} label={t("tasks.rename.title", { title })} onClose={onClose}>
+    <Popover anchor={anchor} label={t("tasks.rename.title", { title })} onClose={onClose} escapeScope="popover">
       <div className="flex flex-col gap-2 p-2 text-sm">
         <p className="font-semibold">{t("tasks.rename.title", { title })}</p>
         <label htmlFor={id}>{t("tasks.rename.field")}</label>

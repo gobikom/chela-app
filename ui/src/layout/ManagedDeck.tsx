@@ -127,7 +127,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
-          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name)} state={state} onHide={onHide} />}
+          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name, true)} state={state} onHide={onHide} />}
           <TipButton data-task-action="close" aria-label={t("tabs.close", { number })} label={t("tabs.close", { number })}
             reason={closeReason} side="below-end" onActivate={onClose}
             className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${closeReason ? "text-dim" : "text-muted"}`}>
@@ -486,7 +486,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
     return {
       id: task.task,
-      title: tabTitle(index + 1, reports[task.task]?.folder ?? null, labels[task.task]?.name),
+      title: tabTitle(index + 1, reports[task.task]?.folder ?? null, labels[task.task]?.name, true),
       state: stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
@@ -494,12 +494,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }));
   const headerContent = (
     <>
-      <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
+      {displayed.length > 0 && <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
         {displayed.map((task, index) => {
           const selected = current?.task === task.task;
           const report = reports[task.task];
           const state = report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
-          const title = tabTitle(tasks.indexOf(task) + 1, report?.folder ?? null, labels[task.task]?.name);
+          const title = tabTitle(tasks.indexOf(task) + 1, report?.folder ?? null, labels[task.task]?.name, true);
           const words = stateLabel(state);
           const on = selected && section === "tasks";
           return (
@@ -535,7 +535,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
             </button>
           );
         })}
-      </div>
+      </div>}
       <TipButton ref={newTask} data-task-action="new" label={t("tabs.new")} side="below-start" onActivate={openNewTask}
         className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg">
         <Icon name="plus" size={16} />
@@ -591,9 +591,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       </div>
       <VisibleTask store={visible}>
       <TaskView className={current ? "flex min-h-0 flex-1 flex-col" : "shrink-0"}>
-      <div ref={empty} hidden={!!current} role="group" aria-label={t("tabs.label")}
+      <div ref={empty} hidden={tasks.length > 0} role="group" aria-label={t("tabs.label")}
         tabIndex={-1} className="sr-only">
-        {connected && !current && t("tabs.empty")}
+        {connected && tasks.length === 0 && t("tabs.empty")}
       </div>
       {tasks.map((task, index) => (
         <Panel

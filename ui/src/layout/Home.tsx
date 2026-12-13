@@ -189,7 +189,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                 className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
                 {row.pinned && <span className="shrink-0"><span aria-hidden="true">📌</span><span className="sr-only">{t("tasks.pinned")}</span></span>}
                 <StatusIcon state={row.state} />
-                <span className="flex min-w-0 flex-1 whitespace-pre text-[14px] font-medium" title={row.title}>
+                <span className="flex min-w-0 flex-1 whitespace-pre text-[14px] font-medium" title={tabTitle(row.number, row.folder, row.name, true)}>
                   {/* The folder name is its own clipped box, so what is cut off never sits over the words beside it. */}
                   {row.name !== null ? <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi></>
                     : row.folder === null ? row.title : <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi></>}
@@ -198,7 +198,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                 <span className="shrink-0 whitespace-nowrap text-[13px] text-muted">{row.words}</span>
                 <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.tasks.open")}</span>
               </button>
-              {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={row.title} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
+              {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={tabTitle(row.number, row.folder, row.name, true)} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
             </li>
           ))}
         </ul>

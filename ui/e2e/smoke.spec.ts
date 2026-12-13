@@ -57,7 +57,7 @@ test("renames, pins and hides a finished task at the desktop minimum width", asy
   await page.getByRole("menuitem", { name: "Rename…" }).click();
   await page.getByRole("textbox", { name: "Name" }).fill("Invoices");
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(tab).toHaveAccessibleName(/^Task 1 · Invoices\s*, Done$/);
+  await expect(tab).toHaveAccessibleName(/^Task 1 · \u2068Invoices\u2069\s*, Done$/);
   const sent = bridge.managed.length;
   await page.locator('[data-task-action="new"]').click();
   await more.click();
