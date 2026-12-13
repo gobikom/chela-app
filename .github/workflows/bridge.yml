@@ -1,8 +1,7 @@
 name: bridge
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: ["bridge/**", "contract/**", "ui/index.html", ".github/workflows/bridge.yml"]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   schedule:
     - cron: "0 19 * * *" # 02:00 Asia/Bangkok
   workflow_dispatch:
@@ -15,7 +14,6 @@ jobs:
   changed:
     # Nightly gate: on schedule, run only if the repository tree differs from the tree of the
     # last commit that a scheduled run of this workflow completed successfully on main.
-    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -25,9 +23,9 @@ jobs:
       run: ${{ steps.gate.outputs.run }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'schedule'
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
@@ -47,6 +45,32 @@ jobs:
           # origin/main cannot shadow it.
           # Fail OPEN: any doubt (gh error, empty/invalid sha, invalid GITHUB_SHA, sha not in
           # fetched history, tree id unresolvable) sets run=true. A wasted nightly run is cheaper than a silently skipped one.
+          if [ "$EVENT" = "pull_request" ]; then
+            # PR gate, inverted allowlist: tests run for ANY changed path unless EVERY changed path is
+            # docs-only. Lists of watched paths keep missing real inputs (same reasoning as the nightly
+            # gate above), so we list what is safe to skip, not what is watched.
+            # The diff is taken against the exact merge commit that actions/checkout tested ($GITHUB_SHA,
+            # first parent = base tip), not base...head, which can differ when there are several merge bases.
+            # Fail OPEN: any doubt sets run=true.
+            if ! [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || ! git rev-parse --verify --quiet "$GITHUB_SHA^2" >/dev/null; then
+              echo "gate: GITHUB_SHA is not a merge commit in fetched history; failing open (run=true)" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            if ! files=$(git -c core.quotepath=off diff --ignore-submodules=none --name-only --no-renames "$GITHUB_SHA^1" "$GITHUB_SHA" 2>/dev/null); then
+              echo "gate: could not diff PR; failing open (run=true)" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            run=false
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                \"*) run=true; break ;;              # quoted/unusual name -> run
+                .prp-output/*|docs/*|LICENSE) ;;      # docs-only, skip ok
+                */*) run=true; break ;;              # anything else in a subdir -> run
+                *.md) ;;                              # root-level markdown only
+                *) run=true; break ;;                # any other root file (configs etc.) -> run
+              esac
+            done <<< "$files"
+            echo "run=$run" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           if [ "$EVENT" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -88,7 +112,7 @@ jobs:
   test:
     needs: changed
     if: ${{ !cancelled() && (
-      (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.changed.result == 'success' && needs.changed.outputs.run == 'true')
       || github.event_name == 'workflow_dispatch'
       || (github.event_name == 'schedule' && !(needs.changed.result == 'success' && needs.changed.outputs.run == 'false'))
       ) }}
@@ -103,6 +127,8 @@ jobs:
         working-directory: bridge
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: bridge -> target
@@ -114,3 +140,25 @@ jobs:
         if: runner.os == 'Windows'
       - run: cargo test --locked
         if: runner.os != 'Windows'
+  bridge-ok:
+    # Always-reporting aggregate for branch protection (#271). Required check name: bridge-ok.
+    needs: [changed, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          CHANGED: ${{ needs.changed.result }}
+          RUN: ${{ needs.changed.outputs.run }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "event=$EVENT draft=$DRAFT changed=$CHANGED run=$RUN test=$TEST"
+          if [ "$EVENT" = "pull_request" ] && [ "$DRAFT" = "true" ]; then echo "draft PR: not tested" >&2; exit 1; fi
+          if [ "$CHANGED" != "success" ]; then echo "path detection did not succeed" >&2; exit 1; fi
+          if [ "$TEST" = "success" ]; then exit 0; fi
+          if [ "$RUN" = "false" ] && [ "$TEST" = "skipped" ]; then exit 0; fi
+          echo "needed job did not pass" >&2; exit 1
