@@ -158,7 +158,7 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   await user.click(panel.getByRole("button", { name: "Send" }));
   expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "keep A" }]);
   act(() => a.frame({ type: "managed_prompt_queued", id: 1 }));
-  expect(panel.getByText("Queued by Bridge.")).toBeVisible();
+  expect(within(panel.getByRole("log")).getByText("Queued by Bridge.")).toBeVisible();
   expect(a.closed).toBe(false);
   expect(open).toHaveBeenCalledTimes(3);
 });
@@ -458,7 +458,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
     child.onclose?.({ code: 4001 });
   });
   expect(screen.getByText("reply after stopped snapshot")).toBeVisible();
-  expect(screen.getByText("Queued by Bridge.")).toBeVisible();
+  expect(within(screen.getByRole("log")).getByText("Queued by Bridge.")).toBeVisible();
   expect(peer.closed).toBe(false);
   expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
   expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");

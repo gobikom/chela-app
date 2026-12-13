@@ -439,7 +439,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
         }
         await armed();
         await press(i18n.t("approval.allow"));
-        screen.getByText(i18n.t("approval.sending"));
+        within(screen.getByRole("log")).getByText(i18n.t("approval.sending"));
         await check();
       });
       it.runIf(SHOW_APPROVAL_DETAILS)("expanded with unsafe characters, and with a cut action", async () => {
@@ -474,7 +474,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       it("after Stop, waiting for chela to stop", async () => {
         waiting();
         await press(i18n.t("chat.interrupt"));
-        screen.getByText(i18n.t("approval.stopping"));
+        within(screen.getByRole("log")).getByText(i18n.t("approval.stopping"));
         await check();
       });
       it.each([["allowed", "once", null], ["denied", "reject", null], ["closed", "once", "ack"]] as const)("outcome %s", async (_o, decision, error) => {

@@ -152,7 +152,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
-      <p role="status" className={promptStatus ? "text-xs text-muted" : "sr-only"}>{promptStatus ? t(`chat.prompt_${promptStatus}`) : ""}</p>
+      {promptStatus && <p className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}
     </MessagePrimitive.Root>
   );
 }
@@ -201,8 +201,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent } = useOwner((s) => s);
   const last = messages[messages.length - 1];
+  // Only the newest managed prompt is active: a late receipt for an older one just updates its bubble.
+  let promptProgress: Message["promptStatus"];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    promptProgress = messages[i]?.promptStatus;
+    if (promptProgress) break;
+  }
   // A card means chela waits on the user, not that it is thinking; it needs a live, open, interactive task.
   const live = interactive && stopped === null && connection === "open";
   const cards = useMemo(() => (live ? asks : []), [live, asks]);
@@ -321,7 +327,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const lostAsk = waiting && cards.length === 0
     ? t(pendingApprovals.some((id) => !answerable(id)) ? "approval.unanswerable" : "approval.lost") : "";
   const liveOutcome = interactive && running && cards.length === 0 ? approvalOutcome : null;
-  const endedDenied = interactive && !running && lastEnd !== null && denied && !stoppedByYou;
+  const outcome = interactive && !running && lastEnd !== null && denied && !stoppedByYou ? "denied" : liveOutcome;
   const endedStopped = interactive && stoppedByYou && !running;
 
   // The status-only approval wait (a reconnect lost the ask, so no card) is its own status line, independent of `note`: an error or a failed Stop never hides it,
@@ -333,6 +339,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Every new ask is announced with its own number in the turn, so two asks in a row never read as the same text;
   // when the shown card moves on to one announced earlier, that is announced too. Cleared when no card is left.
   const card = cards[0];
+  // Match the inline card's precedence if Stop is pressed while an answer is in flight.
+  const approvalProgress = card === undefined ? null : answering === card.id ? "sending" : stopSent ? "stopping" : null;
   const announced = useRef<{ ids: Set<string>; shown: string | null }>({ ids: new Set(), shown: null });
   const [askAnnounce, setAskAnnounce] = useState("");
   useEffect(() => {
@@ -411,12 +419,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </p>
         {/* While the turn runs: how the last ask ended. The store clears it when the turn ends; a Deny then stays as
             the turn's result ("Not done" ✕), never ✓, unless the user's own Stop ended the turn. */}
-        <p role="status" className={liveOutcome ? statusLine : "sr-only"}>
-          {liveOutcome === "denied" && <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>}
-          {liveOutcome ? t(`approval.outcome.${liveOutcome}`) : ""}
-        </p>
-        <p role="status" className={endedDenied ? statusLine : "sr-only"}>
-          {endedDenied && <><span aria-hidden="true" className="mr-1.5 text-bad">✕</span>{t("approval.outcome.denied")}</>}
+        <p role="status" className={outcome ? statusLine : "sr-only"}>
+          {outcome === "denied" && <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>}
+          {outcome ? t(`approval.outcome.${outcome}`) : ""}
         </p>
         <p role="status" className={endedStopped ? statusLine : "sr-only"}>
           {/* v6: a Stop is ■, never ✓. */}
@@ -446,6 +451,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         <div aria-live="polite" className="sr-only">
           {askAnnounce}
+        </div>
+        {/* One pre-mounted region outside the busy log. Announce only the changed line, not both statuses again. */}
+        <div role="status" aria-atomic="false" className="sr-only" data-testid="chat-progress">
+          <div>{promptProgress ? t(`chat.prompt_${promptProgress}`) : ""}</div>
+          <div>{approvalProgress ? t(`approval.${approvalProgress}`) : ""}</div>
         </div>
         {findAnnouncement}
         <div role="status" className={toast ? `mx-4 self-end rounded-md border border-line bg-raised px-2 py-1 text-xs ${toast === "failed" ? "text-warn" : "text-fg"}` : "sr-only"}>

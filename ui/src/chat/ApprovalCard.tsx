@@ -204,7 +204,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
           className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
           {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
         </button>
-        <span role="status" className={sending || stopping ? "text-[13px] text-muted" : "sr-only"}>
+        <span className={sending || stopping ? "text-[13px] text-muted" : "sr-only"}>
           {sending ? t("approval.sending") : stopping ? t("approval.stopping") : ""}
         </span>
         <span className="grow" />
