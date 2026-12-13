@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { useRef, useState } from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Lexer } from "marked";
 import { expect, it, vi } from "vitest";
@@ -127,6 +127,21 @@ it("B7/B12 isolates code and copies the exact lexer text without formatting", as
     expect(await screen.findByText(en["copy.copied"], { selector: '[role="status"]' })).toBeVisible();
     expect(write).toHaveBeenCalledExactlyOnceWith(code);
   } finally { write.mockRestore(); }
+});
+
+it("renders tab-indented code and its Copy control inside a list item", () => {
+  const source = "- outer\n\n  " + "\t".repeat(36) + "fixture";
+  render(<Fixture source={source} />);
+  const item = within(screen.getByRole("list")).getByRole("listitem");
+  expect(item.querySelector("pre code")?.textContent).toBe(" ".repeat(138) + "fixture");
+  expect(item.querySelector("pre")).toHaveAttribute("tabindex", "0");
+  expect(within(item).getByRole("button", { name: en["copy.code_label"] })).toBeVisible();
+});
+
+it("renders top-level indented code without treating spaces as nesting", () => {
+  const { container } = render(<Fixture source={" ".repeat(200) + "fixture"} />);
+  expect(container.querySelector("pre code")?.textContent).toBe(" ".repeat(196) + "fixture");
+  expect(screen.getByRole("button", { name: en["copy.code_label"] })).toBeVisible();
 });
 
 it.each([

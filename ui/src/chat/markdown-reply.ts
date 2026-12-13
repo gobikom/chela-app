@@ -7,12 +7,14 @@ const MAX_TABLE_CELLS = 2_048;
 const MAX_RENDER_UNITS = 8_192;
 const LIMIT = new Error("Markdown work limit");
 
-// Marked repeatedly strips container prefixes. Bound that work before it recurses.
+// Bound the work of peeling real container markers on one line. Indentation
+// alone is not a container; nesting across lines is bounded by tokenizer depth.
 function tooDeep(line: string): boolean {
-  const prefix = / {1,2}|\t|>|(?:[-+*]|\d{1,9}[.)])[ \t]/y;
+  const prefix = /[ \t]+|>|(?:[-+*]|\d{1,9}[.)])[ \t]/y;
   let depth = 0;
   for (let match; (match = prefix.exec(line));) {
-    if (match[0] !== " " && ++depth > MAX_PREFIX_DEPTH) return true;
+    if (match[0][0] === " " || match[0][0] === "\t") continue;
+    if (++depth > MAX_PREFIX_DEPTH) return true;
   }
   return false;
 }

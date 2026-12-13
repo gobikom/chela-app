@@ -44,7 +44,7 @@ it.each([
   ["98k nested unordered", "- ".repeat(49_000) + "x"],
   ["nested quotes", ">".repeat(6_000) + "x"],
   ["mixed ordered prefixes", "> 1) ".repeat(33) + "x"],
-  ["nested indentation", "  ".repeat(65) + "- x"],
+  ["markers separated by tabs", ">\t1.\t".repeat(33) + "x"],
 ])("rejects %s before calling the lexer", (_name, source) => {
   // The stub prevents a mutation of the guard from making the test run the expensive lexer.
   const lex = vi.spyOn(Lexer.prototype, "lex").mockReturnValue(Object.assign([], { links: {} }));
@@ -68,6 +68,24 @@ it.each([
     // the candidate containing the deep prefixes must not reach the base parser.
     expect(tokenize.mock.calls.some(([src]) => src.startsWith(markers))).toBe(false);
   } finally { tokenize.mockRestore(); }
+});
+
+it("bounds recursion for indentation-nested lists before the next base tokenizer call", () => {
+  // One marker per line: only the recursion counter can reject the nesting.
+  const source = Array.from({ length: 314 }, (_, i) => `${"  ".repeat(i)}- x\n`).join("");
+  expect(source.length).toBeLessThan(MD_MAX_CHARS);
+  const input = source.padEnd(MD_MAX_CHARS, "x");
+  const baseList = Tokenizer.prototype.list;
+  let calls = 0;
+  const list = vi.spyOn(Tokenizer.prototype, "list").mockImplementation(function (this: Tokenizer, src) {
+    // Intercept excess work even if the production recursion guard is removed.
+    if (++calls > 64) throw new Error("Unexpected list tokenizer work");
+    return baseList.call(this, src);
+  });
+  try {
+    expect(lexReply(input)).toBeNull();
+    expect(calls).toBe(64);
+  } finally { list.mockRestore(); }
 });
 
 it("bounds padded table cells before Marked expands sparse rows", () => {
