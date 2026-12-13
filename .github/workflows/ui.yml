@@ -2,7 +2,6 @@ name: ui
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: ["ui/**", "desktop/setup/**", ".github/workflows/ui.yml"]
   schedule:
     - cron: "0 19 * * *" # 02:00 Asia/Bangkok
 permissions:
@@ -14,7 +13,6 @@ jobs:
   changed:
     # Nightly gate: on schedule, run only if the repository tree differs from the tree of the
     # last commit that a scheduled run of this workflow completed successfully on main.
-    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -24,13 +22,14 @@ jobs:
       run: ${{ steps.gate.outputs.run }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'schedule'
         with:
           fetch-depth: 0
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Invariant: a scheduled run is skipped ONLY if the entire repository tree at the checked-out
           # commit ($GITHUB_SHA) is identical to one an earlier scheduled run of THIS workflow
@@ -46,6 +45,23 @@ jobs:
           # origin/main cannot shadow it.
           # Fail OPEN: any doubt (gh error, empty/invalid sha, invalid GITHUB_SHA, sha not in
           # fetched history, tree id unresolvable) sets run=true. A wasted nightly run is cheaper than a silently skipped one.
+          if [ "$EVENT" = "pull_request" ]; then
+            # Watched paths for this workflow (mirror of the former trigger filter).
+            base="$BASE_SHA"; head="$HEAD_SHA"
+            if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "gate: invalid PR base/head sha; failing open (run=true)" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            if ! files=$(git diff --name-only --no-renames "$base...$head" 2>/dev/null); then
+              echo "gate: could not diff PR; failing open (run=true)" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            run=false
+            while IFS= read -r f; do
+              case "$f" in
+                ui/*|desktop/setup/*|.github/workflows/ui.yml) run=true; break ;;
+              esac
+            done <<< "$files"
+            echo "run=$run" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           if [ "$EVENT" != "schedule" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -87,7 +103,7 @@ jobs:
   ui:
     needs: changed
     if: ${{ !cancelled() && (
-      (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false && needs.changed.result == 'success' && needs.changed.outputs.run == 'true')
       || github.event_name == 'workflow_dispatch'
       || (github.event_name == 'schedule' && !(needs.changed.result == 'success' && needs.changed.outputs.run == 'false'))
       ) }}
@@ -134,3 +150,25 @@ jobs:
           path: ui/e2e/out/*.png
           if-no-files-found: ignore
           retention-days: 14
+  ui-ok:
+    # Always-reporting aggregate for branch protection (#271). Required check name: ui-ok.
+    needs: [changed, ui]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          CHANGED: ${{ needs.changed.result }}
+          RUN: ${{ needs.changed.outputs.run }}
+          TEST: ${{ needs.ui.result }}
+        run: |
+          echo "event=$EVENT draft=$DRAFT changed=$CHANGED run=$RUN test=$TEST"
+          if [ "$EVENT" = "pull_request" ] && [ "$DRAFT" = "true" ]; then echo "draft PR: not tested" >&2; exit 1; fi
+          if [ "$CHANGED" != "success" ]; then echo "path detection did not succeed" >&2; exit 1; fi
+          if [ "$TEST" = "success" ]; then exit 0; fi
+          if [ "$RUN" = "false" ] && [ "$TEST" = "skipped" ]; then exit 0; fi
+          echo "needed job did not pass" >&2; exit 1
