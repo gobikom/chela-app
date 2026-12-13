@@ -45,10 +45,10 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
   return (
     <section data-error-card={reason} aria-labelledby={`${id}-t`}
       className="mt-2 flex flex-col gap-2.5 rounded-2xl border border-bad/45 bg-gradient-to-b from-bad/[.09] to-transparent p-4 text-start text-sm">
-      <h2 id={`${id}-t`} className="flex items-start gap-2.5 text-[15.5px] font-semibold">
+      <h3 id={`${id}-t`} className="flex items-start gap-2.5 text-[15.5px] font-semibold">
         <span className="mt-0.5 text-bad"><Icon name={signIn ? "lock" : "alert"} size={18} /></span>
         <span className="min-w-0">{t(`err.${reason}.title`)}</span>
-      </h2>
+      </h3>
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
         <dt className="whitespace-nowrap pt-px text-[12.5px] font-semibold text-muted">{t("err.what")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.what`, { service })}</dd>
