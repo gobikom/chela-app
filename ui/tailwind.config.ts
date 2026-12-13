@@ -30,6 +30,10 @@ export default {
       22: scaled(22),
       28: scaled(28),
       30: scaled(30),
+      // Decorative glyphs are icons, not text labels (the fixed-size exception to U8).
+      "icon-10": "10px",
+      "icon-13": "13px",
+      "icon-30": "30px",
     },
     extend: {
       colors: {

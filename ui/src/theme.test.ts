@@ -46,7 +46,7 @@ it("gives the checked Theme option a system-color border in forced colors withou
   expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.theme-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
 });
 
-it("uses scale-aware font sizes instead of hard px text classes", () => {
+it("uses scale-aware font sizes for text (decorative glyphs use named text-icon-* sizes)", () => {
   const src = resolve(process.cwd(), "src");
   const offenders = readdirSync(src, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".tsx") && !file.endsWith(".test.tsx"))

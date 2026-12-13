@@ -478,6 +478,47 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
 test.describe("Large text at 960x640", () => {
   test.use({ viewport: { width: 960, height: 640 } });
 
+  for (const size of ["m", "l"]) test(`keeps a dated model name readable at ${size === "m" ? "Medium" : "Large"}`, async ({ page }) => {
+    const model = "gpt-4o-mini-2024-07-18";
+    await installFakeBridge(page, { models: [{ id: model, provider: "openai" }, MODELS[0]!] });
+    await page.goto(`${MANAGED_ROUTE}&ts=${size}`);
+    await expect(page.locator("html")).toHaveAttribute("data-text-size", size);
+    await page.locator('[data-task-action="new"]').first().click();
+    const chip = page.locator('button[data-chip="model"]');
+    const label = chip.getByText(model, { exact: true });
+    await expect(label).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const widths = await label.evaluate((el) => {
+      const row = el.parentElement!.parentElement!;
+      return { label: el.clientWidth, text: el.scrollWidth, row: row.clientWidth, contents: row.scrollWidth };
+    });
+    expect(widths.text, "model name fits inside its label").toBeLessThanOrEqual(widths.label);
+    expect(widths.contents, "composer row has no horizontal overflow").toBeLessThanOrEqual(widths.row);
+  });
+
+  test("keeps the brand and model chip glyphs fixed at Large", async ({ page }) => {
+    await installFakeBridge(page, { models: MODELS });
+    await page.goto(`${MANAGED_ROUTE}&ts=l`);
+    await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
+    await page.locator('[data-task-action="new"]').first().click();
+    const chip = page.locator('button[data-chip="model"]');
+    await expect.soft(page.locator('[data-brand] [aria-hidden="true"]')).toHaveCSS("font-size", "13px");
+    const markSize = await chip.locator("[data-letter]").evaluate((el) => getComputedStyle(el, "::after").fontSize);
+    expect.soft(markSize).toBe("10px");
+    await expect(chip.getByText("▾", { exact: true })).toHaveCSS("font-size", "10px");
+  });
+
+  test("keeps the welcome chevron fixed at Large", async ({ page }) => {
+    await installFakeBridge(page, { firstRun: true, models: MODELS });
+    await page.goto(MANAGED_ROUTE);
+    const chevron = page.getByRole("dialog").getByText("❯", { exact: true });
+    await expect(chevron).toBeVisible();
+    // The first-run snapshot uses Medium. Set the root scale after Welcome has mounted
+    // to exercise its icon without changing the fake host's preference behavior.
+    await page.locator("html").evaluate((html) => html.setAttribute("data-text-size", "l"));
+    await expect(chevron).toHaveCSS("font-size", "30px");
+  });
+
   for (const lang of ["en", "th"] as const) test(`scales text without overflowing the shell (${lang})`, async ({ page }) => {
     const th = lang === "th";
     if (th) await thai(page);
@@ -500,13 +541,13 @@ test.describe("Large text at 960x640", () => {
     await page.locator('[data-rail="settings"]').click();
     await page.getByRole("tab", { name: th ? "ภาษาและการแสดงผล" : "Language & display" }).click();
     const control = page.getByRole("radiogroup", { name: th ? "ขนาดตัวอักษร" : "Text size" });
-    const preview = page.getByText("Aa กข", { exact: true });
-    await expect(control.getByRole("radio", { name: th ? "ใหญ่" : "Large" })).toBeChecked();
+    const preview = page.getByText("Aa กขค", { exact: true });
+    await expect(control.getByRole("radio", { name: th ? "L ใหญ่" : "Large" })).toBeChecked();
     const { width, height } = (await control.boundingBox())!;
     const options = [
-      ["S", th ? "เล็ก" : "Small", "12.09px"],
-      ["M", th ? "กลาง" : "Medium", "13px"],
-      ["L", th ? "ใหญ่" : "Large", "14.95px"],
+      ["S", th ? "S เล็ก" : "Small", "12.09px"],
+      ["M", th ? "M กลาง" : "Medium", "13px"],
+      ["L", th ? "L ใหญ่" : "Large", "14.95px"],
     ] as const;
     for (const [letter, option, font] of options) {
       await control.getByText(letter, { exact: true }).click();

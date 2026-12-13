@@ -6,14 +6,14 @@ import { PopoverPanel } from "./PopoverPanel";
 import { TipButton } from "../ui/Tooltip";
 import { usePreferences } from "./preferences";
 
-const CHIP = "inline-flex min-h-[30px] max-w-[220px] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
+const CHIP = "inline-flex min-h-[30px] max-w-[min(100%,calc(220px*var(--text-scale)))] items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
 const NOTE = "px-2.5 py-1 text-xs text-muted";
 
 /** One-letter mark of a service, drawn beside the model name (decoration: the service is also named in words). */
 function Mark({ letter }: { letter: string }) {
   // Drawn by CSS, not DOM text: the chip's name already says the service, and a visible letter that is not in that name
   // fails WCAG 2.5.3 (Label in Name).
-  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-10 font-extrabold text-accent-t after:content-[attr(data-letter)]" />;
+  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-icon-10 font-extrabold text-accent-t after:content-[attr(data-letter)]" />;
 }
 
 /**
@@ -75,7 +75,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
         className={CHIP}>
         <Mark letter={service.charAt(0)} />
         <span className="min-w-0 truncate">{name}</span>
-        <span aria-hidden="true" className="text-10 text-dim">▾</span>
+        <span aria-hidden="true" className="text-icon-10 text-dim">▾</span>
       </button>
       {anchor !== null && (
         <PopoverPanel anchor={anchor} label={t("model.for_new")} onClose={() => setAnchor(null)} width={320}>
