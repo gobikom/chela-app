@@ -48,7 +48,13 @@ export function Popover({ anchor, label, onClose, width = 340, escapeScope = "do
       anchor.focus();
     };
     const onDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !box.current?.contains(event.target) && !anchor.contains(event.target)) close.current();
+      if (!(event.target instanceof Node) || box.current?.contains(event.target) || anchor.contains(event.target)) return;
+      const wasInside = box.current?.contains(document.activeElement);
+      close.current();
+      if (wasInside) setTimeout(() => {
+        // Wait for the close and the pointer's default focus action before deciding whether focus was lost.
+        if (anchor.isConnected && (!document.activeElement || document.activeElement === document.body)) anchor.focus();
+      }, 0);
     };
     const keyTarget: EventTarget | null = escapeScope === "popover" ? box.current : document;
     keyTarget?.addEventListener("keydown", onKey, true);
