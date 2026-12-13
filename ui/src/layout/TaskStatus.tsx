@@ -6,6 +6,7 @@ import type { Client } from "../bridge/client";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import type { ChangedFiles, PreviewState } from "../bridge/store";
 import { basename } from "./folder";
+import { unsafeName } from "./drawable";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
 export type TabState = "need" | "run" | "done" | "stopped" | "denied" | "blocked" | "ready" | "starting" | "closing";
@@ -135,6 +136,8 @@ export function useStateLabel() {
 /** "Task 2 · Shop", or "Task 2" when the folder is unknown or not safe to draw. */
 export function useTabTitle() {
   const { t } = useTranslation();
-  return (number: number, folder: string | null) =>
-    folder ? t("tabs.titled", { number, folder }) : t("tabs.named", { number });
+  return (number: number, folder: string | null, name: string | null = null) => {
+    const display = name && !unsafeName(name) ? name : folder;
+    return display ? t("tabs.titled", { number, folder: display }) : t("tabs.named", { number });
+  };
 }
