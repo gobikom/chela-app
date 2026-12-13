@@ -588,7 +588,9 @@ mod tests {
             ("model", serde_json::json!(7)),
             ("model_reset", serde_json::json!(false)),
             ("theme", serde_json::json!("Light")),
+            ("theme", serde_json::json!({"light": null})),
             ("text_size", serde_json::json!("xl")),
+            ("text_size", serde_json::json!({"l": null})),
         ] {
             let mut bad = defaults.clone();
             bad[key] = value;

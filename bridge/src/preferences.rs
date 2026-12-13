@@ -15,7 +15,7 @@ pub enum Language {
 }
 
 /// The UI theme; System follows the computer's appearance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
     Dark,
@@ -23,13 +23,36 @@ pub enum Theme {
     System,
 }
 
+// Deserialize a string first: Serde's default enum deserializer also accepts tagged objects.
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        match String::deserialize(input)?.as_str() {
+            "dark" => Ok(Self::Dark),
+            "light" => Ok(Self::Light),
+            "system" => Ok(Self::System),
+            _ => Err(serde::de::Error::custom("invalid theme")),
+        }
+    }
+}
+
 /// The UI text size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TextSize {
     S,
     M,
     L,
+}
+
+impl<'de> Deserialize<'de> for TextSize {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        match String::deserialize(input)?.as_str() {
+            "s" => Ok(Self::S),
+            "m" => Ok(Self::M),
+            "l" => Ok(Self::L),
+            _ => Err(serde::de::Error::custom("invalid text size")),
+        }
+    }
 }
 
 /// A remembered Safety level. There is deliberately no Full access variant: a saved value can only
@@ -119,6 +142,8 @@ mod tests {
             assert!(serde_json::from_str::<Option<Theme>>(bad).is_err());
             assert!(serde_json::from_str::<Option<TextSize>>(bad).is_err());
         }
+        assert!(serde_json::from_str::<Option<Theme>>(r#"{"light":null}"#).is_err());
+        assert!(serde_json::from_str::<Option<TextSize>>(r#"{"l":null}"#).is_err());
     }
 
     #[test]

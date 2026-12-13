@@ -118,6 +118,16 @@ fn invalid_appearance_fields_drop_independently() {
         (json!("neon"), json!(7), (None, None)),
         (json!("neon"), json!("s"), (None, Some(TextSize::S))),
         (json!("system"), json!(7), (Some(Theme::System), None)),
+        (
+            json!({"light": null}),
+            json!("s"),
+            (None, Some(TextSize::S)),
+        ),
+        (
+            json!("system"),
+            json!({"l": null}),
+            (Some(Theme::System), None),
+        ),
     ] {
         let bytes =
             json!({"version":1,"language":"th","theme":theme,"text_size":text_size}).to_string();
