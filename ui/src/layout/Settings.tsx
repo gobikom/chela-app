@@ -6,7 +6,7 @@ import { Button } from "../ui/Button";
 import { PageTabs } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
-import { ThemeSwitch } from "./AppearanceSwitch";
+import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
@@ -33,6 +33,8 @@ export function Settings() {
   const preferences = usePreferences();
   const themeLabel = useId();
   const themeHint = useId();
+  const textSizeLabel = useId();
+  const textSizeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
   const { settingsTab, setSettingsTab } = useSection();
   const tabs = [
@@ -57,6 +59,9 @@ export function Settings() {
             <Row label={t("lang.label")} hint={t("settings.lang_hint")}><LanguageSwitch /></Row>
             <Row label={t("settings.theme")} hint={t("settings.theme_hint")} labelId={themeLabel} hintId={themeHint}>
               <ThemeSwitch labelledBy={themeLabel} describedBy={themeHint} />
+            </Row>
+            <Row label={t("settings.text_size")} hint={t("settings.text_size_hint")} labelId={textSizeLabel} hintId={textSizeHint}>
+              <TextSizeSwitch labelledBy={textSizeLabel} describedBy={textSizeHint} />
             </Row>
           </div>
         )}

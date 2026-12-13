@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { applyAppearance, THEMES } from "./appearance";
+import { applyAppearance } from "./appearance";
 import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
 import i18n from "./i18n";
 import { App } from "./App";
@@ -73,7 +73,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
     localStorage.clear();
     await i18n.changeLanguage(lang);
   });
-  afterEach(() => { delete ipc.__TAURI_INTERNALS__; resetPickerWait(); applyAppearance({ theme: null }); });
+  afterEach(() => { delete ipc.__TAURI_INTERNALS__; resetPickerWait(); applyAppearance({ theme: null, size: null }); });
 
   it("task labels: pinned and renamed, actions menu, rename error, hidden row and full note", async () => {
     const { task } = managed(choice, [initial, other]);
@@ -256,13 +256,19 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await pickTab(i18n.t(`settings.tab.${id}`));
       await check();
     });
-    it.each(THEMES)("Settings Display: %s", async (theme) => {
+    it.each([
+      ["dark", "m"], ["light", "l"], ["system", "s"],
+    ])("Settings Display: %s / %s", async (theme, size) => {
       managed(choice);
       await rail("settings");
       await pickTab(i18n.t("settings.tab.display"));
       const radio = screen.getByRole("radio", { name: i18n.t(`settings.theme_${theme}`) });
-      await userEvent.setup().click(radio);
+      const textSize = screen.getByRole("radio", { name: i18n.t(`settings.text_${size}`) });
+      const user = userEvent.setup();
+      await user.click(radio);
+      await user.click(textSize);
       expect(radio).toBeChecked();
+      expect(textSize).toBeChecked();
       await check();
     });
     it("Changes page with a count, and the rail with its badge and a tooltip shown", async () => {
