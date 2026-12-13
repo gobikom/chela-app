@@ -222,6 +222,70 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
   });
 
   describe("Managed", () => {
+    it.each(["results", "filtered", "empty"])("open Palette: %s", async (state) => {
+      managed();
+      fireEvent.keyDown(document, { key: "k", metaKey: true });
+      const dialog = within(screen.getByRole("dialog", { name: i18n.t("palette.label") }));
+      const initialCount = dialog.getAllByRole("option").length;
+      if (state !== "results") {
+        fireEvent.change(dialog.getByRole("combobox"), { target: { value: state === "empty" ? "zzz" : i18n.t("settings.tab.safety") } });
+        if (state === "empty") {
+          expect(dialog.queryByRole("option")).toBeNull();
+          expect(dialog.getByText(i18n.t("palette.empty"))).toBeVisible();
+        } else {
+          expect(dialog.getAllByRole("option").length).toBeLessThan(initialCount);
+        }
+      }
+      await check();
+    });
+    it.each([false, true])("first prompt notice, written: %s", async (written) => {
+      const { management, task } = managed(choice, []);
+      await userEvent.setup().type(screen.getByRole("textbox", { name: i18n.t("chat.input_label") }), "Fixture prompt{Enter}");
+      const socket = management();
+      const { request } = JSON.parse(socket.sent.find((line) => line.includes('"create"'))!);
+      const snapshot = (phase: string) => act(() => socket.frame({ type: "snapshot", ...choice, tasks: [{ task: first, request, phase }] }));
+      act(() => socket.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+      snapshot(written ? "ready" : "unconfirmed");
+      if (written) {
+        act(() => task(first).onopen?.());
+        await vi.waitFor(() => expect(task(first).sent.some((line) => line.includes('"managed_prompt"'))).toBe(true));
+        snapshot("failed");
+      }
+      const title = i18n.t(written ? "notsent.maybe_title" : "notsent.title");
+      const card = within(await screen.findByRole("region", { name: title }));
+      expect(card.getByRole("heading", { level: 2, name: title })).toBeVisible();
+      expect(card.getByRole("alert")).toHaveTextContent(title);
+      await check();
+    });
+    it("Settings Safety with a fixed bridge policy", async () => {
+      managed({ ...choice, sandbox_choice: false });
+      await rail("settings");
+      await pickTab(i18n.t("settings.tab.safety"));
+      expect(screen.getByRole("tab", { name: i18n.t("settings.tab.safety") })).toHaveAttribute("aria-selected", "true");
+      await check();
+    });
+    it("Settings Display before changing preferences", async () => {
+      managed();
+      await rail("settings");
+      await pickTab(i18n.t("settings.tab.display"));
+      expect(screen.getByRole("radio", { name: i18n.t("settings.theme_system") })).toBeChecked();
+      await check();
+    });
+    it("Home in light appearance", async () => {
+      managed();
+      applyAppearance({ theme: "light" });
+      await userEvent.setup().click(plusButton());
+      expect(screen.getByRole("heading", { level: 1, name: i18n.t("home.title") })).toBeVisible();
+      await check();
+    });
+    it("FindBar with no match", async () => {
+      managed();
+      fireEvent.keyDown(document, { key: "f", metaKey: true });
+      const find = within(screen.getByRole("search", { name: i18n.t("find.label") }));
+      await userEvent.setup().type(find.getByRole("searchbox", { name: i18n.t("find.input") }), "zzz");
+      expect(find.getByText(i18n.t("find.none"))).toBeVisible();
+      await check();
+    });
     it("no task", async () => {
       managed(choice, []);
       await check();
@@ -356,6 +420,12 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
         act(() => task(first).frame({ type: "turn_started" }));
         act(() => task(first).frame(ask("ap1", tool)));
         screen.getByRole("group");
+        await check();
+      });
+      it("task with an approval card in light appearance", async () => {
+        waiting();
+        applyAppearance({ theme: "light" });
+        expect(screen.getByRole("heading", { level: 3, name: i18n.t("approval.title.command") })).toBeVisible();
         await check();
       });
       /** The card ignores clicks until it is armed (#251). */
