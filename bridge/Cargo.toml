@@ -3,6 +3,7 @@ name = "chela-bridge"
 version = "0.12.0"
 edition = "2024"
 publish = false
+license-file = "../LICENSE"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
