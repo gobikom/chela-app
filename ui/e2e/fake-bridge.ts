@@ -11,6 +11,12 @@ export const TASK2 = "0000000000000002";
 export const TOKEN = "e2e";
 export const MANAGED_ROUTE = `/?tasks=1#t=${TOKEN}`;
 export const REPLY = "I made a short plan for your folder.";
+export const MARKDOWN_REPLY = [
+  "# แผนสำหรับโฟลเดอร์", REPLY, "1. Sort the **files**\n2. Review *changes*",
+  "- **ตัวหนา**ต่อกัน and `inline code`", "> Review before moving files.",
+  "| ชื่อ | ค่า |\n| --- | --- |\n| รูปภาพ | " + "preview ".repeat(24).trimEnd() + " |",
+  "```ts\nconst plan = 'review';\n```", "[Guide](https://example.com)\n![ตัวอย่าง](/api/image-fixture)",
+].join("\n\n");
 
 const snapshot = json("management/snapshot_options.json");
 const taskInfo = json("task/task_info.json");
@@ -110,7 +116,7 @@ export async function installFakeBridge(page: Page, { firstRun = false, savedPre
       if (command.type === "managed_prompt") {
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
         ws.send(JSON.stringify({ type: "turn_started" }));
-        ws.send(JSON.stringify({ type: "text", text: REPLY }));
+        ws.send(JSON.stringify({ type: "text", text: MARKDOWN_REPLY }));
         ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
       }
       if (command.type === "preview") {

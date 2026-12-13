@@ -92,6 +92,16 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
 
   // Home's message was delivered as the task's first prompt, once.
   await expect(page.getByText(REPLY)).toBeVisible();
+  const markdown = page.locator('[data-md="reply"]');
+  await expect(markdown.getByRole("heading", { level: 3, name: "แผนสำหรับโฟลเดอร์" })).toBeVisible();
+  await expect(markdown.getByText("ตัวหนา", { exact: true })).toBeVisible();
+  const table = markdown.getByRole("region", { name: "Table in reply" });
+  await expect(table.getByRole("columnheader", { name: "ชื่อ" })).toBeVisible();
+  expect(await table.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expect(markdown.getByRole("button", { name: "Copy code" })).toBeVisible();
+  await expect(markdown.locator('bdi[data-md="url"]')).toHaveText("https://example.com");
+  await expect(markdown.getByText("Image not shown: ตัวอย่าง")).toBeVisible();
+  await expect(markdown.locator("a, img, [href], [src]")).toHaveCount(0);
   // The polite region is sr-only; assert its text, not its visibility.
   await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
   expect(bridge.sent.filter((c) => c.type === "managed_prompt")).toEqual([{ type: "managed_prompt", id: 1, text: "Plan my folder" }]);
