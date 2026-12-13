@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -47,6 +47,19 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
+
+it("returns focus to the folder chip when a blank outside press dismisses its dialog", async () => {
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame(snapshot({ tasks: [], recent_folders: ["~/shop"], sandbox_choice: true })));
+  const u = user();
+  const chip = screen.getByRole("button", { name: /^Folder for this task:/ });
+  await u.click(chip);
+  expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+  await u.click(screen.getByRole("heading", { name: en["home.title"] }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await waitFor(() => expect(chip).toHaveFocus());
+});
 
 it("shows the selected task's folder and level in the top bar, even on Settings, and nothing before task_info", async () => {
   const { open, management, task } = managed();
