@@ -89,6 +89,16 @@ it.each([
   expect(screen.getByText(text)).toBeInTheDocument();
 });
 
+it.each([
+  [2, "此任务已建立 2 个连接。"],
+  [1, "此任务已建立 1 个连接。"],
+  [0, "此任务未建立任何连接。"],
+])("Simplified Chinese counts connectors, not services (%s)", async (connectors, text) => {
+  await i18n.changeLanguage("zh-Hans");
+  await open("连接", info({ connectors }));
+  expect(screen.getByText(text)).toBeVisible();
+});
+
 it("Connectors copy writes the exact constant", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   const u = await open("Connectors");

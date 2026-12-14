@@ -214,6 +214,9 @@ it("does not apply an unoffered host locale but still round-trips it on unrelate
     expect(i18n.language).toBe("th");
     expect(localStorage.getItem("lang")).toBe("th");
     await go(th["rail.settings"]);
+    await tab(th["settings.tab.display"]);
+    expect(screen.getByRole("combobox", { name: th["lang.label"] })).toHaveValue("th");
+    expect(screen.queryByRole("option", { name: th["settings.lang_zh_hans"] })).not.toBeInTheDocument();
     await tab(th["settings.tab.safety"]);
     await userEvent.setup().click(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ }));
     expect(saves(management)).toMatchObject([{ language: "zh-Hans", sandbox: "read-only" }]);
