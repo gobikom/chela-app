@@ -191,7 +191,9 @@ waitfor() {
 }
 
 # Run the theme arm first so a later scenario cannot mask its result.
-source "$HERE/desktop-theme-portal.sh"
+[ -f "$HERE/desktop-theme-portal.sh" ] && [ -r "$HERE/desktop-theme-portal.sh" ] ||
+  fail "theme-portal: could not source theme arm"
+source "$HERE/desktop-theme-portal.sh" || fail "theme-portal: could not source theme arm"
 if [ "${CHELA_APP_SMOKE_ONLY:-}" = theme-portal ]; then
   echo "smoke all ok (theme-portal only)"
   exit 0

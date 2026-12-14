@@ -1,4 +1,4 @@
-"""Linux regression checks for theme-portal prerequisite and abort handling.
+"""Linux regression checks for the theme-portal entry point and abort handling.
 
 Run from desktop/src-tauri with the debug binary and SMOKE_UI_DIST set:
     python3 ../../.github/smoke/theme-portal-regression.py
@@ -27,13 +27,52 @@ def stub(directory, name, body):
     path.chmod(0o700)
 
 
-def run(root, path, **extra):
+def run(root, path, *, harness=HARNESS, theme_only=True, **extra):
+    env = {**os.environ, **extra, "PATH": path, "RUNNER_TEMP": str(root)}
+    if theme_only:
+        env["CHELA_APP_SMOKE_ONLY"] = "theme-portal"
+    else:
+        env.pop("CHELA_APP_SMOKE_ONLY", None)
     return subprocess.run(
-        [BASH, str(HARNESS)],
-        env={**os.environ, **extra, "PATH": path, "RUNNER_TEMP": str(root),
-             "CHELA_APP_SMOKE_ONLY": "theme-portal"},
-        capture_output=True, timeout=90, check=False,
+        [BASH, str(harness)], env=env, capture_output=True, timeout=90, check=False,
     )
+
+
+def source_failure(root):
+    case = root / "source-failure"
+    case.mkdir()
+    harness = case / HARNESS.name
+    shutil.copyfile(HARNESS, harness)
+    # Stop a broken full run at the first ordinary scenario, without launching an app.
+    sentinel = b"ordinary scenario reached"
+    (case / "full-stderr.py").write_text(f"print({sentinel.decode()!r})\nraise SystemExit(1)\n")
+    for failure in ("missing", "nonzero return"):
+        if failure == "nonzero return":
+            (case / "desktop-theme-portal.sh").write_text("return 7\n")
+        for theme_only in (True, False):
+            mode = "theme-only" if theme_only else "full"
+            result = run(case, os.environ["PATH"], harness=harness, theme_only=theme_only)
+            output = result.stdout + result.stderr
+            require(result.returncode != 0 and b"smoke all ok" not in output and
+                    sentinel not in output and
+                    b"SMOKE FAIL: theme-portal: could not source theme arm\n" in result.stderr,
+                    f"theme-portal: {mode} did not stop at source failure ({failure})")
+    print("theme-portal source failure ok (both modes)", flush=True)
+
+
+def theme_only_cases(root):
+    result = run(root, os.environ["PATH"])
+    require(result.returncode == 0, "theme-portal: theme-only entry point failed")
+    require([line for line in result.stdout.splitlines() if line.startswith(b"smoke ")] == [
+        b"smoke theme-dark ok",
+        b"smoke theme-light ok",
+        b"smoke theme-default ok",
+        b"smoke theme-system ok",
+        b"smoke theme-noreassert ok",
+        b"smoke theme-portal ok (4 cases + 2 controls)",
+        b"smoke all ok (theme-portal only)",
+    ], "theme-portal: theme-only run did not report exactly the expected cases")
+    print("theme-portal entry point ok (all expected case lines)", flush=True)
 
 
 def prerequisites(root):
@@ -92,5 +131,7 @@ def abort(root, skip_stop):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     prerequisites(root)
+    source_failure(root)
+    theme_only_cases(root)
     abort(root, False)
     abort(root, True)
