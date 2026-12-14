@@ -49,7 +49,7 @@ export type Preferences = {
   /** The host has no saved preferences yet (item 7): set by the desktop, never sent back. */
   firstRun: boolean;
 };
-const SETUP_CODES = {
+export const SETUP_CODES = {
   chela: { works: "ok", no_grok_login: "warn" },
   config: { complete: "ok", dev_env: "warn", changed: "warn" },
   signIn: { no_problem_seen: "ok" },

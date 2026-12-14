@@ -1,10 +1,30 @@
 import { describe, expect, it } from "vitest";
+import { SETUP_CODES } from "../bridge/management";
 import en from "./en.json";
 import th from "./th.json";
 
 describe("i18n", () => {
   it("has every English string in Thai and none extra (AC7)", () => {
     expect(Object.keys(th).sort()).toEqual(Object.keys(en).sort());
+  });
+  it("has EN and TH labels for every setup code and a hint for each warning or problem", () => {
+    const rows = {
+      chela: SETUP_CODES.chela, config: SETUP_CODES.config, sign_in: SETUP_CODES.signIn, folder: SETUP_CODES.folder,
+      bridge: { ready: "ok", connecting: "warn", lost: "fail" },
+    };
+    for (const strings of [en, th] as Record<string, string>[]) {
+      for (const [row, codes] of Object.entries(rows)) {
+        expect(strings[`setup_check.${row}.title`]).toBeTruthy();
+        for (const [code, state] of Object.entries(codes)) {
+          const key = `setup_check.${row}.${code}`;
+          expect(strings[key], key).toBeTruthy();
+          if (state !== "ok") expect(strings[`${key}_fix`], key).toBeTruthy();
+        }
+      }
+      expect(strings["setup_check.sign_in.last_task_needs_sign_in"]).toBeTruthy();
+      expect(strings["setup_check.sign_in.last_task_needs_sign_in_fix"]).toBeTruthy();
+      expect(strings["setup_check.sign_in.open_ai"]).toBeTruthy();
+    }
   });
   it("has no empty string and the same {{placeholders}} in both languages", () => {
     const holes = (s: string) => (s.match(/{{\w+}}/g) ?? []).sort();

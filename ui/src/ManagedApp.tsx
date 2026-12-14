@@ -6,6 +6,7 @@ import { ManagedDeck } from "./layout/ManagedDeck";
 import { ModelCatalogProvider } from "./layout/model-choice";
 import { PreferencesProvider } from "./layout/preferences";
 import { SafetyModeProvider } from "./layout/safety";
+import { SetupCheckContext } from "./layout/SetupCheck";
 import { Button } from "./ui/Button";
 
 type Props = {
@@ -65,6 +66,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
   );
 
   return (
+    <SetupCheckContext.Provider value={{ setupCheck: state.setupCheck, status: state.status }}>
     <SafetyModeProvider mode={state.sandboxChoice ? "choose" : "unavailable"}>
     <ModelCatalogProvider models={state.models} defaultModel={state.defaultModel}>
     <PreferencesProvider
@@ -93,5 +95,6 @@ function ManagedSession({ token, open }: Props & { token: string }) {
     </PreferencesProvider>
     </ModelCatalogProvider>
     </SafetyModeProvider>
+    </SetupCheckContext.Provider>
   );
 }
