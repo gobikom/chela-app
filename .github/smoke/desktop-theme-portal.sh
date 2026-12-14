@@ -92,13 +92,13 @@ theme_case() {
   echo "smoke $tag ok"
 }
 
-# T1–T3: opposite OS theme, then the exact reassert echo; P1: no wrong paint.
+# T1–T3: GTK holds the saved theme even at event delivery (#308); exact reassert echo and no wrong paint.
 theme_case theme-dark dark 0 dark 2 \
-  'theme event light reassert-dark gtk=light' 'theme event dark none gtk=dark'
+  'theme event light reassert-dark gtk=dark' 'theme event dark none gtk=dark'
 theme_case theme-light light 0 light 1 \
-  'theme event dark reassert-light gtk=dark' 'theme event light none gtk=light'
+  'theme event dark reassert-light gtk=light' 'theme event light none gtk=light'
 theme_case theme-default - 0 dark 2 \
-  'theme event light reassert-dark gtk=light' 'theme event dark none gtk=dark'
+  'theme event light reassert-dark gtk=dark' 'theme event dark none gtk=dark'
 # T4: System follows both changes, with no reassert echo.
 theme_case theme-system system 0 light \
   1 'theme event dark background-dark gtk=dark' 2 'theme event light background-light gtk=light'

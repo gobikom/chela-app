@@ -207,6 +207,41 @@ pub(crate) fn chat_theme_changed(handle: &AppHandle, reported: tauri::Theme) {
     }
 }
 
+/// Tao's Linux portal path ignores `preferred_theme` (#308). System has no value to hold.
+#[cfg(any(target_os = "linux", test))]
+fn gtk_dark_hold(saved: Option<Theme>, current_dark: bool) -> Option<bool> {
+    native_theme(saved)
+        .map(|theme| theme == tauri::Theme::Dark)
+        .filter(|&dark| dark != current_dark)
+}
+
+/// Restore GTK's display-wide preference synchronously, before the next frame can paint.
+/// The GTK signal reads Managed, so callers must not hold its lock across a GTK theme change.
+#[cfg(target_os = "linux")]
+fn hold_gtk_theme(handle: &AppHandle) {
+    use gtk::prelude::*;
+
+    #[cfg(debug_assertions)]
+    if smoke_skip_theme_reassert() {
+        return;
+    }
+
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(settings) = gtk::Settings::default() else {
+            stop_log::warning("chela-app: could not hold the window theme\n".into());
+            return;
+        };
+        let handle = handle.clone();
+        settings.connect_gtk_application_prefer_dark_theme_notify(move |s| {
+            let saved = managed(&handle).appearance().0;
+            if let Some(dark) = gtk_dark_hold(saved, s.is_gtk_application_prefer_dark_theme()) {
+                s.set_gtk_application_prefer_dark_theme(dark);
+            }
+        });
+    });
+}
+
 /// One complete source per launch: the three core environment values, else `config.json`.
 /// The list is `config.json`'s extra `models` (always empty from the environment).
 /// A bundled build (#229) reads only `config.json` and its bundled UI; see `bundled_build`.
@@ -946,6 +981,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         // Fixed text: the build error may echo the launch address.
         return fail(handle, life(handle).end(), "could not open the chat window");
     }
+    #[cfg(target_os = "linux")]
+    hold_gtk_theme(handle);
     schedule_reveal(handle, port, secret);
 }
 
@@ -2286,6 +2323,30 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn gtk_hold_restores_only_explicit_mismatch() {
+        use Theme::{Dark, Light, System};
+
+        for (saved, current_dark, expected) in [
+            (Some(Dark), false, Some(true)),
+            (Some(Light), true, Some(false)),
+            (None, false, Some(true)),
+            (Some(System), true, None),
+            (Some(System), false, None),
+            (Some(Dark), true, None),
+            (Some(Light), false, None),
+        ] {
+            assert_eq!(gtk_dark_hold(saved, current_dark), expected);
+        }
+
+        // A new saved choice replaces the old one, even for the same current GTK value.
+        let mut saved = Some(Dark);
+        assert_eq!(gtk_dark_hold(saved, false), Some(true));
+        saved = Some(Light);
+        assert_eq!(gtk_dark_hold(saved, false), None);
+        assert_eq!(gtk_dark_hold(saved, true), Some(false));
     }
 
     /// The sizes count the web viewport only when the title bar sits outside the content view
