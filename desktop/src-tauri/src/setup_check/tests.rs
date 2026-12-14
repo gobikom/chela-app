@@ -69,6 +69,22 @@ fn removed_or_malformed_settings_are_changed() {
 }
 
 #[test]
+fn an_unanswered_config_check_is_unknown_not_changed() {
+    let code = |reads_file| {
+        compute(&Inputs {
+            version: Some(VERSION),
+            reads_file,
+            config: ConfigNow::Unknown,
+            folder: FolderCode::Ok,
+        })
+        .unwrap()
+        .config
+    };
+    assert_eq!(code(true), ConfigCode::Unknown);
+    assert_eq!(code(false), ConfigCode::DevEnv);
+}
+
+#[test]
 fn dev_environment_ignores_the_file_status() {
     assert_eq!(
         compute(&Inputs {
@@ -170,4 +186,25 @@ async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
     tokio::time::advance(folder::CHECK_TIMEOUT).await;
     assert_eq!(check.await.unwrap(), FolderCode::Unknown);
     drop(release);
+}
+
+#[tokio::test(start_paused = true)]
+async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
+    let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let check = tokio::spawn(bounded_config(move || {
+        started.send(()).unwrap();
+        let _ = wait.recv();
+        ConfigNow::Complete
+    }));
+    started_rx.await.unwrap();
+    tokio::time::advance(folder::CHECK_TIMEOUT).await;
+    assert_eq!(check.await.unwrap(), ConfigNow::Unknown);
+    drop(release);
+}
+
+#[tokio::test]
+async fn a_failed_config_worker_is_unknown() {
+    let now = bounded_config(|| panic!("fixture worker failure")).await;
+    assert_eq!(now, ConfigNow::Unknown);
 }

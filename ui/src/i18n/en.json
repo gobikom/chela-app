@@ -114,6 +114,8 @@
   "setup_check.config.dev_env_fix": "To use the settings file, turn off the overrides you set for this developer build.",
   "setup_check.config.changed": "The settings file could not be used when the app checked it. This session keeps working.",
   "setup_check.config.changed_fix": "If the setup window opens next time, follow its steps to review your settings.",
+  "setup_check.config.unknown": "chela app couldn't finish checking your settings file. This session keeps working.",
+  "setup_check.config.unknown_fix": "To check again, reopen chela app.",
   "setup_check.sign_in.title": "Sign-in",
   "setup_check.sign_in.no_problem_seen": "No sign-in problem so far. chela app can't check sign-in directly.",
   "setup_check.sign_in.last_task_needs_sign_in": "Your last task needed a sign-in.",

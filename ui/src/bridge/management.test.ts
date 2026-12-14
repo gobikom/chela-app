@@ -84,6 +84,12 @@ describe("setup check in the management snapshot", () => {
     });
   });
 
+  it("accepts a config check that couldn't finish only as a warning", () => {
+    const unknown = { state: "warn", code: "unknown" };
+    expect(managementEvent(frame({ ...setup, config: unknown }))).toMatchObject({ setupCheck: { config: unknown } });
+    expect(managementEvent(frame({ ...setup, config: { ...unknown, state: "ok" } }))).toBeNull();
+  });
+
   it("rejects the entire snapshot for invalid row shapes, codes or states", () => {
     for (const invalid of [null, [], "setup", {}, { ...setup, extra: true }]) {
       expect(managementEvent(frame(invalid))).toBeNull();
