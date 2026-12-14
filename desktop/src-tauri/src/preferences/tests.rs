@@ -116,6 +116,64 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
 }
 
 #[test]
+fn version_one_english_and_thai_records_decode_unchanged() {
+    for (tag, language) in [("en", Language::En), ("th", Language::Th)] {
+        let bytes = format!(
+            r#"{{"version":1,"language":"{tag}","sandbox":"read-only","model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"recent_folders":["~/shop","/srv/data"]}}"#
+        );
+        assert_eq!(
+            decode(bytes.as_bytes()),
+            Ok(Record {
+                language: Some(language),
+                ..full()
+            })
+        );
+    }
+}
+
+#[test]
+fn new_languages_save_and_load_with_the_exact_tags() {
+    let (dir, store) = store();
+    for (language, tag) in [(Language::Ja, "ja"), (Language::ZhHans, "zh-Hans")] {
+        let record = Record {
+            language: Some(language),
+            ..full()
+        };
+        store.save(&record).unwrap();
+        assert_eq!(store.load(), Ok(Some(record)));
+        let saved: Value =
+            serde_json::from_slice(&fs::read(dir.path().join(FILE_NAME)).unwrap()).unwrap();
+        assert_eq!(saved["language"], tag);
+    }
+}
+
+#[test]
+fn invalid_language_drops_without_affecting_the_other_fields() {
+    let mut value: Value = serde_json::from_slice(&encode(&full()).unwrap()).unwrap();
+    let expected = Record {
+        language: None,
+        ..full()
+    };
+    for bad in [
+        json!("zh_hans"),
+        json!("zh-hans"),
+        json!("ZH-HANS"),
+        json!("zh"),
+        json!("zh-CN"),
+        json!("zh-Hant"),
+        json!("jp"),
+        json!("JA"),
+        json!(""),
+        json!(1),
+        json!(true),
+        json!(["ja"]),
+    ] {
+        value["language"] = bad;
+        assert_eq!(decode(value.to_string().as_bytes()).as_ref(), Ok(&expected));
+    }
+}
+
+#[test]
 fn notifications_are_an_optional_boolean_and_drop_independently() {
     let mut old: Value = serde_json::from_slice(&encode(&full()).unwrap()).unwrap();
     old.as_object_mut().unwrap().remove("notifications");

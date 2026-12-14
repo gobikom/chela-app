@@ -527,6 +527,10 @@ fn status_offers_fixed_models_and_only_checked_saved_values() {
         (s.mode, s.need, s.language),
         ("setup", Some(Need::Missing), Some("th"))
     );
+    for (language, tag) in [(Language::Ja, "ja"), (Language::ZhHans, "zh-Hans")] {
+        let s = status_from(Mode::Needed(Need::Missing), None, Some(language), None);
+        assert_eq!(s.language, Some(tag));
+    }
     let dir = tempfile::tempdir().unwrap();
     let saved = Settings {
         executable: PathBuf::from("/x/chela"),

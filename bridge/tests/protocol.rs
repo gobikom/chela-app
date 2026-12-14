@@ -743,6 +743,12 @@ fn preferences_frames_match_their_contract_fixtures() {
     );
     assert_eq!(preferences["model_reset"], json!(false));
     assert_eq!(preferences["first_run"], json!(false));
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&golden("snapshot_preferences_zh_hans.json")).unwrap();
+    let language: Option<Language> =
+        serde_json::from_value(snapshot["preferences"]["language"].clone()).unwrap();
+    assert_eq!(language, Some(Language::ZhHans));
+    assert_eq!(serde_json::to_value(language).unwrap(), json!("zh-Hans"));
     let result: serde_json::Value =
         serde_json::from_str(&golden("result_preferences.json")).unwrap();
     assert_eq!(
