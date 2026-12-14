@@ -1590,24 +1590,37 @@ fn smoke_theme_paint_watch(chat: &WebviewWindow, desired_dark: Option<bool>) {
     let Some(desired_dark) = desired_dark else {
         return; // System follows the portal, so there is no fixed preference to watch.
     };
-    let Some(clock) = chat
-        .gtk_window()
-        .ok()
-        .and_then(|window| window.frame_clock())
-    else {
+    let Ok(window) = chat.gtk_window() else {
         smoke_theme_status("theme paint watch unavailable");
         return;
     };
-    let was_wrong = Cell::new(false);
-    clock.connect_after_paint(move |_| {
-        if let Some(dark) = smoke_gtk_dark() {
-            let wrong = dark != desired_dark;
-            if !was_wrong.replace(wrong) && wrong {
-                smoke_theme_status("theme paint wrong");
+    let install = move |window: &gtk::ApplicationWindow| {
+        let Some(clock) = window.frame_clock() else {
+            smoke_theme_status("theme paint watch unavailable");
+            return;
+        };
+        let was_wrong = Cell::new(false);
+        clock.connect_after_paint(move |_| {
+            if let Some(dark) = smoke_gtk_dark() {
+                let wrong = dark != desired_dark;
+                if !was_wrong.replace(wrong) && wrong {
+                    smoke_theme_status("theme paint wrong");
+                }
             }
-        }
-    });
-    smoke_theme_status("theme paint watch on");
+        });
+        smoke_theme_status("theme paint watch on");
+    };
+    if window.is_mapped() {
+        install(&window);
+    } else {
+        // Tao queues the show request; GTK exposes the clock once it maps the window.
+        let mapped = Cell::new(false);
+        window.connect_map(move |window| {
+            if !mapped.replace(true) {
+                install(window);
+            }
+        });
+    }
 }
 
 #[cfg(any(debug_assertions, test))]
