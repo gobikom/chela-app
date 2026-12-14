@@ -7,8 +7,9 @@ import { usePreferences } from "./preferences";
 /**
  * Shows the Settings save-failure line on every other screen, so a failed save from the command palette is not silent.
  * Settings has its own line, so this one stays quiet there. The live region is always mounted so the change is announced.
- * A failure Settings already announced (it began while Settings was open) is still shown after leaving, but not announced again.
- * A model save failure (AI services) takes the same path as every other preference failure.
+ * A settings save failure Settings already announced (it began while Settings was open) is still shown after leaving, but not announced again.
+ * A model save failure is announced in Settings only by AiServices on the AI tab, so it is not counted as announced here: one that lands
+ * on another Settings tab is announced on leaving, and one seen on the AI tab is announced once more after leaving Settings (accepted).
  */
 export function PreferenceSaveNotice() {
   const { t } = useTranslation();
@@ -16,12 +17,13 @@ export function PreferenceSaveNotice() {
   const { section } = useSection();
   const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel);
   const inSettings = section === "settings";
-  // True once a failure was on screen in Settings; cleared when the failure clears.
+  // True once a settings save failure was on screen in Settings (its page-level line announces it); cleared when nothing failed.
   const announcedInSettings = useRef(false);
+  const settingsFailed = preferences?.available === true && preferences.notSavedSettings;
   useEffect(() => {
     if (!failed) announcedInSettings.current = false;
-    else if (inSettings) announcedInSettings.current = true;
-  }, [failed, inSettings]);
+    else if (inSettings && settingsFailed) announcedInSettings.current = true;
+  }, [failed, inSettings, settingsFailed]);
   if (!preferences?.available) return null;
   const show = failed && !inSettings;
   const text = <>
