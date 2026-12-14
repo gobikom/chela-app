@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { Provider } from "../protocol";
 import { hasNativePicker, pickFolder, PICKER_WAIT } from "../bridge/desktop";
 import { usePickerWait } from "./usePickerWait";
-import { spoofable } from "../bridge/management";
+import { spoofable, type PreferenceLanguage } from "../bridge/management";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
@@ -128,7 +128,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   presetNow.current = preset;
   const before = useRef(preset);
   // The language picked in step 0. It already shows live; it is saved once, with Get started or Skip.
-  const language = useRef<"en" | "th" | undefined>(undefined);
+  const language = useRef<PreferenceLanguage | undefined>(undefined);
 
   // Everything behind the dialog is inert (no focus, no clicks, hidden from assistive tech), undone on close.
   useLayoutEffect(() => {
@@ -203,7 +203,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   // saved once, with Get started or Skip. (Saving at once would create preferences.json and close the Welcome.)
   const held = useMemo(() => preferences && ({
     ...preferences,
-    change: (change: { sandbox?: SafetyChoice; language?: "en" | "th" }) => {
+    change: (change: { sandbox?: SafetyChoice; language?: PreferenceLanguage }) => {
       if (change.language !== undefined) language.current = change.language;
       if (change.sandbox === undefined) return;
       if (picked.current === undefined) before.current = presetNow.current;

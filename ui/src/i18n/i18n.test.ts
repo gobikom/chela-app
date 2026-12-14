@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { SETUP_CODES } from "../bridge/management";
+import { PREFERENCE_LANGUAGES, SETUP_CODES } from "../bridge/management";
+import i18n, { OFFERED, resources } from "./index";
 import en from "./en.json";
 import th from "./th.json";
 
 describe("i18n", () => {
   it("has every English string in Thai and none extra (AC7)", () => {
     expect(Object.keys(th).sort()).toEqual(Object.keys(en).sort());
+  });
+  it.each(OFFERED.filter((lang) => lang !== "th"))("has exactly the English keys in offered %s", (lang) => {
+    expect(Object.keys(resources[lang].translation).sort()).toEqual(Object.keys(en).sort());
+  });
+  it("registers every wire language and offers only registered wire languages", () => {
+    for (const lang of OFFERED) expect(PREFERENCE_LANGUAGES).toContain(lang);
+    for (const lang of PREFERENCE_LANGUAGES) expect(resources).toHaveProperty(lang);
   });
   it("has EN and TH labels for every setup code and a hint for each warning or problem", () => {
     const rows = {
@@ -26,17 +34,16 @@ describe("i18n", () => {
       expect(strings["setup_check.sign_in.open_ai"]).toBeTruthy();
     }
   });
-  it("has no empty string and the same {{placeholders}} in both languages", () => {
+  it.each(Object.entries(resources))("checks keys, non-empty text, placeholders and glossary in %s", (lang, { translation }) => {
+    const english: Record<string, string> = en;
     const holes = (s: string) => (s.match(/{{\w+}}/g) ?? []).sort();
-    for (const [key, value] of Object.entries(en)) {
-      const thai = (th as Record<string, string>)[key]!;
-      expect(value.length, key).toBeGreaterThan(0);
-      expect(thai.length, key).toBeGreaterThan(0);
-      expect(holes(thai), key).toEqual(holes(value));
+    for (const [key, value] of Object.entries(translation)) {
+      expect(english, key).toHaveProperty([key]);
+      expect(value.trim(), key).not.toBe("");
+      expect(holes(value), key).toEqual(holes(english[key] ?? ""));
+      expect(value, key).not.toMatch(/Chela|CHELA/);
+      if (lang !== "en") expect(value, key).not.toMatch(/Bridge|chela-app/);
     }
-  });
-  it("writes the product name in lowercase: chela, never Chela or CHELA", () => {
-    for (const [key, value] of [...Object.entries(en), ...Object.entries(th)]) expect(value, key).not.toMatch(/Chela|CHELA/);
   });
   it("uses the Thai glossary (v6 P0-9, plan Q13) and plain words, never the older or technical terms", () => {
     // Connectors → การเชื่อมต่อ; Read only → ดูได้อย่างเดียว; Skills → สกิล; Instructions → คำสั่งประจำ; sign in → เข้าสู่ระบบ;
@@ -68,11 +75,36 @@ describe("i18n", () => {
     expect(main).toContain("@fontsource/noto-sans-thai");
     expect(html).not.toMatch(/fonts\.(googleapis|gstatic)\.com/);
   });
+  it("uses language-specific CJK system fonts without loading remote or bundled CJK fonts", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync("src/index.css", "utf8");
+    expect(css).toMatch(/:lang\(ja\) body,\s*body:lang\(ja\)\s*\{\s*font-family: "Hiragino Sans",[^;]*"Noto Sans CJK JP"[^;]*system-ui, sans-serif;/);
+    expect(css).toMatch(/:lang\(zh-Hans\) body,\s*body:lang\(zh-Hans\)\s*\{\s*font-family: "PingFang SC",[^;]*"Noto Sans CJK SC"[^;]*system-ui, sans-serif;/);
+    for (const source of [css, readFileSync("index.html", "utf8"), readFileSync("src/main.tsx", "utf8")]) {
+      expect(source).not.toMatch(/fonts\.(?:googleapis|gstatic)|https?:\/\/|@fontsource\/noto-sans-(?:jp|sc)/i);
+    }
+  });
+  it.each(["ja", "zh-Hans"] as const)("falls back from %s to English and then to the fixed key", async (lang) => {
+    const original = { ...i18n.getResourceBundle(lang, "translation") };
+    i18n.addResourceBundle("en", "translation", { "test.only_en": "EN", "test.empty": "Not empty" });
+    i18n.addResourceBundle(lang, "translation", { "test.empty": "" });
+    try {
+      await i18n.changeLanguage(lang);
+      expect(i18n.t("test.only_en")).toBe("EN");
+      expect(i18n.t("test.empty")).toBe("Not empty");
+      expect(i18n.t("test.nowhere")).toBe("test.nowhere");
+    } finally {
+      i18n.removeResourceBundle(lang, "translation");
+      i18n.addResourceBundle(lang, "translation", original);
+      i18n.removeResourceBundle("en", "translation");
+      i18n.addResourceBundle("en", "translation", en);
+      await i18n.changeLanguage("en");
+    }
+  });
   it("keeps <html lang> in step with the language", async () => {
-    const { default: i18n } = await import("./index");
-    await i18n.changeLanguage("th");
-    expect(document.documentElement.lang).toBe("th");
-    await i18n.changeLanguage("en");
-    expect(document.documentElement.lang).toBe("en");
+    for (const lang of ["th", "ja", "zh-Hans", "en"]) {
+      await i18n.changeLanguage(lang);
+      expect(document.documentElement.lang).toBe(lang);
+    }
   });
 });

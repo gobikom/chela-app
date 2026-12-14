@@ -40,7 +40,7 @@ const base: Status = {
   folder_confined: true,
 };
 
-async function open(page: Page, status: Status, lang: "en" | "th") {
+async function open(page: Page, status: Status, lang: "en" | "th" | "zh-Hans") {
   await page.route(`${ORIGIN}/**`, (route) => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const type = TYPES[name];
@@ -144,6 +144,17 @@ for (const size of SIZES) {
     });
   }
 }
+
+test.describe("setup page on a Thai system", () => {
+  test.use({ locale: "th-TH" });
+
+  test("falls back to Thai when Simplified Chinese is saved", async ({ page }) => {
+    await open(page, base, "zh-Hans");
+    await expect(page.locator("#view-setup")).toBeVisible();
+    await expect(page.locator("#title")).toHaveText("ตั้งค่า chela-app");
+    await expect(page.locator("html")).toHaveAttribute("lang", "th");
+  });
+});
 
 test("setup page: enabled control borders reach 3:1 against both sides", async ({ page }) => {
   await open(page, base, "en");

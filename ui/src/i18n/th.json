@@ -87,6 +87,8 @@
   "settings.text_preview": "Aa กขค",
   "settings.lang_en": "English",
   "settings.lang_th": "ไทย",
+  "settings.lang_ja": "日本語",
+  "settings.lang_zh_hans": "简体中文",
   "settings.version": "เวอร์ชัน",
   "settings.version_value": "chela app {{version}}",
   "settings.more_soon": "การตั้งค่าอื่น ๆ จะมีเพิ่มเร็ว ๆ นี้",

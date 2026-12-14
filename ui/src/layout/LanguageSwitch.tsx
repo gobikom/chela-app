@@ -1,14 +1,20 @@
 import { useTranslation } from "react-i18next";
+import type { PreferenceLanguage } from "../bridge/management";
+import { OFFERED, isOffered } from "../i18n";
 import { usePreferences } from "./preferences";
 
-const LANGS = ["en", "th"] as const;
-const CARDS = [
-  { code: "en", big: "English" },
-  { code: "th", big: "ภาษาไทย" },
-] as const;
+const LANGS = OFFERED;
+const ENDONYM = { en: "English", th: "ภาษาไทย", ja: "日本語", "zh-Hans": "简体中文" };
+const CARDS = LANGS.map((code) => ({ code, big: ENDONYM[code] }));
+const LABEL_KEY = {
+  en: "settings.lang_en",
+  th: "settings.lang_th",
+  ja: "settings.lang_ja",
+  "zh-Hans": "settings.lang_zh_hans",
+} as const;
 
 /** The in-session cache read at start-up (i18n/index.ts). Storage can be blocked: the switch still works, it just is not remembered. */
-export function rememberLanguage(code: "en" | "th") {
+export function rememberLanguage(code: PreferenceLanguage) {
   try {
     localStorage.setItem("lang", code);
   } catch {
@@ -23,7 +29,8 @@ export function rememberLanguage(code: "en" | "th") {
 export function useLanguageChange(persist = true) {
   const { i18n } = useTranslation();
   const preferences = usePreferences();
-  return (code: "en" | "th") => {
+  return (code: PreferenceLanguage) => {
+    if (!isOffered(code)) return;
     i18n.changeLanguage(code).catch((error: unknown) => console.warn("language change failed", error));
     if (persist) rememberLanguage(code);
     preferences?.change({ language: code });
@@ -34,7 +41,7 @@ export function useLanguageChange(persist = true) {
 export function LanguageSwitch({ variant = "select", persist = true }: { variant?: "select" | "cards"; persist?: boolean }) {
   const { t, i18n } = useTranslation();
   const change = useLanguageChange(persist);
-  const current = i18n.language === "th" ? "th" : "en";
+  const current = LANGS.find((code) => code === i18n.language) ?? "en";
   if (variant === "cards") {
     // The first-run step 0: two big radios, each in its own language. The label is bilingual on purpose.
     return (
@@ -67,7 +74,7 @@ export function LanguageSwitch({ variant = "select", persist = true }: { variant
         }}
         className="min-h-[34px] min-w-[120px] cursor-pointer appearance-none rounded-md border border-control bg-ctl py-1 pe-8 ps-3 text-sm text-fg hover:bg-ctl-h"
       >
-        {LANGS.map((code) => <option key={code} lang={code} value={code}>{t(`settings.lang_${code}`)}</option>)}
+        {LANGS.map((code) => <option key={code} lang={code} value={code}>{t(LABEL_KEY[code])}</option>)}
       </select>
       <svg aria-hidden="true" className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
         <path d="m4 6 4 4 4-4" />

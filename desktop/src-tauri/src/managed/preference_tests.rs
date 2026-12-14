@@ -226,7 +226,16 @@ async fn without_a_store_the_snapshot_has_no_preferences_and_nothing_is_written(
 
 /// D3: the carrier's command reaches `apply`, which saves and publishes; the result is accepted.
 #[tokio::test(flavor = "current_thread")]
-async fn a_preferences_command_is_saved_and_published() {
+async fn a_thai_preferences_command_is_saved_and_published() {
+    assert_preferences_command_saved_and_published("th").await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_simplified_chinese_preferences_command_is_saved_and_published() {
+    assert_preferences_command_saved_and_published("zh-Hans").await;
+}
+
+async fn assert_preferences_command_saved_and_published(tag: &str) {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
     let (exe, _) = fixture(dir.path());
@@ -253,7 +262,7 @@ async fn a_preferences_command_is_saved_and_published() {
     );
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     let command = json!({"type":"preferences","request":"0000000000000009",
-        "language":"th","sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true});
+        "language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true});
     socket
         .send(Message::text(command.to_string()))
         .await
@@ -296,12 +305,12 @@ async fn a_preferences_command_is_saved_and_published() {
             "disposition":"accepted"})
     );
     let snapshot = receive(&mut socket, |v| {
-        v["type"] == "snapshot" && v["preferences"]["language"] == "th"
+        v["type"] == "snapshot" && v["preferences"]["first_run"] == false
     })
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":"th","sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,"model_reset":false,"first_run":false})
+        json!({"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,"model_reset":false,"first_run":false})
     );
     let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
         .unwrap()
@@ -309,12 +318,13 @@ async fn a_preferences_command_is_saved_and_published() {
         .to_owned();
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":"th","sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,
+        json!({"version":1,"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,
             "recent_folders":[launch]})
     );
     assert!(managed.notifications_on());
     managed.close_listener();
     let (restarted, _, restored) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(restored["language"], tag);
     assert_eq!(restored["notifications"], true);
     assert!(restarted.notifications_on());
     restarted.close_listener();

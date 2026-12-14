@@ -1,9 +1,21 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
+import type { PreferenceLanguage } from "../bridge/management";
 import en from "./en.json";
 import th from "./th.json";
+import ja from "./ja.json";
+import zhHans from "./zh-Hans.json";
 
-export const resources = { en: { translation: en }, th: { translation: th } } as const;
+export const resources = {
+  en: { translation: en },
+  th: { translation: th },
+  ja: { translation: ja },
+  "zh-Hans": { translation: zhHans },
+} as const;
+
+// A registered catalogue is only offered once it is complete.
+export const OFFERED: readonly PreferenceLanguage[] = ["en", "th"];
+export const isOffered = (value: unknown): value is PreferenceLanguage => OFFERED.some((lang) => lang === value);
 
 const saved = (() => {
   try {
@@ -15,8 +27,9 @@ const saved = (() => {
 
 void i18n.use(initReactI18next).init({
   resources,
-  lng: saved === "th" ? "th" : "en", // English is the default
+  lng: isOffered(saved) ? saved : "en", // English is the default
   fallbackLng: "en",
+  returnEmptyString: false,
   interpolation: { escapeValue: false },
 });
 
