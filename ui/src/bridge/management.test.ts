@@ -239,6 +239,13 @@ describe("task start options in the management contract", () => {
     });
   });
 
+  it("parses Japanese and Simplified Chinese as wire languages", () => {
+    const fixture = golden("snapshot_preferences_zh_hans");
+    expect(managementEvent(fixture)).toMatchObject({ type: "snapshot", preferences: { language: "zh-Hans" } });
+    expect(managementEvent(fixture.replace('"language":"zh-Hans"', '"language":"ja"')))
+      .toMatchObject({ type: "snapshot", preferences: { language: "ja" } });
+  });
+
   it("reads preferences only within closed sets, with an offered model or null", () => {
     const models = [{ id: "a", provider: "anthropic" }, { id: "b", provider: "zai" }];
     const base = { type: "snapshot", tasks: [], models, default_model: "a" };
@@ -252,6 +259,9 @@ describe("task start options in the management contract", () => {
     for (const patch of [
       { sandbox: "danger-full-access" }, // Full access is never remembered
       { sandbox: "full" }, { sandbox: "read_only" }, { language: "fr" }, { language: "TH" }, { language: 1 },
+      { language: "zh_hans" }, { language: "zh-hans" }, { language: "ZH-HANS" },
+      { language: "zh" }, { language: "zh-CN" }, { language: "zh-Hant" },
+      { language: "jp" }, { language: "JA" }, { language: "" }, { language: true }, { language: ["ja"] },
       { model: "c" }, // not offered
       { theme: "Light" }, { theme: "neon" }, { text_size: "xl" }, { text_size: 7 },
       { notifications: "true" }, { notifications: 1 }, { notifications: {} },

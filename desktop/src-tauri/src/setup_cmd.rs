@@ -758,7 +758,7 @@ pub(crate) struct Status {
     failure: Option<Failure>,
     /// `failed` only: the settings form may be opened (the launch read `config.json`).
     editable: bool,
-    /// The saved UI language (`en`/`th`), else the page follows the system.
+    /// The saved UI language (`en`/`th`/`ja`/`zh-Hans`). The page only applies `en` or `th`.
     language: Option<&'static str>,
     /// A sign-in failure's options (the configured chela path and fixed words only).
     sign_in: Option<SignInHelp>,
@@ -825,6 +825,8 @@ fn status_from(
         language: language.map(|l| match l {
             Language::En => "en",
             Language::Th => "th",
+            Language::Ja => "ja",
+            Language::ZhHans => "zh-Hans",
         }),
         models: offered,
         model: saved_model,

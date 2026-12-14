@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 pub enum Language {
     En,
     Th,
+    Ja,
+    /// Simplified Chinese. The wire value is the BCP 47 tag, like `en`/`th`.
+    #[serde(rename = "zh-Hans")]
+    ZhHans,
 }
 
 /// The UI theme; System follows the computer's appearance.
@@ -100,6 +104,8 @@ mod tests {
         for (json, value) in [
             (r#""en""#, Some(Language::En)),
             (r#""th""#, Some(Language::Th)),
+            (r#""ja""#, Some(Language::Ja)),
+            (r#""zh-Hans""#, Some(Language::ZhHans)),
             ("null", None),
         ] {
             assert_eq!(
@@ -108,7 +114,23 @@ mod tests {
             );
             assert_eq!(serde_json::to_string(&value).unwrap(), json);
         }
-        for bad in [r#""fr""#, r#""EN""#, r#""""#, "1", "true", r#"["th"]"#] {
+        for bad in [
+            r#""fr""#,
+            r#""EN""#,
+            r#""zh_hans""#,
+            r#""zh-hans""#,
+            r#""ZH-HANS""#,
+            r#""zh""#,
+            r#""zh-CN""#,
+            r#""zh-Hant""#,
+            r#""jp""#,
+            r#""JA""#,
+            r#""""#,
+            "1",
+            "true",
+            r#"["th"]"#,
+            r#"["ja"]"#,
+        ] {
             assert!(
                 serde_json::from_str::<Option<Language>>(bad).is_err(),
                 "{bad}"

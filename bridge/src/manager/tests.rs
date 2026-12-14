@@ -1715,6 +1715,14 @@ async fn a_preferences_command_reaches_the_owner_and_gets_its_own_result() {
             ),
         ),
         (
+            json!({"language":"ja","sandbox":null,"model":null}),
+            (Some(Language::Ja), None, None),
+        ),
+        (
+            json!({"language":"zh-Hans","sandbox":null,"model":null}),
+            (Some(Language::ZhHans), None, None),
+        ),
+        (
             json!({"language":null,"sandbox":null,"model":null}),
             (None, None, None),
         ),
@@ -1769,6 +1777,7 @@ async fn preferences_rules_reject_with_fixed_codes_before_any_submit() {
         (true, with(json!({"sandbox":"read_only"})), "invalid"),
         (true, with(json!({"language":"fr"})), "invalid"),
         (true, with(json!({"language":"TH"})), "invalid"),
+        (true, with(json!({"language":"zh_hans"})), "invalid"),
         (true, with(json!({"language":7})), "invalid"),
         (true, with(json!({"model_reset":true})), "invalid"),
         // `first_run` is the host's flag, shown in the snapshot only; a command never carries it.

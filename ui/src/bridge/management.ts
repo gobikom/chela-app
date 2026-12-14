@@ -31,7 +31,7 @@ export type RejectedReason = (typeof REJECTED_REASONS)[number];
 /** A model a new task may choose; `provider` is `other` for a service this UI does not know. */
 export type OfferedModel = { id: string; provider: Provider };
 /** The UI languages a host can remember (bridge/src/preferences.rs `Language`). */
-export const PREFERENCE_LANGUAGES = ["en", "th"] as const;
+export const PREFERENCE_LANGUAGES = ["en", "th", "ja", "zh-Hans"] as const;
 export type PreferenceLanguage = (typeof PREFERENCE_LANGUAGES)[number];
 /** The Safety levels a host can remember. Never Full access (bridge/src/preferences.rs `SafetyPreference`). */
 export const SAFETY_PREFERENCES = ["read-only", "workspace-write"] as const;
