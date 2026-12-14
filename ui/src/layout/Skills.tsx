@@ -12,7 +12,7 @@ export function Skills() {
   const count = info?.skills ?? null;
   return (
     <div>
-      <p className="text-[13px] text-muted">{t("skills.intro")}</p>
+      <p className="text-13 text-muted">{t("skills.intro")}</p>
       <h2 className={SECTION}>{t("skills.this_task")}</h2>
       <div className={BOX}>
         <p className="font-semibold">

@@ -45,16 +45,16 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
   return (
     <section data-error-card={reason} aria-labelledby={`${id}-t`}
       className="mt-2 flex flex-col gap-2.5 rounded-2xl border border-bad/45 bg-gradient-to-b from-bad/[.09] to-transparent p-4 text-start text-sm">
-      <h2 id={`${id}-t`} className="flex items-start gap-2.5 text-[15.5px] font-semibold">
+      <h3 id={`${id}-t`} className="flex items-start gap-2.5 text-15.5 font-semibold">
         <span className="mt-0.5 text-bad"><Icon name={signIn ? "lock" : "alert"} size={18} /></span>
         <span className="min-w-0">{t(`err.${reason}.title`)}</span>
-      </h2>
+      </h3>
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
-        <dt className="whitespace-nowrap pt-px text-[12.5px] font-semibold text-muted">{t("err.what")}</dt>
+        <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.what")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.what`, { service })}</dd>
-        <dt className="whitespace-nowrap pt-px text-[12.5px] font-semibold text-muted">{t("err.why")}</dt>
+        <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.why")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.why`)}</dd>
-        <dt className="whitespace-nowrap pt-px text-[12.5px] font-semibold text-muted">{t("err.fix")}</dt>
+        <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.fix")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">
           <span>{fix}</span>
           {signIn && command !== undefined && (
@@ -72,7 +72,7 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
           <button type="button" data-error-action="new-task" aria-disabled={startingReason !== null || undefined}
             aria-describedby={startingReason !== null ? `${id}-starting` : undefined}
             onClick={() => { if (startingReason === null) onNewTask?.(); }}
-            className="min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-[13px] font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
+            className="min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
             {t("err.new_task")}
           </button>
           {startingReason !== null && <span id={`${id}-starting`} className="text-xs text-muted">{startingReason}</span>}

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { applyAppearance, currentTheme, type Theme, type TextSize } from "../appearance";
+import { applyAppearance, currentTextSize, currentTheme, type Theme, type TextSize } from "../appearance";
 import type { PreferenceLanguage, Preferences } from "../bridge/management";
 import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/manager-client";
 import { useModelChoice } from "./model-choice";
@@ -13,6 +13,7 @@ type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: s
 type Api = {
   notifications: boolean;
   theme: Theme;
+  textSize: TextSize;
   /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
   available: boolean;
   /** Tell the host about a change the person just made. Saves the full set, one at a time. */
@@ -71,6 +72,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const sent = useRef<Set<Control> | null>(null);
   const applied = useRef<string | null>(null);
   const [theme, setTheme] = useState(currentTheme);
+  const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
   const notifications = localNotifications ?? (preferences?.notifications === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
@@ -101,11 +103,10 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       else reset();
     }
     const theme = touched.current.has("theme") ? undefined : preferences.theme ?? "dark";
+    const size = touched.current.has("textSize") ? undefined : preferences.textSize;
     if (theme !== undefined) setTheme(theme);
-    applyAppearance({
-      theme,
-      size: touched.current.has("textSize") ? undefined : preferences.textSize,
-    });
+    if (size !== undefined) setTextSize(size ?? "m");
+    applyAppearance({ theme, size });
   }, [preferences, signature, mode, i18n, setPreset, select, reset]);
 
   // The catalog dropped a model the person picked (the model choice resets itself): forget it here too, so a later
@@ -178,6 +179,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       touched.current.add("textSize");
       controls.add("textSize");
       values.current.textSize = next.textSize;
+      setTextSize(next.textSize);
     }
     if (next.notifications !== undefined) {
       controls.add("notifications");
@@ -193,6 +195,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     available: hasPreferences,
     notifications,
     theme,
+    textSize,
     change,
     notSavedSettings: failed.some((control) => control !== "model"),
     notSavedModel: failed.includes("model"),
@@ -202,6 +205,6 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     replaying,
     replay,
     opener,
-  }), [hasPreferences, notifications, theme, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

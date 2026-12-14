@@ -11,7 +11,7 @@ describe("desktop management contract", () => {
   it("recognizes the server's bounded snapshot and rejection vocabulary", () => {
     const tasks = [initial, next];
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks }))).toEqual({
-      type: "snapshot", tasks, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null,
+      type: "snapshot", tasks, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, setupCheck: null,
     });
     expect(managementEvent('{"type":"rejected","reason":"busy"}')).toEqual({
       type: "rejected", reason: "busy",
@@ -28,7 +28,7 @@ describe("desktop management contract", () => {
       failed: next.task,
     };
     expect(managementEvent(JSON.stringify(event))).toEqual({
-      type: "snapshot", tasks: event.tasks, startupFailures: [next.task], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null,
+      type: "snapshot", tasks: event.tasks, startupFailures: [next.task], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, setupCheck: null,
     });
   });
 
@@ -36,7 +36,7 @@ describe("desktop management contract", () => {
     const snapshot = { type: "snapshot", tasks: [] };
     const failed = [next.task, initial.task];
     expect(managementEvent(JSON.stringify({ ...snapshot, failed }))).toEqual({
-      ...snapshot, startupFailures: failed, recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null,
+      ...snapshot, startupFailures: failed, recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, setupCheck: null,
     });
     for (const invalid of [[], [next.task], [next.task, next.task], [...failed, "0000000000000003"],
       [next.task, "bad-id"], null]) {
@@ -68,6 +68,51 @@ describe("desktop management contract", () => {
   });
 });
 
+describe("setup check in the management snapshot", () => {
+  const version = { major: 9999, minor: 0, patch: 9999 };
+  const setup = {
+    chela: { state: "warn", code: "no_grok_login", version },
+    config: { state: "warn", code: "dev_env" },
+    sign_in: { state: "ok", code: "no_problem_seen" },
+    folder: { state: "fail", code: "not_writable" },
+  };
+  const frame = (setup_check: unknown) => JSON.stringify({ type: "snapshot", tasks: [], setup_check });
+
+  it("accepts the inclusive wire version bounds", () => {
+    expect(managementEvent(frame(setup))).toMatchObject({
+      setupCheck: { chela: setup.chela, config: setup.config, signIn: setup.sign_in, folder: setup.folder },
+    });
+  });
+
+  it("rejects the entire snapshot for invalid row shapes, codes or states", () => {
+    for (const invalid of [null, [], "setup", {}, { ...setup, extra: true }]) {
+      expect(managementEvent(frame(invalid))).toBeNull();
+    }
+    for (const row of ["chela", "config", "sign_in", "folder"] as const) {
+      for (const invalid of [undefined, [], null, { ...setup[row], extra: true },
+        { ...setup[row], code: "toString" }, { ...setup[row], code: "ac21-marker" },
+        { ...setup[row], state: "other" }, { ...setup[row], state: setup[row].state === "ok" ? "warn" : "ok" },
+        { ...setup[row], state: undefined, extra: true }]) {
+        expect(managementEvent(frame({ ...setup, [row]: invalid }))).toBeNull();
+      }
+      expect(managementEvent(frame({ ...setup, [row]: undefined, extra: setup[row] }))).toBeNull();
+    }
+  });
+
+  it("rejects the entire snapshot for invalid versions", () => {
+    const withVersion = (version: unknown) => frame({ ...setup, chela: { ...setup.chela, version } });
+    for (const invalid of [undefined, null, [], "1.51.0", { ...version, extra: 0 }, { major: 1, minor: 51 }]) {
+      expect(managementEvent(withVersion(invalid))).toBeNull();
+    }
+    for (const part of ["major", "minor", "patch"] as const) {
+      for (const invalid of ["1", 1.5, -1, 10000, null]) {
+        expect(managementEvent(withVersion({ ...version, [part]: invalid }))).toBeNull();
+      }
+      expect(managementEvent(withVersion({ ...version, [part]: undefined, extra: 0 }))).toBeNull();
+    }
+  });
+});
+
 describe("task start options in the management contract", () => {
   const golden = (name: string) =>
     readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
@@ -75,7 +120,7 @@ describe("task start options in the management contract", () => {
   it("reads the shared snapshot and rejection fixtures", () => {
     expect(managementEvent(golden("snapshot_options"))).toEqual({
       type: "snapshot", tasks: [initial], startupFailures: [],
-      recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true, models: [], defaultModel: null, preferences: null,
+      recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true, models: [], defaultModel: null, preferences: null, setupCheck: null,
     });
     expect(managementEvent(golden("rejected_folder"))).toEqual({ type: "rejected", reason: "folder_missing" });
     expect(managementEvent(golden("rejected_confirm_required"))).toEqual({ type: "rejected", reason: "confirm_required" });
@@ -84,7 +129,7 @@ describe("task start options in the management contract", () => {
     expect(managementEvent(golden("snapshot_models"))).toEqual({
       type: "snapshot", tasks: [], startupFailures: [], recentFolders: [], sandboxChoice: true,
       models: [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }],
-      defaultModel: "agent/claude-sonnet-5", preferences: null,
+      defaultModel: "agent/claude-sonnet-5", preferences: null, setupCheck: null,
     });
   });
 
@@ -98,7 +143,7 @@ describe("task start options in the management contract", () => {
     expect(managementEvent(JSON.stringify({ ...base, recent_folders: [] }))).toMatchObject({ recentFolders: [] });
     expect(managementEvent(JSON.stringify({ ...base, sandbox_choice: false }))).toMatchObject({ sandboxChoice: false });
     expect(managementEvent(JSON.stringify({ ...base, failed: initial.task, recent_folders: ["/w"], sandbox_choice: true })))
-      .toEqual({ type: "snapshot", tasks: [initial], startupFailures: [initial.task], recentFolders: ["/w"], sandboxChoice: true, models: [], defaultModel: null, preferences: null });
+      .toEqual({ type: "snapshot", tasks: [initial], startupFailures: [initial.task], recentFolders: ["/w"], sandboxChoice: true, models: [], defaultModel: null, preferences: null, setupCheck: null });
   });
 
   it("rejects malformed recent folders or choice flags", () => {
@@ -186,6 +231,7 @@ describe("task start options in the management contract", () => {
       type: "snapshot", tasks: [], startupFailures: [], recentFolders: ["~/shop"], sandboxChoice: true,
       models: [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }],
       defaultModel: "agent/claude-sonnet-5",
+      setupCheck: null,
       preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, modelReset: false, firstRun: false },
     });
     expect(managementEvent(golden("result_preferences"))).toEqual({

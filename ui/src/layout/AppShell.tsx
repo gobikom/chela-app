@@ -154,7 +154,7 @@ function RailButton({ slot, index, focus, setFocus, refs, current, count, reason
         // The number is drawn by CSS, not DOM text: the button's name ("Changes, 14 files") already says it, and a
         // second visible text node would have to be inside that name (WCAG 2.5.3).
         <span aria-hidden="true" data-badge data-count={count}
-          className="absolute right-0 top-px h-[18px] min-w-[18px] rounded-full bg-accent px-[5px] text-center text-[10.5px] font-extrabold leading-[18px] text-accent-fg after:content-[attr(data-count)]" />
+          className="absolute right-0 top-px h-[18px] min-w-[18px] rounded-full bg-accent px-[5px] text-center text-10.5 font-extrabold leading-[18px] text-accent-fg after:content-[attr(data-count)]" />
       )}
     </TipButton>
   );
@@ -197,7 +197,7 @@ function OfflineBanner() {
   const online = useOnline();
   return (
     <div aria-live="polite" data-offline-banner={online ? undefined : ""}
-      className={online ? undefined : "flex shrink-0 items-center gap-2.5 border-b border-line bg-warn/[.12] px-4 py-2 text-[13px] text-warn"}>
+      className={online ? undefined : "flex shrink-0 items-center gap-2.5 border-b border-line bg-warn/[.12] px-4 py-2 text-13 text-warn"}>
       {!online && <><Icon name="wifioff" size={16} /><span className="min-w-0 [overflow-wrap:anywhere]">{t("offline.banner")}</span></>}
     </div>
   );
@@ -213,17 +213,17 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
       {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
       <button type="button" data-brand onClick={() => show("tasks")}
         className="flex min-h-[30px] items-center gap-2 rounded-lg pe-2.5 font-bold tracking-[-0.02em] hover:text-fg">
-        <span aria-hidden="true" className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[7px] bg-accent font-mono text-[13px] font-extrabold text-accent-fg">❯</span>
+        <span aria-hidden="true" className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[7px] bg-accent font-mono text-icon-13 font-extrabold text-accent-fg">❯</span>
         <span>{t("app.title")}</span>
         <span className="sr-only">{`, ${t("rail.tasks")}`}</span>
       </button>
       <div ref={slot} className="flex min-w-0 items-center gap-1.5" />
       <span className="flex-1" />
       <button type="button" data-header="search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" onClick={(event) => openPalette(event.currentTarget)}
-        className="inline-flex min-h-[30px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line2 bg-ctl px-3.5 text-[13.5px] font-medium text-muted hover:bg-ctl-h hover:text-fg">
+        className="inline-flex min-h-[30px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line2 bg-ctl px-3.5 text-13.5 font-medium text-muted hover:bg-ctl-h hover:text-fg">
         <Icon name="search" size={14} />
         {t("header.search")}
-        <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-[10.5px] leading-[1.3]">{isApple() ? "⌘K" : "Ctrl K"}</kbd>
+        <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{isApple() ? "⌘K" : "Ctrl K"}</kbd>
       </button>
       {!online && (
         <span data-offline-chip className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-bad/[.14] px-[9px] py-0.5 text-xs font-semibold leading-normal text-bad">

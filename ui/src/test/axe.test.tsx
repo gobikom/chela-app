@@ -9,3 +9,8 @@ it("fails a button with no accessible name and passes a named one", async () => 
   const good = render(<main><button type="button">Send</button></main>);
   await expect(expectNoA11yViolations(good.container)).resolves.toBeUndefined();
 });
+
+it("fails a skipped heading level", async () => {
+  const { container } = render(<main><h1>Tasks</h1><h3>Approval</h3></main>);
+  await expect(expectNoA11yViolations(container)).rejects.toThrow(/heading-order/);
+});

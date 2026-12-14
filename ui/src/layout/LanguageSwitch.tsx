@@ -48,7 +48,7 @@ export function LanguageSwitch({ variant = "select", persist = true }: { variant
             <input type="radio" name="lang" value={l.code} checked={current === l.code} onChange={() => change(l.code)} className="peer sr-only" />
             <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
             <span className="min-w-0">
-              <span className="block text-[15px] font-semibold">{l.big}</span>
+              <span className="block text-15 font-semibold">{l.big}</span>
               <span className="block text-muted">{t("welcome.lang_use", { lng: l.code })}</span>
             </span>
           </label>

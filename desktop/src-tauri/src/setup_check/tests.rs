@@ -1,0 +1,173 @@
+use super::*;
+
+const VERSION: ChelaVersion = ChelaVersion {
+    major: 1,
+    minor: 51,
+    patch: 0,
+};
+
+#[test]
+fn only_a_known_launch_version_yields_a_check() {
+    let mut inputs = Inputs {
+        version: None,
+        reads_file: true,
+        config: ConfigNow::Complete,
+        folder: FolderCode::Ok,
+    };
+    assert!(compute(&inputs).is_none());
+    inputs.version = Some(VERSION);
+    let check = compute(&inputs).unwrap();
+    assert_eq!(check.chela, ChelaCode::Works);
+    assert_eq!(check.sign_in, SignInCode::NoProblemSeen);
+    inputs.version = Some(ChelaVersion {
+        minor: 50,
+        ..VERSION
+    });
+    assert_eq!(compute(&inputs).unwrap().chela, ChelaCode::NoGrokLogin);
+}
+
+#[cfg(unix)]
+fn saved_fixture(dir: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = dir.join("fixture-executable");
+    let work = dir.join("work");
+    let config = dir.join("config.json");
+    std::fs::File::create(&exe).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&serde_json::json!({
+            "executable": exe, "working_directory": work, "model": "fixture"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    (config, work)
+}
+
+#[cfg(unix)]
+#[test]
+fn removed_or_malformed_settings_are_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (file, _) = saved_fixture(dir.path());
+    let config_code = || {
+        compute(&Inputs {
+            version: Some(VERSION),
+            reads_file: true,
+            config: config_now(Some(dir.path())),
+            folder: FolderCode::Ok,
+        })
+        .unwrap()
+        .config
+    };
+    assert_eq!(config_code(), ConfigCode::Complete);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(config_code(), ConfigCode::Changed);
+    std::fs::write(file, b"{").unwrap();
+    assert_eq!(config_code(), ConfigCode::Changed);
+}
+
+#[test]
+fn dev_environment_ignores_the_file_status() {
+    assert_eq!(
+        compute(&Inputs {
+            version: Some(VERSION),
+            reads_file: false,
+            config: ConfigNow::Changed,
+            folder: FolderCode::Ok,
+        })
+        .unwrap()
+        .config,
+        ConfigCode::DevEnv
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gather_leaves_config_and_work_folder_unchanged() {
+    fn listing(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into(),
+                    entry.metadata().unwrap().modified().unwrap(),
+                )
+            })
+            .collect();
+        entries.push((PathBuf::new(), dir.metadata().unwrap().modified().unwrap()));
+        entries.sort();
+        entries
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().canonicalize().unwrap();
+    let (_, work) = saved_fixture(&config_dir);
+    std::fs::write(work.join("fixture"), b"unchanged").unwrap();
+    let before = (listing(&config_dir), listing(&work));
+    let check = gather(Some(config_dir.clone()), true, work.clone(), Some(VERSION))
+        .await
+        .unwrap();
+    assert_eq!(check.config, ConfigCode::Complete);
+    assert_eq!(check.folder, FolderCode::Ok);
+    assert_eq!((listing(&config_dir), listing(&work)), before);
+}
+
+#[test]
+fn source_has_no_spawn_or_write_calls() {
+    let source = include_str!("../setup_check.rs");
+    for forbidden in [
+        "std::process",
+        "Command",
+        "version_output",
+        "check_chela",
+        "save(",
+        "write(",
+        "write_all(",
+        "create(",
+        "create_dir",
+        "OpenOptions",
+        "set_permissions",
+        "remove_file",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "setup check must not use {forbidden}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn classifies_missing_read_only_refused_and_shared_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    assert_eq!(folder_now(&path.join("missing")), FolderCode::Missing);
+    if let Some(home) = std::env::home_dir().and_then(|p| p.canonicalize().ok()) {
+        assert_eq!(folder_now(&home), FolderCode::Refused);
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Root can use the directory even without its write bit; access reports actual permission.
+    if unsafe { libc::getuid() } != 0 {
+        assert_eq!(folder_now(&path), FolderCode::NotWritable);
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o770)).unwrap();
+    assert_eq!(folder_now(&path), FolderCode::Shared);
+}
+
+#[tokio::test(start_paused = true)]
+async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
+    let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let check = tokio::spawn(bounded_folder(move || {
+        started.send(()).unwrap();
+        let _ = wait.recv();
+        FolderCode::Ok
+    }));
+    started_rx.await.unwrap();
+    tokio::time::advance(folder::CHECK_TIMEOUT).await;
+    assert_eq!(check.await.unwrap(), FolderCode::Unknown);
+    drop(release);
+}

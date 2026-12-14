@@ -9,7 +9,7 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 export const knownIssues: string[] = [];
 
 /** The best-practice rules this app is audited against (plus every `aria-*` rule). They fail the check, like the WCAG rules. */
-const BEST_PRACTICE = ["page-has-heading-one", "landmark-unique", "landmark-one-main", "region"];
+const BEST_PRACTICE = ["page-has-heading-one", "heading-order", "landmark-unique", "landmark-one-main", "region"];
 
 type Found = { id: string; impact: string; targets: string[] };
 

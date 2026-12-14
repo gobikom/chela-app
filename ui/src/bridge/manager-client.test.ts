@@ -116,6 +116,36 @@ function snapshot(id: TaskId) {
   return { type: "snapshot", tasks: [{ task: id, request: null, phase: "ready" }] };
 }
 
+it.each(["update", "initial"])("accepts setup diagnostics in the %s snapshot without losing readiness", (delivery) => {
+  const { manager, sockets, update } = managerFixture();
+  const socket = sockets[0]!;
+  const base = {
+    ...snapshot(task),
+    preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: false },
+  };
+  const setup_check = {
+    chela: { state: "ok", code: "works", version: { major: 1, minor: 51, patch: 0 } },
+    config: { state: "ok", code: "complete" },
+    sign_in: { state: "ok", code: "no_problem_seen" },
+    folder: { state: "ok", code: "ok" },
+  };
+  const { sign_in, ...rows } = setup_check;
+  try {
+    if (delivery === "update") {
+      socket.frame(base);
+      expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready" }));
+    }
+    socket.frame({ ...base, setup_check });
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: "ready", fault: null, setupCheck: { ...rows, signIn: sign_in },
+    }));
+    expect(socket.closes).toBe(0);
+    expect(manager.savePreferences({ language: "th", sandbox: null, model: null, theme: null, textSize: null })).toBe("sent");
+  } finally {
+    manager.close();
+  }
+});
+
 it.each([false, true])("resyncs an unreadable ready frame, pending=%s", (pending) => {
   const { manager, sockets, update } = managerFixture();
   const first = sockets[0]!;

@@ -22,6 +22,8 @@ libc = "0.2"
 [dev-dependencies]
 # Mock runtime for the picker's ACL test (picker.rs); the feature adds no crates.
 tauri = { version = "2", features = ["test"] }
+# Setup check's deadline test advances virtual time only.
+tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 futures-util = "0.3"

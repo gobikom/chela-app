@@ -15,7 +15,7 @@ export function Connectors() {
   const count = info?.connectors ?? null;
   return (
     <div>
-      <p className="text-[13px] text-muted">{t("connectors.intro")}</p>
+      <p className="text-13 text-muted">{t("connectors.intro")}</p>
       <h2 className={SECTION}>{t("connectors.this_task")}</h2>
       <div className={BOX}>
         <p className="font-semibold">

@@ -12,17 +12,17 @@ import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
 export const CHIP_GROUP = "inline-flex min-h-[30px] max-w-full items-center rounded-[9px] border border-line2 bg-bg";
-const CHIP_BUTTON = "inline-flex min-h-[28px] max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-lg px-2 text-[12.5px] text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
-const OPTION = "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-[13px] text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
+const CHIP_BUTTON = "inline-flex min-h-[28px] max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-lg px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
+const OPTION = "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
 const NOTE = "px-2.5 py-1 text-xs text-muted";
-const HEADING = "px-2.5 pt-1.5 text-[11.5px] font-bold uppercase tracking-[.04em] text-muted";
+const HEADING = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";
 const KEY_SAFETY: Record<SafetyChoice, { title: string; desc: string }> = {
   "read-only": { title: "safety.read_only", desc: "safety.read_only_desc" },
   "workspace-write": { title: "safety.workspace_write", desc: "safety.workspace_write_desc" },
 };
 
 function Caret() {
-  return <span aria-hidden="true" className="text-[10px] text-dim">▾</span>;
+  return <span aria-hidden="true" className="text-10 text-dim">▾</span>;
 }
 
 /** What the folder chip says: the folder's last segment, or a prompt to choose one. */
@@ -189,9 +189,9 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                     event.preventDefault();
                     applyTyped();
                   }}
-                  className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-control bg-bg px-2.5 text-[13px] text-fg placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" />
+                  className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-control bg-bg px-2.5 text-13 text-fg placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" />
                 <button type="button" onClick={applyTyped}
-                  className="min-h-[32px] shrink-0 rounded-lg border border-control bg-ctl px-2.5 text-[13px] font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
+                  className="min-h-[32px] shrink-0 rounded-lg border border-control bg-ctl px-2.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
                   {t("ctx.use_path")}
                 </button>
               </div>
@@ -204,7 +204,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
               <span id={`${id}-safety`} className={HEADING}>{t("ctx.safety_label")}</span>
               <div role="radiogroup" aria-labelledby={`${id}-safety`} className="flex flex-col gap-px">
                 {SAFETY_CHOICES.map((choice) => (
-                  <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-[13px] hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
+                  <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
                     <input type="radio" name={`${id}-safety-choice`} value={choice} checked={preset === choice}
                       aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
                       onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}
@@ -272,7 +272,7 @@ export function TaskContextChip(): ReactNode {
       {anchor !== null && (
         <PopoverPanel anchor={anchor} label={t("ctx.locked_chip")} onClose={() => setAnchor(null)} width={340}>
           <span className={HEADING}>{t("ctx.folder_label")}</span>
-          <span className="flex items-center gap-2 px-2.5 py-1.5 text-[13px]" title={hidden ? undefined : folder}>
+          <span className="flex items-center gap-2 px-2.5 py-1.5 text-13" title={hidden ? undefined : folder}>
             <span className="text-accent"><Icon name="folder" size={16} /></span>
             {hidden ? (
               <span className="min-w-0 leading-[1.35]">{t("ctx.folder_unshown")}</span>
@@ -284,7 +284,7 @@ export function TaskContextChip(): ReactNode {
             )}
           </span>
           {level !== null && <span className={`${HEADING} pt-1`}>{t("ctx.safety_label")}</span>}
-          {level !== null && <span className="px-2.5 py-1 text-[13px]">{level}</span>}
+          {level !== null && <span className="px-2.5 py-1 text-13">{level}</span>}
           <p className={NOTE}>{t("ctx.locked")}</p>
           <button type="button" aria-disabled={unavailable !== null || undefined} aria-describedby={unavailable !== null ? reasonId : undefined}
             className={`${OPTION} ${unavailable !== null ? "cursor-not-allowed text-dim" : ""}`}

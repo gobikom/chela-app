@@ -4,8 +4,8 @@ import { PROVIDERS, modelIdOk, type Provider } from "../protocol";
 export { modelIdOk };
 
 const TASK_LIMIT = 2;
-// Room for two tasks, five 1024-byte recent folders after JSON escaping, eight 128-byte models and the
-// preferences object (bridge MAX_WRITE_BUFFER).
+// Room for two tasks, five 1024-byte recent folders after JSON escaping, eight 128-byte models,
+// preferences and setup diagnostics (bridge MAX_WRITE_BUFFER).
 const SNAPSHOT_LIMIT = 16384;
 /** bridge/src/models.rs `MAX_MODELS`. */
 const MODEL_LIMIT = 8;
@@ -50,6 +50,19 @@ export type Preferences = {
   /** The host has no saved preferences yet (item 7): set by the desktop, never sent back. */
   firstRun: boolean;
 };
+const SETUP_CODES = {
+  chela: { works: "ok", no_grok_login: "warn" },
+  config: { complete: "ok", dev_env: "warn", changed: "warn" },
+  signIn: { no_problem_seen: "ok" },
+  folder: { ok: "ok", missing: "fail", not_writable: "fail", shared: "fail", refused: "fail", unknown: "warn" },
+} as const;
+type SetupState = "ok" | "warn" | "fail";
+type SetupRow<C> = { code: C; state: SetupState };
+type SetupVersion = { major: number; minor: number; patch: number };
+export type SetupCheck = {
+  [K in keyof typeof SETUP_CODES]: SetupRow<keyof (typeof SETUP_CODES)[K]>;
+} & { chela: { version: SetupVersion } };
+
 export type ManagementOperation = "create" | "close" | "preferences";
 export type ManagementEvent =
   | {
@@ -64,6 +77,8 @@ export type ManagementEvent =
     defaultModel: string | null;
     /** The host's remembered choices; null when the host cannot save them (CLI, an older desktop app). */
     preferences: Preferences | null;
+    /** Launch diagnostics, or null when the host did not publish them. */
+    setupCheck: SetupCheck | null;
   }
   | { type: "result"; operation: ManagementOperation; id: TaskId; disposition: Disposition }
   | { type: "rejected"; reason: RejectedReason };
@@ -172,6 +187,34 @@ function preferencesOf(value: unknown, models: OfferedModel[]): Preferences | nu
   return { language, sandbox, model, theme, textSize, notifications, modelReset: input.model_reset, firstRun: input.first_run };
 }
 
+function setupRow<C extends string>(value: unknown, states: Record<C, SetupState>, keys = 2): SetupRow<C> | null {
+  const input = record(value);
+  if (!input || Object.keys(input).length !== keys || typeof input.code !== "string" || !Object.hasOwn(states, input.code)) {
+    return null;
+  }
+  const code = input.code as C;
+  const state = states[code];
+  return input.state === state ? { code, state } : null;
+}
+
+function versionPart(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 9999;
+}
+
+function setupCheckOf(value: unknown): SetupCheck | null {
+  const input = record(value);
+  if (!input || Object.keys(input).length !== 4) return null;
+  const chela = setupRow(input.chela, SETUP_CODES.chela, 3);
+  const config = setupRow(input.config, SETUP_CODES.config);
+  const signIn = setupRow(input.sign_in, SETUP_CODES.signIn);
+  const folder = setupRow(input.folder, SETUP_CODES.folder);
+  const version = record(record(input.chela)?.version);
+  if (!chela || !config || !signIn || !folder || !version || Object.keys(version).length !== 3) return null;
+  const { major, minor, patch } = version;
+  if (!versionPart(major) || !versionPart(minor) || !versionPart(patch)) return null;
+  return { chela: { ...chela, version: { major, minor, patch } }, config, signIn, folder };
+}
+
 export function managementEvent(raw: string): ManagementEvent | null {
   if (raw.length > SNAPSHOT_LIMIT) return null;
   let data: unknown;
@@ -214,8 +257,11 @@ export function managementEvent(raw: string): ManagementEvent | null {
   const hasPreferences = Object.hasOwn(input, "preferences");
   const preferences = hasPreferences ? preferencesOf(input.preferences, models) : null;
   if (hasPreferences && !preferences) return null;
+  const hasSetupCheck = Object.hasOwn(input, "setup_check");
+  const setupCheck = hasSetupCheck ? setupCheckOf(input.setup_check) : null;
+  if (hasSetupCheck && !setupCheck) return null;
   const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
-    + Number(hasPreferences);
+    + Number(hasPreferences) + Number(hasSetupCheck);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
   for (const value of input.tasks as unknown[]) {
@@ -227,7 +273,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
   }
   return {
     type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true,
-    models, defaultModel: models[0]?.id ?? null, preferences,
+    models, defaultModel: models[0]?.id ?? null, preferences, setupCheck,
   };
 }
 

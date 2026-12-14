@@ -2,7 +2,7 @@ import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
 import {
   managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
-  type TaskId,
+  type SetupCheck, type TaskId,
 } from "./management";
 
 type Result = Extract<ManagementEvent, { type: "result" }>;
@@ -45,6 +45,8 @@ export type ManagementState = {
   defaultModel: string | null;
   /** The host's remembered choices; null or absent when the host cannot save them. */
   preferences?: Preferences | null;
+  /** The last snapshot's launch diagnostics, if published by the host. */
+  setupCheck: SetupCheck | null;
   /** The last preferences save's outcome; null while one is in flight or before any. */
   preferenceOutcome?: PreferenceOutcome | null;
   pendingClose?: TaskId;
@@ -93,7 +95,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   const target = managementSocket();
   let state: ManagementState = {
     tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [],
-    recentFolders: [], sandboxChoice: false, models: [], defaultModel: null,
+    recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, setupCheck: null,
   };
   let pending: Command | null = null;
   let ws: WebSocket | null = null;
@@ -176,7 +178,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
-          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences,
+          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, setupCheck: event.setupCheck,
         });
       } else if (pending?.type === "preferences" && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);

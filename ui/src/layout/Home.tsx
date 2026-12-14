@@ -86,14 +86,16 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-home>
       <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
-        <h1 className="text-center text-[28px] font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
+        <h1 className="text-center text-28 font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
         {notSent.map(({ task, text, written }) => (
           <NotSentCard key={task} id={`home-notsent-${task}`} text={text} written={written} boxEmpty={draft === ""}
             onPut={() => onPutNotSent(task)} onDismiss={() => onDismissNotSent(task)} />
         ))}
-        {full && <p role="status" className="rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px] text-warn" data-home-full>{hiddenCount > 0 ? t("home.full_hidden", { count: hiddenCount }) : t("home.full")}</p>}
+        <p role="status" className={full ? "rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn" : "sr-only"} data-home-full={full ? "" : undefined}>
+          {full ? (hiddenCount > 0 ? t("home.full_hidden", { count: hiddenCount }) : t("home.full")) : ""}
+        </p>
         {noService && (
-          <div data-home-noservice className="flex flex-col gap-2 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-[13px]">
+          <div data-home-noservice className="flex flex-col gap-2 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13">
             <p role="status" className="flex gap-2 text-warn"><span aria-hidden="true">⚠</span><span>{t("home.noservice.text")}</span></p>
             <p className="text-text2">{t("ai.signin.device_steps")}</p>
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -120,7 +122,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
               onClick={() => { if (holding) return; onDraft(t(`home.suggest.${key}.prompt`)); document.getElementById("home-input")?.focus(); }}
               className="flex flex-col gap-1 rounded-2xl border border-line bg-card p-3.5 text-start text-fg motion-safe:transition-colors hover:border-accent/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
               <span className="text-accent"><Icon name={icon} size={18} /></span>
-              <span className="text-[13.5px] font-semibold">{t(`home.suggest.${key}.title`)}</span>
+              <span className="text-13.5 font-semibold">{t(`home.suggest.${key}.title`)}</span>
               <span className="text-xs leading-[1.45] text-muted">{t(`home.suggest.${key}.desc`)}</span>
             </button>
           ))}
@@ -163,7 +165,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
     <section aria-labelledby="home-tasks-title" data-home-tasks className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
         <h2 id="home-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("home.tasks.title")}</h2>
-        {hiddenCount > 0 && <label className="inline-flex items-center gap-2 text-[13px] text-muted">
+        {hiddenCount > 0 && <label className="inline-flex items-center gap-2 text-13 text-muted">
           <input type="checkbox" checked={showHidden} onChange={(event) => { setUsed(true); setShowHidden(event.target.checked); }} />
           {t("home.tasks.show_hidden", { count: hiddenCount })}
         </label>}
@@ -172,16 +174,16 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
             <span aria-hidden="true" className="pointer-events-none absolute start-2.5 text-muted"><Icon name="search" size={14} /></span>
             <input type="text" value={query} onChange={(event) => { setUsed(true); setQuery(event.target.value); }} aria-label={t("home.tasks.search")}
               placeholder={t("home.tasks.search")} autoComplete="off" spellCheck={false} data-home-search
-              className="min-h-[32px] w-[240px] max-w-full rounded-lg border border-control bg-ctl ps-8 pe-2.5 text-[13px] text-fg placeholder:text-dim" />
+              className="min-h-[32px] w-[240px] max-w-full rounded-lg border border-control bg-ctl ps-8 pe-2.5 text-13 text-fg placeholder:text-dim" />
           </div>
         )}
       </div>
       {/* Always mounted so the count after each keystroke is announced. */}
       <p role="status" className="sr-only">{used ? t("home.tasks.shown", { count: shown.length }) : ""}</p>
       {tasks.length === 0 ? (
-        <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-[13px] text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</p>
+        <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</p>
       ) : visible.length === 0 ? null : shown.length === 0 ? (
-        <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-[13px] text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</p>
+        <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</p>
       ) : (
         <ul className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card p-0">
           {shown.map((row) => (
@@ -194,13 +196,13 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                   </span>
                 )}
                 <StatusIcon state={row.state} />
-                <span className="flex min-w-0 flex-1 whitespace-pre text-[14px] font-medium" title={tabTitle(row.number, row.folder, row.name, true)}>
+                <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium" title={tabTitle(row.number, row.folder, row.name, true)}>
                   {/* The folder name is its own clipped box, so what is cut off never sits over the words beside it. */}
                   {row.name !== null ? <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi></>
                     : row.folder === null ? row.title : <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi></>}
                 </span>
                 {row.hidden && <span className="shrink-0 rounded-full bg-ctl-h px-2 py-0.5 text-xs text-text2">{t("tasks.hidden_badge")}</span>}
-                <span className="shrink-0 whitespace-nowrap text-[13px] text-muted">{row.words}</span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{row.words}</span>
                 <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.tasks.open")}</span>
               </button>
               {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={tabTitle(row.number, row.folder, row.name, true)} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}

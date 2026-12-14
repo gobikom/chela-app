@@ -261,7 +261,7 @@ it("Changes opens its page with the count, and Undo is a disabled button with it
   render(<AppShell><TaskView><p>body</p></TaskView><Badge count={14} /></AppShell>);
   await userEvent.click(screen.getByRole("button", { name: "Changes, 14 files" }));
   expect(screen.getByRole("heading", { level: 1, name: "Changes" })).toBeVisible();
-  expect(screen.getByRole("status")).toHaveTextContent("14 files changed in your open tasks.");
+  expect(screen.getByText("14 files changed in your open tasks.", { selector: '[role="status"]' })).toBeVisible();
   const undo = screen.getByRole("button", { name: "Undo all from this task" });
   expect(undo).toHaveAttribute("aria-disabled", "true");
   expect(undo).toHaveAccessibleDescription("Undo needs a chela update");

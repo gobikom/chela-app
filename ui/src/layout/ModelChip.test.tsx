@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -52,6 +52,29 @@ it("shows the model chip with the default when two or more models are offered, a
   expect(chip()).toHaveAccessibleName("Model: claude-sonnet-5, Claude (Claude Code)");
   expect(chip()).toHaveAttribute("title", CLAUDE.id);
   expect(chip()).toHaveAttribute("aria-haspopup", "dialog");
+});
+
+it("returns focus after a blank press without refocusing over another control", async () => {
+  setup();
+  const u = user();
+  await u.click(plusButton());
+  const opener = chip();
+  await u.click(opener);
+  expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+  const focused = vi.fn();
+  opener.addEventListener("focus", focused);
+  await u.click(screen.getByRole("heading", { name: en["home.title"] }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await waitFor(() => expect(opener).toHaveFocus());
+  expect(focused).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+  await u.click(opener);
+  const send = screen.getByRole("button", { name: en["chat.send"] });
+  await u.click(send);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(send).toHaveFocus();
+  expect(focused).toHaveBeenCalledTimes(1);
 });
 
 it("its popover lists exactly the offered models, says it cannot check sign-in, and a pick sets the new task's model", async () => {

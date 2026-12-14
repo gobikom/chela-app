@@ -9,8 +9,8 @@ use chela_bridge::{
     app::{
         Catalog, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
         MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE, SafetyPreference,
-        Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady, TaskServer,
-        TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
+        SetupCheck, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady,
+        TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
     },
 };
 use std::{
@@ -36,6 +36,7 @@ struct Session {
     /// `None`: the app config folder is unknown, so nothing can be saved and the snapshot shows
     /// no preferences (the UI then never sends the command).
     store: Option<PreferencesStore>,
+    setup_check: Option<SetupCheck>,
 }
 
 impl Session {
@@ -244,6 +245,7 @@ impl Managed {
             catalog,
             preferences,
             store,
+            setup_check: None,
         });
         drop(session);
         if rewrite {
@@ -408,6 +410,8 @@ impl Managed {
         }
     }
 
+    // The refusal returns the owned launch so admission can still stop it.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn attach(
         &self,
         id: TaskId,
@@ -488,6 +492,15 @@ impl Managed {
         }
     }
 
+    pub(crate) fn set_setup_check(&self, check: SetupCheck) -> bool {
+        let mut session = self.session();
+        let Some(session) = session.as_mut() else {
+            return false;
+        };
+        session.setup_check = Some(check);
+        true
+    }
+
     pub(crate) fn publish(&self, life: &Life<Startup, TaskDriver, ChildObservation>) {
         let _ = life.with_snapshot(
             |id, request, phase| TaskStatus {
@@ -521,6 +534,7 @@ impl Managed {
                             sandbox: session.preferences.sandbox.filter(|_| SANDBOX_CHOICE),
                             ..session.preferences.clone()
                         }),
+                        setup_check: session.setup_check,
                     });
                 }
             },

@@ -6,6 +6,7 @@ use crate::folder::TaskStart;
 pub use crate::manager_receipt::Disposition;
 use crate::models::{Catalog, ModelId};
 use crate::preferences::{Language, Preferences, SafetyPreference, TextSize, Theme};
+use crate::setup_check::SetupCheck;
 use crate::wire::SandboxPreset;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{
@@ -149,6 +150,8 @@ pub struct Snapshot {
     /// does not support it yet), the key is left out of the frame and a `preferences` command is
     /// `invalid`. A `Some` model must be one of `models`.
     pub preferences: Option<Preferences>,
+    /// Read-only desktop launch diagnostics. Absent on hosts that do not gather them.
+    pub setup_check: Option<SetupCheck>,
 }
 
 pub struct View {

@@ -434,6 +434,7 @@ async fn a_command_after_the_stop_is_refused() {
 }
 
 /// The fake announces the end but stays alive (#25): the bridge stops it after its exit deadline.
+#[cfg(target_os = "linux")]
 const OUTLIVES_END: &str = "echo $$ > \"$REC.pid\"; read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"";
 
 #[cfg(target_os = "linux")]

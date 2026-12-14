@@ -157,6 +157,24 @@ it("queues the latest notifications choice and keeps it after a stale snapshot a
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
+it("applies the Text size radio immediately and preserves it through a stale snapshot and failed save", async () => {
+  const { management, snapshot } = setup({ ...NONE, theme: "light", text_size: "s" });
+  await go("Settings");
+  await tab("Language & display");
+  expect(screen.getByRole("radio", { name: "Small" })).toBeChecked();
+  snapshot(NONE);
+  expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
+  snapshot({ ...NONE, theme: "light", text_size: "s" });
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
+  expect(document.documentElement).toHaveAttribute("data-text-size", "l");
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
+  snapshot(NONE);
+  answer(management, "denied");
+  expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-text-size", "l");
+  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
+});
+
 it("fills language, Safety and model from the first snapshot", async () => {
   setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false });
   await act(async () => {});

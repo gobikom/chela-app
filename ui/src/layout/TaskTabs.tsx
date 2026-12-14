@@ -32,7 +32,7 @@ export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
       <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1">
         <button role="tab" type="button" id={CLI_TAB} aria-controls={CLI_PANEL}
           aria-selected={visible} title={`${title} — ${words}`} onClick={() => show("tasks")}
-          className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-[13px] font-medium hover:bg-ctl hover:text-fg ${visible ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}>
+          className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-13 font-medium hover:bg-ctl hover:text-fg ${visible ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}>
           <StatusIcon state={report.state} />
           <span className="min-w-0 truncate">{title}</span>
           <span className="sr-only">{`, ${words}`}</span>
