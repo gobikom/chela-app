@@ -73,8 +73,25 @@ describe("i18n", () => {
   });
   it("keeps Latin words as written in Japanese and Chinese section labels", async () => {
     const { readFileSync } = await import("node:fs");
-    const css = readFileSync("src/index.css", "utf8");
-    expect(css).toMatch(/:is\(:lang\(ja\), :lang\(zh-Hans\)\) \.lbl \{\s*text-transform: none;/);
+    // Computed style, not source text: take the real .lbl rules from index.css (minus @apply, which jsdom cannot expand).
+    const lbl: string[] = [];
+    parse(readFileSync("src/index.css", "utf8")).walkRules((rule) => {
+      if (!rule.selector.includes(".lbl")) return;
+      rule.walkDecls("text-transform", (decl) => { lbl.push(`${rule.selector} { text-transform: ${decl.value}; }`); });
+    });
+    const style = document.createElement("style");
+    style.textContent = `.lbl { text-transform: uppercase; }\n${lbl.join("\n")}`;
+    document.head.append(style);
+    try {
+      document.body.innerHTML = ["ja", "zh-Hans", "en"].map((lang) => `<div lang="${lang}"><span class="lbl" data-lang="${lang}"></span></div>`).join("");
+      const transform = (lang: string) => getComputedStyle(document.querySelector(`[data-lang="${lang}"]`)!).textTransform;
+      expect(transform("ja")).toBe("none");
+      expect(transform("zh-Hans")).toBe("none");
+      expect(transform("en")).toBe("uppercase");
+    } finally {
+      style.remove();
+      document.body.innerHTML = "";
+    }
   });
   it("self-hosts the Thai font (no CDN)", async () => {
     const { readFileSync } = await import("node:fs");

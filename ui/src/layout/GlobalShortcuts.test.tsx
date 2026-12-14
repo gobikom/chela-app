@@ -249,3 +249,35 @@ it("NEW-I: New task and Settings are ignored while focus is inside an approval c
   expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
   expect(allow).toHaveFocus();
 });
+
+it("NEW-I: Ctrl+N and Ctrl+, are ignored inside an approval card on a non-Apple platform", () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} />
+    <section data-approval-card=""><button>Allow</button></section><button>Elsewhere</button>
+  </TaskView></AppShell>);
+  const ctrlNew = { key: "n", code: "KeyN", ctrlKey: true };
+  const ctrlSettings = { key: ",", code: "Comma", ctrlKey: true };
+  const allow = screen.getByRole("button", { name: "Allow" });
+  allow.focus();
+  expect(key(ctrlNew)).toBe(false);
+  expect(key(ctrlSettings)).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+  // Same chords still act outside the card, so the guard (not the platform mock) is what ignored them.
+  screen.getByRole("button", { name: "Elsewhere" }).focus();
+  expect(key(ctrlNew)).toBe(true);
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it("NEW-I: a deeply nested target inside an approval card is ignored too", () => {
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} />
+    <section data-approval-card=""><button><span data-testid="deep">Allow</span></button></section>
+  </TaskView></AppShell>);
+  const deep = screen.getByTestId("deep");
+  expect(key(newTaskChord, deep)).toBe(false);
+  expect(key(settingsChord, deep)).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+});
