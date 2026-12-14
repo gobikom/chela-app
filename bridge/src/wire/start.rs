@@ -1053,18 +1053,16 @@ pwd -P > ran
         let wire = start(&exe, &work, "m").await.unwrap();
         let drain = wire.input.drain.as_ref().unwrap().0.abort_handle();
         let observer = wire.owner.observer();
+        // NEG grace: cannot false-fail; detects a regression that finishes the drain early.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!drain.is_finished(), "the drain must run while chela lives");
         drop(wire); // what the driver's end does: chela is stopped and `Input` drops
         let _ = lifecycle::observe(&observer, Duration::from_secs(5)).await;
-        let mut finished = false;
-        for _ in 0..100 {
-            if drain.is_finished() {
-                finished = true;
-                break;
-            }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !drain.is_finished() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let finished = drain.is_finished();
         // Clean up the grandchild this test started (its own pid only, never a pattern).
         if let Ok(pid) = std::fs::read_to_string(&grandchild) {
             let pid = pid.trim();
@@ -1302,14 +1300,15 @@ pwd -P > ran
     }
 
     /// A chela that never ends its stdout cannot hold the failed start open: the read is bounded.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_read_after_a_failed_write_is_bounded() {
         let (_tx, rx) = tokio::io::duplex(64);
         let mut lines = BufReader::new(rx);
         let mut cause = None;
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let err = after_failed_write(&mut lines, &mut cause, broken_pipe()).await;
         assert_eq!(err.to_string(), broken_pipe().to_string());
-        assert!(started.elapsed() < AFTER_WRITE_WAIT + Duration::from_secs(2));
+        assert!(started.elapsed() >= AFTER_WRITE_WAIT);
+        assert!(started.elapsed() < AFTER_WRITE_WAIT + Duration::from_millis(1));
     }
 }

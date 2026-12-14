@@ -936,9 +936,8 @@ mod tests {
         };
         // Another test thread forking while the script was open for writing makes exec
         // fail with ETXTBSY; that spawn failure is the owner's own record, so retry it.
-        let mut attempts = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let (startup, port, ready) = loop {
-            attempts += 1;
             let (startup, pending) = prepare(config()).unwrap();
             let port = pending.port();
             match pending.ready().await {
@@ -946,7 +945,11 @@ mod tests {
                 Err(e) => {
                     let busy = Terminal::SpawnFailed(std::io::ErrorKind::ExecutableFileBusy);
                     let state = startup.owner.observer().state();
-                    assert!(attempts < 20 && state == State::Terminal(busy), "{e}");
+                    assert_eq!(state, State::Terminal(busy), "{e}");
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "script still busy after 10 s"
+                    );
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             }

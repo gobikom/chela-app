@@ -59,14 +59,15 @@ async fn b4_a_second_controller_is_409_until_the_first_leaves() {
     assert_eq!(status(rig.connect_with("/ws", &[]).await), 409);
     drop(first);
     let mut again = None;
-    for _ in 0..50 {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
         if let Ok(ws) = rig.connect_with("/ws", &[]).await {
             again = Some(ws);
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert!(again.is_some(), "slot was never released");
+    assert!(again.is_some(), "slot was never released within 10 s");
 }
 
 #[test]

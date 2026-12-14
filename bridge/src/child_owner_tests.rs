@@ -4,6 +4,7 @@ use super::*;
 use std::{os::unix::process::ExitStatusExt, thread, time::Instant};
 
 const LONG: Duration = Duration::from_secs(10);
+const FAR: Duration = Duration::from_secs(600);
 
 #[test]
 fn published_terminal_is_visible_while_phase_lock_is_held() {
@@ -62,93 +63,131 @@ fn absolute_observation_reads_the_terminal_published_during_its_budget() {
     assert_eq!(owner.observer().wait_until(Instant::now()), Some(expected));
 }
 
+fn retry_on_missed_precondition(attempts: usize, budget: Duration, body: impl Fn(Instant) -> bool) {
+    for _ in 0..attempts {
+        if body(Instant::now() + budget) {
+            return;
+        }
+    }
+    panic!("the scheduling precondition was missed on all {attempts} attempts");
+}
+
+const BUDGET: Duration = Duration::from_secs(2);
+
+// The pending hook orders the fixture against the observer's empty read. Only
+// the cutoff itself needs a real clock; don't add a scheduling grace after it.
+fn pass_cutoff(deadline: Instant) {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        thread::sleep(remaining.max(Duration::from_nanos(1)));
+    }
+}
+
 #[test]
 fn absolute_observation_rejects_a_terminal_recorded_after_pending_expiry() {
-    let (owner, supervisor) = pair(Policy::default()).unwrap();
-    let observer = owner.observer();
-    let terminal = exited(7);
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let outcome = observer.wait_until_after_pending(deadline, || {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        thread::sleep(remaining + Duration::from_millis(1));
-        assert!(Instant::now() > deadline);
-        assert!(supervisor.publish(State::Terminal(terminal)));
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let observer = owner.observer();
+        let terminal = exited(7);
+        let mut pending = false;
+        let outcome = observer.wait_until_after_pending(deadline, || {
+            pending = true;
+            pass_cutoff(deadline);
+            assert!(supervisor.publish(State::Terminal(terminal)));
+        });
+        if !pending {
+            return false;
+        }
+        assert_eq!(outcome, None, "an active wait observed a late publication");
+        assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
+        true
     });
-    assert_eq!(outcome, None, "an active wait observed a late publication");
-    assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
 }
 
 #[test]
 fn absolute_observation_rejects_a_store_delayed_across_the_deadline() {
-    let (owner, supervisor) = pair(Policy::default()).unwrap();
-    let observer = owner.observer();
-    let terminal = exited(7);
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let outcome = observer.wait_until_after_pending(deadline, || {
-        assert!(
-            supervisor
-                .shared
-                .publish_before_terminal_store(State::Terminal(terminal), || {
-                    assert!(Instant::now() < deadline);
-                    thread::sleep(
-                        deadline.saturating_duration_since(Instant::now())
-                            + Duration::from_millis(1),
-                    );
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let observer = owner.observer();
+        let terminal = exited(7);
+        let mut held_before_cutoff = false;
+        let outcome = observer.wait_until_after_pending(deadline, || {
+            assert!(supervisor.shared.publish_before_terminal_store(
+                State::Terminal(terminal),
+                || {
+                    held_before_cutoff = Instant::now() < deadline;
+                    pass_cutoff(deadline);
                     assert!(observer.0.terminal.get().is_none());
-                },)
+                }
+            ));
+        });
+        if !held_before_cutoff {
+            return false;
+        }
+        assert_eq!(
+            outcome, None,
+            "terminal only became visible after the deadline"
         );
+        assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
+        true
     });
-    assert_eq!(
-        outcome, None,
-        "terminal only became visible after the deadline"
-    );
-    assert_eq!(observer.wait_until(Instant::now()), Some(terminal));
 }
 
 #[test]
 fn absolute_observation_recovers_proven_timely_publication_after_cutoff() {
-    let (owner, supervisor) = pair(Policy::default()).unwrap();
-    let observer = owner.observer();
-    let terminal = exited(7);
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let outcome = observer.wait_until_after_pending(deadline, || {
-        assert!(supervisor.publish(State::Terminal(terminal)));
-        assert!(observer.0.terminal.get().unwrap().visible_by(deadline));
-        thread::sleep(
-            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-        );
-        assert!(Instant::now() > deadline);
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let observer = owner.observer();
+        let terminal = exited(7);
+        let mut published_before_cutoff = false;
+        let outcome = observer.wait_until_after_pending(deadline, || {
+            assert!(supervisor.publish(State::Terminal(terminal)));
+            // An independent post-publication sample proves the whole publish
+            // completed in time, without using the predicate under test.
+            published_before_cutoff = Instant::now() <= deadline;
+            pass_cutoff(deadline);
+        });
+        if !published_before_cutoff {
+            return false;
+        }
+        assert_eq!(outcome, Some(terminal));
+        true
     });
-    assert_eq!(outcome, Some(terminal));
 }
 
 #[test]
 fn absolute_observation_does_not_infer_visibility_time_from_terminal_alone() {
-    let (owner, _supervisor) = pair(Policy::default()).unwrap();
-    let observer = owner.observer();
-    let terminal = exited(7);
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let outcome = observer.wait_until_after_pending(deadline, || {
-        // Simulate a publisher paused after the terminal store but before its
-        // clock sample. Make the state terminal so drop cannot republish it.
-        *observer.0.state.lock().unwrap() = State::Terminal(terminal);
-        observer
-            .0
-            .terminal
-            .set(TerminalRecord {
-                result: terminal,
-                retirement_started: Instant::now(),
-                visible_at_latest: OnceLock::new(),
-            })
-            .unwrap();
-        thread::sleep(
-            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-        );
-        assert!(Instant::now() > deadline);
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let observer = owner.observer();
+        let terminal = exited(7);
+        let mut stored_before_cutoff = false;
+        let outcome = observer.wait_until_after_pending(deadline, || {
+            // Simulate a publisher paused after the terminal store but before its
+            // clock sample. Make the state terminal so drop cannot republish it.
+            *observer.0.state.lock().unwrap() = State::Terminal(terminal);
+            observer
+                .0
+                .terminal
+                .set(TerminalRecord {
+                    result: terminal,
+                    retirement_started: Instant::now(),
+                    visible_at_latest: OnceLock::new(),
+                })
+                .unwrap();
+            // Check after the store; callback entry alone cannot prove it was timely.
+            stored_before_cutoff = Instant::now() <= deadline;
+            pass_cutoff(deadline);
+        });
+        if !stored_before_cutoff {
+            return false;
+        }
+        assert_eq!(outcome, None);
+        // Reuse the expired cutoff: `wait_until(Instant::now())` can sample the same
+        // tick as the observation, making it a live read rather than a cutoff check.
+        assert_eq!(observer.wait_until(deadline), None);
+        assert_eq!(observer.state(), State::Terminal(terminal));
+        true
     });
-    assert_eq!(outcome, None);
-    assert_eq!(observer.wait_until(Instant::now()), None);
-    assert_eq!(observer.state(), State::Terminal(terminal));
 }
 
 fn quick() -> Policy {
@@ -387,34 +426,43 @@ fn concurrent_blocking_and_async_waiters_all_see_the_same_terminal() {
         .build()
         .unwrap();
     let (owner, supervisor) = pair(quick()).unwrap();
+    let (done, result) = mpsc::channel();
     let blocking: Vec<_> = (0..4)
         .map(|_| {
             let observer = owner.observer();
-            thread::spawn(move || observer.wait_blocking(LONG))
+            let done = done.clone();
+            thread::spawn(move || {
+                let _ = done.send(observer.wait_blocking(FAR));
+            })
         })
         .collect();
     let futures: Vec<_> = (0..4)
         .map(|_| {
             let observer = owner.observer();
-            rt.spawn(async move { observer.terminal().await })
+            let done = done.clone();
+            rt.spawn(async move {
+                let _ = done.send(Some(observer.terminal().await));
+            })
         })
         .collect();
+    drop(done);
     assert!(supervisor.publish(State::Running { stop: None }));
+    // Negative grace only: allows an erroneous early return to become observable.
     thread::sleep(Duration::from_millis(30));
     assert!(blocking.iter().all(|w| !w.is_finished()));
     assert!(futures.iter().all(|f| !f.is_finished()));
     let t = exited(5);
     assert!(supervisor.publish(State::Terminal(t)));
-    let published = Instant::now();
+    // A 600 s deadline can only be beaten by the publish, not by the wait expiring.
+    for _ in 0..blocking.len() + futures.len() {
+        assert_eq!(result.recv_timeout(LONG * 3), Ok(Some(t)));
+    }
     for waiter in blocking {
-        assert_eq!(waiter.join().unwrap(), Some(t));
+        waiter.join().unwrap();
     }
     for future in futures {
-        let seen = rt.block_on(async { tokio::time::timeout(LONG, future).await });
-        assert_eq!(seen.unwrap().unwrap(), t);
+        rt.block_on(future).unwrap();
     }
-    // Woken by the publish, not by their own 10 s deadline.
-    assert!(published.elapsed() < LONG / 2);
 }
 
 #[test]
@@ -512,17 +560,24 @@ fn caller_cannot_replace_a_supervisor_fallback() {
 #[test]
 fn stop_and_wait_signals_before_it_blocks() {
     let (owner, supervisor) = pair(quick()).unwrap();
-    let t = exited(2);
-    thread::scope(|s| {
-        let waiter = s.spawn(|| owner.stop_and_wait(LONG));
-        let deadline = Instant::now() + LONG / 2;
-        while supervisor.selected_stop().is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
-        assert!(supervisor.publish(State::Terminal(t)));
-        assert_eq!(waiter.join().unwrap(), Some(t));
+    let entered = owner.observer().notify_at_first_wait();
+    let (done, result) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        // The hang guards below must not consume the operation's budget.
+        let _ = done.send(owner.stop_and_wait(FAR));
     });
+
+    let readiness = entered.recv_timeout(LONG);
+    let cause_at_entry = supervisor.selected_stop();
+    let t = exited(2);
+    // Release the waiter even if the readiness or stop-order check will fail.
+    assert!(supervisor.publish(State::Terminal(t)));
+    let outcome = result.recv_timeout(LONG).expect("stop_and_wait completed");
+    waiter.join().unwrap();
+
+    readiness.expect("stop_and_wait entered its wait");
+    assert_eq!(cause_at_entry, Some(StopCause::Requested));
+    assert_eq!(outcome, Some(t));
 }
 
 #[test]

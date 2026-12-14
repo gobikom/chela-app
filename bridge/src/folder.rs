@@ -1241,16 +1241,37 @@ mod tests {
 
     #[tokio::test]
     async fn the_bounded_check_times_out_as_unavailable() {
+        static GATE: (std::sync::Mutex<bool>, std::sync::Condvar) =
+            (std::sync::Mutex::new(false), std::sync::Condvar::new());
         fn slow(_: &str) -> Result<WorkFolder, FolderError> {
-            std::thread::sleep(Duration::from_millis(400));
+            let _released = GATE
+                .1
+                .wait_timeout_while(GATE.0.lock().unwrap(), Duration::from_secs(30), |open| {
+                    !*open
+                })
+                .unwrap();
             Err(FolderError::Missing)
         }
-        let started = std::time::Instant::now();
-        let result = resolve_bounded("/x".into(), READ, Duration::from_millis(50), slow).await;
-        assert_eq!(result, Err(FolderError::Unavailable));
-        assert!(started.elapsed() < Duration::from_millis(350));
+        static POOL: AtomicUsize = AtomicUsize::new(0);
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            bounded(&POOL, "/x".into(), READ, Duration::from_millis(50), slow),
+        )
+        .await;
+        // Returning while the check is gated, not beating a wall-clock bound, is the proof.
+        *GATE.0.lock().unwrap() = true;
+        GATE.1.notify_all();
+        assert_eq!(result.unwrap(), Err(FolderError::Unavailable));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while POOL.load(Ordering::Acquire) != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the folder check slot was not released");
         let dir = tempfile::tempdir().unwrap();
-        let ok = resolve_bounded(
+        let ok = bounded(
+            &POOL,
             dir.path().to_str().unwrap().into(),
             WRITE,
             CHECK_TIMEOUT,

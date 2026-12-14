@@ -2,12 +2,14 @@
 //! handshake into a file, behind the real driver and server on a random port.
 #![allow(dead_code)]
 use chela_bridge::{auth, lifecycle, protocol::UiEvent, server, wire};
+use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
+use tokio::time::Instant;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{self, Message, client::IntoClientRequest},
@@ -15,6 +17,30 @@ use tokio_tungstenite::{
 
 pub type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 pub const RECORD: &str = "cat >> \"$REC\"";
+
+pub async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+pub async fn attach_when_free(rig: &Rig) -> Ws {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rig.connect_with("/ws", &[]).await {
+                Ok(ws) => return ws,
+                Err(tungstenite::Error::Http(r)) if r.status() == 409 => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => panic!("cannot attach: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("the controller slot was never released within 10 s")
+}
 
 pub struct Rig {
     pub port: u16,
@@ -293,20 +319,27 @@ impl Rig {
         name.into()
     }
 
+    /// Stop and reap the fixture before checking its final recording.
+    pub async fn finish(self) -> Vec<Value> {
+        let Self {
+            rec, _dir, _handle, ..
+        } = self;
+        assert!(
+            matches!(_handle.shutdown().await, lifecycle::Teardown::Exited(_)),
+            "the fixture exit was not confirmed"
+        );
+        read_recording(&rec)
+    }
+
     pub fn recorded(&self) -> Vec<Value> {
-        let text = std::fs::read_to_string(&self.rec).unwrap_or_default();
-        // The fake may be mid-write: a line without its newline is not recorded yet.
-        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-        whole
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
+        read_recording(&self.rec)
     }
 
     /// Wait until the fake has recorded `n` frames (a positive control proving
     /// that anything sent earlier was either written by now or never will be).
     pub async fn recorded_count(&self, n: usize) -> Vec<Value> {
-        for _ in 0..100 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
             if self.recorded().len() >= n {
                 break;
             }
@@ -314,6 +347,16 @@ impl Rig {
         }
         self.recorded()
     }
+}
+
+fn read_recording(path: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    // The fake may be mid-write: a line without its newline is not recorded yet.
+    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+    whole
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("invalid fixture recording"))
+        .collect()
 }
 
 pub fn status(result: Result<Ws, tungstenite::Error>) -> u16 {
@@ -330,32 +373,66 @@ pub async fn send(ws: &mut Ws, text: &str) {
 }
 
 /// The next UI frame of any type, including the passive `approval_status` snapshots.
-pub async fn next_any(ws: &mut Ws) -> Value {
-    use futures_util::StreamExt;
+pub async fn next_any(
+    ws: &mut (impl Stream<Item = Result<Message, tungstenite::Error>> + Unpin),
+) -> Value {
+    next_any_until(ws, Instant::now() + Duration::from_secs(5))
+        .await
+        .expect("timed out waiting for a UI event")
+}
+
+/// Read a UI frame using the caller's deadline, not a separate per-frame timeout.
+pub async fn next_any_until(
+    ws: &mut (impl Stream<Item = Result<Message, tungstenite::Error>> + Unpin),
+    deadline: Instant,
+) -> Option<Value> {
+    frame_until(ws, deadline, |_| true).await
+}
+
+/// Wait for a matching UI frame without resetting the deadline on any intervening traffic.
+pub async fn frame_until(
+    stream: &mut (impl Stream<Item = Result<Message, tungstenite::Error>> + Unpin),
+    deadline: Instant,
+    matches: impl Fn(&Value) -> bool,
+) -> Option<Value> {
     loop {
-        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let frame = tokio::time::timeout_at(deadline, stream.next())
             .await
-            .expect("timed out waiting for a UI event")
+            .ok()?
             .expect("socket closed")
-            .unwrap();
+            .expect("UI frame read failed");
         if let Message::Text(text) = frame {
-            return serde_json::from_str(text.as_str()).unwrap();
+            let frame = serde_json::from_str(text.as_str()).expect("invalid UI event JSON");
+            if matches(&frame) {
+                return Some(frame);
+            }
         }
     }
 }
 
-/// The next UI event, skipping the passive state frames (`approval_status`, `task_info` and
-/// `changed_files`, read-only state with their own tests, and the off-Linux approval-channel
-/// notice).
+fn non_passive(frame: &Value) -> bool {
+    !["approval_status", "task_info", "changed_files"]
+        .iter()
+        .any(|t| frame["type"] == *t)
+        && *frame
+            != serde_json::json!({"type":"activity","category":"approval_channel_unavailable"})
+}
+
+/// The next UI event, skipping passive state frames and the off-Linux approval notice.
 pub async fn next(ws: &mut Ws) -> Value {
-    let notice = serde_json::json!({"type":"activity","category":"approval_channel_unavailable"});
-    let passive = ["approval_status", "task_info", "changed_files"];
     loop {
         let frame = next_any(ws).await;
-        if !passive.iter().any(|t| frame["type"] == *t) && frame != notice {
+        if non_passive(&frame) {
             return frame;
         }
     }
+}
+
+pub async fn next_until(ws: &mut Ws, deadline: Instant) -> Option<Value> {
+    frame_until(ws, deadline, non_passive).await
 }
 
 /// Send one command and return the next UI event.

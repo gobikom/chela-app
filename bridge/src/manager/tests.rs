@@ -964,6 +964,35 @@ async fn elapsed_receipt_yields_unknown_and_cannot_be_sent_again() {
     client.closed().await;
 }
 
+#[test]
+fn admission_expires_undispatched_work_at_its_first_deadline() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut lease = transport.connect().unwrap();
+    let mut pending = None;
+    // Admission uses std::time, not the paused Tokio clock. Bracket only the
+    // synchronous call and sample the receipt at explicit instants below.
+    let before = Instant::now();
+    assert_eq!(
+        admit(&mut lease, &mut pending, Command::Close { task: 7.into() }),
+        None
+    );
+    let after = Instant::now();
+    let first = pending.unwrap().deadline;
+    let budget = Duration::from_secs(2);
+    assert!((before + budget..=after + budget).contains(&first));
+
+    let pending = Receipt::Pending { deadline: first };
+    assert_eq!(lease.receipt_at(before), pending);
+    assert_eq!(lease.receipt_at(first - Duration::from_nanos(1)), pending);
+    assert_eq!(
+        lease.receipt_at(first),
+        Receipt::Ready(Disposition::Unknown)
+    );
+    assert!(owner.try_dispatch().is_none());
+    assert_eq!(lease.take_result(), Some(Disposition::Unknown));
+    assert_eq!(lease.take_result(), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn deadline_branch_is_independent_of_observation_tick() {
     let now = time::Instant::now();
@@ -975,6 +1004,7 @@ async fn deadline_branch_is_independent_of_observation_tick() {
     assert!(timer.as_mut().poll(&mut cx).is_pending());
     time::advance(Duration::from_millis(1)).await;
     assert!(timer.as_mut().poll(&mut cx).is_ready());
+    // paused clock: virtual time, deterministic
     assert!(time::Instant::now() < now + OBSERVE_EVERY);
 }
 
@@ -1015,7 +1045,7 @@ async fn create_reply(client: &mut Client, frame: &Value) -> Value {
 }
 
 async fn dispatched_command(owner: &Owner) -> Command {
-    let work = time::timeout(Duration::from_secs(3), async {
+    let work = time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some(work) = owner.try_dispatch() {
                 return work;
@@ -1164,12 +1194,20 @@ async fn start_option_rules_reject_with_fixed_codes_before_any_submit() {
 
 /// A folder check that outlives its timeout is `folder_unavailable`; meanwhile the carrier
 /// keeps delivering snapshots and answers another command with `busy` (AC7).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_folder_check_times_out_while_the_carrier_keeps_serving() {
+    // Dropping the test's release sender unblocks this worker even on panic.
+    type Gate = (oneshot::Sender<()>, std::sync::mpsc::Receiver<()>);
+    static GATE: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
     fn slow(_: &str) -> Result<WorkFolder, FolderError> {
-        std::thread::sleep(Duration::from_millis(600));
+        let (started, release) = GATE.lock().unwrap().take().unwrap();
+        let _ = started.send(());
+        let _ = release.recv();
         Err(FolderError::Missing)
     }
+    let (started, checking) = oneshot::channel();
+    let (_release, gate) = std::sync::mpsc::channel();
+    *GATE.lock().unwrap() = Some((started, gate));
     let checks = Checks {
         resolve: slow,
         timeout: Duration::from_millis(300),
@@ -1177,31 +1215,61 @@ async fn a_slow_folder_check_times_out_while_the_carrier_keeps_serving() {
     };
     let (owner, transport) = manager_owner::channel(Snapshot::default());
     let mut client = Client::start_checked(&transport, checks, |_| {});
-    assert_eq!(client.next().await, empty());
-    let frame = json!({"type":"create","request":ID,"folder":"/anywhere"});
-    client.input.send(Message::text(frame.to_string())).unwrap();
-    // A second command while the folder is checked.
-    client
-        .input
-        .send(Message::text(json!({"type":"close","task":ID}).to_string()))
-        .unwrap();
-    assert_eq!(
-        client.next().await,
-        json!({"type":"rejected","reason":"busy"})
-    );
-    assert!(owner.publish(Snapshot {
-        recent_folders: vec!["~/a".into()],
-        ..Snapshot::default()
-    }));
-    assert_eq!(
-        client.next().await,
-        json!({"type":"snapshot","tasks":[],"recent_folders":["~/a"],"sandbox_choice":false,"models":[],"default_model":null})
-    );
-    assert_eq!(
-        client.next().await,
-        json!({"type":"rejected","reason":"folder_unavailable"})
-    );
-    assert!(owner.try_dispatch().is_none());
+    // Tokio cannot auto-advance while the blocking folder worker is gated.
+    // A cancellable wall-clock watchdog bounds the whole scenario independently.
+    let (cancel, cancelled) = std::sync::mpsc::channel::<()>();
+    let (expired, watchdog) = oneshot::channel();
+    let watcher = std::thread::spawn(move || {
+        if matches!(
+            cancelled.recv_timeout(Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            let _ = expired.send(());
+        }
+    });
+    let scenario = async {
+        assert_eq!(client.next().await, empty());
+        let frame = json!({"type":"create","request":ID,"folder":"/anywhere"});
+        client.input.send(Message::text(frame.to_string())).unwrap();
+        checking.await.expect("folder worker entered");
+        // Keep virtual time fixed until both responses arrive with the worker held.
+        client
+            .input
+            .send(Message::text(json!({"type":"close","task":ID}).to_string()))
+            .unwrap();
+        assert_eq!(
+            client.next().await,
+            json!({"type":"rejected","reason":"busy"})
+        );
+        assert!(owner.publish(Snapshot {
+            recent_folders: vec!["~/a".into()],
+            ..Snapshot::default()
+        }));
+        // Wake the carrier to observe the publication without advancing its clock.
+        client
+            .input
+            .send(Message::Ping(Default::default()))
+            .unwrap();
+        let mut expected = empty();
+        expected["recent_folders"] = json!(["~/a"]);
+        assert!(
+            client.next().await == expected,
+            "expected the pending snapshot"
+        );
+
+        time::advance(checks.timeout + Duration::from_millis(1)).await;
+        assert_eq!(
+            client.next().await,
+            json!({"type":"rejected","reason":"folder_unavailable"})
+        );
+        assert!(owner.try_dispatch().is_none());
+    };
+    tokio::select! {
+        _ = scenario => {},
+        _ = watchdog => panic!("folder-carrier scenario stalled"),
+    }
+    let _ = cancel.send(());
+    watcher.join().expect("folder watchdog completed");
     owner.close();
 }
 

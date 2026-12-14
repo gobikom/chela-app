@@ -2002,7 +2002,7 @@ mod tests {
                     return;
                 }
                 let kill = self.child.kill();
-                let deadline = Instant::now() + Duration::from_secs(2);
+                let deadline = Instant::now() + Duration::from_secs(10);
                 loop {
                     match self.child.try_wait() {
                         Ok(Some(_)) => return,

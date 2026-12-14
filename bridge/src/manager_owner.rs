@@ -452,6 +452,13 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    impl Lease {
+        // Drive the real expiry path without waiting for the owner's wall clock.
+        pub(crate) fn receipt_at(&self, sample: Instant) -> Receipt {
+            self.observe_at(Some(sample)).1
+        }
+    }
+
     fn create(id: u64) -> Command {
         Command::Create {
             request: id.into(),
