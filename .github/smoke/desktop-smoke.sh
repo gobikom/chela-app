@@ -53,6 +53,11 @@
 #  #227 / rule #21: the page never gets the text. "Rendered" means the fixed code from run::reason_code
 #                (`failed:<reason>[+stop_unconfirmed]`) in #status's data-status (or the body fallback);
 #                the stderr checks keep the full scrubbed text.
+#  theme-portal  private D-Bus portal signals: saved Dark, Light and legacy Dark hold at event
+#                delivery (T1–T3); System follows the OS (T4). Quit closes the exact trace.
+#                P1 samples the GTK preference after paint, not WebKit pixels. N1/N2 skip the hold
+#                and reassert: wrong final GTK preference and wrong paint, with no echo.
+#                Included in the full run; set CHELA_APP_SMOKE_ONLY=theme-portal to run it alone.
 # Rule: every assertion of ABSENCE runs only after a positive readiness signal from the code path under
 # test, in the same run, and before the app is killed.
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
@@ -88,6 +93,11 @@ export CHELA_APP_CHELA=$HERE/fake-chela.sh
 [ -f "${SMOKE_UI_DIST:-}/index.html" ] || fail "no built UI at SMOKE_UI_DIST (every arm needs the desktop UI bundle)"
 export CHELA_APP_UI_DIR=$SMOKE_UI_DIST
 
+#  Both D-Bus commands and setsid are needed before either run mode starts.
+command -v dbus-daemon >/dev/null || fail "theme-portal: dbus-daemon missing"
+command -v dbus-send >/dev/null || fail "theme-portal: dbus-send missing"
+command -v setsid >/dev/null || fail "theme-portal: setsid missing"
+
 # Own Xvfb (not xvfb-run) so $! is the app's pid.
 Xvfb -displayfd 3 -nolisten tcp -screen 0 1024x768x24 3>"$T/display" >"$T/xvfb.log" 2>&1 &
 xvfb_pid=$!; reg "$xvfb_pid"
@@ -102,11 +112,14 @@ alive() { local s; s=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; case "$s" i
 # gone <pid> <tenths>: true when the pid is gone within the bound.
 gone() { for _ in $(seq "$2"); do alive "$1" || return 0; sleep 0.1; done; return 1; }
 
-# start <tag>: run the app (env from the caller), wait for the port, set APP PORT.
+# start <tag> [theme]: run the app (env from the caller), wait for the port, set APP PORT.
 start() {
+  local -a launcher=()
+  if [ "${2:-}" = theme ]; then launcher=(setsid); fi
   rm -f "$PIDFILE" "$CHELA_APP_SMOKE_PORT_FILE" "$CHELA_APP_SMOKE_ACT_FILE" "$CHELA_APP_SMOKE_TOKEN_FILE"
-  env "${SENV[@]}" "$BIN" 2>"$T/stderr-$1.log" &
+  env "${SENV[@]}" "${launcher[@]}" "$BIN" 2>"$T/stderr-$1.log" &
   APP=$!; reg "$APP"
+  if [ "${2:-}" = theme ]; then theme_app=$APP; fi
   for _ in $(seq 60); do [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] && break; sleep 1; done
   [ -s "$CHELA_APP_SMOKE_PORT_FILE" ] || fail "$1: no port file within 60 s"
   PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE")
@@ -167,6 +180,24 @@ graceful() {
   scan "$1"
   echo "smoke $1 ok (one observed child exit diagnostic)"
 }
+
+# waitfor <file> <fixed text|""> <seconds>: poll until the file exists (and contains the text).
+waitfor() {
+  for _ in $(seq "$3"); do
+    if [ -n "$2" ]; then grep -qF "$2" "$1" 2>/dev/null && return 0; else [ -s "$1" ] && return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+# Run the theme arm first so a later scenario cannot mask its result.
+[ -f "$HERE/desktop-theme-portal.sh" ] && [ -r "$HERE/desktop-theme-portal.sh" ] ||
+  fail "theme-portal: could not source theme arm"
+source "$HERE/desktop-theme-portal.sh" || fail "theme-portal: could not source theme arm"
+if [ "${CHELA_APP_SMOKE_ONLY:-}" = theme-portal ]; then
+  echo "smoke all ok (theme-portal only)"
+  exit 0
+fi
 
 # The full-pipe regression has its own app, pipe and temporary files under the same Xvfb.
 notice_scope=managed
@@ -231,14 +262,6 @@ gone "$CPID" 50 || fail "hardkill: chela still alive 5 s after SIGKILL to the ap
 echo "smoke hardkill ok (EOF fallback; no claim about graceful shutdown)"
 
 # Errors stay on screen as a sanitized stderr line and never take the app down.
-# waitfor <file> <fixed text|""> <seconds>: poll until the file exists (and contains the text).
-waitfor() {
-  for _ in $(seq "$3"); do
-    if [ -n "$2" ]; then grep -qF "$2" "$1" 2>/dev/null && return 0; else [ -s "$1" ] && return 0; fi
-    sleep 1
-  done
-  return 1
-}
 # keepalive <tag> <pid> <tenths>: the app must stay up for the whole window.
 keepalive() { for _ in $(seq "$3"); do alive "$2" || fail "$1: app exited"; sleep 0.1; done; }
 early pending-setup close-setup pending

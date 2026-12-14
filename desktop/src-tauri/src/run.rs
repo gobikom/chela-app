@@ -137,13 +137,16 @@ fn native_theme(theme: Option<Theme>) -> Option<tauri::Theme> {
     }
 }
 
+const CHAT_BG_LIGHT: tauri::webview::Color = tauri::webview::Color(250, 250, 248, 255);
+const CHAT_BG_DARK: tauri::webview::Color = tauri::webview::Color(12, 12, 12, 255);
+
 fn chat_background(
     saved: Option<Theme>,
     system_theme: impl FnOnce() -> Option<tauri::Theme>,
 ) -> tauri::webview::Color {
     match native_theme(saved).or_else(system_theme) {
-        Some(tauri::Theme::Light) => tauri::webview::Color(250, 250, 248, 255),
-        _ => tauri::webview::Color(12, 12, 12, 255),
+        Some(tauri::Theme::Light) => CHAT_BG_LIGHT,
+        _ => CHAT_BG_DARK,
     }
 }
 
@@ -180,12 +183,63 @@ fn set_chat_background(chat: &WebviewWindow, color: tauri::webview::Color) {
 pub(crate) fn chat_theme_changed(handle: &AppHandle, reported: tauri::Theme) {
     let saved = managed(handle).appearance().0;
     if let Some(chat) = handle.get_webview_window("chat") {
-        match theme_change_action(saved, reported) {
+        let action = theme_change_action(saved, reported);
+        #[cfg(debug_assertions)]
+        {
+            let skipped =
+                matches!(action, Some(ThemeChange::Reassert(_))) && smoke_skip_theme_reassert();
+            if smoke_theme_trace_enabled() {
+                #[cfg(target_os = "linux")]
+                let gtk_dark = smoke_gtk_dark();
+                #[cfg(not(target_os = "linux"))]
+                let gtk_dark = None;
+                smoke_theme_status(&theme_trace(reported, action.as_ref(), skipped, gtk_dark));
+            }
+            if skipped {
+                return;
+            }
+        }
+        match action {
             Some(ThemeChange::Reassert(theme)) => set_chat_theme(&chat, Some(theme)),
             Some(ThemeChange::Background(color)) => set_chat_background(&chat, color),
             None => {}
         }
     }
+}
+
+/// Tao's Linux portal path ignores `preferred_theme` (#308). System has no value to hold.
+#[cfg(any(target_os = "linux", test))]
+fn gtk_dark_hold(saved: Option<Theme>, current_dark: bool) -> Option<bool> {
+    native_theme(saved)
+        .map(|theme| theme == tauri::Theme::Dark)
+        .filter(|&dark| dark != current_dark)
+}
+
+/// Restore GTK's display-wide preference synchronously, before the next frame can paint.
+/// The GTK signal reads Managed, so callers must not hold its lock across a GTK theme change.
+#[cfg(target_os = "linux")]
+fn hold_gtk_theme(handle: &AppHandle) {
+    use gtk::prelude::*;
+
+    #[cfg(debug_assertions)]
+    if smoke_skip_theme_reassert() {
+        return;
+    }
+
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(settings) = gtk::Settings::default() else {
+            stop_log::warning("chela-app: could not hold the window theme\n".into());
+            return;
+        };
+        let handle = handle.clone();
+        settings.connect_gtk_application_prefer_dark_theme_notify(move |s| {
+            let saved = managed(&handle).appearance().0;
+            if let Some(dark) = gtk_dark_hold(saved, s.is_gtk_application_prefer_dark_theme()) {
+                s.set_gtk_application_prefer_dark_theme(dark);
+            }
+        });
+    });
 }
 
 /// One complete source per launch: the three core environment values, else `config.json`.
@@ -927,6 +981,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
         // Fixed text: the build error may echo the launch address.
         return fail(handle, life(handle).end(), "could not open the chat window");
     }
+    #[cfg(target_os = "linux")]
+    hold_gtk_theme(handle);
     schedule_reveal(handle, port, secret);
 }
 
@@ -1005,6 +1061,12 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     smoke_files(port, secret.as_deref());
     #[cfg(debug_assertions)]
     {
+        #[cfg(target_os = "linux")]
+        if smoke_theme_trace_enabled() {
+            let desired_dark = native_theme(managed(handle).appearance().0)
+                .map(|theme| theme == tauri::Theme::Dark);
+            smoke_theme_paint_watch(&chat, desired_dark);
+        }
         smoke_roundtrip(handle);
         smoke_multiple_tasks(handle);
     }
@@ -1531,6 +1593,106 @@ pub(crate) fn smoke_notice_status(line: &str) {
     if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_NOTICE_TRACE").is_some() {
         smoke_status(line);
     }
+}
+
+#[cfg(debug_assertions)]
+fn smoke_theme_trace_enabled() -> bool {
+    std::env::var_os("CHELA_APP_SMOKE_THEME_TRACE").is_some()
+}
+
+#[cfg(debug_assertions)]
+fn smoke_theme_status(line: &str) {
+    if smoke_theme_trace_enabled() {
+        smoke_status(line);
+    }
+}
+
+#[cfg(debug_assertions)]
+fn smoke_skip_theme_reassert() -> bool {
+    std::env::var_os("CHELA_APP_SMOKE_SKIP_THEME_REASSERT").is_some()
+}
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+fn smoke_gtk_dark() -> Option<bool> {
+    use gtk::prelude::*;
+
+    gtk::Settings::default().map(|s| s.property("gtk-application-prefer-dark-theme"))
+}
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+fn smoke_theme_paint_watch(chat: &WebviewWindow, desired_dark: Option<bool>) {
+    use gtk::prelude::*;
+    use std::cell::Cell;
+
+    let Some(desired_dark) = desired_dark else {
+        return; // System follows the portal, so there is no fixed preference to watch.
+    };
+    let Ok(window) = chat.gtk_window() else {
+        smoke_theme_status("theme paint watch unavailable");
+        return;
+    };
+    let install = move |window: &gtk::ApplicationWindow| {
+        let Some(clock) = window.frame_clock() else {
+            smoke_theme_status("theme paint watch unavailable");
+            return;
+        };
+        let was_wrong = Cell::new(false);
+        clock.connect_after_paint(move |_| {
+            if let Some(dark) = smoke_gtk_dark() {
+                let wrong = dark != desired_dark;
+                if !was_wrong.replace(wrong) && wrong {
+                    smoke_theme_status("theme paint wrong");
+                }
+            }
+        });
+        smoke_theme_status("theme paint watch on");
+    };
+    if window.is_mapped() {
+        install(&window);
+    } else {
+        // Tao queues the show request; GTK exposes the clock once it maps the window.
+        let mapped = Cell::new(false);
+        window.connect_map(move |window| {
+            if !mapped.replace(true) {
+                install(window);
+            }
+        });
+    }
+}
+
+#[cfg(any(debug_assertions, test))]
+fn theme_trace(
+    reported: tauri::Theme,
+    action: Option<&ThemeChange>,
+    skipped: bool,
+    gtk_dark: Option<bool>,
+) -> String {
+    let label = |theme| {
+        if theme == tauri::Theme::Light {
+            "light"
+        } else {
+            "dark"
+        }
+    };
+    let reported = label(reported);
+    let gtk = match gtk_dark {
+        Some(true) => "dark",
+        Some(false) => "light",
+        None => "unknown",
+    };
+    let action = match action {
+        Some(ThemeChange::Reassert(theme)) => {
+            let suffix = if skipped { "-skipped" } else { "" };
+            return format!(
+                "theme event {reported} reassert-{}{suffix} gtk={gtk}",
+                label(*theme)
+            );
+        }
+        Some(ThemeChange::Background(color)) if *color == CHAT_BG_LIGHT => "background-light",
+        Some(ThemeChange::Background(_)) => "background-dark",
+        None => "none",
+    };
+    format!("theme event {reported} {action} gtk={gtk}")
 }
 
 pub(crate) fn smoke_failed_reveal() -> bool {
@@ -2092,6 +2254,99 @@ mod tests {
         ] {
             assert_eq!(chat_background(saved, || os), expected);
         }
+    }
+
+    #[test]
+    fn theme_trace_labels_each_action_and_gtk_value() {
+        use tauri::Theme::{Dark, Light};
+
+        for (reported, action, skipped, gtk, expected) in [
+            (
+                Light,
+                Some(ThemeChange::Reassert(Dark)),
+                false,
+                Some(false),
+                "theme event light reassert-dark gtk=light",
+            ),
+            (
+                Light,
+                Some(ThemeChange::Reassert(Dark)),
+                true,
+                Some(false),
+                "theme event light reassert-dark-skipped gtk=light",
+            ),
+            (
+                Dark,
+                Some(ThemeChange::Reassert(Light)),
+                false,
+                Some(true),
+                "theme event dark reassert-light gtk=dark",
+            ),
+            (
+                Dark,
+                Some(ThemeChange::Reassert(Light)),
+                true,
+                Some(true),
+                "theme event dark reassert-light-skipped gtk=dark",
+            ),
+            (
+                Dark,
+                None,
+                false,
+                Some(true),
+                "theme event dark none gtk=dark",
+            ),
+            (
+                Light,
+                Some(ThemeChange::Background(CHAT_BG_LIGHT)),
+                false,
+                Some(false),
+                "theme event light background-light gtk=light",
+            ),
+            (
+                Dark,
+                Some(ThemeChange::Background(CHAT_BG_DARK)),
+                false,
+                Some(true),
+                "theme event dark background-dark gtk=dark",
+            ),
+            (
+                Light,
+                None,
+                false,
+                None,
+                "theme event light none gtk=unknown",
+            ),
+        ] {
+            assert_eq!(
+                theme_trace(reported, action.as_ref(), skipped, gtk),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn gtk_hold_restores_only_explicit_mismatch() {
+        use Theme::{Dark, Light, System};
+
+        for (saved, current_dark, expected) in [
+            (Some(Dark), false, Some(true)),
+            (Some(Light), true, Some(false)),
+            (None, false, Some(true)),
+            (Some(System), true, None),
+            (Some(System), false, None),
+            (Some(Dark), true, None),
+            (Some(Light), false, None),
+        ] {
+            assert_eq!(gtk_dark_hold(saved, current_dark), expected);
+        }
+
+        // A new saved choice replaces the old one, even for the same current GTK value.
+        let mut saved = Some(Dark);
+        assert_eq!(gtk_dark_hold(saved, false), Some(true));
+        saved = Some(Light);
+        assert_eq!(gtk_dark_hold(saved, false), None);
+        assert_eq!(gtk_dark_hold(saved, true), Some(false));
     }
 
     /// The sizes count the web viewport only when the title bar sits outside the content view
