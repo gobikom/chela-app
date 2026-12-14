@@ -28,6 +28,23 @@ function Row({ label, hint, labelId, hintId, children }: { label: string; hint?:
   );
 }
 
+export function NotificationsRow() {
+  const { t } = useTranslation();
+  const preferences = usePreferences();
+  const labelId = useId();
+  const hintId = useId();
+  if (!hasNativePicker() || !preferences?.available) return null;
+  return (
+    <Row label={t("settings.notifications")} hint={t("settings.notifications_hint")} labelId={labelId} hintId={hintId}>
+      <label className="grid min-h-11 cursor-pointer place-items-center">
+        <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={hintId}
+          checked={preferences.notifications} onChange={(event) => preferences.change({ notifications: event.currentTarget.checked })} />
+        <span aria-hidden="true" className="relative h-6 w-11 rounded-full border border-control bg-bg after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-fg after:content-[''] peer-checked:border-accent peer-checked:bg-accent peer-checked:after:translate-x-5 peer-checked:after:bg-accent-fg peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
+      </label>
+    </Row>
+  );
+}
+
 /** Only settings that work today; rows without a backend are left out (issue #185). */
 export function Settings() {
   const { t } = useTranslation();
@@ -70,6 +87,7 @@ export function Settings() {
             <Row label={t("settings.text_size")} hint={t("settings.text_size_hint")} labelId={textSizeLabel} hintId={textSizeHint}>
               <TextSizeSwitch labelledBy={textSizeLabel} describedBy={textSizeHint} />
             </Row>
+            {/* #277 PR 2: mount <NotificationsRow /> here after Text size, only when the notifier ships. */}
           </div>
         )}
         {active === "setup" && diagnostics && (

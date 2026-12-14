@@ -2,14 +2,17 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { applyAppearance } from "../appearance";
 import i18n from "../i18n";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
 import { AppShell } from "./AppShell";
 import { SafetyModeProvider, type SafetyMode } from "./safety";
-import { Settings } from "./Settings";
+import { NotificationsRow, Settings } from "./Settings";
+import { PreferencesProvider } from "./preferences";
+import en from "../i18n/en.json";
+import th from "../i18n/th.json";
 
 const { version } = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as { version: string };
 const row = (label: string) => screen.getByText(label, { selector: "span" }).closest<HTMLElement>("[data-row]")!;
@@ -52,6 +55,55 @@ it("Language & display: a native Language dropdown and segmented Theme and Text 
   expect(screen.getByRole("radio", { name: "Dark" })).not.toBeChecked();
   expect(screen.getByRole("radio", { name: "Light" })).not.toBeChecked();
   expect(screen.getByText("Changes every screen right away.")).toBeInTheDocument();
+});
+
+const notificationPrefs = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false };
+
+it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has localized accessible copy and saves on and off", async (lang, copy) => {
+  await i18n.changeLanguage(lang);
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  try {
+    const save = vi.fn(() => "sent" as const);
+    render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={save}>
+      <NotificationsRow />
+    </PreferencesProvider>);
+    const toggle = screen.getByRole("switch", { name: copy["settings.notifications"] });
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(copy["settings.notifications_hint"]);
+    const user = userEvent.setup();
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.keyboard("[Space]");
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(save.mock.calls).toEqual([true, false].map((notifications) => [{
+      language: null, sandbox: null, model: null, theme: null, textSize: null, notifications,
+    }]));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("does not show the isolated row without native IPC", () => {
+  render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
+    <NotificationsRow />
+  </PreferencesProvider>);
+  expect(screen.queryByRole("switch")).toBeNull();
+});
+
+it("keeps the Notifications row unmounted in desktop Settings even when saved on", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  try {
+    render(<PreferencesProvider preferences={{ ...notificationPrefs, notifications: true }} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
+      <AppShell><Settings /></AppShell>
+    </PreferencesProvider>);
+    await tab("Language & display");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText(en["settings.notifications_hint"])).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("About: Version from ui/package.json, then one muted, non-focusable 'more soon' line and no fake controls", async () => {

@@ -77,13 +77,15 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     holdPreviews: false, releasePreviews: () => {},
   };
   const created: string[] = [];
-  const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: first });
+  let notifications: boolean | null = null;
+  const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(JSON.stringify(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
-      const command = JSON.parse(String(raw)) as { type: string; request?: string };
+      const command = JSON.parse(String(raw)) as { type: string; request?: string; notifications?: unknown };
       bridge.managed.push(command);
       if (command.type === "preferences" && command.request) {
+        if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
         ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
         ws.send(JSON.stringify({ ...base, preferences: preferences(false) }));
       }

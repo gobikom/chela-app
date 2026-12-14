@@ -133,6 +133,7 @@ struct PreferencesEntry<'a> {
     model: Option<&'a str>,
     theme: Option<Theme>,
     text_size: Option<TextSize>,
+    notifications: Option<bool>,
     model_reset: bool,
     first_run: bool,
 }
@@ -145,6 +146,7 @@ impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
             model: value.model.as_ref().map(ModelId::as_str),
             theme: value.theme,
             text_size: value.text_size,
+            notifications: value.notifications,
             model_reset: value.model_reset,
             first_run: value.first_run,
         }
@@ -276,6 +278,7 @@ fn check(
             model,
             theme,
             text_size,
+            notifications,
         } => {
             // A host that shows no preferences cannot save them.
             if snapshot.preferences.is_none() {
@@ -292,6 +295,7 @@ fn check(
                 model,
                 theme,
                 text_size,
+                notifications,
             }));
         }
         WireCommand::Create {

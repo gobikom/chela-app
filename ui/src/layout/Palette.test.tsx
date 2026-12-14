@@ -92,6 +92,13 @@ describe("opening and closing", () => {
 });
 
 describe("shortcut guards", () => {
+  it.each([{ isComposing: true }, { isComposing: false, keyCode: 229 }])("ignores Cmd+K during IME composition (%o)", (ime) => {
+    shell();
+    const event = new KeyboardEvent("keydown", { key: "k", code: "KeyK", metaKey: true, cancelable: true, ...ime });
+    act(() => { document.dispatchEvent(event); });
+    expect(dialog()).toBeNull();
+    expect(event.defaultPrevented).toBe(false);
+  });
   it("opens on a Thai layout, where Ctrl+K reports key 'า' but the physical key is KeyK", async () => {
     shell();
     act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "า", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true })); });

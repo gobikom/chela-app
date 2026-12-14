@@ -5,6 +5,7 @@ import { spoofable } from "../bridge/management";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { approvalReply, type ApprovalAsk } from "../bridge/store";
 
+import { shortcut as shortcuts } from "../layout/shortcuts";
 import { SHOW_APPROVAL_DETAILS } from "./approval-details";
 
 export { SHOW_APPROVAL_DETAILS };
@@ -198,7 +199,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       )}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" aria-disabled={blocked || undefined}
-          aria-keyshortcuts={shortcut ? "Meta+Enter Control+Enter" : undefined}
+          aria-keyshortcuts={shortcut ? shortcuts.allow.aria : undefined}
           aria-describedby={notWhole ? partial : undefined}
           onClick={() => answer("once")}
           className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
@@ -208,7 +209,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
           {sending ? t("approval.sending") : stopping ? t("approval.stopping") : ""}
         </span>
         <span className="grow" />
-        <button type="button" aria-disabled={blocked || undefined} aria-keyshortcuts="Escape" onClick={() => answer("reject")}
+        <button type="button" aria-disabled={blocked || undefined} aria-keyshortcuts={shortcuts.deny.aria} onClick={() => answer("reject")}
           className={`${button} border border-control bg-ctl px-3.5 font-medium text-bad hover:bg-ctl-h`}>
           {t("approval.deny")} <Kbd>Esc</Kbd>
         </button>

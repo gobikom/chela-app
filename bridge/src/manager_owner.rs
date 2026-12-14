@@ -81,6 +81,8 @@ pub enum WireCommand {
         theme: Option<Theme>,
         #[serde(deserialize_with = "required")]
         text_size: Option<TextSize>,
+        #[serde(deserialize_with = "required")]
+        notifications: Option<bool>,
     },
 }
 
@@ -111,6 +113,7 @@ pub enum Command {
         model: Option<ModelId>,
         theme: Option<Theme>,
         text_size: Option<TextSize>,
+        notifications: Option<bool>,
     },
 }
 
@@ -549,7 +552,7 @@ mod tests {
     fn preferences_keys_are_required_nullable_and_closed() {
         let decode = |json: &str| serde_json::from_str::<WireCommand>(json);
         let defaults = serde_json::json!({"type":"preferences","request":"0000000000000001",
-            "language":null,"sandbox":null,"model":null,"theme":null,"text_size":null});
+            "language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null});
         assert_eq!(
             decode(&defaults.to_string()).unwrap(),
             WireCommand::Preferences {
@@ -559,10 +562,11 @@ mod tests {
                 model: None,
                 theme: None,
                 text_size: None,
+                notifications: None,
             }
         );
         assert_eq!(
-            decode(r#"{"type":"preferences","request":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2","theme":"light","text_size":"l"}"#)
+            decode(r#"{"type":"preferences","request":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2","theme":"light","text_size":"l","notifications":true}"#)
                 .unwrap(),
             WireCommand::Preferences {
                 request: 1.into(),
@@ -571,8 +575,18 @@ mod tests {
                 model: Some("glm-5.2".into()),
                 theme: Some(Theme::Light),
                 text_size: Some(TextSize::L),
+                notifications: Some(true),
             }
         );
+        let mut off = defaults.clone();
+        off["notifications"] = serde_json::json!(false);
+        assert!(matches!(
+            decode(&off.to_string()),
+            Ok(WireCommand::Preferences {
+                notifications: Some(false),
+                ..
+            })
+        ));
         for key in [
             "request",
             "language",
@@ -580,6 +594,7 @@ mod tests {
             "model",
             "theme",
             "text_size",
+            "notifications",
         ] {
             let mut bad = defaults.clone();
             bad.as_object_mut().unwrap().remove(key);
@@ -589,6 +604,9 @@ mod tests {
             ("sandbox", serde_json::json!("danger-full-access")),
             ("language", serde_json::json!("fr")),
             ("model", serde_json::json!(7)),
+            ("notifications", serde_json::json!("yes")),
+            ("notifications", serde_json::json!(1)),
+            ("notifications", serde_json::json!({})),
             ("model_reset", serde_json::json!(false)),
             ("theme", serde_json::json!("Light")),
             ("theme", serde_json::json!({"light": null})),
