@@ -373,14 +373,19 @@ pub async fn send(ws: &mut Ws, text: &str) {
 }
 
 /// The next UI frame of any type, including the passive `approval_status` snapshots.
-pub async fn next_any(ws: &mut Ws) -> Value {
+pub async fn next_any(
+    ws: &mut (impl Stream<Item = Result<Message, tungstenite::Error>> + Unpin),
+) -> Value {
     next_any_until(ws, Instant::now() + Duration::from_secs(5))
         .await
         .expect("timed out waiting for a UI event")
 }
 
 /// Read a UI frame using the caller's deadline, not a separate per-frame timeout.
-pub async fn next_any_until(ws: &mut Ws, deadline: Instant) -> Option<Value> {
+pub async fn next_any_until(
+    ws: &mut (impl Stream<Item = Result<Message, tungstenite::Error>> + Unpin),
+    deadline: Instant,
+) -> Option<Value> {
     frame_until(ws, deadline, |_| true).await
 }
 

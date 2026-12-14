@@ -419,28 +419,6 @@ async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_wri
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_frame_reader_allows_a_six_second_gap_in_a_ten_second_wait() {
-    let stream = futures_util::stream::once(async {
-        tokio::time::sleep(Duration::from_secs(6)).await;
-        Ok(tokio_tungstenite::tungstenite::Message::text(
-            r#"{"type":"approval_status","waiting":false}"#,
-        ))
-    });
-    let mut stream = std::pin::pin!(stream);
-    let frame = frame_until(
-        &mut stream,
-        Instant::now() + Duration::from_secs(10),
-        |_| true,
-    )
-    .await
-    .expect("the frame arrived within the caller's budget");
-    assert!(
-        frame == json!({"type":"approval_status","waiting":false}),
-        "unexpected frame"
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn unrelated_traffic_cannot_extend_the_stop_wait() {
     use tokio_tungstenite::tungstenite::Message;
     // Three unrelated frames arrive within the guard. A stop arrives at twelve seconds:

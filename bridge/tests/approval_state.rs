@@ -4,9 +4,12 @@
 #![cfg(unix)]
 mod support;
 use chela_bridge::session::{ReplyError, Session};
+use futures_util::Stream;
 use serde_json::{Value, json};
 use std::time::Duration;
 use support::{Ws, attach_when_free, next, next_any, next_any_until, rig, send};
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::{self, Message};
 
 const REQUEST: &str =
     r#"{"type":"approval_request","id":"p","action_hash":"h1","tool":"bash","action":"ls"}"#;
@@ -388,6 +391,40 @@ async fn a_controller_attaching_after_a_stop_sees_the_stop_and_no_wait() {
     assert!(!status_of(&mut late).await);
 }
 
+async fn wait_for_fatal_clear(
+    ws: &mut (impl Stream<Item = Result<Message, tungstenite::Error>> + Unpin),
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let frame = next_any_until(ws, deadline)
+            .await
+            .expect("the fatal error never cleared the wait");
+        assert_ne!(frame["type"], "approval_resolved", "ack before release");
+        if frame["type"] == "approval_status" && frame["waiting"] == false {
+            return;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fatal_clear_wait_allows_a_six_second_gap() {
+    let (emit, receive) = tokio::sync::oneshot::channel();
+    let stream = futures_util::stream::once(async {
+        receive.await.expect("the fixture frame was not sent");
+        Ok(Message::text(
+            r#"{"type":"approval_status","waiting":false}"#,
+        ))
+    });
+    let mut stream = std::pin::pin!(stream);
+    let mut wait = std::pin::pin!(wait_for_fatal_clear(&mut stream));
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    tokio::time::advance(Duration::from_secs(6)).await;
+    // Poll before sending so a ready frame cannot mask an expired inner timer.
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    emit.send(()).expect("the fixture reader dropped");
+    wait.await;
+}
+
 #[tokio::test]
 async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cannot_restore_it() {
     // Real driver, no turn_start: the request is answered, the answer is in flight, then chela
@@ -407,16 +444,7 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
     let reply = json!({"type":"approval_reply","id":"p","nonce":nonce,"decision":"once"});
     send(&mut ws, &reply.to_string()).await;
     // The child cannot emit the ack until the controller has observed the fatal clear.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let frame = next_any_until(&mut ws, deadline)
-            .await
-            .expect("the fatal error never cleared the wait");
-        assert_ne!(frame["type"], "approval_resolved", "ack before release");
-        if frame["type"] == "approval_status" && frame["waiting"] == false {
-            break;
-        }
-    }
+    wait_for_fatal_clear(&mut ws).await;
     send(&mut ws, PROMPT).await; // The synthetic child consumes this only as the release signal.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     // The late ack then resolves the card for `p` and never makes the status true again.

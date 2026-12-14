@@ -5,7 +5,7 @@ mod support;
 use std::{
     io::{self, Read},
     os::unix::{
-        fs::{PermissionsExt, symlink},
+        fs::{FileExt, PermissionsExt, symlink},
         process::CommandExt,
     },
     path::Path,
@@ -195,6 +195,42 @@ fn stdout_text(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+fn stdout_has_complete_line(file: &std::fs::File) -> bool {
+    // A positional read leaves the child's shared write offset untouched.
+    let len = file
+        .metadata()
+        .expect("could not inspect captured stdout")
+        .len();
+    let mut offset = 0;
+    let mut buf = [0; 1024];
+    while offset < len {
+        match file.read_at(&mut buf, offset) {
+            Ok(0) => return false,
+            Ok(n) if buf[..n].contains(&b'\n') => return true,
+            Ok(n) => offset += n as u64,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => panic!("could not read captured stdout"),
+        }
+    }
+    false
+}
+
+#[test]
+fn stdout_readiness_requires_a_complete_first_line() {
+    use std::io::Write;
+    let mut stdout = tempfile::tempfile().unwrap();
+    stdout.write_all(b"launch URL").unwrap();
+    assert!(
+        !stdout_has_complete_line(&stdout),
+        "accepted a partial line"
+    );
+    stdout.write_all(b" written\npartial second line").unwrap();
+    assert!(
+        stdout_has_complete_line(&stdout),
+        "missed the first newline"
+    );
+}
+
 #[test]
 fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
     let dir = tempfile::tempdir().unwrap();
@@ -209,7 +245,7 @@ fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
     );
     let content = launch_url(&url_file, LIMIT);
     assert!(
-        wait_until(|| stdout.metadata().unwrap().len() != 0),
+        wait_until(|| stdout_has_complete_line(&stdout)),
         "missing stdout announcement"
     );
     let mode = std::fs::metadata(&url_file).unwrap().permissions().mode() & 0o777;
