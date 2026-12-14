@@ -61,7 +61,7 @@ function FileRow({ path, selected, onOpen }: { path: string; selected: boolean; 
         <span aria-hidden="true" className="grid h-8 w-8 place-items-center rounded-[7px] bg-ctl-h text-text2"><Icon name="doc" size={16} /></span>
         <span className="flex min-w-0 flex-col">
           <Path text={name} className="font-[550]" />
-          {dir ? <Path text={dir} className="font-mono text-xs text-muted" /> : <span className="truncate text-xs text-muted">{t("changes.folder_root")}</span>}
+          {dir ? <Path text={dir} className="font-mono text-xs text-muted" /> : <span className="min-w-0 text-xs text-muted [overflow-wrap:anywhere]">{t("changes.folder_root")}</span>}
         </span>
         <span className="shrink-0 whitespace-nowrap rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-semibold text-accent-t">{t("changes.changed")}</span>
       </button>
