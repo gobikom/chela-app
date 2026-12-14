@@ -368,6 +368,52 @@ fn enter_pinned(dir: std::os::fd::RawFd, id: crate::folder::DirId) -> io::Result
     if here == id { Ok(()) } else { changed() }
 }
 
+/// The highest descriptor bound [`cloexec_inherited_fds`] sweeps, whatever `RLIMIT_NOFILE` says.
+#[cfg(unix)]
+const FD_SWEEP_MAX: libc::c_int = 65_536;
+/// The bound when `getrlimit` fails or reports no limit.
+#[cfg(unix)]
+const FD_SWEEP_FALLBACK: libc::c_int = 1_024;
+
+/// The exclusive upper bound for [`cloexec_inherited_fds`], computed in the parent before the
+/// fork (`getrlimit` is not on the async-signal-safe list): the soft `RLIMIT_NOFILE`, capped at
+/// [`FD_SWEEP_MAX`], or [`FD_SWEEP_FALLBACK`] when there is none.
+#[cfg(unix)]
+fn fd_sweep_limit() -> libc::c_int {
+    let mut rl = std::mem::MaybeUninit::<libc::rlimit>::uninit();
+    // SAFETY: a properly sized out-buffer; it is read only when `getrlimit` returned 0.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, rl.as_mut_ptr()) } != 0 {
+        return FD_SWEEP_FALLBACK;
+    }
+    // SAFETY: `getrlimit` returned 0, so it filled `rl`.
+    let soft = unsafe { rl.assume_init() }.rlim_cur;
+    if soft == libc::RLIM_INFINITY {
+        return FD_SWEEP_FALLBACK;
+    }
+    libc::c_int::try_from(soft).map_or(FD_SWEEP_MAX, |n| n.clamp(3, FD_SWEEP_MAX))
+}
+
+/// In the forked child, before `exec`: marks every descriptor from 3 up to `limit` close-on-exec,
+/// so chela never inherits a bridge descriptor that missed `FD_CLOEXEC` (NEW-K). On macOS mio
+/// accepts and creates sockets with `accept`/`socket` and sets `FD_CLOEXEC` in a separate call,
+/// so a fork between the two leaked client connections and listeners into chela (late EOF to
+/// clients, `AddrInUse` on rebind, #313). Descriptors are only marked, never closed: std reports
+/// `pre_exec` and `exec` errors through its own close-on-exec pipe, which must stay open.
+///
+/// SAFETY (async-signal-safe): only `fcntl` calls on integers; no allocation, lock, logging or
+/// panic. A closed descriptor (`EBADF`) and any other failure are ignored.
+#[cfg(unix)]
+fn cloexec_inherited_fds(limit: libc::c_int) {
+    for fd in 3..limit {
+        // SAFETY: `fcntl` on any integer is sound; an unused number fails with `EBADF`.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+            // SAFETY: as above; only the descriptor flags of an open descriptor change.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+        }
+    }
+}
+
 /// The held directory handle and its identity, for the spawn's `pre_exec` (unix).
 #[cfg(unix)]
 type PinnedDir = (std::sync::Arc<std::os::fd::OwnedFd>, crate::folder::DirId);
@@ -404,17 +450,31 @@ fn chela_command(
     {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
         cmd.arg("--cwd").arg(".");
+        // Computed before the fork: `getrlimit` is not async-signal-safe.
+        let limit = fd_sweep_limit();
         match pinned {
             Some((dir, id)) => {
-                // SAFETY: `enter_pinned` is async-signal-safe; the closure owns `dir` (an
-                // `Arc`, cloned before the fork) and only reads its raw fd in the child.
+                // SAFETY: `enter_pinned` and `cloexec_inherited_fds` are async-signal-safe; the
+                // closure owns `dir` (an `Arc`, cloned before the fork) and only reads its raw
+                // fd in the child, and `limit` is a plain integer.
                 unsafe {
-                    cmd.pre_exec(move || enter_pinned(dir.as_raw_fd(), id));
+                    cmd.pre_exec(move || {
+                        enter_pinned(dir.as_raw_fd(), id)?;
+                        cloexec_inherited_fds(limit);
+                        Ok(())
+                    });
                 }
             }
             // No pin (unit tests of the argv only): a plain chdir.
             None => {
                 cmd.current_dir(cwd);
+                // SAFETY: `cloexec_inherited_fds` is async-signal-safe; `limit` is an integer.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        cloexec_inherited_fds(limit);
+                        Ok(())
+                    });
+                }
             }
         }
     }
@@ -937,6 +997,60 @@ pwd -P > ran
             std::fs::read_to_string(work.join("dirfds")).unwrap(),
             "done\n"
         );
+    }
+
+    /// NEW-K: a bridge descriptor that is not close-on-exec at the fork (on macOS, a socket mio
+    /// accepted but had not yet marked `FD_CLOEXEC`) never reaches chela.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn chela_does_not_inherit_a_descriptor_without_close_on_exec() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::fs::PermissionsExt;
+        let mut ends = [0; 2];
+        // SAFETY: a two-element out-buffer; `pipe` (not `pipe2`) leaves `FD_CLOEXEC` clear.
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        // SAFETY: `pipe` returned two fresh descriptors this test now owns.
+        let (read, write) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        for fd in [&read, &write] {
+            // SAFETY: `fcntl(F_GETFD)` on an open descriptor.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, 0, "the leak precondition holds");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        let (r, w) = (read.as_raw_fd(), write.as_raw_fd());
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\nfor n in {r} {w}; do\n  if [ -e /dev/fd/$n ]; then echo $n; fi\ndone > leaked\necho done >> leaked\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&work).unwrap();
+        let (owner, _handshake) =
+            prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        assert_eq!(
+            std::fs::read_to_string(work.join("leaked")).unwrap(),
+            "done\n"
+        );
+        // The parent's own descriptors are untouched: only the child marks them.
+        for fd in [&read, &write] {
+            // SAFETY: `fcntl(F_GETFD)` on an open descriptor.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC, 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_fd_sweep_limit_is_bounded() {
+        let limit = fd_sweep_limit();
+        assert!((3..=FD_SWEEP_MAX).contains(&limit));
     }
 
     #[test]
