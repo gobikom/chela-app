@@ -1250,6 +1250,173 @@ mod tests {
         ));
     }
 
+    const PREVIEW_BODY: &str = "PREVIEW-BODY";
+
+    fn listed_files(files: &[&str]) -> ChangedFiles {
+        ChangedFiles {
+            files: files.iter().map(|path| (*path).into()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn queued_preview_text() -> UiEvent {
+        UiEvent::Preview {
+            id: "p1".into(),
+            path: "a.txt".into(),
+            text: Some(PREVIEW_BODY.into()),
+            refused: None,
+        }
+    }
+
+    async fn write_queued_preview(
+        route: ControlRoute,
+        event: UiEvent,
+        after_queue: impl FnOnce(&Fixture),
+        expect_text: bool,
+    ) -> Vec<serde_json::Value> {
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        controller.changes.send_replace(listed_files(&["a.txt"]));
+        let slot = Slot::new(controller.clone(), route.managed());
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut socket = TestSocket::Writable(&reads, &writes, false);
+        let events = controller.events.subscribe();
+        let mut serving = std::pin::pin!(serve_controller(&mut socket, &slot, &route, events));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let before = writes.lock().unwrap().len();
+        if route.managed() {
+            // This managed socket was already attached when the child stopped.
+            fixture.publish_natural_exit();
+        }
+        controller.events.send(event).unwrap();
+        after_queue(&fixture);
+        assert!(futures_util::poll!(&mut serving).is_pending());
+
+        writes.lock().unwrap()[before..]
+            .iter()
+            .map(|frame| {
+                let Message::Text(text) = frame else {
+                    panic!("expected a text frame");
+                };
+                if !expect_text {
+                    assert!(!text.as_str().contains(PREVIEW_BODY));
+                }
+                serde_json::from_str(text.as_str()).unwrap()
+            })
+            .collect()
+    }
+
+    fn evict_preview_row(fixture: &Fixture) {
+        fixture.controller.changes.send_replace(Default::default());
+    }
+
+    fn preview_frame(frames: &[serde_json::Value]) -> &serde_json::Value {
+        let mut previews = frames.iter().filter(|frame| frame["type"] == "preview");
+        let reply = previews.next().expect("expected a preview frame");
+        assert!(previews.next().is_none());
+        reply
+    }
+
+    #[tokio::test]
+    async fn queued_preview_text_is_withheld_when_the_row_is_evicted_before_the_write() {
+        let frames = write_queued_preview(
+            ControlRoute::Legacy,
+            queued_preview_text(),
+            evict_preview_row,
+            false,
+        )
+        .await;
+        assert_eq!(
+            *preview_frame(&frames),
+            serde_json::json!({"type":"preview","id":"p1","path":"","refused":"not_listed"})
+        );
+        // The delivery check must not consume the socket's changed-files update.
+        assert!(frames.contains(&no_changes()));
+    }
+
+    #[tokio::test]
+    async fn queued_preview_text_is_written_while_the_path_is_still_listed() {
+        let frames =
+            write_queued_preview(ControlRoute::Legacy, queued_preview_text(), |_| {}, true).await;
+        assert_eq!(
+            *preview_frame(&frames),
+            serde_json::json!({"type":"preview","id":"p1","path":"a.txt","text":PREVIEW_BODY})
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_row_change_does_not_withhold_a_listed_preview() {
+        let frames = write_queued_preview(
+            ControlRoute::Legacy,
+            queued_preview_text(),
+            |fixture| {
+                fixture
+                    .controller
+                    .changes
+                    .send_replace(listed_files(&["b.txt", "a.txt"]));
+            },
+            true,
+        )
+        .await;
+        assert_eq!(
+            *preview_frame(&frames),
+            serde_json::json!({"type":"preview","id":"p1","path":"a.txt","text":PREVIEW_BODY})
+        );
+    }
+
+    #[tokio::test]
+    async fn managed_socket_after_stop_withholds_evicted_preview_text() {
+        let frames = write_queued_preview(
+            ControlRoute::Managed(Arc::default()),
+            queued_preview_text(),
+            evict_preview_row,
+            false,
+        )
+        .await;
+        assert_eq!(
+            *preview_frame(&frames),
+            serde_json::json!({"type":"preview","id":"p1","path":"","refused":"not_listed"})
+        );
+    }
+
+    #[tokio::test]
+    async fn close_takes_precedence_over_eviction_at_the_write() {
+        let frames = write_queued_preview(
+            ControlRoute::Legacy,
+            queued_preview_text(),
+            |fixture| {
+                evict_preview_row(fixture);
+                fixture.closing.store(true, Ordering::Relaxed);
+            },
+            false,
+        )
+        .await;
+        assert_eq!(
+            *preview_frame(&frames),
+            serde_json::json!({"type":"preview","id":"p1","path":"","refused":"unavailable"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_queued_preview_refusal_is_written_unchanged_after_eviction() {
+        let frames = write_queued_preview(
+            ControlRoute::Legacy,
+            UiEvent::Preview {
+                id: "p2".into(),
+                path: "a.txt".into(),
+                text: None,
+                refused: Some("not_found"),
+            },
+            evict_preview_row,
+            false,
+        )
+        .await;
+        assert_eq!(
+            *preview_frame(&frames),
+            serde_json::json!({"type":"preview","id":"p2","path":"a.txt","refused":"not_found"})
+        );
+    }
+
     /// #268 S15: a legacy socket attached after the stop is told the stop and is not offered a preview.
     #[tokio::test]
     async fn legacy_reattach_after_stop_refuses_preview_with_its_id() {

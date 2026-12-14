@@ -283,6 +283,19 @@ it("Esc is Skip, once", async () => {
   expect(saves(management)).toHaveLength(1);
 });
 
+it.each([{ isComposing: true }, { isComposing: false, keyCode: 229 }])("Esc during IME composition does not skip (%o)", async (ime) => {
+  const { management } = setup();
+  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...ime });
+  act(() => { document.activeElement!.dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(false);
+  expect(dialog()).toBeInTheDocument();
+  expect(saves(management)).toHaveLength(0);
+  // The guard is only for composition: a plain Esc right after still skips, once.
+  await userEvent.setup().keyboard("{Escape}");
+  expect(saves(management)).toHaveLength(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("closes for this session when the save fails", async () => {
   const { management } = setup();
   await click("Skip");
