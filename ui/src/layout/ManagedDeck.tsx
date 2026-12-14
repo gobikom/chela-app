@@ -19,6 +19,7 @@ import { TaskModelLabel } from "./ModelChip";
 import { usePaletteTasks } from "./Palette";
 import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
@@ -519,11 +520,13 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
               onClick={() => { setRequested(task.task); show("tasks"); }}
               onKeyDown={(event) => {
                 const { key } = event;
-                if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+                const first = matchKey(event, shortcut.first_item);
+                const last = matchKey(event, shortcut.last_item);
+                if (!first && !last && key !== "ArrowLeft" && key !== "ArrowRight") return;
                 event.preventDefault();
                 const direction = key === "ArrowLeft" ? -1 : 1;
-                const nextIndex = key === "Home" ? 0
-                  : key === "End" ? displayed.length - 1
+                const nextIndex = first ? 0
+                  : last ? displayed.length - 1
                     : (index + direction + displayed.length) % displayed.length;
                 const next = displayed[nextIndex];
                 if (!next) return;
