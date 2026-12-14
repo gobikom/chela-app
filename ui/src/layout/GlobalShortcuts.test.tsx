@@ -223,3 +223,29 @@ it("opens from the composer with the chord, even if Shift is also down", () => {
   expect(key(chord)).toBe(true);
   expect(editor).toHaveFocus();
 });
+
+it("NEW-I: New task and Settings still act when focus is outside an approval card", () => {
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} />
+    <section data-approval-card=""><button>Allow</button></section><button>Elsewhere</button>
+  </TaskView></AppShell>);
+  screen.getByRole("button", { name: "Elsewhere" }).focus();
+  expect(key(newTaskChord)).toBe(true);
+  expect(open).toHaveBeenCalledOnce();
+  expect(key(settingsChord)).toBe(true);
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+});
+
+it("NEW-I: New task and Settings are ignored while focus is inside an approval card", () => {
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} />
+    <section data-approval-card=""><button>Allow</button></section>
+  </TaskView></AppShell>);
+  const allow = screen.getByRole("button", { name: "Allow" });
+  allow.focus();
+  expect(key(newTaskChord)).toBe(false);
+  expect(key(settingsChord)).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+  expect(allow).toHaveFocus();
+});

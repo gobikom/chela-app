@@ -33,6 +33,8 @@ export function GlobalShortcuts() {
         }
       } else if (command === shortcut.new_task || command === shortcut.settings) {
         if (paletteOpen || otherModalOpen()) return;
+        // A pending approval must not be navigated away from by accident.
+        if ((event.target as Element | null)?.closest?.("[data-approval-card]")) return;
         if (command === shortcut.new_task) {
           if (newTask && !newTask.reason) newTask.open();
           else {
