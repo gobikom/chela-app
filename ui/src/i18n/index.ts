@@ -14,7 +14,7 @@ export const resources = {
 } as const;
 
 // A registered catalogue is only offered once it is complete.
-export const OFFERED: readonly PreferenceLanguage[] = ["en", "th"];
+export const OFFERED: readonly PreferenceLanguage[] = ["en", "th", "ja"];
 export const isOffered = (value: unknown): value is PreferenceLanguage => OFFERED.some((lang) => lang === value);
 
 const saved = (() => {

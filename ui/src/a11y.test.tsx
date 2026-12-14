@@ -1,12 +1,12 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-// Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in EN and TH. color-contrast is not
+// Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in every offered language. Color-contrast is not
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyAppearance } from "./appearance";
 import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
-import i18n from "./i18n";
+import i18n, { OFFERED } from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
 import { createTaskStore } from "./bridge/store";
@@ -15,7 +15,7 @@ import { plusButton } from "./test/header";
 import axe from "axe-core";
 import { a11yViolations, expectNoA11yViolations } from "./test/axe";
 import { TURN_FAILURE_REASONS } from "./protocol";
-import { PICKER_COOLDOWN_MS, resetPickerWait } from "./bridge/desktop";
+import { resetPickerWait } from "./bridge/desktop";
 
 const first = "0000000000000001";
 const second = "0000000000000002";
@@ -68,7 +68,7 @@ const check = () => expectNoA11yViolations(document.body);
 const ipc = window as unknown as { __TAURI_INTERNALS__?: unknown };
 const stubIpc = (invoke: () => Promise<unknown>) => { ipc.__TAURI_INTERNALS__ = { invoke }; };
 
-describe.each(["en", "th"])("axe (%s)", (lang) => {
+describe.each(OFFERED)("axe (%s)", (lang) => {
   beforeEach(async () => {
     localStorage.clear();
     await i18n.changeLanguage(lang);
@@ -614,7 +614,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       screen.getByText(i18n.t("newtask.picker_wait"));
       await check();
       pick = () => Promise.resolve("/Users/a/shop2");
-      await act(async () => { await new Promise((r) => setTimeout(r, PICKER_COOLDOWN_MS + 50)); });
+      await waitFor(() => expect(choose).toBeEnabled());
       await u.click(choose);
       screen.getByText(i18n.t("welcome.folder_chosen"));
       await check();
@@ -624,7 +624,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("ctx.folder_label")}:`) }));
       await u.click(screen.getByRole("button", { name: i18n.t("ctx.choose") }));
       screen.getByText(i18n.t("newtask.picker_failed"));
       // Also the picker's cooldown (#242): Choose folder… disabled, with the wait reason.
@@ -660,7 +660,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("ctx.folder_label")}:`) }));
       screen.getByRole("dialog");
       await check();
     });
@@ -668,7 +668,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed({ ...choice, recent_folders: [] });
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("ctx.folder_label")}:`) }));
       await u.click(screen.getByRole("button", { name: i18n.t("ctx.use_path") }));
       screen.getByRole("alert");
       await check();
@@ -677,7 +677,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Model|โมเดล):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("model.chip_label")}:`) }));
       screen.getByRole("dialog");
       await check();
     });

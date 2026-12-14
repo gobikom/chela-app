@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { ServiceRow, serviceProviders } from "./AiServices";
 import { basename, tabStops } from "./folder";
+import { isOffered } from "../i18n";
 import { LanguageSwitch, rememberLanguage } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
@@ -163,9 +164,10 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
     // Skip keeps the session in step with what is saved: undo a step-3 pick.
     if (!withSafety && picked.current !== undefined) setPreset(before.current);
     // The first run always sends the preferences (that creates the file). A replay sends only what was changed.
-    const change = { ...(sandbox === undefined ? {} : { sandbox }), ...(language.current === undefined ? {} : { language: language.current }) };
+    const code = language.current;
+    const change = { ...(sandbox === undefined ? {} : { sandbox }), ...(isOffered(code) ? { language: code } : {}) };
     if (!replaying || Object.keys(change).length > 0) preferences.change(change);
-    if (language.current !== undefined) rememberLanguage(language.current);
+    if (isOffered(code)) rememberLanguage(code);
     preferences.markSeen();
   }, [preferences, setPreset, folderStart, replaying]);
   const skip = () => finish(false);
@@ -204,7 +206,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   const held = useMemo(() => preferences && ({
     ...preferences,
     change: (change: { sandbox?: SafetyChoice; language?: PreferenceLanguage }) => {
-      if (change.language !== undefined) language.current = change.language;
+      if (isOffered(change.language)) language.current = change.language;
       if (change.sandbox === undefined) return;
       if (picked.current === undefined) before.current = presetNow.current;
       picked.current = change.sandbox;

@@ -406,6 +406,18 @@ describe("running", () => {
     expect(localStorage.getItem("lang")).toBe("en");
   });
 
+  it("switches from Japanese to the English option tagged for an English voice", async () => {
+    await i18n.changeLanguage("ja");
+    shell();
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    const option = screen.getByRole("option", { name: "Switch language to English" });
+    expect(within(option).getByText("Switch language to English")).toHaveAttribute("lang", "en");
+    await user.click(option);
+    expect(document.documentElement).toHaveAttribute("lang", "en");
+    expect(localStorage.getItem("lang")).toBe("en");
+  });
+
   it("marks the language option with the language of its own words", async () => {
     shell();
     await userEvent.setup().click(searchButton());

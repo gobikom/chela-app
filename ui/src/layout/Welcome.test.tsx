@@ -78,10 +78,10 @@ const next = (u: ReturnType<typeof userEvent.setup>) =>
 it("walks the four steps with Continue and Back, moving focus to each heading", async () => {
   setup();
   const u = userEvent.setup();
-  // Step 0: language, a bilingual title, two big radios.
+  // Step 0: language, a bilingual title, and three big radios.
   expect(heading("Choose your language · เลือกภาษา")).toHaveFocus();
   expect(heading("Choose your language · เลือกภาษา")).toHaveAccessibleDescription("Step 1 of 4");
-  expect(within(dialog()).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["en", "th"]);
+  expect(within(dialog()).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["en", "th", "ja"]);
   expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
   await next(u);

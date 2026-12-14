@@ -187,14 +187,23 @@ it("fills language, Safety and model from the first snapshot", async () => {
   expect(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ })).toHaveValue(GPT.id);
 });
 
-it.each(["ja", "zh-Hans"])("keeps the current language when the host sends unoffered %s", (language) => {
-  const { snapshot } = setup({ ...NONE, language: "th" });
-  expect(i18n.language).toBe("th");
-  snapshot({ ...NONE, language, theme: "light" });
+it("keeps the current language and never sends unoffered Chinese back on a settings save", async () => {
+  const { management, snapshot } = setup({ ...NONE, language: "th" });
+  snapshot({ ...NONE, language: "zh-Hans", theme: "light" });
   expect(i18n.language).toBe("th");
   expect(document.documentElement).toHaveAttribute("lang", "th");
   expect(localStorage.getItem("lang")).toBe("th");
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  await go(th["rail.settings"]);
+  await tab(th["settings.tab.safety"]);
+  await userEvent.setup().click(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ }));
+  expect(saves(management)).toMatchObject([{ language: null, sandbox: "read-only" }]);
+});
+
+it("applies saved Japanese from the host", () => {
+  setup({ ...NONE, language: "ja" });
+  expect(document.documentElement).toHaveAttribute("lang", "ja");
+  expect(localStorage.getItem("lang")).toBe("ja");
 });
 
 it("does not override a control the user changed; later snapshots still fill the untouched ones", async () => {

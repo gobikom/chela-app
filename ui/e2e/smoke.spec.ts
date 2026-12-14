@@ -646,6 +646,20 @@ test("reads launch appearance before stripping the fragment and connects to mana
   await expect(page.getByText("Task controls connected")).toBeAttached();
 });
 
+test("Settings switches to Japanese and remembers it across a reload", async ({ page }) => {
+  const bridge = await installFakeBridge(page, { savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.getByText("Task controls connected")).toBeVisible();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Language & display" }).click();
+  await page.getByRole("combobox", { name: "Language" }).selectOption("ja");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ja");
+  await expect(page.getByRole("combobox", { name: "言語" })).toHaveValue("ja");
+  await expect.poll(() => bridge.managed.find((command) => command.type === "preferences")).toMatchObject({ language: "ja" });
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("lang", "ja");
+});
+
 const WELCOME_SIZES = [{ width: 1280, height: 800 }, { width: 960, height: 640 }] as const;
 for (const size of WELCOME_SIZES) for (const lang of ["en", "th"] as const) {
   test(`first-run Welcome (${lang} ${size.width}x${size.height}): four axe-clean steps, Esc skips and saves once, and it does not come back`, async ({ page }) => {
