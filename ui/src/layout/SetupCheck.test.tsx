@@ -57,7 +57,7 @@ it("ends Checking on a native host whose snapshots omit setup check, but accepts
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
   const { manager, user } = await settings();
   await user.click(screen.getByRole("tab", { name: "Setup check" }));
-  expect(panel().queryByText("Checking…")).toBeNull();
+  expect(panel().getByText("Checking…")).toBeVisible();
   act(() => manager.onopen?.());
   expect(panel().getByText("Checking…")).toBeVisible();
   expect(panel().queryByText(/Checked when chela app started/)).toBeNull();
@@ -72,6 +72,17 @@ it("ends Checking on a native host whose snapshots omit setup check, but accepts
   expect(panel().getAllByRole("listitem")).toHaveLength(5);
   expect(panel().getByText(/Checked when chela app started/)).toBeVisible();
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it("shows Checking, not unavailable, before the first snapshot, then the real state", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  const { manager, user } = await settings();
+  await user.click(screen.getByRole("tab", { name: "Setup check" }));
+  expect(panel().getByText("Checking…")).toBeVisible();
+  expect(panel().queryByText("Setup check results aren't available.")).toBeNull();
+  act(() => manager.frame(withChecks));
+  expect(panel().queryByText("Checking…")).toBeNull();
+  expect(panel().getAllByRole("listitem")).toHaveLength(5);
 });
 
 it("ends Checking and shows the lost connection if the socket closes before the first snapshot", async () => {

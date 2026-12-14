@@ -31,7 +31,7 @@ export function ManagedApp({ token, open }: Props) {
 
 function ManagedSession({ token, open }: Props & { token: string }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, firstSnapshotPending: false });
+  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, firstSnapshotPending: true });
   const [manager, setManager] = useState<Manager | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
 

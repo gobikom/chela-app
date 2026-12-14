@@ -97,7 +97,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   const target = managementSocket();
   let state: ManagementState = {
     tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [],
-    recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, firstSnapshotPending: false,
+    recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, firstSnapshotPending: true,
   };
   let pending: Command | null = null;
   let ws: WebSocket | null = null;
