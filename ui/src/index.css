@@ -147,6 +147,18 @@ body:lang(th) {
   letter-spacing: normal;
 }
 
+/* Japanese / Simplified Chinese: system CJK faces first so Han characters take the right
+   regional forms; no bundled or remote font (CSP font-src 'self'). */
+:lang(ja) body,
+body:lang(ja) {
+  font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", "Noto Sans JP", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
+:lang(zh-Hans) body,
+body:lang(zh-Hans) {
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+
 @layer components {
   /* v6 type roles: page title and the small uppercase section label. */
   .h1 {

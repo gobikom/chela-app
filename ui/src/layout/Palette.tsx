@@ -155,7 +155,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const uid = useId();
   const listId = `${uid}-list`;
   const optionId = (n: number) => `${uid}-opt-${n}`;
-  const thai = i18n.language === "th";
+  const target = i18n.language === "en" ? "th" : "en";
 
   const items = useMemo<Item[]>(() => {
     const out: Item[] = [];
@@ -191,8 +191,8 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       });
     }
     out.push({
-      key: "act-lang", group: "actions", label: t("palette.switch_lang"), lang: thai ? "en" : "th", icon: "globe",
-      words: "language thai english ภาษา", run: () => changeLanguage(thai ? "en" : "th"),
+      key: "act-lang", group: "actions", label: t("palette.switch_lang", { lng: target === "th" ? "en" : "th" }), lang: target, icon: "globe",
+      words: "language thai english ภาษา japanese chinese 日本語 中文", run: () => changeLanguage(target),
     });
     for (const theme of THEMES) {
       out.push({
@@ -206,7 +206,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       run: () => openSheet(opener.current),
     });
     return out;
-  }, [tasks, newTask, modelChoice.canChoose, thai, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
+  }, [tasks, newTask, modelChoice.canChoose, target, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
 
   const shown = useMemo(() => filterItems(query, items), [items, query]);
   const active = Math.min(index, Math.max(0, shown.length - 1));

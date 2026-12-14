@@ -75,8 +75,8 @@ describe("LanguageSwitch", () => {
     expect(localStorage.getItem("lang")).toBeNull();
   });
 
-  it("a saved choice is what the next load starts in; no or junk saved value is English", async () => {
-    for (const [saved, want] of [["th", "th"], [null, "en"], ["fr", "en"]] as const) {
+  it("starts in the saved offered language, or in English for missing or unoffered values", async () => {
+    for (const [saved, want] of [["th", "th"], [null, "en"], ["fr", "en"], ["zh", "en"], ["ja", "en"], ["zh-Hans", "en"]] as const) {
       vi.resetModules();
       localStorage.clear();
       if (saved) localStorage.setItem("lang", saved);
