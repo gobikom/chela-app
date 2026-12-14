@@ -45,8 +45,10 @@ export type ManagementState = {
   defaultModel: string | null;
   /** The host's remembered choices; null or absent when the host cannot save them. */
   preferences?: Preferences | null;
-  /** The last snapshot's launch diagnostics, if published by the host. */
-  setupCheck: SetupCheck | null;
+  /** The latest published launch diagnostics; undefined until the session's first snapshot. */
+  setupCheck?: SetupCheck | null;
+  /** The management socket is open but has not received its first snapshot. */
+  firstSnapshotPending: boolean;
   /** The last preferences save's outcome; null while one is in flight or before any. */
   preferenceOutcome?: PreferenceOutcome | null;
   pendingClose?: TaskId;
@@ -95,7 +97,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   const target = managementSocket();
   let state: ManagementState = {
     tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [],
-    recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, setupCheck: null,
+    recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, firstSnapshotPending: false,
   };
   let pending: Command | null = null;
   let ws: WebSocket | null = null;
@@ -119,11 +121,12 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     const outcome = pending && !saving ? "unknown" : state.outcome;
     const preferenceOutcome = saving ? "unknown" : state.preferenceOutcome;
     pending = null;
+    const closed = { firstSnapshotPending: false, inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure };
     if (attempts >= MAX_ATTEMPTS) {
-      publish({ status: "failed", inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
+      publish({ status: "failed", ...closed });
       return;
     }
-    publish({ status: "closed", inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure });
+    publish({ status: "closed", ...closed });
     if (ended) return;
     redial = setTimeout(dial, delay(attempts++));
   }
@@ -161,6 +164,9 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     }
     ws = socket;
     awaitResponse(socket);
+    socket.onopen = () => {
+      if (!ended && ws === socket && state.setupCheck === undefined) publish({ firstSnapshotPending: true });
+    };
     socket.onmessage = ({ data }) => {
       if (ended || ws !== socket) return;
       const event = typeof data === "string" ? managementEvent(data) : null;
@@ -178,7 +184,9 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
-          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, setupCheck: event.setupCheck,
+          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences,
+          // Launch facts belong to the managed session, not to an individual socket.
+          setupCheck: event.setupCheck ?? state.setupCheck ?? null, firstSnapshotPending: false,
         });
       } else if (pending?.type === "preferences" && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);

@@ -1,10 +1,10 @@
-import { useId, useRef, type ReactNode } from "react";
+import { useContext, useId, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
 import { hasNativePicker } from "../bridge/desktop";
 import { Button } from "../ui/Button";
-import { PageTabs } from "../ui/PageTabs";
+import { PageTabs, tabId, type PageTab } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
 import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
@@ -12,8 +12,9 @@ import { LanguageSwitch } from "./LanguageSwitch";
 import { usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
 import { CARD, NOTE, Page } from "./screen";
+import { SetupCheck, SetupCheckContext } from "./SetupCheck";
 
-export type SettingsTab = "ai" | "safety" | "display" | "about";
+export type SettingsTab = "ai" | "safety" | "display" | "setup" | "about";
 
 function Row({ label, hint, labelId, hintId, children }: { label: string; hint?: string; labelId?: string; hintId?: string; children: ReactNode }) {
   return (
@@ -44,7 +45,7 @@ export function NotificationsRow() {
   );
 }
 
-/** Only settings that work today; rows without a backend are left out (issue #185). Grouped into v6's four tabs. */
+/** Only settings that work today; rows without a backend are left out (issue #185). */
 export function Settings() {
   const { t } = useTranslation();
   const heading = useHeadingFocus();
@@ -55,16 +56,21 @@ export function Settings() {
   const textSizeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
   const { settingsTab, setSettingsTab } = useSection();
-  const tabs = [
+  const diagnostics = useContext(SetupCheckContext);
+  // The native shell can show an unavailable result; a plain browser never shows this tab.
+  const showSetup = diagnostics !== null && hasNativePicker();
+  const active = settingsTab === "setup" && !showSetup ? "ai" : settingsTab;
+  const tabs: PageTab<SettingsTab>[] = [
     { id: "ai", label: t("settings.tab.ai") },
     { id: "safety", label: t("settings.tab.safety") },
     { id: "display", label: t("settings.tab.display") },
+    ...(showSetup ? [{ id: "setup" as const, label: t("settings.tab.setup") }] : []),
     { id: "about", label: t("settings.tab.about") },
-  ] as const;
+  ];
   return (
     <Page title={t("settings.title")} heading={heading}>
-      <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={settingsTab} onChange={setSettingsTab}>
-        {settingsTab === "ai" && <AiServices />}
+      <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>
+        {active === "ai" && <AiServices />}
         {settingsTab === "safety" && (
           <div>
             <p className="mb-3 text-13 text-muted">{t("settings.safety_intro")}</p>
@@ -83,6 +89,12 @@ export function Settings() {
             </Row>
             {/* #277 PR 2: mount <NotificationsRow /> here after Text size, only when the notifier ships. */}
           </div>
+        )}
+        {active === "setup" && diagnostics && (
+          <SetupCheck check={diagnostics.setupCheck ?? null} status={diagnostics.status} pending={diagnostics.firstSnapshotPending} onOpenAi={() => {
+            setSettingsTab("ai");
+            document.getElementById(tabId("settings", "ai"))?.focus();
+          }} />
         )}
         {settingsTab === "about" && (
           <>
