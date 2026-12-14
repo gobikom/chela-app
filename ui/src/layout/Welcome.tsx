@@ -14,6 +14,7 @@ import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+import { isTypingIme } from "./shortcuts";
 
 /** 0 language, 1 AI service, 2 folder, 3 Safety. */
 type Step = 0 | 1 | 2 | 3;
@@ -170,9 +171,10 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
   const skip = () => finish(false);
   const skipRef = useRef(skip);
   skipRef.current = skip;
-  // Esc is Skip, whichever element (or none) has focus.
+  // Esc is Skip, whichever element (or none) has focus; never while an IME is composing (Thai IME).
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (isTypingIme(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         skipRef.current();
