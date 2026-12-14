@@ -297,7 +297,7 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await check(page, "home-model-popover");
     await page.keyboard.press("Escape");
     await page.locator('[data-chip="skills"]').hover();
-    await page.waitForTimeout(300);
+    await expect(page.locator('[data-chip="skills"] [data-tip]')).toBeVisible();
     await check(page, "home-skills-tooltip");
     await page.mouse.move(0, 0);
 
@@ -310,7 +310,7 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await check(page, "home-open-tasks");
     // The send button's reason when there is nothing to send.
     await page.locator('[data-task-action="send"]').hover();
-    await page.waitForTimeout(300);
+    await expect(page.locator('[data-task-action="send"] [data-tip]')).toBeVisible();
     await check(page, "home-send-reason");
     await page.mouse.move(0, 0);
 
@@ -355,12 +355,12 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     bridge.push({ type: "approval_asked", id: "a2", nonce: "n-a2", tool: "web_fetch", action: "https://example.com", action_masked: false, reason: "never-shown" });
     await expect(card.getByText("1 จาก 2")).toBeVisible();
     await check(page, "task-approval-card-two");
-    await page.waitForTimeout(700);
+    await expect(card).toHaveAttribute("data-armed");
     await card.getByRole("button", { name: "ไม่อนุญาต" }).click();
     bridge.push({ type: "approval_resolved", id: "a1", decision: "reject", error: null });
     await expect(card.getByText("1 จาก 2")).toBeHidden();
     await check(page, "task-approval-card-second");
-    await page.waitForTimeout(700);
+    await expect(card).toHaveAttribute("data-armed");
     await page.locator("[data-approval-card]").getByRole("button", { name: "ไม่อนุญาต" }).click();
     bridge.push({ type: "approval_resolved", id: "a2", decision: "reject", error: null });
     bridge.push({ type: "turn_ended", stop_reason: "done" });
@@ -688,19 +688,17 @@ test("TH IME (F20, Chromium): the Enter that commits a Thai word sends nothing, 
   const home = page.getByRole("textbox", { name: "ข้อความถึง chela" });
   await expect(home).toBeFocused();
   await imeCommitEnter(page, "สรุป");
+  // Sending would clear the draft; only the deliberate Enter should create the task and send its first prompt.
   await expect(home).toHaveValue("สรุป");
-  await page.waitForTimeout(300);
-  expect(bridge.managed.filter((c) => c.type === "create")).toEqual([]);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("tab", { name: /^งาน 1/ })).toBeVisible();
-  await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(1);
+  expect(bridge.managed.filter((c) => c.type === "create")).toHaveLength(1);
+  await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").map((c) => c.text)).toEqual(["สรุป"]);
 
   const box = page.getByRole("textbox", { name: "ข้อความถึง chela" });
   await box.click();
   await imeCommitEnter(page, "ไฟล์");
   await expect(box).toHaveValue("ไฟล์");
-  await page.waitForTimeout(300);
-  expect(bridge.sent.filter((c) => c.type === "managed_prompt")).toHaveLength(1);
   await page.keyboard.press("Enter");
-  await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(2);
+  await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").map((c) => c.text)).toEqual(["สรุป", "ไฟล์"]);
 });
