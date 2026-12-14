@@ -1323,9 +1323,11 @@ mod tests {
     }
 
     /// #286 (T1): the queued reply is written while the loop's own ChangeSet receiver has not
-    /// consumed the eviction. The eviction is stored without waking that receiver, so its
-    /// `changed()` branch cannot be ready and the select can only take the queued reply: only the
-    /// delivery-time read can refuse it. The update is then published and reaches the socket after.
+    /// consumed the eviction. The eviction is stored in the watch value through
+    /// `send_if_modified(false)`, which does not notify, so that receiver is not woken and its
+    /// `changed()` branch cannot be ready: the select can only take the queued reply, and only the
+    /// delivery-time read can refuse it. A later `send_modify` notifies, and the loop then writes
+    /// its own update after the refusal.
     #[tokio::test]
     async fn queued_preview_text_is_withheld_when_the_row_is_evicted_before_the_write() {
         let fixture = fixture();

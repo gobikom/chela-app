@@ -198,7 +198,7 @@ async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
         ConfigNow::Complete
     }));
     started_rx.await.unwrap();
-    tokio::time::advance(folder::CHECK_TIMEOUT).await;
+    tokio::time::advance(CONFIG_CHECK_TIMEOUT).await;
     assert_eq!(check.await.unwrap(), ConfigNow::Unknown);
     drop(release);
 }

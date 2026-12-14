@@ -95,28 +95,33 @@ fn folder_access(_: &Path) -> FolderNow {
     FolderCode::Unknown
 }
 
+/// Deadline for the config check. Deliberately its own constant (same value as the folder
+/// check today) so tuning `folder::CHECK_TIMEOUT` does not silently change this deadline.
+const CONFIG_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Runs one read-only check off the async runtime; a timeout or a failed worker yields `unknown`.
-async fn bounded<T: Send + 'static>(check: impl FnOnce() -> T + Send + 'static, unknown: T) -> T {
-    match tokio::time::timeout(
-        folder::CHECK_TIMEOUT,
-        tauri::async_runtime::spawn_blocking(check),
-    )
-    .await
-    {
+/// `tag` is a fixed literal naming the check in the log line.
+async fn bounded<T: Send + 'static>(
+    check: impl FnOnce() -> T + Send + 'static,
+    unknown: T,
+    timeout: std::time::Duration,
+    tag: &'static str,
+) -> T {
+    match tokio::time::timeout(timeout, tauri::async_runtime::spawn_blocking(check)).await {
         Ok(Ok(now)) => now,
         Err(_) | Ok(Err(_)) => {
-            warn_gather_failed();
+            warn_gather_failed(tag);
             unknown
         }
     }
 }
 
 async fn bounded_folder(check: impl FnOnce() -> FolderNow + Send + 'static) -> FolderNow {
-    bounded(check, FolderCode::Unknown).await
+    bounded(check, FolderCode::Unknown, folder::CHECK_TIMEOUT, "folder").await
 }
 
 async fn bounded_config(check: impl FnOnce() -> ConfigNow + Send + 'static) -> ConfigNow {
-    bounded(check, ConfigNow::Unknown).await
+    bounded(check, ConfigNow::Unknown, CONFIG_CHECK_TIMEOUT, "config").await
 }
 
 pub(crate) async fn gather(
@@ -141,8 +146,8 @@ pub(crate) async fn gather(
     })
 }
 
-fn warn_gather_failed() {
-    crate::stop_log::warning("chela-app: the setup check could not run\n".into());
+fn warn_gather_failed(tag: &'static str) {
+    crate::stop_log::warning(format!("chela-app: the {tag} setup check could not run\n"));
 }
 
 #[cfg(test)]
