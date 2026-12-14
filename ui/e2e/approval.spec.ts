@@ -156,9 +156,7 @@ for (const lang of ["en", "th"] as const) {
         await expectControlContrast(page, step("expanded"));
       }
 
-      // Shortcuts never fire from the composer.
-      // (Esc in the composer is the composer's own Stop on a running turn, so it is not pressed here; it never
-      // denies a card, which Chat.test covers.)
+      // Composer shortcuts neither answer the card nor stop the turn (including Escape, covered in Chat.test.tsx).
       await composer.click();
       await page.keyboard.press("Control+Enter");
       await page.keyboard.press("Meta+Enter");
@@ -170,7 +168,9 @@ for (const lang of ["en", "th"] as const) {
       await card.getByRole("button", { name: w.deny, exact: true }).focus();
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
-      await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply" || c.type === "interrupt")).toEqual([{ type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "reject" }]);
+      const repliesAndInterrupts = () => bridge.sent.filter((c) => c.type === "approval_reply" || c.type === "interrupt");
+      const reject = { type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "reject" };
+      await expect.poll(repliesAndInterrupts).toEqual([reject]);
       await expect(card.getByRole("button", { name: w.deny, exact: true })).toHaveAttribute("aria-disabled", "true");
       await expect(card.getByText(w.sending)).toBeVisible();
       await expectAxeClean(page, step("sending"));
@@ -199,18 +199,16 @@ for (const lang of ["en", "th"] as const) {
       await expect(allowBtn).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
       await allowBtn.focus();
       await page.keyboard.press("Control+Enter");
-      // The exact list also checks the second Esc and the shortcut with the details closed.
-      await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([
-        { type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "reject" },
-        { type: "approval_reply", id: "ap2", nonce: "n-ap2", decision: "once" },
-      ]);
+      const allow = { type: "approval_reply", id: "ap2", nonce: "n-ap2", decision: "once" };
+      await expect.poll(repliesAndInterrupts).toEqual([reject, allow]);
       bridge.push({ type: "approval_resolved", id: "ap2", decision: "once", error: null });
 
       // Stop while chela waits: "Stopped by you" ■, never ✓.
       bridge.push({ type: "approval_asked", id: "ap3", nonce: "n-ap3", tool: "web_fetch", action: "web_fetch https://example.com", action_masked: true, reason: "r" });
       await expect(page.getByRole("group")).toBeVisible();
       await page.getByRole("button", { name: w.stop, exact: true }).click();
-      await expect.poll(() => bridge.sent.at(-1)).toEqual({ type: "interrupt" });
+      // Stop is the same-socket sentinel: a late interrupt from the second Esc would precede it.
+      await expect.poll(repliesAndInterrupts).toEqual([reject, allow, { type: "interrupt" }]);
       bridge.push({ type: "turn_ended", stop_reason: "interrupted" });
       await expect(page.getByRole("group")).toBeHidden();
       await expect(page.getByRole("status").filter({ hasText: w.stopped })).toHaveText(`■${w.stopped}`);
