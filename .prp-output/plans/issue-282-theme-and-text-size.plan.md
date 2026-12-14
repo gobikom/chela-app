@@ -227,19 +227,7 @@ Startup:  preferences.json ──desktop──▶ window theme + bg colour + #�
 - **VALIDATE:** `cd ui && pnpm vitest run src/layout/Settings.test.tsx`
 
 ### T12: i18n (EN + TH, written natively)
-| Key | EN | TH |
-|---|---|---|
-| `settings.theme` (keep) | Theme | ธีม |
-| `settings.theme_dark` (keep) | Dark | มืด |
-| `settings.theme_light` | Light | สว่าง |
-| `settings.theme_system` | System | ตามเครื่อง |
-| `settings.theme_hint` | System follows your computer's light or dark setting. | "ตามเครื่อง" จะสว่างหรือมืดตามที่ตั้งไว้ในคอมพิวเตอร์ |
-| `settings.text_size` | Text size | ขนาดตัวอักษร |
-| `settings.text_size_hint` | Changes the size of all text in the app. | ปรับขนาดตัวอักษรทั้งแอป |
-| `settings.text_s` | Small | เล็ก |
-| `settings.text_m` | Medium | กลาง |
-| `settings.text_l` | Large | ใหญ่ |
-| `settings.text_preview` | Aa กขค | Aa กขค |
+Add the Theme and Text size keys (`settings.theme*`, `settings.text_size*`, `settings.text_s`, `settings.text_m`, `settings.text_l`, `settings.text_preview`) to every catalogue in `ui/src/i18n/*.json`. Those catalogues are the source of truth for the strings; this plan does not copy them.
 - **VALIDATE:** `cd ui && pnpm vitest run src/i18n/i18n.test.ts`
 
 ### T13: a11y + Settings tests + preferences tests. See §15.

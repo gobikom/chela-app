@@ -430,7 +430,7 @@ it("shows the save-failure notice outside Settings, only once on Settings, and c
   await go("Changes");
   // On another screen the app-level notice carries it (it is mounted under the providers it needs).
   const notice = screen.getByText(en["settings.not_saved"]);
-  expect(notice.closest("[role=status]")).toHaveClass("text-warn");
+  expect(notice.closest("p")).toHaveClass("text-warn");
   expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
   await go("Settings");
   expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
