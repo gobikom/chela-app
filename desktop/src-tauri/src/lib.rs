@@ -9,6 +9,7 @@ mod diag;
 mod life;
 mod managed;
 mod nav;
+mod notify;
 mod picker;
 mod preferences;
 mod quit;
@@ -86,6 +87,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         run::smoke_rendered,
         picker::pick_folder,
+        notify::notify_attention,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
@@ -95,6 +97,7 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         picker::pick_folder,
+        notify::notify_attention,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,

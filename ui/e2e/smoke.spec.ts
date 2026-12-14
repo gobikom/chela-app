@@ -1095,3 +1095,44 @@ test("a listed file still opens after chela has stopped, and the chat stays clos
   expect(bridge.sent.filter((c) => c.type === "preview")).toHaveLength(1);
   await expectAxeClean(page, "preview after stop");
 });
+
+test("#277: with the toggle on, a turn that ends while the window has no focus asks the desktop for exactly one notification", async ({ page }) => {
+  // The desktop IPC stub records every invoke; focus is driven by a flag, then a real `focus` event.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __invokes: [string, unknown][]; __focused: boolean; __TAURI_INTERNALS__: unknown };
+    w.__invokes = [];
+    w.__focused = true;
+    w.__TAURI_INTERNALS__ = {
+      invoke: (cmd: string, args?: unknown) => {
+        w.__invokes.push([cmd, args]);
+        return Promise.resolve(cmd === "notify_attention" ? w.__invokes.length : null);
+      },
+    };
+    document.hasFocus = () => w.__focused;
+  });
+  const bridge = await installFakeBridge(page, { savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("tab", { name: "Language & display" }).click();
+  const toggle = page.getByRole("switch", { name: "Notifications in the background" });
+  await toggle.check({ force: true });
+  await expect.poll(() => bridge.managed.some((c) => c.type === "preferences" && (c as { notifications?: unknown }).notifications === true)).toBe(true);
+  await startTaskWithKeyboard(page);
+  await expect(page.getByRole("tab", { name: /^Task 1.*Done/ })).toBeVisible();
+  const notified = () => page.evaluate(() => (window as unknown as { __invokes: [string, unknown][] }).__invokes.filter(([cmd]) => cmd === "notify_attention"));
+  // That first reply ended while the window had focus: nothing was asked for.
+  expect(await notified()).toEqual([]);
+  await page.evaluate(() => { (window as unknown as { __focused: boolean }).__focused = false; });
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "turn_ended", stop_reason: "done" });
+  await expect.poll(notified).toEqual([["notify_attention", { kind: "reply", number: 1, lang: "en" }]]);
+  // Back in focus: another end asks for nothing more.
+  await page.evaluate(() => { (window as unknown as { __focused: boolean }).__focused = true; window.dispatchEvent(new Event("focus")); });
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "text", text: "Later reply" });
+  bridge.push({ type: "turn_ended", stop_reason: "done" });
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "text", text: "Last reply" });
+  await expect(page.getByText("Last reply")).toBeVisible();
+  expect(await notified()).toHaveLength(1);
+});

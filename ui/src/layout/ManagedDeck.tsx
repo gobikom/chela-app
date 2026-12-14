@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useAttentionNotify, taskForNotification } from "../bridge/attention-notify";
 import { connect, type Client } from "../bridge/client";
+import { hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
@@ -17,6 +19,7 @@ import { MODEL_ERROR, createErrorKey } from "./folder";
 import { Home } from "./Home";
 import { TaskModelLabel } from "./ModelChip";
 import { usePaletteTasks } from "./Palette";
+import { usePreferences } from "./preferences";
 import { useModelChoice } from "./model-choice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { matchKey, shortcut } from "./shortcuts";
@@ -35,6 +38,14 @@ const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () =
 function VisibleTask({ store, children }: { store: TaskStore | null; children: ReactNode }) {
   // Always the same element type: swapping it when a task appears would remount every panel (and redial its socket).
   return <OwnerContext.Provider value={store}>{children}</OwnerContext.Provider>;
+}
+
+/** Background notifications for one task (#277): desktop only, and only with the saved toggle on. Renders nothing. */
+function AttentionNotifier({ id, number, interactive }: { id: TaskId; number: number; interactive: boolean }) {
+  const { i18n } = useTranslation();
+  const enabled = usePreferences()?.notifications === true && hasNativePicker();
+  useAttentionNotify({ enabled, number, taskId: id, interactive, lang: notifyLang(i18n.resolvedLanguage ?? i18n.language) });
+  return null;
 }
 
 /** Phases in which a task will never open its socket (or is leaving), so a held first prompt cannot be sent. */
@@ -126,6 +137,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
       <TaskOwner store={store}>
         <TaskReporter id={task.task} visible={selected && section === "tasks"} phase={task.phase}
           interactive={ready && client !== null} client={ready || task.phase === "stopped" ? client : null} onReport={onReport} />
+        <AttentionNotifier id={task.task} number={number} interactive={ready && client !== null} />
         {/* The task's own header row: where it works and how much it may change, plus Close. */}
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
@@ -287,6 +299,13 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   tasksRef.current = tasks;
   const sectionRef = useRef(section);
   sectionRef.current = section;
+  // A clicked background notification (#277) opens its task; one that closed meanwhile only brings the window forward.
+  useEffect(() => onNotificationClick((id) => {
+    const task = taskForNotification(id);
+    if (task === undefined || !tasksRef.current.some((open) => open.task === task)) return;
+    setRequested(task);
+    show("tasks");
+  }), [show]);
   const { reset: resetModel } = modelChoice;
   // The bridge's answer to a create this deck sent. A refusal keeps Home's draft and says why, next to the composer.
   useEffect(() => {

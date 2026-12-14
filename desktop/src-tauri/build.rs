@@ -4,6 +4,7 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "pick_folder",
+            "notify_attention",
             "smoke_rendered",
             "setup_status",
             "setup_find_chela",

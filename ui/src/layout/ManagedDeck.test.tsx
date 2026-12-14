@@ -1318,3 +1318,35 @@ it("tab status after an approval: Deny then a clean end is 'Not done' ✕, Stop 
   expect(tab().querySelector("[data-state]")).toHaveTextContent("■");
   expect(document.body.textContent).not.toMatch(/✓\s*Stopped|✓\s*Not done/);
 });
+
+it("#277: a turn that ends in the background asks for one notification, and its click opens that task", async () => {
+  const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+  const invoke = vi.fn().mockResolvedValue(41);
+  w.__TAURI_INTERNALS__ = { invoke };
+  let focused = true;
+  const hasFocus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  try {
+    const { sockets, open, management } = managed();
+    render(<ManagedApp token="fixture" open={open} />);
+    const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: true, model_reset: false, first_run: false };
+    act(() => management().frame({ type: "snapshot", tasks: [initial, other], preferences }));
+    const task = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
+    act(() => task.onopen?.());
+    // Focused: the in-app markers are enough, nothing reaches the desktop.
+    await act(async () => { task.frame({ type: "turn_started" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
+    expect(invoke).not.toHaveBeenCalled();
+    focused = false;
+    await act(async () => { task.frame({ type: "turn_started" }); task.frame({ type: "turn_ended", stop_reason: "failed" }); });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "problem", number: 2, lang: "en" });
+    expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true");
+    // An id this page never got does nothing; the minted one opens task 2.
+    act(() => { window.dispatchEvent(new CustomEvent("chela-notification", { detail: 40 })); });
+    expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true");
+    act(() => { window.dispatchEvent(new CustomEvent("chela-notification", { detail: 41 })); });
+    expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveAttribute("aria-selected", "true");
+  } finally {
+    hasFocus.mockRestore();
+    delete w.__TAURI_INTERNALS__;
+  }
+});

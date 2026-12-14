@@ -92,18 +92,31 @@ it("does not show the isolated row without native IPC", () => {
   expect(screen.queryByRole("switch")).toBeNull();
 });
 
-it("keeps the Notifications row unmounted in desktop Settings even when saved on", async () => {
+it("#277: desktop Settings › Language & display shows the saved Notifications toggle after Text size", async () => {
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
   try {
     render(<PreferencesProvider preferences={{ ...notificationPrefs, notifications: true }} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
       <AppShell><Settings /></AppShell>
     </PreferencesProvider>);
     await tab("Language & display");
-    expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.queryByText(en["settings.notifications_hint"])).toBeNull();
+    const toggle = screen.getByRole("switch", { name: en["settings.notifications"] });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(en["settings.notifications_hint"]);
+    // After Text size, the last row of the tab.
+    const textSize = screen.getByText(en["settings.text_size"]);
+    expect(textSize.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("#277: the browser page's Settings has no Notifications toggle, even when saved on", async () => {
+  render(<PreferencesProvider preferences={{ ...notificationPrefs, notifications: true }} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
+    <AppShell><Settings /></AppShell>
+  </PreferencesProvider>);
+  await tab("Language & display");
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByText(en["settings.notifications_hint"])).toBeNull();
 });
 
 it("About: Version from ui/package.json, then one muted, non-focusable 'more soon' line and no fake controls", async () => {

@@ -341,8 +341,7 @@ impl Managed {
         })
     }
 
-    // PR 2 consumes this in the notifier; PR 1 only stores the preference.
-    #[cfg_attr(not(test), expect(dead_code))]
+    /// The saved `notifications` preference is on (#277): a missing or unsaved value is off.
     pub(crate) fn notifications_on(&self) -> bool {
         self.session()
             .as_ref()

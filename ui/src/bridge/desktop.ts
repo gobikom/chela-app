@@ -1,4 +1,4 @@
-/** The desktop shell's one IPC command, the native folder picker. Plain web has no IPC. */
+/** The desktop shell's IPC commands for the chat window: the native folder picker and background notifications (#277). Plain web has no IPC. */
 type TauriInternals = { invoke?: (command: string, args?: object) => Promise<unknown> };
 
 function internals(): TauriInternals | undefined {
@@ -58,3 +58,40 @@ export async function pickFolder(): Promise<PickResult> {
 export const PICKER_FAILED = "newtask.picker_failed";
 /** The i18n key shown, with the button disabled, while the picker cannot open yet. */
 export const PICKER_WAIT = "newtask.picker_wait";
+
+/** The notification's fixed text language: Thai for a Thai page, English otherwise (the desktop has only these two). */
+export type NotifyLang = "en" | "th";
+
+export function notifyLang(language: string | undefined): NotifyLang {
+  return language === "th" || language?.startsWith("th-") ? "th" : "en";
+}
+
+/**
+ * Asks the desktop for one background notification (#277). Only closed values go over: the attention kind, the tab
+ * number and the language; the desktop picks the fixed text and refuses while the window is focused or the saved
+ * toggle is off. Resolves to the id a click will come back with, or `null` (not shown, untracked, refused, or not the
+ * desktop). A refusal is never shown (rule #21).
+ */
+export async function notifyAttention(kind: "approval" | "problem" | "reply", number: number, lang: NotifyLang): Promise<number | null> {
+  const tauri = internals();
+  if (!tauri?.invoke) return null;
+  try {
+    const id = await tauri.invoke("notify_attention", { kind, number, lang });
+    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The page event the desktop dispatches when a notification is clicked (`notify::CLICK_EVENT`). */
+export const NOTIFICATION_CLICK = "chela-notification";
+
+/** Calls `onClick` with the id of a clicked notification; anything but a positive safe integer is ignored. Returns the unsubscribe. */
+export function onNotificationClick(onClick: (id: number) => void): () => void {
+  const listener = (event: Event) => {
+    const detail: unknown = (event as CustomEvent<unknown>).detail;
+    if (typeof detail === "number" && Number.isSafeInteger(detail) && detail > 0) onClick(detail);
+  };
+  window.addEventListener(NOTIFICATION_CLICK, listener);
+  return () => window.removeEventListener(NOTIFICATION_CLICK, listener);
+}
