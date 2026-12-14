@@ -25,6 +25,7 @@ mod preview;
 pub mod protocol;
 pub mod server;
 pub mod session;
+pub mod setup_check;
 mod snapshot;
 pub mod wire;
 
