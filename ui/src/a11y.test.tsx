@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in every offered language. Color-contrast is not
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyAppearance } from "./appearance";
@@ -15,7 +15,7 @@ import { plusButton } from "./test/header";
 import axe from "axe-core";
 import { a11yViolations, expectNoA11yViolations } from "./test/axe";
 import { TURN_FAILURE_REASONS } from "./protocol";
-import { resetPickerWait } from "./bridge/desktop";
+import { PICKER_COOLDOWN_MS, resetPickerWait } from "./bridge/desktop";
 
 const first = "0000000000000001";
 const second = "0000000000000002";
@@ -608,13 +608,19 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
       const choose = screen.getByRole("button", { name: i18n.t("newtask.choose") });
       await check();
-      await u.click(choose);
-      screen.getByRole("alert");
-      // Also the picker's cooldown (#242): disabled, with the wait reason.
-      screen.getByText(i18n.t("newtask.picker_wait"));
-      await check();
+      vi.useFakeTimers();
+      try {
+        await act(async () => { fireEvent.click(choose); });
+        expect(screen.getByRole("alert")).toBeVisible();
+        expect(screen.getByText(i18n.t("newtask.picker_wait"))).toBeVisible();
+        expect(choose).toBeDisabled();
+        act(() => vi.advanceTimersByTime(PICKER_COOLDOWN_MS + 10));
+        expect(choose).toBeEnabled();
+      } finally {
+        vi.useRealTimers(); // axe uses real timers
+      }
+      await check(); // failed pick, after the controlled cooldown
       pick = () => Promise.resolve("/Users/a/shop2");
-      await waitFor(() => expect(choose).toBeEnabled());
       await u.click(choose);
       screen.getByText(i18n.t("welcome.folder_chosen"));
       await check();

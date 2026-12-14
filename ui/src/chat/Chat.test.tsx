@@ -122,6 +122,17 @@ describe("Chat", () => {
     managed.close();
   });
 
+  it("keeps the Japanese queue receipt in the log after disconnect", async () => {
+    await i18n.changeLanguage("ja");
+    const { managed, receive, socket } = managedChat();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+    receive({ type: "managed_prompt_queued", id: 1 });
+    act(() => socket.onclose({ code: 4001 }));
+    expect(within(screen.getByRole("log")).getByText("メッセージを処理キューに追加しました。")).toBeVisible();
+    managed.close();
+  });
+
   it("announces a managed receipt timeout, then a late receipt without reviving an older prompt's status", () => {
     vi.useFakeTimers();
     const { managed, receive } = managedChat();

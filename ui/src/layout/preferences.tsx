@@ -127,9 +127,9 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     const controls = queued.current;
     const { preferences: held, mode: safetyMode, save: send } = latest.current;
     if (!controls || !held) return;
-    const language = touched.current.has("language") ? values.current.language : held.language;
+    // Only offered choices enter values.current; untouched fields round-trip the wire-validated snapshot.
     const result = send({
-      language: isOffered(language) ? language : null,
+      language: touched.current.has("language") ? values.current.language ?? null : held.language,
       sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
       model: touched.current.has("model") ? values.current.model ?? null : held.model,
       theme: touched.current.has("theme") ? values.current.theme ?? null : held.theme,

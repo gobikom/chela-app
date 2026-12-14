@@ -321,6 +321,27 @@ it("traps Tab inside the dialog and makes the page behind it inert", async () =>
   expect(document.activeElement).toBe(last);
 });
 
+it("keeps the Japanese radio focused through Tab wrap and saves only on Escape", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await u.tab();
+  expect(within(dialog()).getByRole("radio", { name: /English/ })).toHaveFocus();
+  await u.keyboard("{ArrowLeft}");
+  const japanese = within(dialog()).getByRole("radio", { name: /日本語/ });
+  expect(japanese).toBeChecked();
+  expect(japanese).toHaveFocus();
+  await u.tab({ shift: true });
+  expect(within(dialog()).getByRole("button", { name: "スキップ" })).toHaveFocus();
+  await u.tab();
+  expect(japanese).toHaveFocus();
+  expect(saves(management)).toEqual([]);
+  expect(localStorage.getItem("lang")).toBeNull();
+  await u.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(saves(management)).toMatchObject([{ language: "ja" }]);
+  expect(localStorage.getItem("lang")).toBe("ja");
+});
+
 it("is translated: Thai labels, step count and buttons", async () => {
   await i18n.changeLanguage("th");
   setup();

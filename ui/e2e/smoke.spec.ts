@@ -646,7 +646,7 @@ test("reads launch appearance before stripping the fragment and connects to mana
   await expect(page.getByText("Task controls connected")).toBeAttached();
 });
 
-test("Settings switches to Japanese and remembers it across a reload", async ({ page }) => {
+test("Settings switches to Japanese and restores it from the host on relaunch", async ({ page }) => {
   const bridge = await installFakeBridge(page, { savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
   await expect(page.getByText("Task controls connected")).toBeVisible();
@@ -656,8 +656,14 @@ test("Settings switches to Japanese and remembers it across a reload", async ({ 
   await expect(page.locator("html")).toHaveAttribute("lang", "ja");
   await expect(page.getByRole("combobox", { name: "言語" })).toHaveValue("ja");
   await expect.poll(() => bridge.managed.find((command) => command.type === "preferences")).toMatchObject({ language: "ja" });
-  await page.reload();
+  await page.evaluate(() => localStorage.removeItem("lang"));
+  await page.goto("about:blank");
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.getByText("タスクを操作できます")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "ja");
+  await page.getByRole("button", { name: "設定", exact: true }).click();
+  await page.getByRole("tab", { name: "言語と表示" }).click();
+  await expect(page.getByRole("combobox", { name: "言語" })).toHaveValue("ja");
 });
 
 const WELCOME_SIZES = [{ width: 1280, height: 800 }, { width: 960, height: 640 }] as const;

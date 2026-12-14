@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
+import { PREFERENCE_LANGUAGES, type PreferenceLanguage } from "../src/bridge/management";
 
 /** Frames come from contract/fixtures (read only), so the e2e replays what the bridge tests use. */
 const fixtures = resolve(import.meta.dirname, "../../contract/fixtures");
@@ -79,14 +80,17 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     holdPreviews: false, releasePreviews: () => {},
   };
   const created: string[] = [];
+  let language: PreferenceLanguage | null = null;
   let notifications: boolean | null = null;
-  const preferences = (first: boolean) => ({ language: null, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
+  const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(JSON.stringify(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
-      const command = JSON.parse(String(raw)) as { type: string; request?: string; notifications?: unknown };
+      const command = JSON.parse(String(raw)) as { type: string; request?: string; language?: unknown; notifications?: unknown };
       bridge.managed.push(command);
       if (command.type === "preferences" && command.request) {
+        if (command.language === null) language = null;
+        else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
         if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
         ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
         ws.send(JSON.stringify({ ...base, preferences: preferences(false) }));

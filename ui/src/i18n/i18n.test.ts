@@ -98,8 +98,8 @@ describe("i18n", () => {
       const stylesheet = parse(source);
       stylesheet.walkAtRules(/^import$/i, ({ params }) => checkFontSource(params.replace(/^(?:url\(\s*)?["']?/i, "")));
       stylesheet.walkAtRules(/^font-face$/i, (rule) => {
-        rule.walkDecls((decl) => {
-          for (const match of decl.value.matchAll(/url\(\s*["']?([^"')\s]+)/gi)) checkFontSource(match[1]!);
+        rule.walkDecls(/^src$/i, ({ value }) => {
+          expect(value).not.toMatch(/\burl\s*\(/i); // First-party faces must not load assets, even relative URLs.
         });
       });
     }
