@@ -6,7 +6,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { ShortcutsSheet, ShortcutsSheetProvider, useShortcutsSheet } from "./ShortcutsSheet";
-import { isEditable, matchKey, SHORTCUTS, shortcut } from "./shortcuts";
+import { isEditable, matchKey, resolveGlobalChord, SHORTCUTS, shortcut } from "./shortcuts";
 
 beforeEach(() => i18n.changeLanguage("en"));
 afterEach(() => vi.restoreAllMocks());
@@ -65,16 +65,18 @@ it("S2: every source aria-keyshortcuts attribute maps to a registry entry", () =
   expect(attributes).toBeGreaterThanOrEqual(3);
 });
 
-it("S3: registry keys used by matchKey have bindings in the relevant handlers", () => {
-  // Target the handlers that consume registry keys, not every onKeyDown in the app.
+it("S3: registry keys resolve globally or are bound in the relevant contextual handlers", () => {
+  const checked = new Set<string>();
+  for (const entry of SHORTCUTS.filter((entry) => entry.global)) {
+    expect(resolveGlobalChord(new KeyboardEvent("keydown", { key: entry.key, metaKey: true }))).toBe(entry);
+    expect(resolveGlobalChord(new KeyboardEvent("keydown", { key: "Unidentified", code: entry.code, metaKey: true }))).toBe(entry);
+    checked.add(entry.id);
+  }
   const handlers = {
-    "layout/Palette.tsx": ["palette"],
-    "layout/GlobalShortcuts.tsx": ["help"],
-    "chat/FindBar.tsx": ["find", "find_next", "find_previous"],
+    "chat/FindBar.tsx": ["find_next", "find_previous"],
     "layout/AppShell.tsx": ["first_item", "last_item"],
     "layout/ManagedDeck.tsx": ["first_item", "last_item"],
   };
-  const checked = new Set<string>();
   for (const [path, ids] of Object.entries(handlers)) {
     const source = readFileSync(join(process.cwd(), "src", path), "utf8");
     const bindings = [...source.matchAll(/\bmatchKey\(event, ([^)]+)\)/g)]

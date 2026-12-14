@@ -12,6 +12,7 @@ import { Chat } from "./Chat";
 import { parseEvent } from "../protocol";
 import { TaskOwner } from "../bridge/owner";
 import en from "../i18n/en.json";
+import { GlobalShortcuts } from "../layout/GlobalShortcuts";
 import { Palette, PaletteProvider } from "../layout/Palette";
 
 const useStore = createTaskStore();
@@ -1112,7 +1113,7 @@ describe("find and copy", () => {
   });
 
   it("ignores modified shortcuts, dialogs and the open palette", async () => {
-    render(<PaletteProvider><Chat client={client} /><Palette /></PaletteProvider>, { wrapper });
+    render(<PaletteProvider><Chat client={client} /><Palette /><GlobalShortcuts /></PaletteProvider>, { wrapper });
     for (const key of [{ key: "f" }, { key: "f", metaKey: true, altKey: true }, { key: "f", metaKey: true, shiftKey: true }]) {
       expect(fireEvent.keyDown(document, key)).toBe(true);
     }

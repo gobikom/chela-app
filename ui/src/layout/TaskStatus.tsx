@@ -131,12 +131,17 @@ export function useStateLabel() {
   return (state: TabState) => t(`tabs.state.${state}`);
 }
 
+/** The name or folder actually shown after the task number. */
+export function taskTitleDetail(folder: string | null, name?: string | null, isolateName = false): string | null {
+  // Plain-text titles (including native options and tooltips) cannot contain a <bdi>.
+  return name && !unsafeName(name) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
+}
+
 /** "Task 2 · Shop", or "Task 2" when the folder is unknown or not safe to draw. */
 export function useTabTitle() {
   const { t } = useTranslation();
   return (number: number, folder: string | null, name: string | null = null, isolateName = false) => {
-    // Plain-text titles (including native options and tooltips) cannot contain a <bdi>.
-    const display = name && !unsafeName(name) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
+    const display = taskTitleDetail(folder, name, isolateName);
     return display ? t("tabs.titled", { number, folder: display }) : t("tabs.named", { number });
   };
 }

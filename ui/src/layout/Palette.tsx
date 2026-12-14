@@ -1,16 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { THEMES } from "../appearance";
 import { Icon, type IconName } from "../ui/icons";
 import { useSection, type Target } from "./AppShell";
+import { useThemeChange } from "./AppearanceSwitch";
 import { useLanguageChange } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
-import { isTypingIme, matchKey, shortcut } from "./shortcuts";
+import { useShortcutsSheet } from "./ShortcutsSheet";
+import { glyphs, shortcut } from "./shortcuts";
 
 export { isApple } from "./shortcuts";
 
-/** One open task as the palette lists it: only the title the tab already shows and its state words (rule #21). */
-export type PaletteTask = { id: string; title: string; state: string; select: () => void };
+/** One open task as the palette lists it: only what the tab already shows (rule #21). */
+export type PaletteTask = { id: string; title: string; titleDetail: string | null; state: string; select: () => void };
 
 type PaletteValue = {
   open: boolean;
@@ -27,7 +30,7 @@ const PaletteContext = createContext<PaletteValue>({
 });
 export const usePalette = () => useContext(PaletteContext);
 
-/** Holds whether the palette is open and the open tasks, and owns the global shortcut (Cmd+K on Mac, Ctrl+K elsewhere). */
+/** Holds whether the palette is open and the open tasks. */
 export function PaletteProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<PaletteTask[]>([]);
@@ -38,21 +41,6 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
     setOpen(true);
   }, []);
   const closePalette = useCallback(() => setOpen(false), []);
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (isTypingIme(event)) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      // `code` too: on a Thai (or other non-Latin) layout Ctrl+K reports a different `key` ("า"), the physical key is the same.
-      if (!matchKey(event, shortcut.palette)) return;
-      if (open) { event.preventDefault(); setOpen(false); return; }
-      // Never on top of another modal or popover (New task, Welcome, a chip's popover): that one owns the keyboard.
-      if (otherModalOpen()) return;
-      event.preventDefault();
-      openPalette();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, openPalette]);
   const value = useMemo(() => ({ open, openPalette, closePalette, tasks, setTasks, opener }), [open, openPalette, closePalette, tasks]);
   return <PaletteContext.Provider value={value}>{children}</PaletteContext.Provider>;
 }
@@ -67,7 +55,7 @@ export function usePaletteTasks(list: PaletteTask[]) {
   const { setTasks } = usePalette();
   const latest = useRef(list);
   latest.current = list;
-  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.state]));
+  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.titleDetail, task.state]));
   useEffect(() => {
     setTasks(latest.current.map((task) => ({ ...task, select: () => latest.current.find((now) => now.id === task.id)?.select() })));
     return () => setTasks([]);
@@ -100,6 +88,8 @@ type Item = {
   key: string;
   group: "tasks" | "goto" | "actions";
   label: string;
+  /** The part of a task title after its generated prefix; used only for ranking. */
+  titleDetail?: string | null;
   /** Second line: a task's state, or why an action cannot run now. */
   sub?: string;
   /** Set when the label is in the other language (so a screen reader switches voice). */
@@ -116,12 +106,31 @@ type Item = {
 export const focusScreen = () => { setTimeout(() => [...document.querySelectorAll<HTMLElement>("main h1")].find((h) => !h.closest("[hidden]"))?.focus(), 0); };
 
 const norm = (s: string) => s.normalize("NFC").toLocaleLowerCase();
-/** Every typed word must appear somewhere in the item's text. */
-function matches(query: string, item: Item): boolean {
-  // The displayed task name is bidi-isolated; the controls are not part of the search text.
-  const label = item.group === "tasks" ? item.label.replace(/[\u2068\u2069]/g, "") : item.label;
-  const hay = norm(`${label} ${item.sub ?? ""} ${item.words}`);
-  return norm(query).split(/\s+/).filter(Boolean).every((word) => hay.includes(word));
+const searchLabel = (item: Item) => norm(item.group === "tasks" ? item.label.replace(/[\u2068\u2069]/g, "") : item.label);
+
+/** Keep groups and ties in their original order; rank matching tasks by title start, then word start. */
+function filterItems(query: string, items: Item[]): Item[] {
+  const text = norm(query).trim();
+  if (!text) return items;
+  const words = text.split(/\s+/);
+  const matches = items.flatMap((item) => {
+    // Bidi isolates in displayed task titles are not part of the search text.
+    const label = searchLabel(item);
+    const hay = `${label} ${norm(`${item.sub ?? ""} ${item.words}`)}`;
+    if (!words.every((word) => hay.includes(word))) return [];
+    let rank = 0;
+    if (item.group === "tasks") {
+      const detail = norm(item.titleDetail ?? "");
+      // Keep even unranked tasks before Go to. Within Tasks, name starts beat word starts.
+      rank = words.some((word) => detail.startsWith(word)) ? 4
+        : detail.split(/[^\p{L}\p{M}\p{N}]+/u).some((part) => words.some((word) => part.startsWith(word))) ? 3 : 2;
+    } else if (item.key === "go-settings" && text === label) {
+      // Prefer generic Settings over its tab commands, without moving it ahead of Tasks.
+      rank = 1;
+    }
+    return [{ item, rank }];
+  });
+  return matches.sort((a, b) => b.rank - a.rank).map(({ item }) => item);
 }
 
 /** ⌘K command palette (v6 B5): a modal combobox over a grouped listbox. Search open tasks, go to a screen, run an action that works today. */
@@ -136,6 +145,9 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const { show, newTask } = useSection();
   const changeLanguage = useLanguageChange();
   const modelChoice = useModelChoice();
+  const { current: themeNow, change: changeTheme } = useThemeChange();
+  const { openSheet } = useShortcutsSheet();
+  const helpHint = glyphs(shortcut.help)[0];
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -148,7 +160,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const items = useMemo<Item[]>(() => {
     const out: Item[] = [];
     for (const task of tasks) {
-      out.push({ key: `task-${task.id}`, group: "tasks", label: task.title, sub: task.state, icon: "compose", words: "task", run: task.select });
+      out.push({ key: `task-${task.id}`, group: "tasks", label: task.title, titleDetail: task.titleDetail, sub: task.state, icon: "compose", words: "task", run: task.select });
     }
     const go = (key: string, label: string, icon: Glyph, words: string, target: Target) =>
       out.push({ key, group: "goto", label, icon, words, run: () => { show(target, { focusHeading: true }); focusScreen(); } });
@@ -163,6 +175,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
     go("go-instructions", `${t("customize.title")}${sep}${t("instructions.title")}`, "doc", "customize instructions", "instructions");
     go("go-connectors", `${t("customize.title")}${sep}${t("connectors.title")}`, "plug", "customize connectors", "connectors");
     go("go-ai", `${t("settings.title")}${sep}${t("settings.tab.ai")}`, "settings", "settings ai services models", "ai_services");
+    go("go-settings", t("settings.title"), "settings", "settings preferences", "settings");
     go("go-safety", `${t("settings.title")}${sep}${t("settings.tab.safety")}`, "shield", "settings safety", "safety_settings");
     go("go-display", `${t("settings.title")}${sep}${t("settings.tab.display")}`, "globe", "settings language display", "display_settings");
     go("go-about", `${t("settings.title")}${sep}${t("settings.tab.about")}`, "settings", "settings about version", "about_settings");
@@ -181,10 +194,21 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       key: "act-lang", group: "actions", label: t("palette.switch_lang"), lang: thai ? "en" : "th", icon: "globe",
       words: "language thai english ภาษา", run: () => changeLanguage(thai ? "en" : "th"),
     });
+    for (const theme of THEMES) {
+      out.push({
+        key: `act-theme-${theme}`, group: "actions", label: t("palette.theme", { name: t(`settings.theme_${theme}`) }),
+        sub: theme === themeNow ? t("palette.theme_current") : undefined,
+        icon: "sliders", words: `theme appearance ธีม ${theme}`, run: () => { if (theme !== themeNow) changeTheme(theme); },
+      });
+    }
+    out.push({
+      key: "act-shortcuts", group: "actions", label: t("palette.shortcuts"), sub: helpHint, icon: "key", words: "keyboard shortcuts help",
+      run: () => openSheet(opener.current),
+    });
     return out;
-  }, [tasks, newTask, modelChoice.canChoose, thai, show, t, changeLanguage]);
+  }, [tasks, newTask, modelChoice.canChoose, thai, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
 
-  const shown = useMemo(() => items.filter((item) => matches(query, item)), [items, query]);
+  const shown = useMemo(() => filterItems(query, items), [items, query]);
   const active = Math.min(index, Math.max(0, shown.length - 1));
   const labels = { tasks: t("palette.tasks"), goto: t("palette.goto"), actions: t("palette.actions") } as const;
 
@@ -286,10 +310,11 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
           ))}
         </div>}
         {shown.length === 0 && <p className="m-2 rounded-xl border border-dashed border-line2 p-3.5 text-muted">{t("palette.empty")}</p>}
-        <div className="flex gap-3.5 border-t border-line px-3.5 py-2 text-xs text-muted">
+        <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 border-t border-line px-3.5 py-2 text-xs text-muted">
           <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> {t("palette.move")}</span>
           <span><Kbd>⏎</Kbd> {t("palette.open")}</span>
           <span><Kbd>Esc</Kbd> {t("palette.close")}</span>
+          <span><Kbd>{helpHint}</Kbd> {t("palette.shortcuts")}</span>
         </div>
         {/* Result count for screen readers: a live region that is always mounted, so a change is announced. */}
         <p role="status" className="sr-only">{query ? t("palette.count", { count: shown.length }) : ""}</p>

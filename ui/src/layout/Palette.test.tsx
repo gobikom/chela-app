@@ -1,16 +1,21 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyAppearance } from "../appearance";
 import i18n from "../i18n";
 import { expectNoA11yViolations } from "../test/axe";
 import { AppShell, TaskView, useNewTaskAction } from "./AppShell";
 import { usePaletteTasks } from "./Palette";
+import { PreferencesContext } from "./preferences";
+import { useTabTitle } from "./TaskStatus";
 
 const select = vi.fn();
 const openNew = vi.fn();
 
-function Registry({ tasks = ["Task 1 · Downloads", "Task 2 · Shop"], reason = null }: { tasks?: string[]; reason?: string | null }) {
-  usePaletteTasks(tasks.map((title, index) => ({ id: `t${index}`, title, state: index === 0 ? "Working" : "Done", select: () => select(index) })));
+function Registry({ tasks = ["Downloads", "Shop"], reason = null }: { tasks?: string[]; reason?: string | null }) {
+  const tabTitle = useTabTitle();
+  usePaletteTasks(tasks.map((titleDetail, index) => ({ id: `t${index}`, title: tabTitle(index + 1, titleDetail), titleDetail,
+    state: index === 0 ? "Working" : "Done", select: () => select(index) })));
   useNewTaskAction({ reason, open: openNew, openWithModel: openNew, startingReason: null });
   return null;
 }
@@ -27,7 +32,7 @@ beforeEach(async () => {
   select.mockClear();
   openNew.mockClear();
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); applyAppearance({ theme: null }); });
 
 describe("opening and closing", () => {
   it("opens from the header Search button and from Ctrl+K / Cmd+K, and toggles closed with the same key", async () => {
@@ -211,8 +216,8 @@ describe("content", () => {
     expect(names()).toEqual([
       "Task 1 · DownloadsWorking", "Task 2 · ShopDone",
       "New task", "Changes", "Customize › Skills", "Customize › Instructions", "Customize › Connectors",
-      "Settings › AI services", "Settings › Safety", "Settings › Language & display", "Settings › About",
-      "New task in another folder…", "เปลี่ยนภาษาเป็นไทย",
+      "Settings › AI services", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › About",
+      "New task in another folder…", "เปลี่ยนภาษาเป็นไทย", "Theme: Dark", "Theme: Light", "Theme: SystemCurrent", expect.stringMatching(/^Keyboard shortcuts/),
     ]);
   });
 
@@ -237,9 +242,20 @@ describe("content", () => {
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(screen.getByText("Nothing found.")).toBeVisible();
     expect(combo()).not.toHaveAttribute("aria-activedescendant");
-    expect(screen.getByRole("status")).toHaveTextContent("0 results");
+    expect(within(dialog()!).getByRole("status")).toHaveTextContent("0 results");
     await user.keyboard("{Enter}");
     expect(dialog()).not.toBeNull();
+  });
+
+  it("ranks title starts, then word starts, while preserving matching rules and stable ties (OD5)", async () => {
+    shell(<Registry tasks={["Bookshop Café", "A Shop Café", "Shop Café", "B Shop Café", "Shop"]} />);
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("FE\u0301 shop");
+    expect(names()).toEqual(["Task 3 · Shop CaféDone", "Task 2 · A Shop CaféDone", "Task 4 · B Shop CaféDone", "Task 1 · Bookshop CaféWorking"]);
+    await user.clear(combo());
+    await user.keyboard("done");
+    expect(names()).toEqual(["Task 2 · A Shop CaféDone", "Task 3 · Shop CaféDone", "Task 4 · B Shop CaféDone", "Task 5 · ShopDone"]);
   });
 
   it("resets to the first result when the query changes", async () => {
@@ -258,6 +274,7 @@ describe("content", () => {
     expect(footer).toHaveTextContent("move");
     expect(footer).toHaveTextContent("open");
     expect(footer).toHaveTextContent("close");
+    expect(footer).toHaveTextContent(/(?:⌘\/|Ctrl \/) Keyboard shortcuts/);
   });
 });
 
@@ -273,6 +290,73 @@ describe("running", () => {
     await user.keyboard("language{Enter}");
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
     expect(screen.getByRole("tab", { name: "Language & display" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it.each([["en", "settings", "Safety"], ["th", "ตั้งค่า", "ความปลอดภัย"]])("opens the exact Settings command on the last tab in %s", async (lang, query, safety) => {
+    await i18n.changeLanguage(lang);
+    shell();
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("safety{Enter}");
+    const tab = screen.getByRole("tab", { name: safety });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    const heading = screen.getByRole("heading", { level: 1, name: i18n.t("settings.title") });
+    await user.click(searchButton());
+    const focused = new Promise<void>((resolve) => heading.addEventListener("focus", () => resolve(), { once: true }));
+    await user.keyboard(`${query}{Enter}`);
+    expect(dialog()).toBeNull();
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    await focused;
+    expect(heading).toHaveFocus();
+  });
+
+  it("P4: opens Keyboard shortcuts and returns focus to the original opener", async () => {
+    shell();
+    const user = userEvent.setup();
+    const search = searchButton();
+    await user.click(search);
+    await user.keyboard("shortcuts{Enter}");
+    expect(dialog()).toBeNull();
+    const help = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(within(help).getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(help).not.toBeInTheDocument();
+    expect(search).toHaveFocus();
+  });
+
+  it("P1/P2: marks the host theme, leaves it runnable without saving, and sends only the chosen theme", async () => {
+    const change = vi.fn();
+    render(<PreferencesContext.Provider value={{ theme: "dark", change, textSize: "m", notifications: false, available: true,
+      notSavedSettings: false, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {},
+      replaying: false, replay: () => {}, opener: null }}><AppShell><TaskView><Registry /></TaskView></AppShell></PreferencesContext.Provider>);
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("theme");
+    expect(names()).toEqual(["Theme: DarkCurrent", "Theme: Light", "Theme: System"]);
+    expect(options()[0]).not.toHaveAttribute("aria-disabled");
+    await user.keyboard("{Enter}");
+    expect(dialog()).toBeNull();
+    expect(change).not.toHaveBeenCalled();
+    await user.click(searchButton());
+    await user.keyboard("theme light{Enter}");
+    expect(dialog()).toBeNull();
+    expect(change).toHaveBeenCalledExactlyOnceWith({ theme: "light" });
+  });
+
+  it("P3: changes local appearance, synchronizes an open Settings screen, and restores focus", async () => {
+    shell();
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("display{Enter}");
+    expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
+    await user.click(searchButton());
+    await user.keyboard("theme light");
+    expect(within(dialog()!).getAllByRole("option")).toEqual([screen.getByRole("option", { name: "Theme: Light" })]);
+    await user.keyboard("{Enter}");
+    expect(dialog()).toBeNull();
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
+    await vi.waitFor(() => expect(screen.getByRole("radio", { name: "Light" })).toBeChecked());
+    await vi.waitFor(() => expect(searchButton()).toHaveFocus());
   });
 
   it("New task and New task in another folder run the New task action", async () => {
@@ -341,6 +425,9 @@ describe("Thai", () => {
     expect(names()).toContain("Switch language to English");
     await userEvent.setup().keyboard("ความปลอดภัย");
     expect(names()).toEqual(["ตั้งค่า › ความปลอดภัย"]);
+    await userEvent.setup().clear(combo());
+    await userEvent.setup().keyboard("ธีม");
+    expect(names()).toEqual(["ธีม: มืด", "ธีม: สว่าง", "ธีม: ตามเครื่องใช้อยู่"]);
   });
 });
 

@@ -499,6 +499,73 @@ for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) 
   });
 }
 
+for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) {
+  test(`palette actions: Settings, theme and New task shortcuts in EN and TH at ${size.width}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    const bridge = await installFakeBridge(page, { savedPreferences: true });
+    await page.goto(MANAGED_ROUTE);
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-theme", "dark");
+    const search = page.locator('[data-header="search"]');
+    const settings = (name: string) => page.getByRole("heading", { level: 1, name });
+
+    await page.keyboard.press("ControlOrMeta+,");
+    await expect(settings("Settings")).toBeFocused();
+    await page.getByRole("tab", { name: "Language & display" }).click();
+    await search.click();
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    const query = palette.getByRole("combobox");
+    await query.fill("theme");
+    await expect(palette.getByRole("option")).toHaveCount(3);
+    await expect(palette.getByRole("option", { name: "Theme: Dark Current" })).toBeVisible();
+    await expectAxeClean(page, `theme actions English ${size.width}`);
+    await query.fill("theme light");
+    await query.press("Enter");
+    await expect(palette).toBeHidden();
+    await expect(html).toHaveAttribute("data-theme", "light");
+    await expect(page.getByRole("radio", { name: "Light" })).toBeChecked();
+    await expect(search).toBeFocused();
+    await expect.poll(() => bridge.managed.some((frame) => frame.type === "preferences" && frame.theme === "light")).toBe(true);
+
+    await page.keyboard.press("ControlOrMeta+n");
+    await expect(settings("What can I help with today?")).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+,");
+    await expect(settings("Settings")).toBeFocused();
+    await expect(page.getByRole("tab", { name: "Language & display" })).toHaveAttribute("aria-selected", "true");
+
+    await search.click();
+    await query.fill("thai");
+    await query.press("Enter");
+    await expect(html).toHaveAttribute("lang", "th");
+    await search.click();
+    const thaiPalette = page.getByRole("dialog", { name: "ค้นหาคำสั่ง" });
+    const thaiQuery = thaiPalette.getByRole("combobox");
+    await thaiQuery.fill("ธีม");
+    await expect(thaiPalette.getByRole("option")).toHaveCount(3);
+    await expect(thaiPalette.getByRole("option", { name: "ธีม: สว่าง ใช้อยู่" })).toBeVisible();
+    await expectAxeClean(page, `theme actions Thai ${size.width}`);
+    await thaiQuery.fill("ธีม มืด");
+    await thaiQuery.press("Enter");
+    await expect(html).toHaveAttribute("data-theme", "dark");
+
+    await search.click();
+    await thaiQuery.fill("แป้นพิมพ์ลัด");
+    await thaiQuery.press("Enter");
+    await expect(thaiPalette).toBeHidden();
+    const help = page.getByRole("dialog", { name: "แป้นพิมพ์ลัด" });
+    await expect(help.getByRole("button", { name: "ปิด" })).toBeFocused();
+    await expectAxeClean(page, `shortcuts from palette Thai ${size.width}`);
+    await page.keyboard.press("Escape");
+    await expect(help).toBeHidden();
+    await expect(search).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+n");
+    await expect(settings("วันนี้ให้ช่วยอะไรดี?")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+,");
+    await expect(settings("ตั้งค่า")).toBeFocused();
+  });
+}
+
 test("command palette: the Thai key layout, inert background, forced-colors focus", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);

@@ -4,6 +4,7 @@ import { connectManager, type ManagementState } from "./bridge/manager-client";
 import { AppShell, TaskView } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
 import { ModelCatalogProvider } from "./layout/model-choice";
+import { Palette } from "./layout/Palette";
 import { PreferencesProvider } from "./layout/preferences";
 import { SafetyModeProvider } from "./layout/safety";
 import { Button } from "./ui/Button";
@@ -18,7 +19,7 @@ const inline = (outcome: string) => outcome.startsWith("folder_") || outcome ===
 export function ManagedApp({ token, open }: Props) {
   const { t } = useTranslation();
   return (
-    <AppShell>
+    <AppShell palette={token ? null : undefined}>
       {token ? <ManagedSession key={token} token={token} open={open} />
         : <>
           <TaskView><p className="p-4 text-sm text-warn">{t("status.no_token")}</p></TaskView>
@@ -90,6 +91,8 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         close={(task) => { manager?.closeTask(task); }}
         notice={notice}
       />
+    {/* Like Settings, the managed palette needs the session's preferences and model catalog. */}
+    <Palette />
     </PreferencesProvider>
     </ModelCatalogProvider>
     </SafetyModeProvider>
