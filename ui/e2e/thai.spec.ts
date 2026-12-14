@@ -529,15 +529,22 @@ test.describe("Text size at 960x640", () => {
     await expect(chevron).toHaveCSS("font-size", "30px");
   });
 
-  for (const lang of ["en", "th"] as const) test(`scales text without overflowing the shell (${lang})`, async ({ page }) => {
-    const th = lang === "th";
-    if (th) await thai(page);
+  // Strings come from the shipped catalogues (src/i18n/*.json); ja and zh-Hans are detect-only here.
+  const SHELL = {
+    en: { ready: "Task controls connected", tab: "Language & display", group: "Text size", preview: "Aa กขค", changes: "Changes", s: "Small", m: "Medium", l: "Large" },
+    th: { ready: "เชื่อมต่อการควบคุมงานแล้ว", tab: "ภาษาและการแสดงผล", group: "ขนาดตัวอักษร", preview: "Aa กขค", changes: "การเปลี่ยนแปลง", s: "S เล็ก", m: "M กลาง", l: "L ใหญ่" },
+    ja: { ready: "タスクを操作できます", tab: "言語と表示", group: "文字サイズ", preview: "Aa あア字", changes: "変更", s: "小", m: "中", l: "大" },
+    "zh-Hans": { ready: "任务管理功能已连接", tab: "语言和显示", group: "字体大小", preview: "Aa 中文字", changes: "文件变更", s: "小", m: "中", l: "大" },
+  } as const;
+  for (const lang of ["en", "th", "ja", "zh-Hans"] as const) test(`scales text without overflowing the shell (${lang})`, async ({ page }) => {
+    const text = SHELL[lang];
+    if (lang !== "en") await page.addInitScript((value) => localStorage.setItem("lang", value), lang);
     await installFakeBridge(page, { models: MODELS });
     await page.goto(`${MANAGED_ROUTE}&th=light&ts=l`);
     const html = page.locator("html");
     await expect(html).toHaveAttribute("data-text-size", "l");
     await expect(page.locator("body")).toHaveCSS("font-size", "16.1px");
-    await expect(page.getByText(th ? "เชื่อมต่อการควบคุมงานแล้ว" : "Task controls connected", { exact: false })).toBeAttached();
+    await expect(page.getByText(text.ready, { exact: false })).toBeAttached();
 
     const noOverflow = async () => {
       await page.evaluate(() => document.fonts.ready);
@@ -549,15 +556,15 @@ test.describe("Text size at 960x640", () => {
     };
 
     await page.locator('[data-rail="settings"]').click();
-    await page.getByRole("tab", { name: th ? "ภาษาและการแสดงผล" : "Language & display" }).click();
-    const control = page.getByRole("radiogroup", { name: th ? "ขนาดตัวอักษร" : "Text size" });
-    const preview = page.getByText("Aa กขค", { exact: true });
-    await expect(control.getByRole("radio", { name: th ? "L ใหญ่" : "Large" })).toBeChecked();
+    await page.getByRole("tab", { name: text.tab }).click();
+    const control = page.getByRole("radiogroup", { name: text.group });
+    const preview = page.getByText(text.preview, { exact: true });
+    await expect(control.getByRole("radio", { name: text.l })).toBeChecked();
     const { width, height } = (await control.boundingBox())!;
     const options = [
-      ["S", th ? "S เล็ก" : "Small", "12.09px"],
-      ["M", th ? "M กลาง" : "Medium", "13px"],
-      ["L", th ? "L ใหญ่" : "Large", "14.95px"],
+      ["S", text.s, "12.09px"],
+      ["M", text.m, "13px"],
+      ["L", text.l, "14.95px"],
     ] as const;
     for (const [letter, option, font] of options) {
       await control.getByText(letter, { exact: true }).click();
@@ -578,7 +585,7 @@ test.describe("Text size at 960x640", () => {
     await noOverflow();
 
     await page.locator('[data-rail="changes"]').click();
-    await expect(page.getByRole("heading", { level: 1, name: th ? "การเปลี่ยนแปลง" : "Changes" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: text.changes })).toBeVisible();
     await noOverflow();
   });
 });
