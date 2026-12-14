@@ -1134,6 +1134,56 @@ it("lists the open tasks in the command palette by their tab titles, and selecti
   await vi.waitFor(() => expect(screen.getByRole("tab", { name: /^Task 2/ })).toHaveFocus());
 });
 
+it("opens Search without navigating to New task when logical K is on physical KeyN", async () => {
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame({ type: "snapshot", tasks: [initial] }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  const heading = screen.getByRole("heading", { level: 1, name: "Settings" });
+  fireEvent.keyDown(heading, { key: "k", code: "KeyN", metaKey: true });
+  const palette = screen.getByRole("dialog", { name: "Command palette" });
+  expect(within(palette).getByRole("combobox")).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(palette).not.toBeInTheDocument();
+  expect(heading).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "What can I help with today?" })).toBeNull();
+});
+
+it.each([
+  { lang: "en", prefix: "Task", firstName: "My Shop", secondName: "Shop tools", query: "shop", ready: "Ready" },
+  { lang: "th", prefix: "งาน", firstName: "ร้าน งาน", secondName: "งานร้าน", query: "งาน", ready: "พร้อมแล้ว" },
+])("ranks real task titles by the start of the name or folder in $lang", async ({ lang, prefix, firstName, secondName, query, ready }) => {
+  await i18n.changeLanguage(lang);
+  try {
+    const { open, sockets, management } = managed();
+    render(<ManagedApp token="fixture" open={open} />);
+    act(() => management().frame({ type: "snapshot", tasks: [initial, other] }));
+    act(() => {
+      for (const [id, name] of [[first, firstName], [second, secondName]]) {
+        const socket = sockets.get(`ws://127.0.0.1:44125/task/${id}/ws`)!;
+        socket.onopen?.();
+        socket.frame({ type: "task_info", folder: `~/${name}`, sandbox: "workspace-write" });
+      }
+    });
+    fireEvent.keyDown(document, { key: "k", code: "KeyK", metaKey: true });
+    const palette = screen.getByRole("dialog", { name: i18n.t("palette.label") });
+    const combo = within(palette).getByRole("combobox");
+    fireEvent.change(combo, { target: { value: query } });
+    const options = () => within(palette).getAllByRole("option");
+    const taskOptions = () => within(within(palette).getByRole("group", { name: i18n.t("palette.tasks") })).getAllByRole("option");
+    expect(taskOptions().map((option) => option.textContent)).toEqual([
+      `${prefix} 2 · ${secondName}${ready}`, `${prefix} 1 · ${firstName}${ready}`,
+    ]);
+    fireEvent.change(combo, { target: { value: `${prefix} 1 ·` } });
+    expect(options()).toHaveLength(1);
+    expect(options()[0]).toHaveTextContent(`${prefix} 1 · ${firstName}`);
+  } finally {
+    cleanup();
+    await i18n.changeLanguage("en");
+  }
+});
+
 it("registers each open task's changed files once: the rail badge, the Changes screen and the filter agree, and a dropped socket takes that task's share away", async () => {
   const sockets = new Map<string, FixtureSocket>();
   const open = (url: string) => {

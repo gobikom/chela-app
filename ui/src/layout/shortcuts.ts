@@ -49,6 +49,19 @@ export function matchKey(event: Pick<KeyboardEvent, "key" | "code">, entry: Shor
   return event.key.toLowerCase() === entry.key || (entry.code !== undefined && event.code === entry.code);
 }
 
+const globalChords = [shortcut.palette, shortcut.help, shortcut.new_task, shortcut.settings, shortcut.find];
+
+/** Resolve each chord to a single command, even if logical key and physical code disagree. */
+export function resolveGlobalChord(event: KeyboardEvent) {
+  if (event.defaultPrevented || isTypingIme(event) || event.altKey || event.key === "Escape") return;
+  const primary = primaryMod(event);
+  // Preserve Search's existing Ctrl+K binding on Apple; other chords use the primary modifier.
+  const eligible = globalChords.filter((entry) => (primary || (entry === shortcut.palette && event.ctrlKey))
+    && (!event.shiftKey || entry === shortcut.help));
+  const key = event.key.toLowerCase();
+  return eligible.find((entry) => entry.key === key) ?? eligible.find((entry) => entry.code === event.code);
+}
+
 export function glyphs(entry: Shortcut): string[] {
   return isApple() ? entry.apple : entry.other;
 }

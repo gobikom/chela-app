@@ -22,7 +22,7 @@ import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
-import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
+import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
@@ -488,9 +488,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   };
   usePaletteTasks(tasks.map((task, index) => {
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
+    const folder = reports[task.task]?.folder ?? null;
+    const name = labels[task.task]?.name;
     return {
       id: task.task,
-      title: tabTitle(index + 1, reports[task.task]?.folder ?? null, labels[task.task]?.name, true),
+      title: tabTitle(index + 1, folder, name, true),
+      titleDetail: taskTitleDetail(folder, name),
       state: stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },

@@ -7,12 +7,15 @@ import { expectNoA11yViolations } from "../test/axe";
 import { AppShell, TaskView, useNewTaskAction } from "./AppShell";
 import { usePaletteTasks } from "./Palette";
 import { PreferencesContext } from "./preferences";
+import { useTabTitle } from "./TaskStatus";
 
 const select = vi.fn();
 const openNew = vi.fn();
 
-function Registry({ tasks = ["Task 1 · Downloads", "Task 2 · Shop"], reason = null }: { tasks?: string[]; reason?: string | null }) {
-  usePaletteTasks(tasks.map((title, index) => ({ id: `t${index}`, title, state: index === 0 ? "Working" : "Done", select: () => select(index) })));
+function Registry({ tasks = ["Downloads", "Shop"], reason = null }: { tasks?: string[]; reason?: string | null }) {
+  const tabTitle = useTabTitle();
+  usePaletteTasks(tasks.map((titleDetail, index) => ({ id: `t${index}`, title: tabTitle(index + 1, titleDetail), titleDetail,
+    state: index === 0 ? "Working" : "Done", select: () => select(index) })));
   useNewTaskAction({ reason, open: openNew, openWithModel: openNew, startingReason: null });
   return null;
 }
@@ -245,14 +248,14 @@ describe("content", () => {
   });
 
   it("ranks title starts, then word starts, while preserving matching rules and stable ties (OD5)", async () => {
-    shell(<Registry tasks={["Bookshop Café", "A · \u2068Shop Café\u2069", "Shop Café", "B Shop Café", "Shop"]} />);
+    shell(<Registry tasks={["Bookshop Café", "A Shop Café", "Shop Café", "B Shop Café", "Shop"]} />);
     const user = userEvent.setup();
     await user.click(searchButton());
     await user.keyboard("FE\u0301 shop");
-    expect(names()).toEqual(["Shop CaféDone", "A · \u2068Shop Café\u2069Done", "B Shop CaféDone", "Bookshop CaféWorking"]);
+    expect(names()).toEqual(["Task 3 · Shop CaféDone", "Task 2 · A Shop CaféDone", "Task 4 · B Shop CaféDone", "Task 1 · Bookshop CaféWorking"]);
     await user.clear(combo());
     await user.keyboard("done");
-    expect(names()).toEqual(["A · \u2068Shop Café\u2069Done", "Shop CaféDone", "B Shop CaféDone", "ShopDone"]);
+    expect(names()).toEqual(["Task 2 · A Shop CaféDone", "Task 3 · Shop CaféDone", "Task 4 · B Shop CaféDone", "Task 5 · ShopDone"]);
   });
 
   it("resets to the first result when the query changes", async () => {
@@ -289,16 +292,22 @@ describe("running", () => {
     expect(screen.getByRole("tab", { name: "Language & display" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("P4: opens Settings on its last tab and focuses its heading", async () => {
+  it.each([["en", "settings", "Safety"], ["th", "ตั้งค่า", "ความปลอดภัย"]])("opens the exact Settings command on the last tab in %s", async (lang, query, safety) => {
+    await i18n.changeLanguage(lang);
     shell();
     const user = userEvent.setup();
     await user.click(searchButton());
     await user.keyboard("safety{Enter}");
+    const tab = screen.getByRole("tab", { name: safety });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    const heading = screen.getByRole("heading", { level: 1, name: i18n.t("settings.title") });
     await user.click(searchButton());
-    await user.keyboard("preferences{Enter}");
+    const focused = new Promise<void>((resolve) => heading.addEventListener("focus", () => resolve(), { once: true }));
+    await user.keyboard(`${query}{Enter}`);
     expect(dialog()).toBeNull();
-    expect(screen.getByRole("tab", { name: "Safety" })).toHaveAttribute("aria-selected", "true");
-    await vi.waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus());
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    await focused;
+    expect(heading).toHaveFocus();
   });
 
   it("P4: opens Keyboard shortcuts and returns focus to the original opener", async () => {

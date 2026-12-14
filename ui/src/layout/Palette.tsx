@@ -8,12 +8,12 @@ import { useThemeChange } from "./AppearanceSwitch";
 import { useLanguageChange } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
 import { useShortcutsSheet } from "./ShortcutsSheet";
-import { glyphs, isTypingIme, matchKey, shortcut } from "./shortcuts";
+import { glyphs, shortcut } from "./shortcuts";
 
 export { isApple } from "./shortcuts";
 
-/** One open task as the palette lists it: only the title the tab already shows and its state words (rule #21). */
-export type PaletteTask = { id: string; title: string; state: string; select: () => void };
+/** One open task as the palette lists it: only what the tab already shows (rule #21). */
+export type PaletteTask = { id: string; title: string; titleDetail: string | null; state: string; select: () => void };
 
 type PaletteValue = {
   open: boolean;
@@ -30,7 +30,7 @@ const PaletteContext = createContext<PaletteValue>({
 });
 export const usePalette = () => useContext(PaletteContext);
 
-/** Holds whether the palette is open and the open tasks, and owns the global shortcut (Cmd+K on Mac, Ctrl+K elsewhere). */
+/** Holds whether the palette is open and the open tasks. */
 export function PaletteProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<PaletteTask[]>([]);
@@ -41,21 +41,6 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
     setOpen(true);
   }, []);
   const closePalette = useCallback(() => setOpen(false), []);
-  useEffect(() => {
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (isTypingIme(event)) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      // `code` too: on a Thai (or other non-Latin) layout Ctrl+K reports a different `key` ("า"), the physical key is the same.
-      if (!matchKey(event, shortcut.palette)) return;
-      if (open) { event.preventDefault(); setOpen(false); return; }
-      // Never on top of another modal or popover (New task, Welcome, a chip's popover): that one owns the keyboard.
-      if (otherModalOpen()) return;
-      event.preventDefault();
-      openPalette();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, openPalette]);
   const value = useMemo(() => ({ open, openPalette, closePalette, tasks, setTasks, opener }), [open, openPalette, closePalette, tasks]);
   return <PaletteContext.Provider value={value}>{children}</PaletteContext.Provider>;
 }
@@ -70,7 +55,7 @@ export function usePaletteTasks(list: PaletteTask[]) {
   const { setTasks } = usePalette();
   const latest = useRef(list);
   latest.current = list;
-  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.state]));
+  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.titleDetail, task.state]));
   useEffect(() => {
     setTasks(latest.current.map((task) => ({ ...task, select: () => latest.current.find((now) => now.id === task.id)?.select() })));
     return () => setTasks([]);
@@ -103,6 +88,8 @@ type Item = {
   key: string;
   group: "tasks" | "goto" | "actions";
   label: string;
+  /** The part of a task title after its generated prefix; used only for ranking. */
+  titleDetail?: string | null;
   /** Second line: a task's state, or why an action cannot run now. */
   sub?: string;
   /** Set when the label is in the other language (so a screen reader switches voice). */
@@ -123,19 +110,26 @@ const searchLabel = (item: Item) => norm(item.group === "tasks" ? item.label.rep
 
 /** Keep groups and ties in their original order; rank matching tasks by title start, then word start. */
 function filterItems(query: string, items: Item[]): Item[] {
-  const words = norm(query).split(/\s+/).filter(Boolean);
-  if (!words.length) return items;
+  const text = norm(query).trim();
+  if (!text) return items;
+  const words = text.split(/\s+/);
   const matches = items.flatMap((item) => {
     // Bidi isolates in displayed task titles are not part of the search text.
     const label = searchLabel(item);
     const hay = `${label} ${norm(`${item.sub ?? ""} ${item.words}`)}`;
     if (!words.every((word) => hay.includes(word))) return [];
-    const rank = item.group !== "tasks" ? 0
-      : words.some((word) => label.startsWith(word)) ? 2
-      : label.split(/[^\p{L}\p{M}\p{N}]+/u).some((part) => words.some((word) => part.startsWith(word))) ? 1 : 0;
+    let rank = 0;
+    if (item.group === "tasks") {
+      const detail = norm(item.titleDetail ?? "");
+      // Keep even unranked tasks before Go to. Within Tasks, name starts beat word starts.
+      rank = words.some((word) => detail.startsWith(word)) ? 4
+        : detail.split(/[^\p{L}\p{M}\p{N}]+/u).some((part) => words.some((word) => part.startsWith(word))) ? 3 : 2;
+    } else if (item.key === "go-settings" && text === label) {
+      // Prefer generic Settings over its tab commands, without moving it ahead of Tasks.
+      rank = 1;
+    }
     return [{ item, rank }];
   });
-  // Only task rows have a nonzero rank, and they already precede all other groups.
   return matches.sort((a, b) => b.rank - a.rank).map(({ item }) => item);
 }
 
@@ -166,7 +160,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const items = useMemo<Item[]>(() => {
     const out: Item[] = [];
     for (const task of tasks) {
-      out.push({ key: `task-${task.id}`, group: "tasks", label: task.title, sub: task.state, icon: "compose", words: "task", run: task.select });
+      out.push({ key: `task-${task.id}`, group: "tasks", label: task.title, titleDetail: task.titleDetail, sub: task.state, icon: "compose", words: "task", run: task.select });
     }
     const go = (key: string, label: string, icon: Glyph, words: string, target: Target) =>
       out.push({ key, group: "goto", label, icon, words, run: () => { show(target, { focusHeading: true }); focusScreen(); } });

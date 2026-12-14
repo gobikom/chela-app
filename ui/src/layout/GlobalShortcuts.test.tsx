@@ -143,6 +143,14 @@ function NewTaskAction({ open, reason }: { open: () => void; reason: string | nu
   return null;
 }
 
+it("runs logical New task exactly once and does not open Search on physical KeyK", () => {
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} /></TaskView></AppShell>);
+  expect(key({ key: "n", code: "KeyK", metaKey: true })).toBe(true);
+  expect(open).toHaveBeenCalledOnce();
+  expect(palette()).toBeNull();
+});
+
 it.each([["MacIntel", { metaKey: true }], ["Win32", { ctrlKey: true }]] as const)("G7/G9: New task and Settings act from the composer on %s with Thai physical keys", async (platform, mod) => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
   const open = vi.fn();
