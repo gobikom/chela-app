@@ -77,6 +77,16 @@ describe("LanguageSwitch", () => {
     expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
   });
 
+  it("keeps the onboarding card transition off backgrounds so axe never reads a mid-fade contrast (#322)", () => {
+    render(<LanguageSwitch variant="cards" />);
+    const labels = within(screen.getByRole("radiogroup", { name: "Language / ภาษา" })).getAllByRole<HTMLInputElement>("radio").map((radio) => radio.closest("label")!);
+    expect(labels).toHaveLength(4);
+    for (const label of labels) {
+      expect(label.className.split(/\s+/)).toContain("motion-safe:transition-[border-color,box-shadow]");
+      expect(label.className).not.toMatch(/transition-(all|colors)|transition-\[[^\]]*background/);
+    }
+  });
+
   it("offers four language-tagged onboarding radios and switches by keyboard without saving", async () => {
     render(<LanguageSwitch variant="cards" persist={false} />);
     const group = screen.getByRole("radiogroup", { name: "Language / ภาษา" });
