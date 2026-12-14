@@ -40,10 +40,12 @@ const stubIpc = (invoke: () => Promise<unknown>) => {
 };
 
 beforeEach(async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   await i18n.changeLanguage("en");
 });
-afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; resetPickerWait(); });
-const waitCooldown = () => act(async () => { await new Promise((r) => setTimeout(r, PICKER_COOLDOWN_MS + 50)); });
+afterEach(() => { vi.useRealTimers(); delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; resetPickerWait(); });
+const waitCooldown = () => act(async () => { await vi.advanceTimersByTimeAsync(PICKER_COOLDOWN_MS + 50); });
+const flushUi = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
 it("is the page when no task is open, and + / the rail open it over a running task", async () => {
   managed({}, []);
@@ -170,17 +172,17 @@ it("Send creates the task with the chosen folder, Safety and (non-default) model
   await u.click(safetyChip());
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   // A pick closes the popover and focus goes back to the chip that opened it.
-  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  await flushUi();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(safetyChip()).toHaveFocus();
   await u.click(folderChip());
   await u.click(screen.getByRole("radio", { name: "~/Documents/shop" }));
-  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  await flushUi();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(folderChip()).toHaveFocus();
   await u.click(screen.getByRole("button", { name: /^Model:/ }));
   await u.click(screen.getByRole("radio", { name: /gpt-6.2/ }));
-  await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  await flushUi();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: /^Model:/ })).toHaveFocus();
   await u.type(message(), "Tidy this folder{Enter}");
@@ -244,7 +246,7 @@ it("if the first prompt cannot be written, the task shows a read-only Message no
   // The socket opens, but is no longer writable when the prompt is sent.
   socket.send = () => { throw new Error("closed"); };
   act(() => socket.onopen?.());
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+  await flushUi();
   const box = document.getElementById(`composer-${second}`) as HTMLTextAreaElement;
   expect(box).toHaveValue("");
   const card = document.querySelector("[data-not-sent]")!;

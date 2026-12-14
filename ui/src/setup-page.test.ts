@@ -136,7 +136,7 @@ function mount(status: Status, more: Record<string, Handler> = {}) {
 const pageTimers: Array<ReturnType<typeof setTimeout>> = [];
 
 const flush = async () => {
-  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+  for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(0);
 };
 const byId = (id: string) => {
   const el = document.getElementById(id);
@@ -170,14 +170,16 @@ const saveCalls = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_save"
 /** The page's mirror of `picker::COOLDOWN`. */
 const PICKER_COOLDOWN_MS = Number(/var PICKER_COOLDOWN_MS = (\d+);/.exec(script)?.[1]);
 const waitCooldown = async () => {
-  await new Promise((r) => setTimeout(r, PICKER_COOLDOWN_MS + 50));
+  await vi.advanceTimersByTimeAsync(PICKER_COOLDOWN_MS + 50);
   await flush();
 };
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   Object.defineProperty(navigator, "language", { value: "en-US", configurable: true });
 });
 afterEach(() => {
+  vi.useRealTimers();
   delete (window as unknown as { chelaSetupRefresh?: unknown }).chelaSetupRefresh;
 });
 

@@ -108,7 +108,7 @@ it("a task: Send is focusable and aria-disabled with the reason; Enter keeps the
   expect(send).toHaveAccessibleDescription(en["offline.send_reason"]);
   await u.click(send);
   await u.type(composer(), "{Enter}");
-  await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  await act(async () => { await Promise.resolve(); });
   expect(prompts(task)).toHaveLength(0);
   expect(composer()).toHaveValue("keep me");
   setOnline(true);
@@ -133,7 +133,7 @@ it("Enter while offline keeps the exact draft, whitespace and line breaks includ
   setOnline(false);
   await u.type(composer(), "  keep me  {Shift>}{Enter}{/Shift}last ");
   await u.keyboard("{Enter}");
-  await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  await act(async () => { await Promise.resolve(); });
   expect(prompts(task)).toHaveLength(0);
   expect((composer() as HTMLTextAreaElement).value).toBe("  keep me  \nlast ");
 });
