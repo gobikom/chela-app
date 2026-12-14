@@ -2,7 +2,12 @@
 #![cfg(unix)]
 mod support;
 use serde_json::json;
-use support::{RECORD, Rig, Ws, ask, err, next, next_any, rig, rig_with, send};
+use std::time::Duration;
+use support::{
+    RECORD, Rig, Ws, ask, attach_when_free, err, frame_until, next, next_any, next_until, rig,
+    rig_with, send,
+};
+use tokio::time::Instant;
 
 const AUTH: &str = "read -r go; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; cat >> \"$REC\"";
 
@@ -413,44 +418,120 @@ async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_wri
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_frame_reader_allows_a_six_second_gap_in_a_ten_second_wait() {
+    let stream = futures_util::stream::once(async {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        Ok(tokio_tungstenite::tungstenite::Message::text(
+            r#"{"type":"approval_status","waiting":false}"#,
+        ))
+    });
+    let mut stream = std::pin::pin!(stream);
+    let frame = frame_until(
+        &mut stream,
+        Instant::now() + Duration::from_secs(10),
+        |_| true,
+    )
+    .await
+    .expect("the frame arrived within the caller's budget");
+    assert!(
+        frame == json!({"type":"approval_status","waiting":false}),
+        "unexpected frame"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_traffic_cannot_extend_the_stop_wait() {
+    use tokio_tungstenite::tungstenite::Message;
+    // Three unrelated frames arrive within the guard. A stop arrives at twelve seconds:
+    // a reader which re-arms its timer for every frame would incorrectly accept it.
+    let stream = futures_util::stream::unfold(0, |i| async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let frame = if i < 3 {
+            r#"{"type":"activity","category":"upstream_warning"}"#
+        } else {
+            r#"{"type":"agent_stopped","reason":"chela_ended"}"#
+        };
+        Some((Ok(Message::text(frame)), i + 1))
+    });
+    let mut stream = std::pin::pin!(stream);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stop = frame_until(&mut stream, deadline, |frame| {
+        frame["type"] == "agent_stopped"
+    })
+    .await;
+    assert!(
+        stop.is_none(),
+        "unrelated traffic extended the stop deadline"
+    );
+    assert!(Instant::now() >= deadline, "the stop wait ended too early");
+}
+
 /// The exit status is logged only; the terminal event carries the fixed reason (#200).
 #[tokio::test]
 async fn stop_reason_is_a_fixed_code_without_the_exit_status() {
     let rig = rig("read -r go; exit 3").await;
     let mut ws = rig.connect().await;
     send(&mut ws, r#"{"type":"interrupt"}"#).await;
-    let stopped = loop {
-        let event = next(&mut ws).await;
-        if event["type"] == "agent_stopped" {
-            break event;
-        }
-    };
-    assert_eq!(
-        stopped,
-        json!({"type":"agent_stopped","reason":"stdout_closed"})
+    let stopped = frame_until(&mut ws, Instant::now() + Duration::from_secs(10), |event| {
+        event["type"] == "agent_stopped"
+    })
+    .await
+    .expect("the controller did not observe the stop");
+    assert!(
+        stopped == json!({"type":"agent_stopped","reason":"stdout_closed"}),
+        "expected the fixed stdout-closed stop code"
     );
 }
 
-/// The fake ends at once and then idles: a command that arrives after the stop is refused.
+/// Trigger and observe a live stop before checking replay on a fresh controller.
 #[tokio::test]
 async fn a_command_after_the_stop_is_refused() {
-    let rig = rig("echo $$ > \"$REC.pid\"; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; exec cat >> \"$REC\"").await;
+    // Use exec so the rig's child owner also owns the recorder on assertion failure.
+    let rig = rig("echo $$ > \"$REC.pid\"; read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; exec cat >> \"$REC\"").await;
     #[cfg(target_os = "linux")]
     let pid = pid_of(&rig).await;
-    let mut ws = rig.connect().await;
-    while next(&mut ws).await["type"] != "agent_stopped" {}
-    assert_eq!(
-        ask(&mut ws, r#"{"type":"prompt","text":"late"}"#).await,
-        err("agent_stopped")
+    let mut first = rig.connect().await;
+    send(&mut first, r#"{"type":"interrupt"}"#).await;
+    let stopped = frame_until(
+        &mut first,
+        Instant::now() + Duration::from_secs(10),
+        |event| event["type"] == "agent_stopped",
+    )
+    .await
+    .expect("the initial controller did not observe the live stop");
+    let expected = json!({"type":"agent_stopped","reason":"chela_ended"});
+    assert!(stopped == expected, "unexpected live stop payload");
+    drop(first);
+
+    let mut late = attach_when_free(&rig).await;
+    let replay = next_until(&mut late, Instant::now() + Duration::from_secs(10))
+        .await
+        .expect("the late controller did not receive a saved stop");
+    assert!(
+        replay == expected,
+        "the first non-passive event must be the saved stop"
     );
-    // The recorder is gone, so REC is final (the shell execs the recorder in place).
+    let deadline = Instant::now() + Duration::from_secs(10);
+    tokio::time::timeout_at(
+        deadline,
+        send(&mut late, r#"{"type":"prompt","text":"late"}"#),
+    )
+    .await
+    .expect("could not send a prompt to the late controller");
+    let refusal = next_until(&mut late, deadline)
+        .await
+        .expect("the late prompt did not receive a reply");
+    assert!(
+        refusal == err("agent_stopped"),
+        "the late prompt must be refused"
+    );
+    drop(late);
+    // Keep the independent check that the bridge stopped the recorder where observable.
     #[cfg(target_os = "linux")]
     wait_for_recorder_exit(pid).await;
-    // NEG grace on hosts without /proc: cannot false-fail.
-    #[cfg(not(target_os = "linux"))]
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(
-        rig.recorded().is_empty(),
+        rig.finish().await.is_empty(),
         "the refused command reached chela"
     );
 }

@@ -3,18 +3,26 @@
 #![cfg(unix)]
 mod support;
 use std::{
-    io::{BufRead, BufReader},
-    os::unix::fs::{PermissionsExt, symlink},
+    io::{self, Read},
+    os::unix::{
+        fs::{PermissionsExt, symlink},
+        process::CommandExt,
+    },
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     time::Duration,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_chela-bridge");
 const LIMIT: Duration = Duration::from_secs(10);
+const READY_TIMEOUT: &str = "the launch URL was not announced before the deadline";
 
-fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
-    let deadline = std::time::Instant::now() + LIMIT;
+fn wait_until(cond: impl FnMut() -> bool) -> bool {
+    wait_for(LIMIT, cond)
+}
+
+fn wait_for(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + limit;
     loop {
         if cond() {
             return true;
@@ -33,9 +41,132 @@ fn base(chela: &Path, cwd: &Path) -> Command {
         .arg("--chela")
         .arg(chela)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     cmd
+}
+
+/// The bridge leads a private process group inherited by its fake chela (and any shell
+/// helpers). Signal the group before reaping the leader, so its ID cannot have been reused,
+/// even if the bridge exited before its fake or before the fake could record a PID.
+struct Spawned(Option<Child>);
+
+impl Spawned {
+    fn spawn(cmd: &mut Command) -> Self {
+        Self(Some(
+            cmd.process_group(0)
+                .spawn()
+                .expect("could not spawn the bridge"),
+        ))
+    }
+
+    fn pid(&self) -> libc::pid_t {
+        self.0.as_ref().unwrap().id() as libc::pid_t
+    }
+
+    fn terminate(&self) {
+        // SAFETY: The unreaped child still owns this PID. SIGTERM goes only to the bridge
+        // so tests of graceful shutdown still exercise the bridge's own child cleanup.
+        assert_eq!(
+            unsafe { libc::kill(self.pid(), libc::SIGTERM) },
+            0,
+            "could not signal the bridge"
+        );
+    }
+
+    fn wait_for_exit(&self) {
+        assert!(
+            wait_until(|| {
+                exited_without_reaping(self.pid()).expect("could not observe bridge exit")
+            }),
+            "the bridge did not exit within 10 s"
+        );
+    }
+
+    fn reap(mut self) -> ExitStatus {
+        self.wait_for_exit();
+        let child = self.0.as_mut().unwrap();
+        Self::kill_group(child);
+        let status = child.wait().expect("could not reap the bridge");
+        self.0 = None;
+        status
+    }
+
+    fn kill_group(child: &Child) {
+        // SAFETY: This is the negative ID of the process group we created at spawn.
+        // Callers must not reap the bridge until after this signal.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            Self::kill_group(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn exited_without_reaping(pid: libc::pid_t) -> io::Result<bool> {
+    loop {
+        // SAFETY: waitid writes to valid storage, and a zeroed pid remains zero if
+        // WNOHANG finds no exit. WNOWAIT preserves ownership of the process group ID.
+        let mut status: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as _,
+                &mut status,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        } == 0
+        {
+            return Ok(unsafe { status.si_pid() } != 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+fn capture(mut file: std::fs::File) -> Vec<u8> {
+    use std::io::Seek;
+    file.rewind().expect("could not rewind captured output");
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .expect("could not read captured output");
+    bytes
+}
+
+fn run(cmd: &mut Command) -> Output {
+    // Regular files avoid a full pipe blocking the bridge or an inherited writer
+    // blocking the test. The guard stays armed during the bounded exit wait.
+    let stdout = tempfile::tempfile().expect("could not open stdout capture");
+    let stderr = tempfile::tempfile().expect("could not open stderr capture");
+    cmd.stdout(stdout.try_clone().unwrap())
+        .stderr(stderr.try_clone().unwrap());
+    let status = Spawned::spawn(cmd).reap();
+    Output {
+        status,
+        stdout: capture(stdout),
+        stderr: capture(stderr),
+    }
+}
+
+fn launch_url(path: &Path, limit: Duration) -> String {
+    let mut content = String::new();
+    assert!(
+        wait_for(limit, || {
+            content = std::fs::read_to_string(path).unwrap_or_default();
+            content.ends_with('\n')
+        }),
+        "{READY_TIMEOUT}"
+    );
+    assert!(is_launch_url(&content), "malformed launch URL");
+    content
 }
 
 fn working_chela(dir: &Path) -> std::path::PathBuf {
@@ -69,33 +200,31 @@ fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
     let dir = tempfile::tempdir().unwrap();
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
-    let mut child = base(&chela, dir.path())
-        .arg("--url-file")
-        .arg(&url_file)
-        .spawn()
-        .unwrap();
-    let mut content = String::new();
-    assert!(
-        wait_until(|| {
-            content = std::fs::read_to_string(&url_file).unwrap_or_default();
-            content.ends_with('\n')
-        }),
-        "the launch URL was not announced within 10 s"
+    let stdout = tempfile::tempfile().unwrap();
+    let child = Spawned::spawn(
+        base(&chela, dir.path())
+            .arg("--url-file")
+            .arg(&url_file)
+            .stdout(stdout.try_clone().unwrap()),
     );
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let content = launch_url(&url_file, LIMIT);
+    assert!(
+        wait_until(|| stdout.metadata().unwrap().len() != 0),
+        "missing stdout announcement"
+    );
     let mode = std::fs::metadata(&url_file).unwrap().permissions().mode() & 0o777;
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(is_launch_url(&content), "{content:?}");
+    drop(child);
+    let bytes = capture(stdout);
+    let line = String::from_utf8_lossy(&bytes);
     assert_eq!(mode, 0o600);
     let token = content.split("#t=").nth(1).unwrap().trim_end();
-    assert!(!line.contains(token) && !line.contains("#t="), "{line:?}");
-    assert_eq!(
-        line,
-        format!("launch URL written to {}\n", url_file.display())
+    assert!(
+        !line.contains(token) && !line.contains("#t="),
+        "stdout exposed a launch token"
+    );
+    assert!(
+        line == format!("launch URL written to {}\n", url_file.display()),
+        "unexpected stdout announcement"
     );
 }
 
@@ -103,13 +232,17 @@ fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
 fn non_tty_without_url_file_refuses_before_spawning_chela() {
     // `--chela /nonexistent` would fail to spawn: the url-file error must come first.
     let dir = tempfile::tempdir().unwrap();
-    let out = base(Path::new("/nonexistent"), dir.path())
-        .output()
-        .unwrap();
+    let out = run(&mut base(Path::new("/nonexistent"), dir.path()));
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("pass --url-file"), "{stderr}");
-    assert!(!stderr.contains("cannot start chela"), "{stderr}");
+    assert!(
+        stderr.contains("pass --url-file"),
+        "missing URL-file diagnostic"
+    );
+    assert!(
+        !stderr.contains("cannot start chela"),
+        "unexpected spawn diagnostic"
+    );
     assert!(stdout_text(&out).is_empty());
 }
 
@@ -124,39 +257,29 @@ fn existing_url_file_is_refused() {
     let link = dir.path().join("link.url");
     symlink(&target, &link).unwrap();
     for path in [&existing, &link] {
-        let out = base(&chela, dir.path())
-            .arg("--url-file")
-            .arg(path)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(1), "{}", path.display());
+        let out = run(base(&chela, dir.path()).arg("--url-file").arg(path));
+        assert_eq!(out.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains(&path.display().to_string()), "{stderr}");
         assert!(
-            stderr.contains("another bridge may be serving it"),
-            "{stderr}"
+            stderr.contains(&path.display().to_string()),
+            "missing refused path in diagnostic"
         );
-        assert!(
-            stderr.contains("remove it only if no bridge uses it"),
-            "{stderr}"
-        );
+        assert!(stderr.contains("another bridge may be serving it"));
+        assert!(stderr.contains("remove it only if no bridge uses it"));
         assert!(!stdout_text(&out).contains("#t="));
-        assert!(!stderr.contains("#t="), "{stderr}");
+        assert!(!stderr.contains("#t="));
     }
-    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "orig");
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "orig");
+    assert!(
+        std::fs::read_to_string(&existing).unwrap() == "orig",
+        "the existing URL file changed"
+    );
+    assert!(
+        std::fs::read_to_string(&target).unwrap() == "orig",
+        "the symlink target changed"
+    );
 }
 
-/// True while `pid` exists and is not a zombie (a zombie has already been killed).
-fn alive(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(") ")
-            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
-    })
-}
-
-/// A wrapper that records chela's pid before the handshake, then execs the fake. Its stderr
-/// is dropped so an orphan cannot hold the bridge's stderr pipe open and stall `output()`.
+/// A wrapper that records chela's pid before the handshake, then execs the fake.
 fn pid_recording_chela(dir: &Path, fake: &Path, pidfile: &Path) -> std::path::PathBuf {
     let wrapper = dir.join("wrapper");
     let script = format!(
@@ -172,24 +295,23 @@ fn pid_recording_chela(dir: &Path, fake: &Path, pidfile: &Path) -> std::path::Pa
 #[test]
 fn a_refused_url_file_does_not_leave_chela_running() {
     let dir = tempfile::tempdir().unwrap();
-    // `exec sleep` ignores stdin: only an explicit kill ends it, so a closed pipe cannot hide an orphan.
+    // Closing stdin cannot hide a leaked fake that ignores it.
     let fake = support::fake_chela(dir.path(), &dir.path().join("rec"), "exec sleep 30");
     let pidfile = dir.path().join("chela.pid");
     let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
     let existing = dir.path().join("exists.url");
     std::fs::write(&existing, "orig").unwrap();
-    let out = base(&chela, dir.path())
-        .arg("--url-file")
-        .arg(&existing)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
-    let gone = wait_until(|| !alive(&pid));
-    if !gone {
-        let _ = Command::new("kill").args(["-KILL", &pid]).status(); // do not leak it from a failing test
-    }
-    assert!(gone, "chela {pid} survived a refused --url-file for 10 s");
+    let child = Spawned::spawn(base(&chela, dir.path()).arg("--url-file").arg(&existing));
+    child.wait_for_exit();
+    let pid = chela_pid_of(&pidfile)
+        .and_then(|pid| pid.parse().ok())
+        .filter(|&pid| pid > 0)
+        .expect("chela did not record its pid");
+    assert!(
+        wait_until(|| !fake_running(pid)),
+        "chela survived a refused URL file"
+    );
+    assert_eq!(child.reap().code(), Some(1));
 }
 
 #[test]
@@ -198,38 +320,10 @@ fn url_file_is_removed_on_exit_so_a_restart_works() {
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
     for run in 1..=2 {
-        let mut child = base(&chela, dir.path())
-            .arg("--url-file")
-            .arg(&url_file)
-            .spawn()
-            .unwrap();
-        let mut content = String::new();
-        assert!(
-            wait_until(|| {
-                content = std::fs::read_to_string(&url_file).unwrap_or_default();
-                content.ends_with('\n')
-            }),
-            "run {run}: the launch URL was not announced within 10 s"
-        );
-        assert!(is_launch_url(&content), "run {run}: {content:?}");
-        let pid = child.id().to_string();
-        assert!(
-            Command::new("kill")
-                .args(["-TERM", &pid])
-                .status()
-                .unwrap()
-                .success()
-        );
-        let mut status = None;
-        wait_until(|| {
-            status = child.try_wait().unwrap();
-            status.is_some()
-        });
-        let Some(status) = status else {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("run {run}: the bridge ignored SIGTERM for 10 s");
-        };
+        let child = Spawned::spawn(base(&chela, dir.path()).arg("--url-file").arg(&url_file));
+        launch_url(&url_file, LIMIT);
+        child.terminate();
+        let status = child.reap();
         assert!(status.success(), "run {run}: {status}");
         assert!(
             !url_file.exists(),
@@ -244,42 +338,17 @@ fn a_replaced_url_file_is_not_removed_on_exit() {
     let dir = tempfile::tempdir().unwrap();
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
-    let mut child = base(&chela, dir.path())
-        .arg("--url-file")
-        .arg(&url_file)
-        .spawn()
-        .unwrap();
-    let mut content = String::new();
-    assert!(
-        wait_until(|| {
-            content = std::fs::read_to_string(&url_file).unwrap_or_default();
-            content.ends_with('\n')
-        }),
-        "the launch URL was not announced within 10 s"
-    );
-    assert!(is_launch_url(&content), "{content:?}");
+    let child = Spawned::spawn(base(&chela, dir.path()).arg("--url-file").arg(&url_file));
+    launch_url(&url_file, LIMIT);
     std::fs::remove_file(&url_file).unwrap();
     std::fs::write(&url_file, "foreign\n").unwrap();
-    let pid = child.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let mut status = None;
-    wait_until(|| {
-        status = child.try_wait().unwrap();
-        status.is_some()
-    });
-    let Some(status) = status else {
-        child.kill().unwrap();
-        child.wait().unwrap();
-        panic!("the bridge ignored SIGTERM for 10 s");
-    };
+    child.terminate();
+    let status = child.reap();
     assert!(status.success(), "{status}");
-    assert_eq!(std::fs::read_to_string(&url_file).unwrap(), "foreign\n");
+    assert!(
+        std::fs::read_to_string(&url_file).unwrap() == "foreign\n",
+        "the replacement URL file changed"
+    );
 }
 
 /// Exit removes by lstat identity: a symlink planted at the path, even one resolving to the
@@ -289,41 +358,13 @@ fn a_symlink_to_the_url_file_inode_is_not_removed_on_exit() {
     let dir = tempfile::tempdir().unwrap();
     let chela = working_chela(dir.path());
     let url_file = dir.path().join("launch.url");
-    let mut child = base(&chela, dir.path())
-        .arg("--url-file")
-        .arg(&url_file)
-        .spawn()
-        .unwrap();
-    let mut content = String::new();
-    assert!(
-        wait_until(|| {
-            content = std::fs::read_to_string(&url_file).unwrap_or_default();
-            content.ends_with('\n')
-        }),
-        "the launch URL was not announced within 10 s"
-    );
-    assert!(is_launch_url(&content), "{content:?}");
+    let child = Spawned::spawn(base(&chela, dir.path()).arg("--url-file").arg(&url_file));
+    let content = launch_url(&url_file, LIMIT);
     let moved = dir.path().join("moved.url");
     std::fs::rename(&url_file, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &url_file).unwrap();
-    let pid = child.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let mut status = None;
-    wait_until(|| {
-        status = child.try_wait().unwrap();
-        status.is_some()
-    });
-    let Some(status) = status else {
-        child.kill().unwrap();
-        child.wait().unwrap();
-        panic!("the bridge ignored SIGTERM for 10 s");
-    };
+    child.terminate();
+    let status = child.reap();
     assert!(status.success(), "{status}");
     assert!(
         std::fs::symlink_metadata(&url_file)
@@ -332,69 +373,83 @@ fn a_symlink_to_the_url_file_inode_is_not_removed_on_exit() {
             .is_symlink(),
         "the symlink was removed"
     );
-    assert_eq!(std::fs::read_to_string(&moved).unwrap(), content);
+    assert!(
+        std::fs::read_to_string(&moved).unwrap() == content,
+        "the moved URL changed"
+    );
 }
 
-/// Owns the bridge a test spawned and, through the pid file of its own wrapper, the chela that
-/// bridge started. Cleanup is best effort and never panics. It signals chela only while the
-/// bridge is still our unreaped child and chela's parent is that very bridge, so a pid the
-/// kernel reused for some other process is never signalled.
-#[cfg(target_os = "linux")]
-struct Spawned {
-    bridge: std::process::Child,
-    pidfile: std::path::PathBuf,
-}
-
-/// The parent pid of `pid`, from `/proc`; `None` when it cannot be observed.
-#[cfg(target_os = "linux")]
-fn parent_of(pid: &str) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, rest) = stat.rsplit_once(") ")?;
-    rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for Spawned {
-    fn drop(&mut self) {
-        // Only while the bridge is unreaped is its pid ours and chela's parent link meaningful.
-        if matches!(self.bridge.try_wait(), Ok(None))
-            && let Ok(text) = std::fs::read_to_string(&self.pidfile)
-        {
-            let pid = text.trim();
-            if pid.bytes().all(|b| b.is_ascii_digit())
-                && !pid.is_empty()
-                && parent_of(pid) == Some(self.bridge.id())
-            {
-                let _ = Command::new("kill").args(["-KILL", pid]).status();
-            }
-        }
-        let _ = self.bridge.kill();
-        let _ = self.bridge.wait();
-    }
-}
-
-/// Starts the real bridge against a chela that ignores stdin (`exec sleep 30`), so only the
-/// bridge's own kill can end it. Returns the guard, the launch file and the chela pid file.
+/// Starts the real bridge against a fake that ignores stdin.
 #[cfg(target_os = "linux")]
 fn spawn_bridge(dir: &Path) -> (Spawned, std::path::PathBuf, std::path::PathBuf) {
     let fake = support::fake_chela(dir, &dir.join("rec"), "exec sleep 30");
     let pidfile = dir.join("chela.pid");
     let chela = pid_recording_chela(dir, &fake, &pidfile);
     let url_file = dir.join("launch.url");
-    let bridge = base(&chela, dir)
-        .arg("--url-file")
-        .arg(&url_file)
-        .spawn()
-        .unwrap();
-    let spawned = Spawned {
-        bridge,
-        pidfile: pidfile.clone(),
-    };
+    let spawned = Spawned::spawn(base(&chela, dir).arg("--url-file").arg(&url_file));
     (spawned, url_file, pidfile)
 }
 
-/// Waits up to 10 s for the wrapper to record chela's numeric pid; `None` if it never does.
+/// On Linux an orphan can remain a zombie under the runner's PID 1; it is no longer running.
 #[cfg(target_os = "linux")]
+fn fake_running(pid: libc::pid_t) -> bool {
+    running(&pid.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fake_running(pid: libc::pid_t) -> bool {
+    // SAFETY: Signal zero only checks existence; the PID was parsed as positive.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[test]
+fn a_launch_readiness_timeout_stops_the_bridge_and_fake() {
+    let dir = tempfile::tempdir().unwrap();
+    // Never answer the startup handshake. The PID record is our readiness event,
+    // and the fake ignores stdin so closing the bridge's pipe cannot stop it.
+    let fake = dir.path().join("stall");
+    std::fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let pidfile = dir.path().join("chela.pid");
+    let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
+    let url_file = dir.path().join("launch.url");
+    let child = Spawned::spawn(base(&chela, dir.path()).arg("--url-file").arg(&url_file));
+    let bridge_pid = child.pid();
+    let fake_pid = chela_pid_of(&pidfile)
+        .and_then(|pid| pid.parse().ok())
+        .filter(|&pid| pid > 0)
+        .expect("the fake did not announce its pid");
+    assert!(fake_running(fake_pid), "the fake was not running");
+    assert_eq!(exited_without_reaping(bridge_pid).ok(), Some(false));
+
+    // Once both processes are observed, expire the real readiness check without a sleep.
+    let result = std::panic::catch_unwind(move || {
+        let _child = child;
+        launch_url(&url_file, Duration::ZERO);
+    });
+    let failure = result.expect_err("the readiness check did not fail");
+    let message = failure
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| failure.downcast_ref::<String>().map(String::as_str));
+    assert!(
+        message == Some(READY_TIMEOUT),
+        "unexpected readiness failure"
+    );
+    assert_eq!(
+        exited_without_reaping(bridge_pid)
+            .err()
+            .and_then(|e| e.raw_os_error()),
+        Some(libc::ECHILD),
+        "the bridge was not reaped on unwind"
+    );
+    assert!(
+        wait_until(|| !fake_running(fake_pid)),
+        "the fake survived readiness failure"
+    );
+}
+
+/// Waits up to 10 s for the wrapper to record chela's numeric pid; `None` if it never does.
 fn chela_pid_of(pidfile: &Path) -> Option<String> {
     let mut found = None;
     wait_until(|| {
@@ -450,8 +505,7 @@ async fn sigterm_with_a_held_controller_leaves_no_chela_socket_port_or_url_file(
     use futures_util::StreamExt;
     use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
     let dir = tempfile::tempdir().unwrap();
-    let (mut spawned, url_file, pidfile) = spawn_bridge(dir.path());
-    let bridge_pid = spawned.bridge.id().to_string();
+    let (spawned, url_file, pidfile) = spawn_bridge(dir.path());
     let mut content = String::new();
     support::wait_until("the launch URL was not announced within 10 s", || {
         content = std::fs::read_to_string(&url_file).unwrap_or_default();
@@ -483,21 +537,19 @@ async fn sigterm_with_a_held_controller_leaves_no_chela_socket_port_or_url_file(
         .await
         .expect("the controller handshake did not finish within 5 s")
         .expect("the controller could not attach");
-    assert!(
-        Command::new("kill")
-            .args(["-TERM", &bridge_pid])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let mut status = None;
-    support::wait_until("the bridge did not exit within 10 s of SIGTERM", || {
-        status = spawned.bridge.try_wait().unwrap();
-        status.is_some()
-    })
-    .await;
-    let status = status.unwrap();
-    assert!(status.success(), "{status}");
+    spawned.terminate();
+    // Observe the bridge's own cleanup before the guard's fallback can mask a leak.
+    let deadline = tokio::time::Instant::now() + LIMIT;
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the bridge did not exit after SIGTERM"
+        );
+        if exited_without_reaping(spawned.pid()).expect("could not observe bridge exit") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     // Closed: a close frame, a reset or end of stream ends the loop; an open socket does not.
     let closed = tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(Ok(frame)) = ws.next().await {
@@ -513,6 +565,10 @@ async fn sigterm_with_a_held_controller_leaves_no_chela_socket_port_or_url_file(
         "chela {chela_pid} survived, or stayed a zombie, 5 s after the bridge exited"
     );
     assert!(!url_file.exists(), "the url file was left behind");
+    assert!(
+        spawned.reap().success(),
+        "the bridge did not exit successfully"
+    );
 }
 
 /// Where the deliberate failure fires in `early_failure_run`.
@@ -554,7 +610,7 @@ fn early_failure_run(stage: Stage) -> Observed {
             panic!("{DELIBERATE}");
         }
         let (spawned, _url_file, pidfile) = spawn_bridge(dir.path());
-        seen.bridge = Some(spawned.bridge.id());
+        seen.bridge = Some(spawned.pid() as u32);
         // Waiting for the pid file keeps the later kill deterministic; AfterBridge does not publish it.
         let chela = chela_pid_of(&pidfile);
         if matches!(stage, Stage::AfterChela) {
@@ -638,13 +694,14 @@ fn chela_stderr_and_its_end_reason_never_reach_the_bridge_stderr() {
     );
     let url_file = dir.path().join("launch.url");
     let stderr_file = dir.path().join("stderr.log");
-    let child = base(&chela, dir.path())
-        .arg("--url-file")
-        .arg(&url_file)
-        .stderr(std::fs::File::create(&stderr_file).unwrap())
-        .spawn()
-        .unwrap();
-    let pid = child.id().to_string();
+    let stdout = tempfile::tempfile().unwrap();
+    let child = Spawned::spawn(
+        base(&chela, dir.path())
+            .arg("--url-file")
+            .arg(&url_file)
+            .stdout(stdout.try_clone().unwrap())
+            .stderr(std::fs::File::create(&stderr_file).unwrap()),
+    );
     let stop_logged = |stderr: &str| {
         stderr
             .lines()
@@ -655,8 +712,8 @@ fn chela_stderr_and_its_end_reason_never_reach_the_bridge_stderr() {
             && std::fs::read_to_string(&url_file).is_ok_and(|c| c.ends_with('\n'))
     });
     let announced = std::fs::read_to_string(url_file).is_ok_and(|c| c.ends_with('\n'));
-    let _ = Command::new("kill").args(["-TERM", &pid]).status();
-    let out = child.wait_with_output().unwrap(); // reap the child and collect piped stdout
+    child.terminate();
+    child.reap();
     let stderr = std::fs::read_to_string(stderr_file).unwrap();
     assert!(observed, "the stop was not logged before SIGTERM");
     assert!(announced, "the launch URL was not announced before SIGTERM");
@@ -665,7 +722,7 @@ fn chela_stderr_and_its_end_reason_never_reach_the_bridge_stderr() {
         !stderr.contains("ac21_marker"),
         "chela's text reached stderr"
     );
-    assert!(!stdout_text(&out).contains("ac21_marker"));
+    assert!(!String::from_utf8_lossy(&capture(stdout)).contains("ac21_marker"));
 }
 
 /// #200 step 2 against the real binary: the startup error printed on exit never repeats chela's
@@ -678,16 +735,17 @@ fn a_startup_error_never_repeats_chela_text_on_the_bridge_stderr() {
         r#"{"type":"process_start","seq":0,"version":"ac21_marker"}"#,
         "exec sleep 30",
     );
-    let out = base(&chela, dir.path())
+    let out = run(base(&chela, dir.path())
         .arg("--url-file")
-        .arg(dir.path().join("launch.url"))
-        .output()
-        .unwrap();
+        .arg(dir.path().join("launch.url")));
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("chela-bridge: unsupported chela version (found unreadable; need "),
-        "{stderr}"
+        "missing fixed startup diagnostic"
     );
-    assert!(!stderr.contains("ac21_marker"), "{stderr}");
+    assert!(
+        !stderr.contains("ac21_marker"),
+        "chela's text reached stderr"
+    );
 }

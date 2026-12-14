@@ -63,7 +63,7 @@ fn absolute_observation_reads_the_terminal_published_during_its_budget() {
     assert_eq!(owner.observer().wait_until(Instant::now()), Some(expected));
 }
 
-fn retry_on_late_start(attempts: usize, budget: Duration, body: impl Fn(Instant) -> bool) {
+fn retry_on_missed_precondition(attempts: usize, budget: Duration, body: impl Fn(Instant) -> bool) {
     for _ in 0..attempts {
         if body(Instant::now() + budget) {
             return;
@@ -74,25 +74,27 @@ fn retry_on_late_start(attempts: usize, budget: Duration, body: impl Fn(Instant)
 
 const BUDGET: Duration = Duration::from_secs(2);
 
+// The pending hook orders the fixture against the observer's empty read. Only
+// the cutoff itself needs a real clock; don't add a scheduling grace after it.
+fn pass_cutoff(deadline: Instant) {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        thread::sleep(remaining.max(Duration::from_nanos(1)));
+    }
+}
+
 #[test]
 fn absolute_observation_rejects_a_terminal_recorded_after_pending_expiry() {
-    retry_on_late_start(3, BUDGET, |deadline| {
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
         let observer = owner.observer();
         let terminal = exited(7);
-        let mut entered = false;
+        let mut pending = false;
         let outcome = observer.wait_until_after_pending(deadline, || {
-            entered = Instant::now() < deadline;
-            if !entered {
-                return;
-            }
-            thread::sleep(
-                deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-            );
-            assert!(Instant::now() > deadline);
+            pending = true;
+            pass_cutoff(deadline);
             assert!(supervisor.publish(State::Terminal(terminal)));
         });
-        if !entered {
+        if !pending {
             return false;
         }
         assert_eq!(outcome, None, "an active wait observed a late publication");
@@ -103,27 +105,22 @@ fn absolute_observation_rejects_a_terminal_recorded_after_pending_expiry() {
 
 #[test]
 fn absolute_observation_rejects_a_store_delayed_across_the_deadline() {
-    retry_on_late_start(3, BUDGET, |deadline| {
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
         let observer = owner.observer();
         let terminal = exited(7);
-        let mut entered = false;
+        let mut held_before_cutoff = false;
         let outcome = observer.wait_until_after_pending(deadline, || {
             assert!(supervisor.shared.publish_before_terminal_store(
                 State::Terminal(terminal),
                 || {
-                    entered = Instant::now() < deadline;
-                    if entered {
-                        thread::sleep(
-                            deadline.saturating_duration_since(Instant::now())
-                                + Duration::from_millis(1),
-                        );
-                        assert!(observer.0.terminal.get().is_none());
-                    }
+                    held_before_cutoff = Instant::now() < deadline;
+                    pass_cutoff(deadline);
+                    assert!(observer.0.terminal.get().is_none());
                 }
             ));
         });
-        if !entered {
+        if !held_before_cutoff {
             return false;
         }
         assert_eq!(
@@ -137,24 +134,19 @@ fn absolute_observation_rejects_a_store_delayed_across_the_deadline() {
 
 #[test]
 fn absolute_observation_recovers_proven_timely_publication_after_cutoff() {
-    retry_on_late_start(3, BUDGET, |deadline| {
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
         let observer = owner.observer();
         let terminal = exited(7);
-        let mut entered = false;
+        let mut published_before_cutoff = false;
         let outcome = observer.wait_until_after_pending(deadline, || {
-            entered = Instant::now() < deadline;
-            if !entered {
-                return;
-            }
             assert!(supervisor.publish(State::Terminal(terminal)));
-            assert!(observer.0.terminal.get().unwrap().visible_by(deadline));
-            thread::sleep(
-                deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-            );
-            assert!(Instant::now() > deadline);
+            // An independent post-publication sample proves the whole publish
+            // completed in time, without using the predicate under test.
+            published_before_cutoff = Instant::now() <= deadline;
+            pass_cutoff(deadline);
         });
-        if !entered {
+        if !published_before_cutoff {
             return false;
         }
         assert_eq!(outcome, Some(terminal));
@@ -164,16 +156,12 @@ fn absolute_observation_recovers_proven_timely_publication_after_cutoff() {
 
 #[test]
 fn absolute_observation_does_not_infer_visibility_time_from_terminal_alone() {
-    retry_on_late_start(3, BUDGET, |deadline| {
+    retry_on_missed_precondition(3, BUDGET, |deadline| {
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
         let observer = owner.observer();
         let terminal = exited(7);
-        let mut entered = false;
+        let mut stored_before_cutoff = false;
         let outcome = observer.wait_until_after_pending(deadline, || {
-            entered = Instant::now() < deadline;
-            if !entered {
-                return;
-            }
             // Simulate a publisher paused after the terminal store but before its
             // clock sample. Make the state terminal so drop cannot republish it.
             *observer.0.state.lock().unwrap() = State::Terminal(terminal);
@@ -186,12 +174,11 @@ fn absolute_observation_does_not_infer_visibility_time_from_terminal_alone() {
                     visible_at_latest: OnceLock::new(),
                 })
                 .unwrap();
-            thread::sleep(
-                deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-            );
-            assert!(Instant::now() > deadline);
+            // Check after the store; callback entry alone cannot prove it was timely.
+            stored_before_cutoff = Instant::now() <= deadline;
+            pass_cutoff(deadline);
         });
-        if !entered {
+        if !stored_before_cutoff {
             return false;
         }
         assert_eq!(outcome, None);
@@ -573,17 +560,24 @@ fn caller_cannot_replace_a_supervisor_fallback() {
 #[test]
 fn stop_and_wait_signals_before_it_blocks() {
     let (owner, supervisor) = pair(quick()).unwrap();
-    let t = exited(2);
-    thread::scope(|s| {
-        let waiter = s.spawn(|| owner.stop_and_wait(LONG));
-        let deadline = Instant::now() + LONG;
-        while supervisor.selected_stop().is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
-        assert!(supervisor.publish(State::Terminal(t)));
-        assert_eq!(waiter.join().unwrap(), Some(t));
+    let entered = owner.observer().notify_at_first_wait();
+    let (done, result) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        // The hang guards below must not consume the operation's budget.
+        let _ = done.send(owner.stop_and_wait(FAR));
     });
+
+    let readiness = entered.recv_timeout(LONG);
+    let cause_at_entry = supervisor.selected_stop();
+    let t = exited(2);
+    // Release the waiter even if the readiness or stop-order check will fail.
+    assert!(supervisor.publish(State::Terminal(t)));
+    let outcome = result.recv_timeout(LONG).expect("stop_and_wait completed");
+    waiter.join().unwrap();
+
+    readiness.expect("stop_and_wait entered its wait");
+    assert_eq!(cause_at_entry, Some(StopCause::Requested));
+    assert_eq!(outcome, Some(t));
 }
 
 #[test]

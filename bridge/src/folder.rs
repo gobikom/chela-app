@@ -1252,9 +1252,10 @@ mod tests {
                 .unwrap();
             Err(FolderError::Missing)
         }
+        static POOL: AtomicUsize = AtomicUsize::new(0);
         let result = tokio::time::timeout(
             Duration::from_secs(10),
-            resolve_bounded("/x".into(), READ, Duration::from_millis(50), slow),
+            bounded(&POOL, "/x".into(), READ, Duration::from_millis(50), slow),
         )
         .await;
         // Returning while the check is gated, not beating a wall-clock bound, is the proof.
@@ -1262,14 +1263,15 @@ mod tests {
         GATE.1.notify_all();
         assert_eq!(result.unwrap(), Err(FolderError::Unavailable));
         tokio::time::timeout(Duration::from_secs(10), async {
-            while CHECKS.load(Ordering::Acquire) != 0 {
+            while POOL.load(Ordering::Acquire) != 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
         .expect("the folder check slot was not released");
         let dir = tempfile::tempdir().unwrap();
-        let ok = resolve_bounded(
+        let ok = bounded(
+            &POOL,
             dir.path().to_str().unwrap().into(),
             WRITE,
             CHECK_TIMEOUT,
