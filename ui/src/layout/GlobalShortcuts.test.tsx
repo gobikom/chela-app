@@ -268,6 +268,8 @@ it("NEW-I: Ctrl+N and Ctrl+, are ignored inside an approval card on a non-Apple 
   screen.getByRole("button", { name: "Elsewhere" }).focus();
   expect(key(ctrlNew)).toBe(true);
   expect(open).toHaveBeenCalledOnce();
+  expect(key(ctrlSettings)).toBe(true);
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
 it("NEW-I: a deeply nested target inside an approval card is ignored too", () => {
