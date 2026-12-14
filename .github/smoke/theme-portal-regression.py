@@ -15,7 +15,12 @@ import tempfile
 HARNESS = Path(__file__).resolve().with_name("desktop-smoke.sh")
 BASH = shutil.which("bash")
 RUN_TIMEOUT = 90
-TERM_GRACE = 5  # seconds the EXIT trap gets after SIGTERM before SIGKILL
+# Seconds the harness EXIT trap gets after SIGTERM before SIGKILL. Must exceed
+# theme_cleanup's worst case (desktop-theme-portal.sh: `gone "$theme_app" 100`
+# polls ~10 s before `kill -KILL -- -$theme_app`); the setsid'd theme app is in
+# its own group, so only that trap line can reap it.
+TERM_GRACE = 30
+DRAIN_TIMEOUT = 5  # seconds to collect output once the harness has exited
 
 
 def require(condition, message):
@@ -59,15 +64,25 @@ def run_group(argv, *, env, timeout, grace=TERM_GRACE):
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as expired:
-        signal_group(proc, signal.SIGTERM)
+        killed = False
         try:
-            proc.communicate(timeout=grace)
-        except subprocess.TimeoutExpired:
-            signal_group(proc, signal.SIGKILL)
+            signal_group(proc, signal.SIGTERM)
+            # Wait for the harness itself to exit, not for pipe EOF: a fixture that
+            # still holds stdout must not eat into the EXIT trap's time.
             try:
-                proc.communicate(timeout=grace)
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                signal_group(proc, signal.SIGKILL)
+                killed = True
+                proc.wait()
+            try:
+                expired.stdout, expired.stderr = proc.communicate(timeout=DRAIN_TIMEOUT)
             except subprocess.TimeoutExpired:
                 pass  # a fixture left the group and still holds the pipes
+        finally:
+            if not killed and proc.returncode is None:
+                signal_group(proc, signal.SIGKILL)  # interrupted mid-escalation
+                proc.wait()
         raise expired
     except BaseException:
         signal_group(proc, signal.SIGKILL)
