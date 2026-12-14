@@ -1,14 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { applyAppearance, currentTextSize, currentTheme, type Theme, type TextSize } from "../appearance";
-import type { PreferenceLanguage, Preferences } from "../bridge/management";
+import type { Preferences } from "../bridge/management";
 import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/manager-client";
 import { useModelChoice } from "./model-choice";
 import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
 type Control = "language" | "sandbox" | "model" | "theme" | "textSize" | "notifications";
 /** What a control just changed to. A model is its id; the default model is sent as null. */
-type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean };
+type Change = { language?: "en" | "th"; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean };
 
 type Api = {
   notifications: boolean;
@@ -88,10 +88,12 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   useEffect(() => {
     if (!preferences || signature === applied.current) return;
     applied.current = signature;
-    if (!touched.current.has("language") && preferences.language) {
-      void i18n.changeLanguage(preferences.language).catch((error: unknown) => console.warn("language change failed", error));
+    // The wire supports more languages than the UI has catalogues for.
+    const language = preferences.language;
+    if (!touched.current.has("language") && (language === "en" || language === "th")) {
+      void i18n.changeLanguage(language).catch((error: unknown) => console.warn("language change failed", error));
       try {
-        localStorage.setItem("lang", preferences.language); // in-session cache only
+        localStorage.setItem("lang", language); // in-session cache only
       } catch {
         // Storage can be blocked: the language still applies.
       }

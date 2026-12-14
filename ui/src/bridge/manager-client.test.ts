@@ -462,6 +462,16 @@ function savingFixture() {
 }
 const CHOICE = { language: "en", sandbox: null, model: null, theme: null, textSize: null, notifications: null } as const;
 
+it("sends the exact Japanese language tag when saving preferences", () => {
+  const { manager, sockets } = savingFixture();
+  try {
+    expect(manager.savePreferences({ ...CHOICE, language: "ja" })).toBe("sent");
+    expect(JSON.parse(sockets[0]!.sent[0]!)).toMatchObject({ type: "preferences", language: "ja" });
+  } finally {
+    manager.close();
+  }
+});
+
 it("reports an offline save as not_sent, after a disconnect and on a closing socket", () => {
   const { manager, sockets, update } = savingFixture();
   const first = sockets[0]!;

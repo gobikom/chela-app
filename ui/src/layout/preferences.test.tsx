@@ -187,6 +187,16 @@ it("fills language, Safety and model from the first snapshot", async () => {
   expect(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ })).toHaveValue(GPT.id);
 });
 
+it.each(["ja", "zh-Hans"])("keeps the current language when the host sends unoffered %s", (language) => {
+  const { snapshot } = setup({ ...NONE, language: "th" });
+  expect(i18n.language).toBe("th");
+  snapshot({ ...NONE, language, theme: "light" });
+  expect(i18n.language).toBe("th");
+  expect(document.documentElement).toHaveAttribute("lang", "th");
+  expect(localStorage.getItem("lang")).toBe("th");
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+});
+
 it("does not override a control the user changed; later snapshots still fill the untouched ones", async () => {
   const { snapshot } = setup();
   await go("Settings");
