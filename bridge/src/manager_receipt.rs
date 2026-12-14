@@ -226,6 +226,7 @@ mod tests {
         let (sender, mut receiver) = channel(start + Duration::from_secs(1));
         let result = tokio::time::timeout(Duration::from_secs(2), receiver.receive()).await;
         assert!(matches!(result, Ok(Disposition::Unknown)));
+        // paused clock: virtual time, deterministic
         assert!(Instant::now() < start + Duration::from_secs(2));
         assert!(sender.send.is_closed());
     }

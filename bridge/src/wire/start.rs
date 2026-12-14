@@ -1302,14 +1302,15 @@ pwd -P > ran
     }
 
     /// A chela that never ends its stdout cannot hold the failed start open: the read is bounded.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_read_after_a_failed_write_is_bounded() {
         let (_tx, rx) = tokio::io::duplex(64);
         let mut lines = BufReader::new(rx);
         let mut cause = None;
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let err = after_failed_write(&mut lines, &mut cause, broken_pipe()).await;
         assert_eq!(err.to_string(), broken_pipe().to_string());
-        assert!(started.elapsed() < AFTER_WRITE_WAIT + Duration::from_secs(2));
+        assert!(started.elapsed() >= AFTER_WRITE_WAIT);
+        assert!(started.elapsed() < AFTER_WRITE_WAIT + Duration::from_millis(1));
     }
 }

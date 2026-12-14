@@ -4,6 +4,7 @@ use super::*;
 use std::{os::unix::process::ExitStatusExt, thread, time::Instant};
 
 const LONG: Duration = Duration::from_secs(10);
+const FAR: Duration = Duration::from_secs(600);
 
 #[test]
 fn published_terminal_is_visible_while_phase_lock_is_held() {
@@ -387,34 +388,43 @@ fn concurrent_blocking_and_async_waiters_all_see_the_same_terminal() {
         .build()
         .unwrap();
     let (owner, supervisor) = pair(quick()).unwrap();
+    let (done, result) = mpsc::channel();
     let blocking: Vec<_> = (0..4)
         .map(|_| {
             let observer = owner.observer();
-            thread::spawn(move || observer.wait_blocking(LONG))
+            let done = done.clone();
+            thread::spawn(move || {
+                let _ = done.send(observer.wait_blocking(FAR));
+            })
         })
         .collect();
     let futures: Vec<_> = (0..4)
         .map(|_| {
             let observer = owner.observer();
-            rt.spawn(async move { observer.terminal().await })
+            let done = done.clone();
+            rt.spawn(async move {
+                let _ = done.send(Some(observer.terminal().await));
+            })
         })
         .collect();
+    drop(done);
     assert!(supervisor.publish(State::Running { stop: None }));
+    // Negative grace only: allows an erroneous early return to become observable.
     thread::sleep(Duration::from_millis(30));
     assert!(blocking.iter().all(|w| !w.is_finished()));
     assert!(futures.iter().all(|f| !f.is_finished()));
     let t = exited(5);
     assert!(supervisor.publish(State::Terminal(t)));
-    let published = Instant::now();
+    // A 600 s deadline can only be beaten by the publish, not by the wait expiring.
+    for _ in 0..blocking.len() + futures.len() {
+        assert_eq!(result.recv_timeout(LONG * 3), Ok(Some(t)));
+    }
     for waiter in blocking {
-        assert_eq!(waiter.join().unwrap(), Some(t));
+        waiter.join().unwrap();
     }
     for future in futures {
-        let seen = rt.block_on(async { tokio::time::timeout(LONG, future).await });
-        assert_eq!(seen.unwrap().unwrap(), t);
+        rt.block_on(future).unwrap();
     }
-    // Woken by the publish, not by their own 10 s deadline.
-    assert!(published.elapsed() < LONG / 2);
 }
 
 #[test]

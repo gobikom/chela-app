@@ -975,6 +975,7 @@ async fn deadline_branch_is_independent_of_observation_tick() {
     assert!(timer.as_mut().poll(&mut cx).is_pending());
     time::advance(Duration::from_millis(1)).await;
     assert!(timer.as_mut().poll(&mut cx).is_ready());
+    // paused clock: virtual time, deterministic
     assert!(time::Instant::now() < now + OBSERVE_EVERY);
 }
 
@@ -1164,12 +1165,25 @@ async fn start_option_rules_reject_with_fixed_codes_before_any_submit() {
 
 /// A folder check that outlives its timeout is `folder_unavailable`; meanwhile the carrier
 /// keeps delivering snapshots and answers another command with `busy` (AC7).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_folder_check_times_out_while_the_carrier_keeps_serving() {
+    static GATE: (std::sync::Mutex<bool>, std::sync::Condvar) =
+        (std::sync::Mutex::new(false), std::sync::Condvar::new());
+    static STARTED: std::sync::Mutex<Option<oneshot::Sender<()>>> = std::sync::Mutex::new(None);
     fn slow(_: &str) -> Result<WorkFolder, FolderError> {
-        std::thread::sleep(Duration::from_millis(600));
+        if let Some(started) = STARTED.lock().unwrap().take() {
+            let _ = started.send(());
+        }
+        let _released = GATE
+            .1
+            .wait_timeout_while(GATE.0.lock().unwrap(), Duration::from_secs(30), |open| {
+                !*open
+            })
+            .unwrap();
         Err(FolderError::Missing)
     }
+    let (started, checking) = oneshot::channel();
+    *STARTED.lock().unwrap() = Some(started);
     let checks = Checks {
         resolve: slow,
         timeout: Duration::from_millis(300),
@@ -1177,30 +1191,37 @@ async fn a_slow_folder_check_times_out_while_the_carrier_keeps_serving() {
     };
     let (owner, transport) = manager_owner::channel(Snapshot::default());
     let mut client = Client::start_checked(&transport, checks, |_| {});
-    assert_eq!(client.next().await, empty());
-    let frame = json!({"type":"create","request":ID,"folder":"/anywhere"});
-    client.input.send(Message::text(frame.to_string())).unwrap();
-    // A second command while the folder is checked.
-    client
-        .input
-        .send(Message::text(json!({"type":"close","task":ID}).to_string()))
-        .unwrap();
-    assert_eq!(
-        client.next().await,
-        json!({"type":"rejected","reason":"busy"})
-    );
-    assert!(owner.publish(Snapshot {
-        recent_folders: vec!["~/a".into()],
-        ..Snapshot::default()
-    }));
-    assert_eq!(
-        client.next().await,
-        json!({"type":"snapshot","tasks":[],"recent_folders":["~/a"],"sandbox_choice":false,"models":[],"default_model":null})
-    );
-    assert_eq!(
-        client.next().await,
-        json!({"type":"rejected","reason":"folder_unavailable"})
-    );
+    let results = async {
+        assert_eq!(client.next().await, empty());
+        let frame = json!({"type":"create","request":ID,"folder":"/anywhere"});
+        client.input.send(Message::text(frame.to_string())).unwrap();
+        time::timeout(Duration::from_secs(10), checking)
+            .await
+            .unwrap()
+            .unwrap();
+        // Keep virtual time fixed until the second command sees the check in flight.
+        client
+            .input
+            .send(Message::text(json!({"type":"close","task":ID}).to_string()))
+            .unwrap();
+        let busy = client.next().await;
+        let published = owner.publish(Snapshot {
+            recent_folders: vec!["~/a".into()],
+            ..Snapshot::default()
+        });
+        time::advance(checks.timeout + Duration::from_millis(1)).await;
+        (busy, published, [client.next().await, client.next().await])
+    };
+    // Release the blocking worker even if a frame read panics.
+    use futures_util::FutureExt;
+    let results = std::panic::AssertUnwindSafe(results).catch_unwind().await;
+    *GATE.0.lock().unwrap() = true;
+    GATE.1.notify_all();
+    let (busy, published, replies) = results.unwrap_or_else(|err| std::panic::resume_unwind(err));
+    assert_eq!(busy, json!({"type":"rejected","reason":"busy"}));
+    assert!(published);
+    assert!(replies.contains(&json!({"type":"snapshot","tasks":[],"recent_folders":["~/a"],"sandbox_choice":false,"models":[],"default_model":null})));
+    assert!(replies.contains(&json!({"type":"rejected","reason":"folder_unavailable"})));
     assert!(owner.try_dispatch().is_none());
     owner.close();
 }
