@@ -57,8 +57,8 @@ export function Settings() {
   const replayButton = useRef<HTMLButtonElement>(null);
   const { settingsTab, setSettingsTab } = useSection();
   const diagnostics = useContext(SetupCheckContext);
-  // Before the launch results arrive, only the native managed app can show the waiting row.
-  const showSetup = diagnostics !== null && (diagnostics.setupCheck !== null || hasNativePicker());
+  // The native shell can show an unavailable result; a plain browser never shows this tab.
+  const showSetup = diagnostics !== null && hasNativePicker();
   const active = settingsTab === "setup" && !showSetup ? "ai" : settingsTab;
   const tabs: PageTab<SettingsTab>[] = [
     { id: "ai", label: t("settings.tab.ai") },
@@ -69,7 +69,7 @@ export function Settings() {
   ];
   return (
     <Page title={t("settings.title")} heading={heading}>
-      <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab}>
+      <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>
         {active === "ai" && <AiServices />}
         {settingsTab === "safety" && (
           <div>
@@ -91,7 +91,7 @@ export function Settings() {
           </div>
         )}
         {active === "setup" && diagnostics && (
-          <SetupCheck check={diagnostics.setupCheck} status={diagnostics.status} onOpenAi={() => {
+          <SetupCheck check={diagnostics.setupCheck ?? null} status={diagnostics.status} pending={diagnostics.firstSnapshotPending} onOpenAi={() => {
             setSettingsTab("ai");
             document.getElementById(tabId("settings", "ai"))?.focus();
           }} />

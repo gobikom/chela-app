@@ -30,7 +30,7 @@ export function ManagedApp({ token, open }: Props) {
 
 function ManagedSession({ token, open }: Props & { token: string }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, setupCheck: null });
+  const [state, setState] = useState<ManagementState>({ tasks: [], status: "connecting", inFlight: false, saving: false, outcome: null, fault: null, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, firstSnapshotPending: false });
   const [manager, setManager] = useState<Manager | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
 
@@ -66,7 +66,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
   );
 
   return (
-    <SetupCheckContext.Provider value={{ setupCheck: state.setupCheck, status: state.status }}>
+    <SetupCheckContext.Provider value={{ setupCheck: state.setupCheck, status: state.status, firstSnapshotPending: state.firstSnapshotPending }}>
     <SafetyModeProvider mode={state.sandboxChoice ? "choose" : "unavailable"}>
     <ModelCatalogProvider models={state.models} defaultModel={state.defaultModel}>
     <PreferencesProvider

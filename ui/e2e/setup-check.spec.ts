@@ -24,7 +24,7 @@ test("plain web Settings has four tabs", async ({ page }) => {
   ]);
 });
 
-test("desktop Setup check keeps the launch results through a disconnect and reconnect", async ({ page }) => {
+test("desktop Setup check keeps launch results when a reconnect snapshot omits them", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(window, "__TAURI_INTERNALS__", { value: { invoke: () => {
     throw new Error("Unexpected native call");
   } } }));
@@ -36,7 +36,6 @@ test("desktop Setup check keeps the launch results through a disconnect and reco
     else {
       connected = true;
       first.publish(socket);
-      socket.send(JSON.stringify(snapshot));
     }
   });
   await page.goto(MANAGED_ROUTE);
@@ -44,16 +43,28 @@ test("desktop Setup check keeps the launch results through a disconnect and reco
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Setup check" }).click();
   const panel = page.getByRole("tabpanel", { name: "Setup check" });
-  await expect(panel.getByRole("status")).toHaveText("Checking…");
+  await expect(panel.getByText("Checking…")).toBeVisible();
   socket.send(JSON.stringify(results));
   await expect(panel.getByRole("listitem")).toHaveCount(5);
   const folder = panel.getByText("Your default work folder is missing.");
   await expect(folder).toBeVisible();
-  await expect(panel.getByRole("status")).toContainText("chela app is connected.");
+  await expect(panel.getByText("chela app is connected.")).toBeVisible();
+
+  const setupTab = page.getByRole("tab", { name: "Setup check" });
+  await page.getByRole("tab", { name: "Language & display" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(setupTab).toBeFocused();
+  await expect(setupTab).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Tab");
+  await expect(panel).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(setupTab).toBeFocused();
+
   await socket.close();
   const next = await reconnect.promise;
-  await expect(panel.getByRole("status")).toContainText("chela app is reconnecting…");
+  await expect(panel.getByText("chela app is reconnecting…")).toBeVisible();
   await expect(folder).toBeVisible();
-  next.send(JSON.stringify(results));
-  await expect(panel.getByRole("status")).toContainText("chela app is connected.");
+  next.send(JSON.stringify(snapshot));
+  await expect(panel.getByText("chela app is connected.")).toBeVisible();
+  await expect(folder).toBeVisible();
 });

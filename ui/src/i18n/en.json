@@ -98,6 +98,7 @@
   "settings.not_saved": "Couldn't save this change. It works until you close chela app.",
   "setup_check.intro": "Checked when chela app started. Reopen chela app to check again.",
   "setup_check.checking": "Checking…",
+  "setup_check.unavailable": "Setup check results aren't available.",
   "setup_check.state.ok": "Passed",
   "setup_check.state.warn": "Warning",
   "setup_check.state.fail": "Problem",

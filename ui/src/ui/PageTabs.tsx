@@ -10,8 +10,11 @@ export const panelId = (group: string, id: string) => `${group}-panel-${id}`;
  * Page tabs (v6 `.ptabs`): a tablist with roving tabindex, arrows / Home / End that move and activate
  * (automatic activation: switching is instant and loses nothing), and a tabpanel named by its tab.
  */
-export function PageTabs<Id extends string>({ group, label, tabs, active, onChange, children }: {
-  group: string; label: string; tabs: readonly PageTab<Id>[]; active: Id; onChange: (id: Id) => void; children: ReactNode;
+export function PageTabs<Id extends string>({ group, label, tabs, active, onChange, focusPanel, children }: {
+  group: string; label: string; tabs: readonly PageTab<Id>[]; active: Id; onChange: (id: Id) => void;
+  /** Include the panel in the tab order when its first meaningful content is not focusable. */
+  focusPanel?: boolean;
+  children: ReactNode;
 }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const onKeyDown = (event: KeyboardEvent, index: number) => {
@@ -40,7 +43,7 @@ export function PageTabs<Id extends string>({ group, label, tabs, active, onChan
           );
         })}
       </div>
-      <div role="tabpanel" id={panelId(group, active)} aria-labelledby={tabId(group, active)} className="flex flex-col gap-[22px]">
+      <div role="tabpanel" id={panelId(group, active)} aria-labelledby={tabId(group, active)} tabIndex={focusPanel ? 0 : undefined} className="flex flex-col gap-[22px]">
         {children}
       </div>
     </>

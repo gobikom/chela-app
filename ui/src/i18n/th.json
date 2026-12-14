@@ -98,6 +98,7 @@
   "settings.not_saved": "บันทึกการเปลี่ยนแปลงนี้ไม่ได้ แต่ยังใช้ได้จนกว่าคุณจะปิด chela app",
   "setup_check.intro": "chela app ตรวจการตั้งค่าแล้วตอนเปิดแอป หากต้องการตรวจอีกครั้ง ให้ปิดแล้วเปิดแอปใหม่",
   "setup_check.checking": "กำลังตรวจการตั้งค่า…",
+  "setup_check.unavailable": "ไม่มีผลการตรวจการตั้งค่า",
   "setup_check.state.ok": "ผ่าน",
   "setup_check.state.warn": "คำเตือน",
   "setup_check.state.fail": "พบปัญหา",

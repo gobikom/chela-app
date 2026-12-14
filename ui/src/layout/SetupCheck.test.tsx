@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ManagedApp } from "../ManagedApp";
 import i18n from "../i18n";
 import th from "../i18n/th.json";
@@ -21,7 +21,9 @@ const panel = () => within(screen.getByRole("tabpanel", { name: i18n.t("settings
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 
-async function settings(frame: object) {
+afterEach(() => vi.unstubAllGlobals());
+
+async function settings(frame?: object) {
   const sockets = new Map<string, FixtureSocket>();
   const open = (url: string) => {
     const socket = new FixtureSocket();
@@ -30,39 +32,70 @@ async function settings(frame: object) {
   };
   render(<ManagedApp token="fixture" open={open} />);
   const manager = sockets.get("/manage")!;
-  act(() => manager.frame(frame));
+  if (frame) act(() => manager.frame(frame));
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   return { user, manager, taskSocket: sockets.get(`/task/${task}/ws`) };
 }
 
 async function setup(frame = withChecks) {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
   const view = await settings(frame);
   await view.user.click(screen.getByRole("tab", { name: "Setup check" }));
   return view;
 }
 
-it("shows four tabs on a managed web host without the key, even while disconnected", async () => {
-  const { manager } = await settings(snapshot);
+it.each([snapshot, withChecks])("shows four tabs in web Settings even if the host publishes results ($setup_check)", async (frame) => {
+  const { manager } = await settings(frame);
   expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["AI services", "Safety", "Language & display", "About"]);
   act(() => manager.close());
   expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab")).toHaveLength(4);
 });
 
-it("shows a native waiting row until the second snapshot, without calling IPC", async () => {
+it("ends Checking on a native host whose snapshots omit setup check, but accepts a later publication", async () => {
   const invoke = vi.fn();
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-  try {
-    const { manager, user } = await settings(snapshot);
-    await user.click(screen.getByRole("tab", { name: "Setup check" }));
-    expect(panel().getByRole("status")).toHaveTextContent("Checking…");
-    expect(panel().getAllByRole("listitem")).toHaveLength(1);
-    act(() => manager.frame(withChecks));
-    expect(panel().getAllByRole("listitem")).toHaveLength(5);
-    expect(invoke).not.toHaveBeenCalled();
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  const { manager, user } = await settings();
+  await user.click(screen.getByRole("tab", { name: "Setup check" }));
+  expect(panel().queryByText("Checking…")).toBeNull();
+  act(() => manager.onopen?.());
+  expect(panel().getByText("Checking…")).toBeVisible();
+  expect(panel().queryByText(/Checked when chela app started/)).toBeNull();
+
+  act(() => manager.frame(snapshot));
+  expect(panel().queryByText("Checking…")).toBeNull();
+  expect(panel().getByText("Setup check results aren't available.")).toBeVisible();
+  expect(panel().queryByText(/Checked when chela app started/)).toBeNull();
+  expect(panel().getByText("chela app is connected.")).toBeVisible();
+
+  act(() => manager.frame(withChecks));
+  expect(panel().getAllByRole("listitem")).toHaveLength(5);
+  expect(panel().getByText(/Checked when chela app started/)).toBeVisible();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("ends Checking and shows the lost connection if the socket closes before the first snapshot", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  const { manager, user } = await settings();
+  act(() => manager.onopen?.());
+  await user.click(screen.getByRole("tab", { name: "Setup check" }));
+  expect(panel().getByText("Checking…")).toBeVisible();
+  act(() => manager.close());
+  expect(panel().queryByText("Checking…")).toBeNull();
+  expect(panel().getByText("chela app lost its connection.")).toBeVisible();
+});
+
+it("lets the keyboard reach a read-only Setup check panel and return to its tab", async () => {
+  const { user } = await setup();
+  await user.click(screen.getByRole("tab", { name: "Language & display" }));
+  await user.keyboard("{ArrowRight}");
+  const tab = screen.getByRole("tab", { name: "Setup check", selected: true });
+  const readOnlyPanel = screen.getByRole("tabpanel", { name: "Setup check" });
+  expect(tab).toHaveFocus();
+  await user.tab();
+  expect(readOnlyPanel).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(tab).toHaveFocus();
 });
 
 it("shows five passing rows in order, then translates the open panel to Thai", async () => {
@@ -82,8 +115,9 @@ it("keeps launch facts on socket close and updates the live connection row", asy
   const { manager } = await setup();
   const before = panel().getAllByRole("listitem").slice(0, 4).map((row) => row.textContent);
   act(() => manager.close());
-  expect(await panel().findByText("chela app lost its connection.")).toBeVisible();
-  expect(panel().getByRole("status")).toHaveTextContent("❌Problem: Connection");
+  expect(panel().getByText("chela app lost its connection.")).toBeVisible();
+  expect(panel().queryByRole("status")).toBeNull();
+  expect(screen.getAllByRole("status").filter((notice) => notice.textContent?.includes("Reconnecting to task controls…"))).toHaveLength(1);
   expect(panel().getAllByRole("listitem").slice(0, 4).map((row) => row.textContent)).toEqual(before);
 });
 
@@ -98,7 +132,12 @@ it("warns for the visible task's sign-in failure; the button only selects and fo
   const row = button.closest("li")!;
   expect(row).toHaveTextContent("⚠️Warning:");
   expect(row).toHaveTextContent("Your last task needed a sign-in.");
-  await user.click(button);
+  screen.getByRole("tab", { name: "Setup check" }).focus();
+  await user.tab();
+  expect(screen.getByRole("tabpanel", { name: "Setup check" })).toHaveFocus();
+  await user.tab();
+  expect(button).toHaveFocus();
+  await user.keyboard("{Enter}");
   expect(screen.getByRole("tabpanel", { name: "AI services" })).toBeVisible();
   expect(screen.getByRole("tab", { name: "AI services" })).toHaveFocus();
   expect(manager.sent).toEqual([]);

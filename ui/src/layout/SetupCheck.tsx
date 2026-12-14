@@ -8,7 +8,7 @@ import { CARD, NOTE } from "./screen";
 
 type LinkStatus = ManagementState["status"];
 type CheckState = SetupFacts["chela"]["state"];
-export const SetupCheckContext = createContext<Pick<ManagementState, "setupCheck" | "status"> | null>(null);
+export const SetupCheckContext = createContext<Pick<ManagementState, "setupCheck" | "status" | "firstSnapshotPending"> | null>(null);
 
 const ICON: Record<CheckState, string> = { ok: "✅", warn: "⚠️", fail: "❌" };
 const CONNECTION = {
@@ -18,13 +18,13 @@ const CONNECTION = {
   failed: { state: "fail", code: "lost" },
 } as const;
 
-function CheckRow({ state, title, label, hint, live, children }: {
-  state: CheckState; title: string; label: string; hint?: string; live?: boolean; children?: ReactNode;
+function CheckRow({ state, title, label, hint, children }: {
+  state: CheckState; title: string; label: string; hint?: string; children?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
     <li data-row>
-      <div role={live ? "status" : undefined} className="flex min-h-[58px] items-start gap-3 px-4 py-3 text-sm">
+      <div className="flex min-h-[58px] items-start gap-3 px-4 py-3 text-sm">
         <span aria-hidden="true" className="w-6 shrink-0 text-center">{ICON[state]}</span>
         <span className="sr-only">{t(`setup_check.state.${state}`)}: </span>
         <div className="grid min-w-0 flex-1 gap-x-3 gap-y-0.5 [overflow-wrap:anywhere] sm:grid-cols-[9rem_minmax(0,1fr)] [&:lang(th)]:leading-relaxed">
@@ -40,20 +40,18 @@ function CheckRow({ state, title, label, hint, live, children }: {
   );
 }
 
-export function SetupCheck({ check, status, onOpenAi }: {
-  check: SetupFacts | null; status: LinkStatus; onOpenAi: () => void;
+export function SetupCheck({ check, status, pending, onOpenAi }: {
+  check: SetupFacts | null; status: LinkStatus; pending: boolean; onOpenAi: () => void;
 }) {
   const { t } = useTranslation();
   const { failure } = useVisibleTask();
   const connection = CONNECTION[status];
   return (
     <>
-      <p className={NOTE}>{t("setup_check.intro")}</p>
+      <p className={NOTE}>{t(check ? "setup_check.intro" : pending ? "setup_check.checking" : "setup_check.unavailable")}</p>
       {/* Explicit role keeps list semantics in Safari when Tailwind removes the bullets. */}
       <ul role="list" className={CARD}>
-        {check === null ? (
-          <li><p role="status" className="px-4 py-3 text-sm text-muted">{t("setup_check.checking")}</p></li>
-        ) : (() => {
+        {check && (() => {
           const { chela, config, signIn, folder } = check;
           const { major, minor, patch } = chela.version;
           const needsSignIn = failure === "sign_in_required";
@@ -73,12 +71,13 @@ export function SetupCheck({ check, status, onOpenAi }: {
               <CheckRow title={t("setup_check.folder.title")} state={folder.state}
                 label={t(`setup_check.folder.${folder.code}`)}
                 hint={folder.state === "ok" ? undefined : t(`setup_check.folder.${folder.code}_fix`)} />
-              <CheckRow title={t("setup_check.bridge.title")} state={connection.state} live
-                label={t(`setup_check.bridge.${connection.code}`)}
-                hint={connection.state === "ok" ? undefined : t(`setup_check.bridge.${connection.code}_fix`)} />
             </>
           );
         })()}
+        {/* ManagedApp's notice is the live announcer for connection changes. */}
+        <CheckRow title={t("setup_check.bridge.title")} state={connection.state}
+          label={t(`setup_check.bridge.${connection.code}`)}
+          hint={connection.state === "ok" ? undefined : t(`setup_check.bridge.${connection.code}_fix`)} />
       </ul>
     </>
   );
