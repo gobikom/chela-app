@@ -92,6 +92,8 @@
   "settings.safety": "Safety",
   "settings.safety_hint": "Applies to new tasks. Tasks already open keep their setting.",
   "settings.remembered": "chela app remembers these choices next time you open it.",
+  "settings.notifications": "Notifications in the background",
+  "settings.notifications_hint": "Shows a notice when a task needs you while the app is in the background. If nothing appears, allow chela app in System Settings › Notifications.",
   "settings.not_saved": "Couldn't save this change. It works until you close chela app.",
   "safety.read_only": "Read only",
   "safety.read_only_desc": "Can look at files in the work folder, but can't change, move or delete them.",

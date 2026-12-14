@@ -27,10 +27,10 @@ class FixtureSocket {
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
-type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean; first_run?: boolean; theme?: Theme | null; text_size?: TextSize | null };
+type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean; first_run?: boolean; theme?: Theme | null; text_size?: TextSize | null; notifications?: boolean | null };
 const NONE: Prefs = { language: null, sandbox: null, model: null, model_reset: false };
 /** The wire object: `first_run` defaults to false (item 7). */
-const wire = (prefs: Prefs) => ({ first_run: false, theme: null, text_size: null, ...prefs });
+const wire = (prefs: Prefs) => ({ first_run: false, theme: null, text_size: null, notifications: null, ...prefs });
 
 function setup(preferences: Prefs | null = NONE, sandboxChoice = true) {
   let socket: FixtureSocket | undefined;
@@ -61,7 +61,7 @@ beforeEach(async () => {
 afterEach(() => applyAppearance({ theme: null, size: null }));
 
 it("fills appearance from snapshots and defaults a missing saved theme to Dark", () => {
-  const { snapshot } = setup({ ...NONE, theme: "light", text_size: "l" });
+  const { snapshot } = setup({ ...NONE, theme: "light", text_size: "l", notifications: true });
   const html = document.documentElement;
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "l");
@@ -83,7 +83,7 @@ it("applies local appearance immediately, saves it, and keeps touched fields aft
     </>;
   }
   const save = vi.fn(() => "sent" as const);
-  const host: Preferences = { language: null, sandbox: null, model: GPT.id, modelReset: false, firstRun: false, theme: "dark", textSize: "m" };
+  const host: Preferences = { language: null, sandbox: null, model: GPT.id, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
   const tree = (preferences = host, outcome: PreferenceOutcome | null = null) => (
     <SafetyModeProvider mode="choose">
       <ModelCatalogProvider models={[{ ...GPT, provider: "chatgpt" }]} defaultModel={GPT.id}>
@@ -97,14 +97,14 @@ it("applies local appearance immediately, saves it, and keeps touched fields aft
   const html = document.documentElement;
   await go("Theme fixture");
   expect(html).toHaveAttribute("data-theme", "light");
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m" });
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null });
   rerender(tree({ ...host, textSize: "l" }, "denied"));
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "l");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
   await go("Size fixture");
   expect(html).toHaveAttribute("data-text-size", "s");
-  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s" });
+  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s", notifications: null });
   rerender(tree(host, "accepted"));
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "s");
@@ -120,11 +120,40 @@ it("applies the Theme radio immediately, sends the full save, and keeps the choi
   expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
   await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "m" }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
   snapshot(NONE);
   answer(management, "denied");
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
+});
+
+it("queues the latest notifications choice and keeps it after a stale snapshot and denial", async () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <>
+      <button onClick={() => prefs.change({ notifications: !prefs.notifications })}>{prefs.notifications ? "On" : "Off"}</button>
+      {prefs.notSavedSettings && <output>{en["settings.not_saved"]}</output>}
+    </>;
+  }
+  const host: Preferences = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
+  const tree = (notifications: boolean | null, inFlight = false, outcome: PreferenceOutcome | null = null) => (
+    <PreferencesProvider preferences={{ ...host, notifications }} saving={false} inFlight={inFlight} outcome={outcome} save={save}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(null));
+  expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
+  rerender(tree(true, true));
+  await go("On");
+  await go("Off");
+  await go("On");
+  save.mockClear().mockReturnValue("sent");
+  rerender(tree(true));
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false });
+  rerender(tree(true, false, "denied"));
+  expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
@@ -138,7 +167,7 @@ it("applies the Text size radio immediately and preserves it through a stale sna
   snapshot({ ...NONE, theme: "light", text_size: "s" });
   await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
   expect(document.documentElement).toHaveAttribute("data-text-size", "l");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "l" }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
   snapshot(NONE);
   answer(management, "denied");
   expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
@@ -171,13 +200,13 @@ it("does not override a control the user changed; later snapshots still fill the
 });
 
 it("saves the full set on each change, with untouched fields taken from the snapshot", async () => {
-  const { management } = setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false, theme: "light", text_size: "l" });
+  const { management } = setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false, theme: "light", text_size: "l", notifications: true });
   await go("ตั้งค่า");
   await tab("ความปลอดภัย");
   await userEvent.setup().click(screen.getByRole("radio", { name: /แก้ไขได้เฉพาะในโฟลเดอร์งาน/ }));
   const [save] = saves(management);
-  expect(Object.keys(save!).sort()).toEqual(["language", "model", "request", "sandbox", "text_size", "theme", "type"]);
-  expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id, theme: "light", text_size: "l" });
+  expect(Object.keys(save!).sort()).toEqual(["language", "model", "notifications", "request", "sandbox", "text_size", "theme", "type"]);
+  expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id, theme: "light", text_size: "l", notifications: true });
 });
 
 it("sends the default model as null and a language change as its code", async () => {

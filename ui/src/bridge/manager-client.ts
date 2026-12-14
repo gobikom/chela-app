@@ -230,7 +230,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
 
   const send = (command: Command) => transmit(command) === "sent";
 
-  function savePreferences({ language, sandbox, model, theme, textSize }: SavedPreferences): SaveResult {
+  function savePreferences({ language, sandbox, model, theme, textSize, notifications }: SavedPreferences): SaveResult {
     if (ended) return "offline";
     if (state.status !== "ready" || !ws) {
       publish({ preferenceOutcome: "not_sent" });
@@ -240,7 +240,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       publish({ preferenceOutcome: "not_sent" });
       return "unsupported";
     }
-    return transmit({ type: "preferences", request: newRequest(), language, sandbox, model, theme, text_size: textSize });
+    return transmit({ type: "preferences", request: newRequest(), language, sandbox, model, theme, text_size: textSize, notifications });
   }
 
   dial();

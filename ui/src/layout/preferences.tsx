@@ -6,11 +6,12 @@ import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/
 import { useModelChoice } from "./model-choice";
 import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
-type Control = "language" | "sandbox" | "model" | "theme" | "textSize";
+type Control = "language" | "sandbox" | "model" | "theme" | "textSize" | "notifications";
 /** What a control just changed to. A model is its id; the default model is sent as null. */
-type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize };
+type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean };
 
 type Api = {
+  notifications: boolean;
   theme: Theme;
   textSize: TextSize;
   /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
@@ -72,6 +73,8 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const applied = useRef<string | null>(null);
   const [theme, setTheme] = useState(currentTheme);
   const [textSize, setTextSize] = useState(currentTextSize);
+  const [localNotifications, setLocalNotifications] = useState<boolean>();
+  const notifications = localNotifications ?? (preferences?.notifications === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [modelPicked, setModelPicked] = useState(false);
   const [seen, setSeen] = useState(false);
@@ -127,6 +130,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       model: touched.current.has("model") ? values.current.model ?? null : held.model,
       theme: touched.current.has("theme") ? values.current.theme ?? null : held.theme,
       textSize: touched.current.has("textSize") ? values.current.textSize ?? null : held.textSize,
+      notifications: values.current.notifications ?? held.notifications,
     });
     if (result === "busy") return; // another command is pending: try again when it ends
     queued.current = null;
@@ -177,6 +181,11 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       values.current.textSize = next.textSize;
       setTextSize(next.textSize);
     }
+    if (next.notifications !== undefined) {
+      controls.add("notifications");
+      values.current.notifications = next.notifications;
+      setLocalNotifications(next.notifications);
+    }
     applyAppearance({ theme: next.theme, size: next.textSize });
     queued.current = controls;
     flush();
@@ -184,6 +193,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
 
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
+    notifications,
     theme,
     textSize,
     change,
@@ -195,6 +205,6 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     replaying,
     replay,
     opener,
-  }), [hasPreferences, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }
