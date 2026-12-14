@@ -85,6 +85,28 @@ it("a suggestion card fills the draft and focuses it; it sends nothing", async (
   expect(management.sent).toHaveLength(0);
 });
 
+it("the Simplified Chinese translation starter drafts a request for one document", async () => {
+  await i18n.changeLanguage("zh-Hans");
+  const { management } = managed({}, []);
+  await user().click(screen.getByRole("button", { name: /^翻译文档/ }));
+  const draft = screen.getByRole("textbox", { name: i18n.t("chat.input_label") });
+  expect(draft).toHaveValue("请翻译此文件夹中的那份文档：泰语译成英语，英语译成泰语。");
+  expect(draft).toHaveFocus();
+  expect(management.sent).toHaveLength(0);
+});
+
+it("the Simplified Chinese Skills chip names the actual Customize destination", async () => {
+  await i18n.changeLanguage("zh-Hans");
+  managed({}, []);
+  expect(screen.getByRole("button", { name: "个性化" })).toBeVisible();
+  const u = user();
+  const chip = screen.getByRole("button", { name: "技能" });
+  await u.hover(chip);
+  expect(chip.querySelector('[data-tip][data-shown="true"]')).toHaveAttribute("data-label", "打开「个性化」›「技能」");
+  await u.click(chip);
+  expect(screen.getByRole("tab", { name: "技能", selected: true })).toBeVisible();
+});
+
 it("Send is disabled with a reason while the draft is empty, and no folder is a reason too", async () => {
   const { management } = managed({ recent_folders: [] });
   const u = user();

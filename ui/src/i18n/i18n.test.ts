@@ -46,6 +46,9 @@ describe("i18n", () => {
       if (lang !== "en") expect(value, key).not.toMatch(/Bridge|chela-app/);
     }
   });
+  it("describes an API key documentation address in Simplified Chinese without asking users to open a link", () => {
+    expect(resources["zh-Hans"].translation["ai.signin.api_key_copy"]).toBe("以下地址提供设置 API 密钥的说明：");
+  });
   it("uses the Thai glossary (v6 P0-9, plan Q13) and plain words, never the older or technical terms", () => {
     // Connectors → การเชื่อมต่อ; Read only → ดูได้อย่างเดียว; Skills → สกิล; Instructions → คำสั่งประจำ; sign in → เข้าสู่ระบบ;
     // approval → อนุญาต; the bridge is never named to the user.

@@ -406,8 +406,8 @@ describe("running", () => {
     expect(localStorage.getItem("lang")).toBe("en");
   });
 
-  it("switches from Japanese to the English option tagged for an English voice", async () => {
-    await i18n.changeLanguage("ja");
+  it.each(["ja", "zh-Hans"])("switches from %s to the English option tagged for an English voice", async (lang) => {
+    await i18n.changeLanguage(lang);
     shell();
     const user = userEvent.setup();
     await user.click(searchButton());

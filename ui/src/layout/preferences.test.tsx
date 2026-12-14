@@ -8,7 +8,7 @@ import { applyAppearance, type Theme, type TextSize } from "../appearance";
 import { PreferencesProvider, usePreferences } from "./preferences";
 import { ModelCatalogProvider } from "./model-choice";
 import { SafetyModeProvider } from "./safety";
-import i18n from "../i18n";
+import i18n, { OFFERED } from "../i18n";
 import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -187,23 +187,42 @@ it("fills language, Safety and model from the first snapshot", async () => {
   expect(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ })).toHaveValue(GPT.id);
 });
 
-it("preserves an untouched host language without applying or offering it in Settings", async () => {
-  const { management, snapshot } = setup({ ...NONE, language: "th" });
-  snapshot({ ...NONE, language: "zh-Hans", theme: "light" });
+it("preserves an untouched host language across an unrelated Safety save", async () => {
+  const { management, snapshot } = setup({ ...NONE, language: "zh-Hans", theme: "light" });
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
-  await go(th["rail.settings"]);
-  await tab(th["settings.tab.display"]);
-  const menu = screen.getByRole("combobox", { name: th["lang.label"] }) as HTMLSelectElement;
-  expect(menu).toHaveValue("th");
-  expect(Array.from(menu.options, ({ value }) => value)).toEqual(["en", "th", "ja"]);
-  await tab(th["settings.tab.safety"]);
-  await userEvent.setup().click(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ }));
+  await go(i18n.t("rail.settings"));
+  await tab(i18n.t("settings.tab.safety"));
+  await userEvent.setup().click(screen.getByRole("radio", { name: /仅查看/ }));
   expect(saves(management)).toMatchObject([{ language: "zh-Hans", sandbox: "read-only" }]);
   answer(management, "accepted");
   snapshot({ ...NONE, language: "zh-Hans", sandbox: "read-only", theme: "light" });
-  expect(i18n.language).toBe("th");
-  expect(document.documentElement).toHaveAttribute("lang", "th");
-  expect(localStorage.getItem("lang")).toBe("th");
+  expect(i18n.language).toBe("zh-Hans");
+  expect(document.documentElement).toHaveAttribute("lang", "zh-Hans");
+  expect(localStorage.getItem("lang")).toBe("zh-Hans");
+});
+
+it("does not apply an unoffered host locale but still round-trips it on unrelated saves", async () => {
+  // Model an older UI build with fewer offered locales, without changing the wire catalogue.
+  const offered = OFFERED as string[];
+  const index = offered.indexOf("zh-Hans");
+  expect(index).toBeGreaterThanOrEqual(0);
+  offered.splice(index, 1);
+  try {
+    const { management, snapshot } = setup({ ...NONE, language: "th" });
+    snapshot({ ...NONE, language: "zh-Hans", theme: "light" });
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
+    expect(i18n.language).toBe("th");
+    expect(localStorage.getItem("lang")).toBe("th");
+    await go(th["rail.settings"]);
+    await tab(th["settings.tab.display"]);
+    expect(screen.getByRole("combobox", { name: th["lang.label"] })).toHaveValue("th");
+    expect(screen.queryByRole("option", { name: th["settings.lang_zh_hans"] })).not.toBeInTheDocument();
+    await tab(th["settings.tab.safety"]);
+    await userEvent.setup().click(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ }));
+    expect(saves(management)).toMatchObject([{ language: "zh-Hans", sandbox: "read-only" }]);
+  } finally {
+    offered.splice(index, 0, "zh-Hans");
+  }
 });
 
 it("applies saved Japanese from the host", () => {
