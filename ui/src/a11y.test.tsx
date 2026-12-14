@@ -1,12 +1,12 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-// Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in EN and TH. color-contrast is not
+// Permanent axe check (WCAG 2.0/2.1 A/AA) over every screen and state, in every offered language. Color-contrast is not
 // measured here (jsdom has no layout): see theme.test.ts for the token math.
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyAppearance } from "./appearance";
 import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
-import i18n from "./i18n";
+import i18n, { OFFERED } from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
 import { createTaskStore } from "./bridge/store";
@@ -68,7 +68,7 @@ const check = () => expectNoA11yViolations(document.body);
 const ipc = window as unknown as { __TAURI_INTERNALS__?: unknown };
 const stubIpc = (invoke: () => Promise<unknown>) => { ipc.__TAURI_INTERNALS__ = { invoke }; };
 
-describe.each(["en", "th"])("axe (%s)", (lang) => {
+describe.each(OFFERED)("axe (%s)", (lang) => {
   beforeEach(async () => {
     localStorage.clear();
     await i18n.changeLanguage(lang);
@@ -608,13 +608,19 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       await u.click(screen.getByRole("button", { name: i18n.t("welcome.continue") }));
       const choose = screen.getByRole("button", { name: i18n.t("newtask.choose") });
       await check();
-      await u.click(choose);
-      screen.getByRole("alert");
-      // Also the picker's cooldown (#242): disabled, with the wait reason.
-      screen.getByText(i18n.t("newtask.picker_wait"));
-      await check();
+      vi.useFakeTimers();
+      try {
+        await act(async () => { fireEvent.click(choose); });
+        expect(screen.getByRole("alert")).toBeVisible();
+        expect(screen.getByText(i18n.t("newtask.picker_wait"))).toBeVisible();
+        expect(choose).toBeDisabled();
+        act(() => vi.advanceTimersByTime(PICKER_COOLDOWN_MS + 10));
+        expect(choose).toBeEnabled();
+      } finally {
+        vi.useRealTimers(); // axe uses real timers
+      }
+      await check(); // failed pick, after the controlled cooldown
       pick = () => Promise.resolve("/Users/a/shop2");
-      await act(async () => { await new Promise((r) => setTimeout(r, PICKER_COOLDOWN_MS + 50)); });
       await u.click(choose);
       screen.getByText(i18n.t("welcome.folder_chosen"));
       await check();
@@ -624,7 +630,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("ctx.folder_label")}:`) }));
       await u.click(screen.getByRole("button", { name: i18n.t("ctx.choose") }));
       screen.getByText(i18n.t("newtask.picker_failed"));
       // Also the picker's cooldown (#242): Choose folder… disabled, with the wait reason.
@@ -660,7 +666,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("ctx.folder_label")}:`) }));
       screen.getByRole("dialog");
       await check();
     });
@@ -668,7 +674,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed({ ...choice, recent_folders: [] });
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Folder for this task|โฟลเดอร์ของงานนี้):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("ctx.folder_label")}:`) }));
       await u.click(screen.getByRole("button", { name: i18n.t("ctx.use_path") }));
       screen.getByRole("alert");
       await check();
@@ -677,7 +683,7 @@ describe.each(["en", "th"])("axe (%s)", (lang) => {
       managed();
       const u = userEvent.setup();
       await u.click(plusButton());
-      await u.click(screen.getByRole("button", { name: /^(Model|โมเดล):/ }));
+      await u.click(screen.getByRole("button", { name: (name) => name.startsWith(`${i18n.t("model.chip_label")}:`) }));
       screen.getByRole("dialog");
       await check();
     });

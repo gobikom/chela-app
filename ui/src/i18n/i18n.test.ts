@@ -1,3 +1,4 @@
+import { parse } from "postcss";
 import { describe, expect, it } from "vitest";
 import { PREFERENCE_LANGUAGES, SETUP_CODES } from "../bridge/management";
 import i18n, { OFFERED, resources } from "./index";
@@ -80,8 +81,27 @@ describe("i18n", () => {
     const css = readFileSync("src/index.css", "utf8");
     expect(css).toMatch(/:lang\(ja\) body,\s*body:lang\(ja\)\s*\{\s*font-family: "Hiragino Sans",[^;]*"Noto Sans CJK JP"[^;]*system-ui, sans-serif;/);
     expect(css).toMatch(/:lang\(zh-Hans\) body,\s*body:lang\(zh-Hans\)\s*\{\s*font-family: "PingFang SC",[^;]*"Noto Sans CJK SC"[^;]*system-ui, sans-serif;/);
-    for (const source of [css, readFileSync("index.html", "utf8"), readFileSync("src/main.tsx", "utf8")]) {
-      expect(source).not.toMatch(/fonts\.(?:googleapis|gstatic)|https?:\/\/|@fontsource\/noto-sans-(?:jp|sc)/i);
+    const html = new DOMParser().parseFromString(readFileSync("index.html", "utf8"), "text/html");
+    const main = readFileSync("src/main.tsx", "utf8");
+    const remote = /^(?:https?:)?\/\//i;
+    const bundled = /@fontsource\/(?:variable-)?noto-sans-(?:cjk|jp|sc)\b/i;
+    const checkFontSource = (path: string) => {
+      expect(path.trim()).not.toMatch(remote);
+      expect(path).not.toMatch(bundled);
+    };
+    for (const link of html.querySelectorAll('link[rel~="stylesheet"]')) checkFontSource(link.getAttribute("href") ?? "");
+    for (const match of main.matchAll(/^\s*import\s+(?:[^\n]*?\sfrom\s+)?["']([^"']+)["']/gm)) {
+      const path = match[1]!;
+      if (/\.css(?:[?#]|$)/i.test(path) || bundled.test(path)) checkFontSource(path);
+    }
+    for (const source of [css, ...Array.from(html.querySelectorAll("style"), (style) => style.textContent ?? "")]) {
+      const stylesheet = parse(source);
+      stylesheet.walkAtRules(/^import$/i, ({ params }) => checkFontSource(params.replace(/^(?:url\(\s*)?["']?/i, "")));
+      stylesheet.walkAtRules(/^font-face$/i, (rule) => {
+        rule.walkDecls(/^src$/i, ({ value }) => {
+          expect(value).not.toMatch(/\burl\s*\(/i); // First-party faces must not load assets, even relative URLs.
+        });
+      });
     }
   });
   it.each(["ja", "zh-Hans"] as const)("falls back from %s to English and then to the fixed key", async (lang) => {

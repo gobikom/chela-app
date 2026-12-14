@@ -127,6 +127,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     const controls = queued.current;
     const { preferences: held, mode: safetyMode, save: send } = latest.current;
     if (!controls || !held) return;
+    // Only offered choices enter values.current; untouched fields round-trip the wire-validated snapshot.
     const result = send({
       language: touched.current.has("language") ? values.current.language ?? null : held.language,
       sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
@@ -156,7 +157,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     // Before the first snapshot with preferences the touch and value are still recorded: the snapshot must not
     // override them, and one save goes out when the preferences arrive.
     const controls = queued.current ?? new Set<Control>();
-    if (next.language !== undefined) {
+    if (isOffered(next.language)) {
       touched.current.add("language");
       controls.add("language");
       values.current.language = next.language;

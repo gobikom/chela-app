@@ -40,7 +40,7 @@ const base: Status = {
   folder_confined: true,
 };
 
-async function open(page: Page, status: Status, lang: "en" | "th" | "zh-Hans") {
+async function open(page: Page, status: Status, lang: "en" | "th" | "ja" | "zh-Hans") {
   await page.route(`${ORIGIN}/**`, (route) => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const type = TYPES[name];
@@ -145,16 +145,20 @@ for (const size of SIZES) {
   }
 }
 
-test.describe("setup page on a Thai system", () => {
-  test.use({ locale: "th-TH" });
+for (const [locale, lang, title] of [["th-TH", "th", "ตั้งค่า chela-app"], ["ja-JP", "en", "Set up chela-app"]] as const) {
+  test.describe(`setup page on a ${locale} system`, () => {
+    test.use({ locale });
 
-  test("falls back to Thai when Simplified Chinese is saved", async ({ page }) => {
-    await open(page, base, "zh-Hans");
-    await expect(page.locator("#view-setup")).toBeVisible();
-    await expect(page.locator("#title")).toHaveText("ตั้งค่า chela-app");
-    await expect(page.locator("html")).toHaveAttribute("lang", "th");
+    for (const saved of ["ja", "zh-Hans"] as const) {
+      test(`falls back to ${lang} when ${saved} is saved`, async ({ page }) => {
+        await open(page, base, saved);
+        await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+        await expect(page.locator("#title")).toHaveText(title);
+        await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      });
+    }
   });
-});
+}
 
 test("setup page: enabled control borders reach 3:1 against both sides", async ({ page }) => {
   await open(page, base, "en");

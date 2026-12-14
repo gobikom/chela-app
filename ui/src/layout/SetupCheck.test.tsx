@@ -111,6 +111,17 @@ it("shows five passing rows in order, then translates the open panel to Thai", a
   rows.forEach((row, index) => expect(row).toHaveTextContent(expected[index]!));
 });
 
+it("keeps the Japanese Grok capability warning separate from sign-in status", async () => {
+  await setup({ ...withChecks, setup_check: {
+    ...checks,
+    chela: { state: "warn", code: "no_grok_login", version: { major: 1, minor: 50, patch: 0 } },
+  } });
+  await act(() => i18n.changeLanguage("ja"));
+  const [chelaRow, , signInRow] = panel().getAllByRole("listitem");
+  expect(chelaRow).toHaveTextContent("chela 1.50.0 はこのアプリで使えますが、バージョンが古いため、このバージョンが Grok のサインインに対応しているか、このアプリでは確認できません。");
+  expect(signInRow).toHaveTextContent(i18n.t("setup_check.sign_in.no_problem_seen"));
+});
+
 it("keeps launch facts on socket close and updates the live connection row", async () => {
   const { manager } = await setup();
   const before = panel().getAllByRole("listitem").slice(0, 4).map((row) => row.textContent);

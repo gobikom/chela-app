@@ -15,6 +15,7 @@ const LABEL_KEY = {
 
 /** The in-session cache read at start-up (i18n/index.ts). Storage can be blocked: the switch still works, it just is not remembered. */
 export function rememberLanguage(code: PreferenceLanguage) {
+  if (!isOffered(code)) return;
   try {
     localStorage.setItem("lang", code);
   } catch {
@@ -43,7 +44,7 @@ export function LanguageSwitch({ variant = "select", persist = true }: { variant
   const change = useLanguageChange(persist);
   const current = LANGS.find((code) => code === i18n.language) ?? "en";
   if (variant === "cards") {
-    // The first-run step 0: two big radios, each in its own language. The label is bilingual on purpose.
+    // The first-run step 0: radios in their own languages. The group label is bilingual on purpose.
     return (
       <div role="radiogroup" aria-label="Language / ภาษา" className="flex flex-col gap-2">
         {CARDS.map((l) => (
