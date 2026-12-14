@@ -190,6 +190,17 @@ it("shows warnings and failure hints without destructive advice; passes axe", as
   await expectNoA11yViolations(document.body);
 });
 
+it.each(["en", "th", "ja", "zh-Hans"])("says the settings file couldn't be checked, not that it changed (%s)", async (lang) => {
+  await setup({ ...withChecks, setup_check: { ...checks, config: { state: "warn", code: "unknown" } } });
+  await act(() => i18n.changeLanguage(lang));
+  const [, configRow] = panel().getAllByRole("listitem");
+  expect(configRow).toHaveTextContent(i18n.t("setup_check.state.warn"));
+  expect(configRow).toHaveTextContent(i18n.t("setup_check.config.unknown"));
+  expect(configRow).toHaveTextContent(i18n.t("setup_check.config.unknown_fix"));
+  expect(configRow).not.toHaveTextContent(i18n.t("setup_check.config.changed"));
+  expect(i18n.t("setup_check.config.unknown")).not.toBe("setup_check.config.unknown");
+});
+
 it("rejects a frame with a synthetic marker in each diagnostic string field and version part", async () => {
   const { manager } = await setup();
   const marker = "ac21_marker";

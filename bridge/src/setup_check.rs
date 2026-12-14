@@ -61,13 +61,15 @@ pub enum ConfigCode {
     Complete,
     DevEnv,
     Changed,
+    /// The settings file could not be checked in time; nothing is known about it.
+    Unknown,
 }
 
 impl ConfigCode {
     pub const fn state(self) -> State {
         match self {
             Self::Complete => State::Ok,
-            Self::DevEnv | Self::Changed => State::Warn,
+            Self::DevEnv | Self::Changed | Self::Unknown => State::Warn,
         }
     }
 }
@@ -204,12 +206,32 @@ mod tests {
     }
 
     #[test]
+    fn config_unknown_serializes_as_a_warning() {
+        let check = SetupCheck {
+            chela: ChelaCode::Works,
+            version: ChelaVersion {
+                major: 1,
+                minor: 51,
+                patch: 0,
+            },
+            config: ConfigCode::Unknown,
+            sign_in: SignInCode::NoProblemSeen,
+            folder: FolderCode::Ok,
+        };
+        assert_eq!(
+            to_value(check).unwrap()["config"],
+            json!({"state": "warn", "code": "unknown"})
+        );
+    }
+
+    #[test]
     fn setup_check_derives_each_state_from_its_code() {
         for chela in [ChelaCode::Works, ChelaCode::NoGrokLogin] {
             for config in [
                 ConfigCode::Complete,
                 ConfigCode::DevEnv,
                 ConfigCode::Changed,
+                ConfigCode::Unknown,
             ] {
                 for folder in [
                     FolderCode::Ok,

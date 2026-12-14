@@ -114,6 +114,8 @@
   "setup_check.config.dev_env_fix": "設定ファイルを使うには、この開発者向けバージョンに指定した外部設定を無効にしてください。",
   "setup_check.config.changed": "確認時に設定ファイルを使えませんでした。今開いているアプリは引き続き使えます。",
   "setup_check.config.changed_fix": "次回起動時に設定画面が開いたら、画面の案内に沿って設定を確認してください。",
+  "setup_check.config.unknown": "chela アプリは設定ファイルを最後まで確認できませんでした。今開いているアプリは引き続き使えます。",
+  "setup_check.config.unknown_fix": "もう一度確認するには、chela アプリを開き直してください。",
   "setup_check.sign_in.title": "サインイン",
   "setup_check.sign_in.no_problem_seen": "今のところサインインの問題は見つかっていません。chela アプリからサインインの状態を直接確認することはできません。",
   "setup_check.sign_in.last_task_needs_sign_in": "前回のタスクにはサインインが必要でした。",

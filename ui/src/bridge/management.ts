@@ -52,7 +52,7 @@ export type Preferences = {
 };
 export const SETUP_CODES = {
   chela: { works: "ok", no_grok_login: "warn" },
-  config: { complete: "ok", dev_env: "warn", changed: "warn" },
+  config: { complete: "ok", dev_env: "warn", changed: "warn", unknown: "warn" },
   signIn: { no_problem_seen: "ok" },
   folder: { ok: "ok", missing: "fail", not_writable: "fail", shared: "fail", refused: "fail", unknown: "warn" },
 } as const;

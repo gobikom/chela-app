@@ -114,6 +114,8 @@
   "setup_check.config.dev_env_fix": "如需使用设置文件，请停用为此开发版另外指定的设置。",
   "setup_check.config.changed": "应用检查时无法使用设置文件，但本次仍可继续使用应用。",
   "setup_check.config.changed_fix": "如果下次打开应用时出现设置窗口，请按提示检查设置。",
+  "setup_check.config.unknown": "chela 应用未能完成对设置文件的检查，但本次仍可继续使用应用。",
+  "setup_check.config.unknown_fix": "如需重新检查，请关闭后再打开 chela 应用。",
   "setup_check.sign_in.title": "登录",
   "setup_check.sign_in.no_problem_seen": "目前没有发现登录问题，但 chela 应用无法直接检查你是否已登录。",
   "setup_check.sign_in.last_task_needs_sign_in": "上一个任务需要先登录。",

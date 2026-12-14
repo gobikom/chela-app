@@ -7,10 +7,12 @@ use chela_bridge::{
 };
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConfigNow {
     Complete,
     Changed,
+    /// The check did not answer in time or its worker failed.
+    Unknown,
 }
 
 type FolderNow = FolderCode;
@@ -38,6 +40,7 @@ pub(crate) fn compute(inputs: &Inputs) -> Option<SetupCheck> {
         (false, _) => ConfigCode::DevEnv,
         (true, ConfigNow::Complete) => ConfigCode::Complete,
         (true, ConfigNow::Changed) => ConfigCode::Changed,
+        (true, ConfigNow::Unknown) => ConfigCode::Unknown,
     };
     Some(SetupCheck {
         chela,
@@ -92,7 +95,8 @@ fn folder_access(_: &Path) -> FolderNow {
     FolderCode::Unknown
 }
 
-async fn bounded_folder(check: impl FnOnce() -> FolderNow + Send + 'static) -> FolderNow {
+/// Runs one read-only check off the async runtime; a timeout or a failed worker yields `unknown`.
+async fn bounded<T: Send + 'static>(check: impl FnOnce() -> T + Send + 'static, unknown: T) -> T {
     match tokio::time::timeout(
         folder::CHECK_TIMEOUT,
         tauri::async_runtime::spawn_blocking(check),
@@ -102,9 +106,17 @@ async fn bounded_folder(check: impl FnOnce() -> FolderNow + Send + 'static) -> F
         Ok(Ok(now)) => now,
         Err(_) | Ok(Err(_)) => {
             warn_gather_failed();
-            FolderCode::Unknown
+            unknown
         }
     }
+}
+
+async fn bounded_folder(check: impl FnOnce() -> FolderNow + Send + 'static) -> FolderNow {
+    bounded(check, FolderCode::Unknown).await
+}
+
+async fn bounded_config(check: impl FnOnce() -> ConfigNow + Send + 'static) -> ConfigNow {
+    bounded(check, ConfigNow::Unknown).await
 }
 
 pub(crate) async fn gather(
@@ -118,14 +130,7 @@ pub(crate) async fn gather(
         if !reads_file {
             return ConfigNow::Changed; // Not inspected; compute selects DevEnv.
         }
-        let check = tauri::async_runtime::spawn_blocking(move || config_now(dir.as_deref()));
-        match tokio::time::timeout(folder::CHECK_TIMEOUT, check).await {
-            Ok(Ok(now)) => now,
-            _ => {
-                warn_gather_failed();
-                ConfigNow::Changed
-            }
-        }
+        bounded_config(move || config_now(dir.as_deref())).await
     };
     let (config, folder) = tokio::join!(config, bounded_folder(move || folder_now(&cwd)));
     compute(&Inputs {
