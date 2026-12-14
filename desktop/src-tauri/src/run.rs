@@ -137,13 +137,16 @@ fn native_theme(theme: Option<Theme>) -> Option<tauri::Theme> {
     }
 }
 
+const CHAT_BG_LIGHT: tauri::webview::Color = tauri::webview::Color(250, 250, 248, 255);
+const CHAT_BG_DARK: tauri::webview::Color = tauri::webview::Color(12, 12, 12, 255);
+
 fn chat_background(
     saved: Option<Theme>,
     system_theme: impl FnOnce() -> Option<tauri::Theme>,
 ) -> tauri::webview::Color {
     match native_theme(saved).or_else(system_theme) {
-        Some(tauri::Theme::Light) => tauri::webview::Color(250, 250, 248, 255),
-        _ => tauri::webview::Color(12, 12, 12, 255),
+        Some(tauri::Theme::Light) => CHAT_BG_LIGHT,
+        _ => CHAT_BG_DARK,
     }
 }
 
@@ -180,7 +183,23 @@ fn set_chat_background(chat: &WebviewWindow, color: tauri::webview::Color) {
 pub(crate) fn chat_theme_changed(handle: &AppHandle, reported: tauri::Theme) {
     let saved = managed(handle).appearance().0;
     if let Some(chat) = handle.get_webview_window("chat") {
-        match theme_change_action(saved, reported) {
+        let action = theme_change_action(saved, reported);
+        #[cfg(debug_assertions)]
+        {
+            let skipped =
+                matches!(action, Some(ThemeChange::Reassert(_))) && smoke_skip_theme_reassert();
+            if smoke_theme_trace_enabled() {
+                #[cfg(target_os = "linux")]
+                let gtk_dark = smoke_gtk_dark();
+                #[cfg(not(target_os = "linux"))]
+                let gtk_dark = None;
+                smoke_theme_status(&theme_trace(reported, action.as_ref(), skipped, gtk_dark));
+            }
+            if skipped {
+                return;
+            }
+        }
+        match action {
             Some(ThemeChange::Reassert(theme)) => set_chat_theme(&chat, Some(theme)),
             Some(ThemeChange::Background(color)) => set_chat_background(&chat, color),
             None => {}
@@ -1005,6 +1024,12 @@ fn reveal(handle: &AppHandle, port: u16, secret: Option<String>) {
     smoke_files(port, secret.as_deref());
     #[cfg(debug_assertions)]
     {
+        #[cfg(target_os = "linux")]
+        if smoke_theme_trace_enabled() {
+            let desired_dark = native_theme(managed(handle).appearance().0)
+                .map(|theme| theme == tauri::Theme::Dark);
+            smoke_theme_paint_watch(&chat, desired_dark);
+        }
         smoke_roundtrip(handle);
         smoke_multiple_tasks(handle);
     }
@@ -1531,6 +1556,93 @@ pub(crate) fn smoke_notice_status(line: &str) {
     if cfg!(debug_assertions) && std::env::var_os("CHELA_APP_SMOKE_NOTICE_TRACE").is_some() {
         smoke_status(line);
     }
+}
+
+#[cfg(debug_assertions)]
+fn smoke_theme_trace_enabled() -> bool {
+    std::env::var_os("CHELA_APP_SMOKE_THEME_TRACE").is_some()
+}
+
+#[cfg(debug_assertions)]
+fn smoke_theme_status(line: &str) {
+    if smoke_theme_trace_enabled() {
+        smoke_status(line);
+    }
+}
+
+#[cfg(debug_assertions)]
+fn smoke_skip_theme_reassert() -> bool {
+    std::env::var_os("CHELA_APP_SMOKE_SKIP_THEME_REASSERT").is_some()
+}
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+fn smoke_gtk_dark() -> Option<bool> {
+    use gtk::prelude::*;
+
+    gtk::Settings::default().map(|s| s.property("gtk-application-prefer-dark-theme"))
+}
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+fn smoke_theme_paint_watch(chat: &WebviewWindow, desired_dark: Option<bool>) {
+    use gtk::prelude::*;
+    use std::cell::Cell;
+
+    let Some(desired_dark) = desired_dark else {
+        return; // System follows the portal, so there is no fixed preference to watch.
+    };
+    let Some(clock) = chat
+        .gtk_window()
+        .ok()
+        .and_then(|window| window.frame_clock())
+    else {
+        smoke_theme_status("theme paint watch unavailable");
+        return;
+    };
+    let was_wrong = Cell::new(false);
+    clock.connect_after_paint(move |_| {
+        if let Some(dark) = smoke_gtk_dark() {
+            let wrong = dark != desired_dark;
+            if !was_wrong.replace(wrong) && wrong {
+                smoke_theme_status("theme paint wrong");
+            }
+        }
+    });
+    smoke_theme_status("theme paint watch on");
+}
+
+#[cfg(any(debug_assertions, test))]
+fn theme_trace(
+    reported: tauri::Theme,
+    action: Option<&ThemeChange>,
+    skipped: bool,
+    gtk_dark: Option<bool>,
+) -> String {
+    let label = |theme| {
+        if theme == tauri::Theme::Light {
+            "light"
+        } else {
+            "dark"
+        }
+    };
+    let reported = label(reported);
+    let gtk = match gtk_dark {
+        Some(true) => "dark",
+        Some(false) => "light",
+        None => "unknown",
+    };
+    let action = match action {
+        Some(ThemeChange::Reassert(theme)) => {
+            let suffix = if skipped { "-skipped" } else { "" };
+            return format!(
+                "theme event {reported} reassert-{}{suffix} gtk={gtk}",
+                label(*theme)
+            );
+        }
+        Some(ThemeChange::Background(color)) if *color == CHAT_BG_LIGHT => "background-light",
+        Some(ThemeChange::Background(_)) => "background-dark",
+        None => "none",
+    };
+    format!("theme event {reported} {action} gtk={gtk}")
 }
 
 pub(crate) fn smoke_failed_reveal() -> bool {
@@ -2091,6 +2203,75 @@ mod tests {
             (Some(Theme::System), None, dark),
         ] {
             assert_eq!(chat_background(saved, || os), expected);
+        }
+    }
+
+    #[test]
+    fn theme_trace_labels_each_action_and_gtk_value() {
+        use tauri::Theme::{Dark, Light};
+
+        for (reported, action, skipped, gtk, expected) in [
+            (
+                Light,
+                Some(ThemeChange::Reassert(Dark)),
+                false,
+                Some(false),
+                "theme event light reassert-dark gtk=light",
+            ),
+            (
+                Light,
+                Some(ThemeChange::Reassert(Dark)),
+                true,
+                Some(false),
+                "theme event light reassert-dark-skipped gtk=light",
+            ),
+            (
+                Dark,
+                Some(ThemeChange::Reassert(Light)),
+                false,
+                Some(true),
+                "theme event dark reassert-light gtk=dark",
+            ),
+            (
+                Dark,
+                Some(ThemeChange::Reassert(Light)),
+                true,
+                Some(true),
+                "theme event dark reassert-light-skipped gtk=dark",
+            ),
+            (
+                Dark,
+                None,
+                false,
+                Some(true),
+                "theme event dark none gtk=dark",
+            ),
+            (
+                Light,
+                Some(ThemeChange::Background(CHAT_BG_LIGHT)),
+                false,
+                Some(false),
+                "theme event light background-light gtk=light",
+            ),
+            (
+                Dark,
+                Some(ThemeChange::Background(CHAT_BG_DARK)),
+                false,
+                Some(true),
+                "theme event dark background-dark gtk=dark",
+            ),
+            (
+                Light,
+                None,
+                false,
+                None,
+                "theme event light none gtk=unknown",
+            ),
+        ] {
+            assert_eq!(
+                theme_trace(reported, action.as_ref(), skipped, gtk),
+                expected
+            );
         }
     }
 
