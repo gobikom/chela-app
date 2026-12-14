@@ -648,32 +648,42 @@ fn chela_stderr_and_its_end_reason_never_reach_the_bridge_stderr() {
         r#"printf '%s\n' '{"type":"process_end","reason":"ac21_marker"}'; exit 0"#,
     );
     let url_file = dir.path().join("launch.url");
+    let stderr_file = dir.path().join("stderr.log");
     let child = base(&chela, dir.path())
         .arg("--url-file")
         .arg(&url_file)
+        .stderr(std::fs::File::create(&stderr_file).unwrap())
         .spawn()
         .unwrap();
     let pid = child.id().to_string();
-    let mut announced = false;
-    for _ in 0..100 {
-        if std::fs::read_to_string(&url_file).is_ok_and(|c| c.ends_with('\n')) {
-            announced = true;
-            break;
+    let stop_logged = |stderr: &str| {
+        stderr
+            .lines()
+            .any(|line| line.contains("chela stopped") && line.contains("chela_ended"))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let observed = loop {
+        if std::fs::read_to_string(&stderr_file).is_ok_and(|stderr| stop_logged(&stderr))
+            && std::fs::read_to_string(&url_file).is_ok_and(|c| c.ends_with('\n'))
+        {
+            break true;
+        }
+        if std::time::Instant::now() >= deadline {
+            break false;
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    // The stop is logged after the owner's bounded exit wait; give it time before SIGTERM.
-    std::thread::sleep(Duration::from_millis(1500));
+    };
+    let announced = std::fs::read_to_string(url_file).is_ok_and(|c| c.ends_with('\n'));
     let _ = Command::new("kill").args(["-TERM", &pid]).status();
-    let out = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(announced, "{stderr}");
-    // Positive control: the stop was logged, with the fixed code.
+    let out = child.wait_with_output().unwrap(); // reap the child and collect piped stdout
+    let stderr = std::fs::read_to_string(stderr_file).unwrap();
+    assert!(observed, "the stop was not logged before SIGTERM");
+    assert!(announced, "the launch URL was not announced before SIGTERM");
+    assert!(stop_logged(&stderr), "expected the fixed stop code");
     assert!(
-        stderr.contains("chela stopped") && stderr.contains("chela_ended"),
-        "{stderr}"
+        !stderr.contains("ac21_marker"),
+        "chela's text reached stderr"
     );
-    assert!(!stderr.contains("ac21_marker"), "{stderr}");
     assert!(!stdout_text(&out).contains("ac21_marker"));
 }
 

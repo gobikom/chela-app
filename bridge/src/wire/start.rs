@@ -1057,14 +1057,11 @@ pwd -P > ran
         assert!(!drain.is_finished(), "the drain must run while chela lives");
         drop(wire); // what the driver's end does: chela is stopped and `Input` drops
         let _ = lifecycle::observe(&observer, Duration::from_secs(5)).await;
-        let mut finished = false;
-        for _ in 0..100 {
-            if drain.is_finished() {
-                finished = true;
-                break;
-            }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !drain.is_finished() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let finished = drain.is_finished();
         // Clean up the grandchild this test started (its own pid only, never a pattern).
         if let Ok(pid) = std::fs::read_to_string(&grandchild) {
             let pid = pid.trim();
