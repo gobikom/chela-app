@@ -417,3 +417,32 @@ it("renders the three new strings in Thai", async () => {
   await tab("บริการ AI");
   expect(screen.getByText(th["ai.saved_model_gone"])).toBeInTheDocument();
 });
+
+it("shows the save-failure notice outside Settings, only once on Settings, and clears it after a later accepted save", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await go("Settings");
+  await tab("Safety");
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  answer(management, "denied");
+  // On Settings its own line is the only one.
+  expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
+  await go("Changes");
+  // On another screen the app-level notice carries it (it is mounted under the providers it needs).
+  const notice = screen.getByText(en["settings.not_saved"]);
+  expect(notice.closest("[role=status]")).toHaveClass("text-warn");
+  expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
+  await go("Settings");
+  expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
+  await tab("Safety");
+  await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
+  answer(management, "accepted");
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  await go("Changes");
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
+it("shows no save-failure notice when the host cannot save preferences", async () => {
+  setup(null);
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});

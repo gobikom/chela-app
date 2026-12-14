@@ -6,6 +6,7 @@ import { ManagedDeck } from "./layout/ManagedDeck";
 import { ModelCatalogProvider } from "./layout/model-choice";
 import { Palette } from "./layout/Palette";
 import { PreferencesProvider } from "./layout/preferences";
+import { PreferenceSaveNotice } from "./layout/SaveNotice";
 import { SafetyModeProvider } from "./layout/safety";
 import { SetupCheckContext } from "./layout/SetupCheck";
 import { Button } from "./ui/Button";
@@ -55,6 +56,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
           state.outcome && state.outcome !== "accepted" && !inline(state.outcome) && t(`tabs.manager.${state.outcome}`),
         ].filter(Boolean).join(" ")}
       </p>
+      <PreferenceSaveNotice />
       {state.status === "failed" && (
         <div className="shrink-0 px-5 pb-1">
           <Button variant="ghost" onClick={() => {
