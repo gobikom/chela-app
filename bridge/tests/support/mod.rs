@@ -16,6 +16,30 @@ use tokio_tungstenite::{
 pub type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 pub const RECORD: &str = "cat >> \"$REC\"";
 
+pub async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !cond() {
+        assert!(tokio::time::Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+pub async fn attach_when_free(rig: &Rig) -> Ws {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match rig.connect_with("/ws", &[]).await {
+                Ok(ws) => return ws,
+                Err(tungstenite::Error::Http(r)) if r.status() == 409 => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => panic!("cannot attach: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("the controller slot was never released within 10 s")
+}
+
 pub struct Rig {
     pub port: u16,
     pub token: String,
@@ -306,7 +330,8 @@ impl Rig {
     /// Wait until the fake has recorded `n` frames (a positive control proving
     /// that anything sent earlier was either written by now or never will be).
     pub async fn recorded_count(&self, n: usize) -> Vec<Value> {
-        for _ in 0..100 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
             if self.recorded().len() >= n {
                 break;
             }

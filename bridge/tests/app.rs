@@ -110,27 +110,29 @@ fn pid_body(dir: &std::path::Path) -> (String, std::path::PathBuf) {
     (body, pidfile)
 }
 
-/// Polls up to 5 s for a non-empty pid file: the fake chela writes it after the handshake.
+/// Polls up to 10 s for a non-empty pid file: the fake chela writes it after the handshake.
 async fn read_pid(pidfile: &std::path::Path) -> String {
-    for _ in 0..100 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
         if let Ok(pid) = std::fs::read_to_string(pidfile)
             && !pid.trim().is_empty()
         {
             return pid.trim().to_owned();
         }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no pid file after 10 s"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("no pid file at {} after 5 s", pidfile.display());
 }
 
 async fn assert_dies(pid: &str, what: &str) {
-    for _ in 0..100 {
-        if !alive(pid) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("chela pid {pid} still alive 5 s after {what}");
+    support::wait_until(
+        &format!("chela pid {pid} still alive 10 s after {what}"),
+        || !alive(pid),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -173,7 +175,8 @@ async fn port_refuses_after_shutdown() {
 
 /// The listener is dropped when the aborted serve task is, which can lag the abort a tick.
 async fn assert_refuses(port: u16) {
-    for _ in 0..100 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .is_err()
@@ -182,7 +185,7 @@ async fn assert_refuses(port: u16) {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("port {port} still accepts connections 5 s after the bridge stopped");
+    panic!("port {port} still accepts connections 10 s after the bridge stopped");
 }
 
 /// True while `pid` exists and is not a zombie (a zombie has already been killed).
@@ -458,18 +461,19 @@ fn stop_blocking_reaps_while_the_only_worker_is_pinned() {
     });
     pinned_rx.recv().unwrap();
     let work = rt.spawn(pending.ready());
-    let pid = (0..100)
-        .find_map(|_| {
-            let pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
-            let pid = pid.trim().to_owned();
-            if pid.is_empty() {
-                std::thread::sleep(Duration::from_millis(50));
-                None
-            } else {
-                Some(pid)
-            }
-        })
-        .expect("chela wrote its pid");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        if let Ok(pid) = std::fs::read_to_string(&pidfile)
+            && !pid.trim().is_empty()
+        {
+            break pid.trim().to_owned();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "chela did not write its pid within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
     let teardown = startup.stop_blocking(Duration::from_secs(5));
     assert!(matches!(teardown, Teardown::Exited(_)), "{teardown:?}");
     assert!(

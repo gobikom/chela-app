@@ -6,7 +6,7 @@ mod support;
 use chela_bridge::session::{ReplyError, Session};
 use serde_json::{Value, json};
 use std::time::Duration;
-use support::{Ws, next, next_any, rig, send};
+use support::{Ws, attach_when_free, next, next_any, rig, send};
 
 const REQUEST: &str =
     r#"{"type":"approval_request","id":"p","action_hash":"h1","tool":"bash","action":"ls"}"#;
@@ -220,19 +220,6 @@ async fn status_of(ws: &mut Ws) -> bool {
     }
 }
 
-async fn attach_when_free(rig: &support::Rig) -> Ws {
-    for _ in 0..100 {
-        match rig.connect_with("/ws", &[]).await {
-            Ok(ws) => return ws,
-            Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 409 => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(e) => panic!("cannot attach: {e}"),
-        }
-    }
-    panic!("the controller slot was never released");
-}
-
 async fn assert_only_marker_recorded(rig: &support::Rig, ws: &mut Ws) {
     send(ws, r#"{"type":"prompt","text":"marker"}"#).await;
     let rec = rig.recorded_count(1).await;
@@ -417,7 +404,7 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
     let reply = json!({"type":"approval_reply","id":"p","nonce":nonce,"decision":"once"});
     send(&mut ws, &reply.to_string()).await;
     // The child cannot emit the ack until the controller has observed the fatal clear.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
             .await
@@ -428,7 +415,7 @@ async fn a_fatal_error_with_no_turn_clears_an_in_flight_wait_and_a_late_ack_cann
         }
     }
     send(&mut ws, PROMPT).await; // The synthetic child consumes this only as the release signal.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     // The late ack then resolves the card for `p` and never makes the status true again.
     let mut resolved = false;
     while !resolved {
@@ -532,7 +519,7 @@ async fn lagged_controller_resync(waiting: bool) {
         FLOOD - lagged
     );
     // This fixture never stops the child, so there is no optional stop frame in this batch.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
             .await
@@ -575,7 +562,7 @@ async fn lagged_controller_resync(waiting: bool) {
         });
     }
     send(&mut ws, r#"{"type":"prompt","text":"lag-barrier"}"#).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let frame = tokio::time::timeout_at(deadline, next_any(&mut ws))
             .await

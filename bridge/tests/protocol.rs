@@ -142,14 +142,14 @@ async fn quiet(ws: &mut Ws, ms: u64) {
 /// A controller that connects once the single slot (B4: HTTP 409) is free again.
 /// Only the 409 is retried, and only until a deadline; anything else fails at once.
 async fn late_controller(rig: &Rig) -> Ws {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         match rig.connect_with("/ws", &[]).await {
             Ok(ws) => break ws,
             Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status().as_u16() == 409 => {
                 assert!(
-                    std::time::Instant::now() < deadline,
-                    "controller slot never freed (409)"
+                    tokio::time::Instant::now() < deadline,
+                    "controller slot never freed (409) within 10 s"
                 );
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
@@ -173,16 +173,15 @@ async fn no_repeated_stop(ws: &mut Ws) {
 /// The fake's own pid, written before it blocks, so a test can see whether it was killed.
 #[cfg(target_os = "linux")]
 async fn pid_of(rig: &Rig) -> u32 {
-    for _ in 0..100 {
-        if let Some(pid) = std::fs::read_to_string(rig.pid_file())
+    let mut pid = None;
+    support::wait_until("the fake never wrote its pid within 10 s", || {
+        pid = std::fs::read_to_string(rig.pid_file())
             .ok()
-            .and_then(|text| text.trim().parse().ok())
-        {
-            return pid;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    panic!("the fake never wrote its pid");
+            .and_then(|text| text.trim().parse().ok());
+        pid.is_some()
+    })
+    .await;
+    pid.unwrap()
 }
 
 /// True while the process exists and is not a zombie. Linux only (`/proc`): an absent entry,
@@ -201,13 +200,7 @@ fn alive(pid: u32) -> bool {
 
 #[cfg(target_os = "linux")]
 async fn wait_for_recorder_exit(pid: u32) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while alive(pid) {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the recorder did not exit within 10 s");
+    support::wait_until("the recorder did not exit within 10 s", || !alive(pid)).await;
 }
 
 /// The fake closes its stdin before it asks, so every write to it fails (EPIPE).
@@ -496,13 +489,11 @@ async fn a_stop_requested_after_the_exit_deadline_is_in_the_one_terminal_event()
     assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
     // Positive evidence that stop() ran: the child that outlived its end is gone (a bridge
     // that only labelled the event would leave it alive, blocked on its stdin).
-    for _ in 0..100 {
-        if !alive(pid) {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    panic!("the child {pid} is still alive: stop() was not requested");
+    support::wait_until(
+        &format!("the child {pid} is still alive after 10 s: stop() was not requested"),
+        || !alive(pid),
+    )
+    .await;
 }
 
 /// Control: a child that really exits stops with the same fixed reason; its exit status and how

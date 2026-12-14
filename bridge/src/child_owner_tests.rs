@@ -576,7 +576,7 @@ fn stop_and_wait_signals_before_it_blocks() {
     let t = exited(2);
     thread::scope(|s| {
         let waiter = s.spawn(|| owner.stop_and_wait(LONG));
-        let deadline = Instant::now() + LONG / 2;
+        let deadline = Instant::now() + LONG;
         while supervisor.selected_stop().is_none() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }

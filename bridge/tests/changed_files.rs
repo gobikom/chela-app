@@ -5,7 +5,7 @@
 mod support;
 use serde_json::{Value, json};
 use std::time::Duration;
-use support::{Ws, next_any, rig, send};
+use support::{Ws, attach_when_free, next_any, rig, send};
 
 const PROMPT: &str = r#"{"type":"prompt","text":"go"}"#;
 
@@ -55,19 +55,6 @@ async fn snapshot_of(ws: &mut Ws) -> Value {
             return frame;
         }
     }
-}
-
-async fn attach_when_free(rig: &support::Rig) -> Ws {
-    for _ in 0..100 {
-        match rig.connect_with("/ws", &[]).await {
-            Ok(ws) => return ws,
-            Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 409 => {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(e) => panic!("cannot attach: {e}"),
-        }
-    }
-    panic!("the controller slot was never released");
 }
 
 #[tokio::test]

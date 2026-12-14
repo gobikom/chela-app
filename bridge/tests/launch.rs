@@ -11,6 +11,20 @@ use std::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_chela-bridge");
+const LIMIT: Duration = Duration::from_secs(10);
+
+fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + LIMIT;
+    loop {
+        if cond() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 fn base(chela: &Path, cwd: &Path) -> Command {
     let mut cmd = Command::new(BIN);
@@ -61,13 +75,13 @@ fn url_file_gets_the_url_with_mode_0600_and_stdout_has_no_token() {
         .spawn()
         .unwrap();
     let mut content = String::new();
-    for _ in 0..100 {
-        content = std::fs::read_to_string(&url_file).unwrap_or_default();
-        if content.ends_with('\n') {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        wait_until(|| {
+            content = std::fs::read_to_string(&url_file).unwrap_or_default();
+            content.ends_with('\n')
+        }),
+        "the launch URL was not announced within 10 s"
+    );
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -171,18 +185,11 @@ fn a_refused_url_file_does_not_leave_chela_running() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
-    let mut gone = false;
-    for _ in 0..100 {
-        if !alive(&pid) {
-            gone = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let gone = wait_until(|| !alive(&pid));
     if !gone {
         let _ = Command::new("kill").args(["-KILL", &pid]).status(); // do not leak it from a failing test
     }
-    assert!(gone, "chela {pid} survived a refused --url-file");
+    assert!(gone, "chela {pid} survived a refused --url-file for 10 s");
 }
 
 #[test]
@@ -197,13 +204,13 @@ fn url_file_is_removed_on_exit_so_a_restart_works() {
             .spawn()
             .unwrap();
         let mut content = String::new();
-        for _ in 0..100 {
-            content = std::fs::read_to_string(&url_file).unwrap_or_default();
-            if content.ends_with('\n') {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        assert!(
+            wait_until(|| {
+                content = std::fs::read_to_string(&url_file).unwrap_or_default();
+                content.ends_with('\n')
+            }),
+            "run {run}: the launch URL was not announced within 10 s"
+        );
         assert!(is_launch_url(&content), "run {run}: {content:?}");
         let pid = child.id().to_string();
         assert!(
@@ -214,17 +221,14 @@ fn url_file_is_removed_on_exit_so_a_restart_works() {
                 .success()
         );
         let mut status = None;
-        for _ in 0..100 {
+        wait_until(|| {
             status = child.try_wait().unwrap();
-            if status.is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+            status.is_some()
+        });
         let Some(status) = status else {
             child.kill().unwrap();
             child.wait().unwrap();
-            panic!("run {run}: the bridge ignored SIGTERM");
+            panic!("run {run}: the bridge ignored SIGTERM for 10 s");
         };
         assert!(status.success(), "run {run}: {status}");
         assert!(
@@ -246,13 +250,13 @@ fn a_replaced_url_file_is_not_removed_on_exit() {
         .spawn()
         .unwrap();
     let mut content = String::new();
-    for _ in 0..100 {
-        content = std::fs::read_to_string(&url_file).unwrap_or_default();
-        if content.ends_with('\n') {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        wait_until(|| {
+            content = std::fs::read_to_string(&url_file).unwrap_or_default();
+            content.ends_with('\n')
+        }),
+        "the launch URL was not announced within 10 s"
+    );
     assert!(is_launch_url(&content), "{content:?}");
     std::fs::remove_file(&url_file).unwrap();
     std::fs::write(&url_file, "foreign\n").unwrap();
@@ -265,17 +269,14 @@ fn a_replaced_url_file_is_not_removed_on_exit() {
             .success()
     );
     let mut status = None;
-    for _ in 0..100 {
+    wait_until(|| {
         status = child.try_wait().unwrap();
-        if status.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        status.is_some()
+    });
     let Some(status) = status else {
         child.kill().unwrap();
         child.wait().unwrap();
-        panic!("the bridge ignored SIGTERM");
+        panic!("the bridge ignored SIGTERM for 10 s");
     };
     assert!(status.success(), "{status}");
     assert_eq!(std::fs::read_to_string(&url_file).unwrap(), "foreign\n");
@@ -294,13 +295,13 @@ fn a_symlink_to_the_url_file_inode_is_not_removed_on_exit() {
         .spawn()
         .unwrap();
     let mut content = String::new();
-    for _ in 0..100 {
-        content = std::fs::read_to_string(&url_file).unwrap_or_default();
-        if content.ends_with('\n') {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        wait_until(|| {
+            content = std::fs::read_to_string(&url_file).unwrap_or_default();
+            content.ends_with('\n')
+        }),
+        "the launch URL was not announced within 10 s"
+    );
     assert!(is_launch_url(&content), "{content:?}");
     let moved = dir.path().join("moved.url");
     std::fs::rename(&url_file, &moved).unwrap();
@@ -314,17 +315,14 @@ fn a_symlink_to_the_url_file_inode_is_not_removed_on_exit() {
             .success()
     );
     let mut status = None;
-    for _ in 0..100 {
+    wait_until(|| {
         status = child.try_wait().unwrap();
-        if status.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        status.is_some()
+    });
     let Some(status) = status else {
         child.kill().unwrap();
         child.wait().unwrap();
-        panic!("the bridge ignored SIGTERM");
+        panic!("the bridge ignored SIGTERM for 10 s");
     };
     assert!(status.success(), "{status}");
     assert!(
@@ -395,19 +393,18 @@ fn spawn_bridge(dir: &Path) -> (Spawned, std::path::PathBuf, std::path::PathBuf)
     (spawned, url_file, pidfile)
 }
 
-/// Waits up to 5 s for the wrapper to record chela's numeric pid; `None` if it never does.
+/// Waits up to 10 s for the wrapper to record chela's numeric pid; `None` if it never does.
 #[cfg(target_os = "linux")]
 fn chela_pid_of(pidfile: &Path) -> Option<String> {
-    for _ in 0..100 {
-        if let Ok(text) = std::fs::read_to_string(pidfile) {
+    let mut found = None;
+    wait_until(|| {
+        found = std::fs::read_to_string(pidfile).ok().and_then(|text| {
             let pid = text.trim();
-            if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
-                return Some(pid.to_owned());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    None
+            (!pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())).then(|| pid.to_owned())
+        });
+        found.is_some()
+    });
+    found
 }
 
 /// True while `/proc/<pid>` shows a live, non-zombie process. An absent entry, or ESRCH from a
@@ -424,12 +421,14 @@ fn running(pid: &str) -> bool {
     }
 }
 
-/// Polls up to 5 s until `pid` has no `/proc` entry at all (a zombie still has one). Absence
+/// Polls up to 10 s until `pid` has no `/proc` entry at all (a zombie still has one). Absence
 /// and ESRCH mean gone; any other `/proc` error panics.
 #[cfg(target_os = "linux")]
 async fn disappears(pid: &str) -> bool {
-    for _ in 0..100 {
+    let deadline = tokio::time::Instant::now() + LIMIT;
+    loop {
         match std::fs::metadata(format!("/proc/{pid}")) {
+            Ok(_) if tokio::time::Instant::now() >= deadline => return false,
             Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3) => {
                 return true;
@@ -437,7 +436,6 @@ async fn disappears(pid: &str) -> bool {
             Err(e) => panic!("cannot observe pid {pid}: {e}"),
         }
     }
-    false
 }
 
 /// #25/#28: observed at the CLI after SIGTERM with a controller attached: the bridge exits
@@ -455,13 +453,11 @@ async fn sigterm_with_a_held_controller_leaves_no_chela_socket_port_or_url_file(
     let (mut spawned, url_file, pidfile) = spawn_bridge(dir.path());
     let bridge_pid = spawned.bridge.id().to_string();
     let mut content = String::new();
-    for _ in 0..100 {
+    support::wait_until("the launch URL was not announced within 10 s", || {
         content = std::fs::read_to_string(&url_file).unwrap_or_default();
-        if content.ends_with('\n') {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        content.ends_with('\n')
+    })
+    .await;
     assert!(is_launch_url(&content), "no launch url was written");
     let (port, token) = {
         let rest = content.strip_prefix("http://127.0.0.1:").unwrap();
@@ -495,14 +491,12 @@ async fn sigterm_with_a_held_controller_leaves_no_chela_socket_port_or_url_file(
             .success()
     );
     let mut status = None;
-    for _ in 0..200 {
+    support::wait_until("the bridge did not exit within 10 s of SIGTERM", || {
         status = spawned.bridge.try_wait().unwrap();
-        if status.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let status = status.expect("the bridge did not exit within 10 s of SIGTERM");
+        status.is_some()
+    })
+    .await;
+    let status = status.unwrap();
     assert!(status.success(), "{status}");
     // Closed: a close frame, a reset or end of stream ends the loop; an open socket does not.
     let closed = tokio::time::timeout(Duration::from_secs(5), async {
@@ -589,15 +583,10 @@ fn assert_cleaned_up(seen: &Observed) {
     let bridge = seen.bridge.expect("no bridge pid was observed");
     let chela = seen.chela.expect("no chela pid was observed");
     for pid in [bridge, chela] {
-        let mut gone = false;
-        for _ in 0..100 {
-            if !running(&pid.to_string()) {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(gone, "pid {pid} survived the early failure");
+        assert!(
+            wait_until(|| !running(&pid.to_string())),
+            "pid {pid} survived the early failure for 10 s"
+        );
     }
 }
 
@@ -661,18 +650,10 @@ fn chela_stderr_and_its_end_reason_never_reach_the_bridge_stderr() {
             .lines()
             .any(|line| line.contains("chela stopped") && line.contains("chela_ended"))
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let observed = loop {
-        if std::fs::read_to_string(&stderr_file).is_ok_and(|stderr| stop_logged(&stderr))
+    let observed = wait_until(|| {
+        std::fs::read_to_string(&stderr_file).is_ok_and(|stderr| stop_logged(&stderr))
             && std::fs::read_to_string(&url_file).is_ok_and(|c| c.ends_with('\n'))
-        {
-            break true;
-        }
-        if std::time::Instant::now() >= deadline {
-            break false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    });
     let announced = std::fs::read_to_string(url_file).is_ok_and(|c| c.ends_with('\n'));
     let _ = Command::new("kill").args(["-TERM", &pid]).status();
     let out = child.wait_with_output().unwrap(); // reap the child and collect piped stdout

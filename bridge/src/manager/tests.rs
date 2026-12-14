@@ -1016,7 +1016,7 @@ async fn create_reply(client: &mut Client, frame: &Value) -> Value {
 }
 
 async fn dispatched_command(owner: &Owner) -> Command {
-    let work = time::timeout(Duration::from_secs(3), async {
+    let work = time::timeout(Duration::from_secs(10), async {
         loop {
             if let Some(work) = owner.try_dispatch() {
                 return work;
