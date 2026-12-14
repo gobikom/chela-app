@@ -14,6 +14,13 @@ import tempfile
 
 HARNESS = Path(__file__).resolve().with_name("desktop-smoke.sh")
 BASH = shutil.which("bash")
+RUN_TIMEOUT = 90
+# Seconds the harness EXIT trap gets after SIGTERM before SIGKILL. Must exceed
+# theme_cleanup's worst case (desktop-theme-portal.sh: `gone "$theme_app" 100`
+# polls ~10 s before `kill -KILL -- -$theme_app`); the setsid'd theme app is in
+# its own group, so only that trap line can reap it.
+TERM_GRACE = 30
+DRAIN_TIMEOUT = 5  # seconds to collect output once the harness has exited
 
 
 def require(condition, message):
@@ -33,9 +40,55 @@ def run(root, path, *, harness=HARNESS, theme_only=True, **extra):
         env["CHELA_APP_SMOKE_ONLY"] = "theme-portal"
     else:
         env.pop("CHELA_APP_SMOKE_ONLY", None)
-    return subprocess.run(
-        [BASH, str(harness)], env=env, capture_output=True, timeout=90, check=False,
+    return run_group([BASH, str(harness)], env=env, timeout=RUN_TIMEOUT)
+
+
+def signal_group(proc, sig):
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass  # group already gone
+
+
+def run_group(argv, *, env, timeout, grace=TERM_GRACE):
+    """subprocess.run replacement that owns a process group.
+
+    On timeout the whole group gets SIGTERM so the harness EXIT trap can clean up
+    its fixtures; only if the group outlives the grace period is it SIGKILLed.
+    TimeoutExpired is re-raised either way, as subprocess.run would.
+    """
+    proc = subprocess.Popen(
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True,
     )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as expired:
+        killed = False
+        try:
+            signal_group(proc, signal.SIGTERM)
+            # Wait for the harness itself to exit, not for pipe EOF: a fixture that
+            # still holds stdout must not eat into the EXIT trap's time.
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                signal_group(proc, signal.SIGKILL)
+                killed = True
+                proc.wait()
+            try:
+                expired.stdout, expired.stderr = proc.communicate(timeout=DRAIN_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                pass  # a fixture left the group and still holds the pipes
+        finally:
+            if not killed and proc.returncode is None:
+                signal_group(proc, signal.SIGKILL)  # interrupted mid-escalation
+                proc.wait()
+        raise expired
+    except BaseException:
+        signal_group(proc, signal.SIGKILL)
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
 def source_failure(root):
