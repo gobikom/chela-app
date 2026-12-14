@@ -78,10 +78,10 @@ const next = (u: ReturnType<typeof userEvent.setup>) =>
 it("walks the four steps with Continue and Back, moving focus to each heading", async () => {
   setup();
   const u = userEvent.setup();
-  // Step 0: language, a bilingual title, and three big radios.
+  // Step 0: language, a bilingual title, and four big radios.
   expect(heading("Choose your language · เลือกภาษา")).toHaveFocus();
   expect(heading("Choose your language · เลือกภาษา")).toHaveAccessibleDescription("Step 1 of 4");
-  expect(within(dialog()).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["en", "th", "ja"]);
+  expect(within(dialog()).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["en", "th", "ja", "zh-Hans"]);
   expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
 
   await next(u);
@@ -321,26 +321,28 @@ it("traps Tab inside the dialog and makes the page behind it inert", async () =>
   expect(document.activeElement).toBe(last);
 });
 
-it("keeps the Japanese radio focused through Tab wrap and saves only on Escape", async () => {
-  const { management } = setup();
-  const u = userEvent.setup();
-  await u.tab();
-  expect(within(dialog()).getByRole("radio", { name: /English/ })).toHaveFocus();
-  await u.keyboard("{ArrowLeft}");
-  const japanese = within(dialog()).getByRole("radio", { name: /日本語/ });
-  expect(japanese).toBeChecked();
-  expect(japanese).toHaveFocus();
-  await u.tab({ shift: true });
-  expect(within(dialog()).getByRole("button", { name: "スキップ" })).toHaveFocus();
-  await u.tab();
-  expect(japanese).toHaveFocus();
-  expect(saves(management)).toEqual([]);
-  expect(localStorage.getItem("lang")).toBeNull();
-  await u.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(saves(management)).toMatchObject([{ language: "ja" }]);
-  expect(localStorage.getItem("lang")).toBe("ja");
-});
+it.each([["ja", "日本語", "スキップ", "{ArrowRight}{ArrowRight}"], ["zh-Hans", "简体中文", "跳过", "{ArrowLeft}"]] as const)(
+  "keeps the %s radio focused through Tab wrap and saves only on Escape", async (lang, endonym, skip, keys) => {
+    const { management } = setup();
+    const u = userEvent.setup();
+    await u.tab();
+    expect(within(dialog()).getByRole("radio", { name: /English/ })).toHaveFocus();
+    await u.keyboard(keys);
+    const selected = within(dialog()).getByRole("radio", { name: new RegExp(endonym) });
+    expect(selected).toBeChecked();
+    expect(selected).toHaveFocus();
+    await u.tab({ shift: true });
+    expect(within(dialog()).getByRole("button", { name: skip })).toHaveFocus();
+    await u.tab();
+    expect(selected).toHaveFocus();
+    expect(saves(management)).toEqual([]);
+    expect(localStorage.getItem("lang")).toBeNull();
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(saves(management)).toMatchObject([{ language: lang }]);
+    expect(localStorage.getItem("lang")).toBe(lang);
+  },
+);
 
 it("is translated: Thai labels, step count and buttons", async () => {
   await i18n.changeLanguage("th");
