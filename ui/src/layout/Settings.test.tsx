@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import { applyAppearance } from "../appearance";
@@ -12,10 +12,10 @@ import { SafetyModeProvider, type SafetyMode } from "./safety";
 import { Settings } from "./Settings";
 
 const { version } = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as { version: string };
-const row = (label: string) => screen.getByText(label, { selector: "span" }).closest("[data-row]")!;
+const row = (label: string) => screen.getByText(label, { selector: "span" }).closest<HTMLElement>("[data-row]")!;
 
 beforeEach(async () => {
-  applyAppearance({ theme: null });
+  applyAppearance({ theme: null, size: null });
   localStorage.clear();
   await i18n.changeLanguage("en");
 });
@@ -35,13 +35,19 @@ it("has one h1 and four page tabs; the default tab is AI services, with no fake 
   for (const role of ["switch", "combobox", "checkbox", "textbox"]) expect(screen.queryAllByRole(role), role).toHaveLength(0);
 });
 
-it("Language & display: a native Language dropdown and exactly three Theme radios", async () => {
+it("Language & display: a native Language dropdown and segmented Theme and Text size controls", async () => {
   render(<AppShell><Settings /></AppShell>);
   await tab("Language & display");
   expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
   const theme = screen.getByRole("radiogroup", { name: "Theme" });
   expect(theme).toHaveAccessibleDescription("System follows your computer's appearance.");
-  expect(screen.getAllByRole("radio")).toHaveLength(3);
+  expect(within(theme).getAllByRole("radio")).toHaveLength(3);
+  const textSize = screen.getByRole("radiogroup", { name: "Text size" });
+  expect(textSize).toHaveAccessibleDescription("Changes the size of all text in the app.");
+  expect(within(textSize).getAllByRole("radio").map((radio) => radio.getAttribute("aria-label"))).toEqual(["Small", "Medium", "Large"]);
+  expect(textSize).toHaveTextContent("SML");
+  expect(within(textSize).getByRole("radio", { name: "Medium" })).toBeChecked();
+  expect(within(row("Text size")).getByText("Aa กขค")).toBeVisible();
   expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
   expect(screen.getByRole("radio", { name: "Dark" })).not.toBeChecked();
   expect(screen.getByRole("radio", { name: "Light" })).not.toBeChecked();
@@ -74,6 +80,32 @@ it("changes the CLI theme with native arrow keys and keeps the choice across tab
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
 });
 
+it("changes CLI text size with native arrow keys and keeps the choice across tabs", async () => {
+  render(<AppShell><Settings /></AppShell>);
+  await tab("Language & display");
+  screen.getByRole("radio", { name: "Medium" }).focus();
+  await userEvent.setup().keyboard("{ArrowRight}");
+  expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-text-size", "l");
+  await tab("About");
+  await tab("Language & display");
+  expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
+});
+
+it.each(["en", "th"])("starts each %s text-size radio name with its visible letter", async (lang) => {
+  await i18n.changeLanguage(lang);
+  render(<AppShell><Settings /></AppShell>);
+  await tab(i18n.t("settings.tab.display"));
+  const group = screen.getByRole("radiogroup", { name: i18n.t("settings.text_size") });
+  const radios = within(group).getAllByRole("radio");
+  expect(radios).toHaveLength(3);
+  for (const radio of radios) {
+    const letter = within(radio.closest("label")!).getByText(/^[SML]$/);
+    expect(letter).toBeVisible();
+    expect(radio).toHaveAccessibleName(new RegExp(`^${letter.textContent}`));
+  }
+});
+
 it("renders fully in Thai", async () => {
   render(<AppShell><Settings /></AppShell>);
   await act(() => i18n.changeLanguage("th"));
@@ -83,6 +115,8 @@ it("renders fully in Thai", async () => {
   expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
   expect(screen.getByRole("radiogroup", { name: "ธีม" })).toHaveAccessibleDescription(/เลือกตามเครื่อง/);
   expect(screen.getByRole("radio", { name: "ตามเครื่อง" })).toBeChecked();
+  expect(screen.getByRole("radiogroup", { name: "ขนาดตัวอักษร" })).toHaveAccessibleDescription("ปรับขนาดตัวอักษรทั้งแอป");
+  expect(screen.getByRole("radio", { name: "M กลาง" })).toBeChecked();
   await tab("เกี่ยวกับ");
   expect(row("เวอร์ชัน").lastChild).toHaveTextContent(/^chela app /);
   expect(screen.getByText("การตั้งค่าอื่น ๆ จะมีเพิ่มเร็ว ๆ นี้")).toBeInTheDocument();

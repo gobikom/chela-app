@@ -16,6 +16,7 @@ mod quit;
 mod quit_notice;
 mod run;
 mod settings;
+mod setup_check;
 mod setup_cmd;
 mod stop_log;
 

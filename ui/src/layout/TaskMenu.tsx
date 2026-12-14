@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { TaskId } from "../bridge/management";
-import { Popover, placePopover } from "../ui/Popover";
+import { placePopover } from "../ui/Popover";
+import { PopoverPanel } from "./PopoverPanel";
 import { checkName, hideable, nameLength, useTaskLabels } from "./task-labels";
 import type { TabState } from "./TaskStatus";
 
@@ -81,20 +82,18 @@ function RenameDialog({ anchor, title, name, onClose, onSave }: {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(name);
   const [error, setError] = useState<"unsafe" | "too_long" | null>(null);
-  const field = useRef<HTMLInputElement>(null);
   const id = useId();
-  useLayoutEffect(() => { field.current?.focus(); }, []);
   const save = () => {
     const result = checkName(draft);
     if (result.ok) onSave(result.name);
     else setError(result.reason);
   };
   return (
-    <Popover anchor={anchor} label={t("tasks.rename.title", { title })} onClose={onClose} escapeScope="popover">
+    <PopoverPanel anchor={anchor} label={t("tasks.rename.title", { title })} onClose={onClose} escapeScope="popover">
       <div className="flex flex-col gap-2 p-2 text-sm">
         <p className="font-semibold">{t("tasks.rename.title", { title })}</p>
         <label htmlFor={id}>{t("tasks.rename.field")}</label>
-        <input id={id} ref={field} dir="auto" value={draft} maxLength={200} autoComplete="off" spellCheck={false}
+        <input id={id} dir="auto" value={draft} maxLength={200} autoComplete="off" spellCheck={false}
           aria-invalid={error !== null} aria-describedby={`${id}-count ${id}-error`}
           className="rounded-lg border border-control bg-ctl px-2.5 py-2 text-fg"
           onChange={(event) => { setDraft(event.target.value); setError(null); }}
@@ -113,6 +112,6 @@ function RenameDialog({ anchor, title, name, onClose, onSave }: {
         </div>
         <p className="text-xs text-muted">{t("tasks.rename.session_note")}</p>
       </div>
-    </Popover>
+    </PopoverPanel>
   );
 }

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { installFakeBridge, MANAGED_ROUTE, MARKDOWN_REPLY, type FakeBridge } from "./fake-bridge";
+import { installFakeBridge, MANAGED_ROUTE, MARKDOWN_REPLY, REPLY, type FakeBridge } from "./fake-bridge";
 
 // v6 batch 5c: the Thai design pass. Every v6 screen in Thai at the 960x640 minimum window: no fixed text is clipped,
 // cut with an ellipsis, spilled out of its control or pushed past the window. Thai has no spaces between words, so a
@@ -472,6 +472,109 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await page.locator("#save").click();
     await expect(page.locator("#view-saved")).toBeVisible();
     await check(page, "setup-saved");
+  });
+});
+
+test.describe("Text size at 960x640", () => {
+  test.use({ viewport: { width: 960, height: 640 } });
+
+  for (const { size, label: sizeLabel, model, provider } of [
+    { size: "s", label: "Small", model: "claude-3-5-haiku-20241022", provider: "anthropic" },
+    { size: "m", label: "Medium", model: "gpt-4o-mini-2024-07-18", provider: "openai" },
+    { size: "l", label: "Large", model: "gpt-4o-mini-2024-07-18", provider: "openai" },
+    { size: "m", label: "Medium", model: "gpt-4.1-mini-2025-04-14", provider: "openai" },
+    { size: "l", label: "Large", model: "gpt-4.1-mini-2025-04-14", provider: "openai" },
+  ]) test(`keeps a dated model name readable at ${sizeLabel} (${model})`, async ({ page }) => {
+    await installFakeBridge(page, { models: [{ id: model, provider }, MODELS[0]!] });
+    await page.goto(`${MANAGED_ROUTE}&ts=${size}`);
+    await expect(page.locator("html")).toHaveAttribute("data-text-size", size);
+    await page.locator('[data-task-action="new"]').first().click();
+    const chip = page.locator('button[data-chip="model"]');
+    const label = chip.getByText(model, { exact: true });
+    await expect(label).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const widths = await label.evaluate((el) => {
+      const row = el.parentElement!.parentElement!;
+      return { label: el.clientWidth, text: el.scrollWidth, row: row.clientWidth, contents: row.scrollWidth };
+    });
+    expect(widths.text, "model name fits inside its label").toBeLessThanOrEqual(widths.label);
+    expect(widths.contents, "composer row has no horizontal overflow").toBeLessThanOrEqual(widths.row);
+  });
+
+  test("keeps the brand and model chip glyphs fixed at Large", async ({ page }) => {
+    await installFakeBridge(page, { models: MODELS });
+    await page.goto(`${MANAGED_ROUTE}&ts=l`);
+    await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
+    await page.locator('[data-task-action="new"]').first().click();
+    const chip = page.locator('button[data-chip="model"]');
+    await expect.soft(page.locator('[data-brand] [aria-hidden="true"]')).toHaveCSS("font-size", "13px");
+    const markSize = await chip.locator("[data-letter]").evaluate((el) => getComputedStyle(el, "::after").fontSize);
+    expect.soft(markSize).toBe("10px");
+    await expect(chip.getByText("▾", { exact: true })).toHaveCSS("font-size", "10px");
+  });
+
+  test("keeps the welcome chevron fixed at Large", async ({ page }) => {
+    await installFakeBridge(page, { firstRun: true, models: MODELS });
+    await page.goto(MANAGED_ROUTE);
+    const chevron = page.getByRole("dialog").getByText("❯", { exact: true });
+    await expect(chevron).toBeVisible();
+    // The first-run snapshot uses Medium. Set the root scale after Welcome has mounted
+    // to exercise its icon without changing the fake host's preference behavior.
+    await page.locator("html").evaluate((html) => html.setAttribute("data-text-size", "l"));
+    await expect(chevron).toHaveCSS("font-size", "30px");
+  });
+
+  for (const lang of ["en", "th"] as const) test(`scales text without overflowing the shell (${lang})`, async ({ page }) => {
+    const th = lang === "th";
+    if (th) await thai(page);
+    await installFakeBridge(page, { models: MODELS });
+    await page.goto(`${MANAGED_ROUTE}&th=light&ts=l`);
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-text-size", "l");
+    await expect(page.locator("body")).toHaveCSS("font-size", "16.1px");
+    await expect(page.getByText(th ? "เชื่อมต่อการควบคุมงานแล้ว" : "Task controls connected", { exact: false })).toBeAttached();
+
+    const noOverflow = async () => {
+      await page.evaluate(() => document.fonts.ready);
+      expect(await page.evaluate(() => {
+        const root = document.documentElement;
+        return [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight];
+      })).toEqual([960, 640, 960, 640]);
+      expect(await findClips(page)).toEqual([]);
+    };
+
+    await page.locator('[data-rail="settings"]').click();
+    await page.getByRole("tab", { name: th ? "ภาษาและการแสดงผล" : "Language & display" }).click();
+    const control = page.getByRole("radiogroup", { name: th ? "ขนาดตัวอักษร" : "Text size" });
+    const preview = page.getByText("Aa กขค", { exact: true });
+    await expect(control.getByRole("radio", { name: th ? "L ใหญ่" : "Large" })).toBeChecked();
+    const { width, height } = (await control.boundingBox())!;
+    const options = [
+      ["S", th ? "S เล็ก" : "Small", "12.09px"],
+      ["M", th ? "M กลาง" : "Medium", "13px"],
+      ["L", th ? "L ใหญ่" : "Large", "14.95px"],
+    ] as const;
+    for (const [letter, option, font] of options) {
+      await control.getByText(letter, { exact: true }).click();
+      await expect(control.getByRole("radio", { name: option })).toBeChecked();
+      await expect(preview).toHaveCSS("font-size", font);
+      expect(await control.boundingBox()).toMatchObject({ width, height });
+    }
+    await noOverflow();
+
+    await page.locator('[data-task-action="new"]').first().click();
+    await expect(page.locator("[data-home]")).toBeVisible();
+    await noOverflow();
+    const composer = page.locator("#home-input");
+    await expect(composer).toHaveCSS("font-size", "16.675px");
+    await composer.fill("Plan my folder");
+    await composer.press("Enter");
+    await expect(page.getByText(REPLY, { exact: true })).toBeVisible();
+    await noOverflow();
+
+    await page.locator('[data-rail="changes"]').click();
+    await expect(page.getByRole("heading", { level: 1, name: th ? "การเปลี่ยนแปลง" : "Changes" })).toBeVisible();
+    await noOverflow();
   });
 });
 

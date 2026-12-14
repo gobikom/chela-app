@@ -1,9 +1,40 @@
 import type { Config } from "tailwindcss";
 
+const scaled = (px: number) => `calc(${px}px * var(--text-scale, 1))`;
+const withLeading = (size: number, leading: number): [string, string] => [scaled(size), scaled(leading)];
+
 // Own theme tokens (CSS variables in src/index.css); no vendor palette.
 export default {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
+    // Scale type, not the root font size: rem-based spacing and control dimensions stay put.
+    fontSize: {
+      xs: withLeading(12, 16),
+      sm: withLeading(14, 20),
+      base: withLeading(16, 24),
+      lg: withLeading(18, 28),
+      xl: withLeading(20, 28),
+      "2xl": withLeading(24, 32),
+      // Former arbitrary px sizes keep their inherited or explicit leading.
+      10: scaled(10),
+      10.5: scaled(10.5),
+      11: scaled(11),
+      11.5: scaled(11.5),
+      12.5: scaled(12.5),
+      13: scaled(13),
+      13.5: scaled(13.5),
+      14: scaled(14),
+      14.5: scaled(14.5),
+      15: scaled(15),
+      15.5: scaled(15.5),
+      22: scaled(22),
+      28: scaled(28),
+      30: scaled(30),
+      // Decorative glyphs are icons, not text labels (the fixed-size exception to U8).
+      "icon-10": "10px",
+      "icon-13": "13px",
+      "icon-30": "30px",
+    },
     extend: {
       colors: {
         bg: "hsl(var(--bg))",

@@ -44,6 +44,7 @@ describe.each(["en", "th"])("one card per reason (%s)", (lang) => {
     act(() => task.frame(info("grok", GROK.id)));
     fail(task, reason);
     const c = within(card(reason));
+    expect(c.getByRole("heading", { level: 3, name: i18n.t(`err.${reason}.title`) })).toBeInTheDocument();
     for (const label of ["err.what", "err.why", "err.fix"]) expect(c.getByText(i18n.t(label))).toBeInTheDocument();
     expect(c.getByText(i18n.t(`err.${reason}.why`))).toBeInTheDocument();
     // The old one-line failure copy is gone from the page body (it stays in the polite announcement only).

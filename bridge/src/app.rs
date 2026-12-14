@@ -4,6 +4,9 @@
 pub use crate::folder::{TaskStart, WorkFolder};
 pub use crate::models::{Catalog, ModelId, Provider};
 pub use crate::preferences::{Language, Preferences, SafetyPreference, TextSize, Theme};
+pub use crate::setup_check::{
+    ChelaCode, ChelaVersion, ConfigCode, FolderCode, SetupCheck, SignInCode,
+};
 use crate::{
     Result, auth,
     child_owner::{Observer, Owner, State, Terminal},
@@ -49,6 +52,13 @@ pub struct TaskReady(ReadyDriver);
 impl TaskPending {
     pub async fn ready(self) -> Result<TaskReady> {
         self.0.ready().await.map(TaskReady)
+    }
+}
+
+impl TaskReady {
+    /// The configured chela's validated startup version, without pre-release or build text.
+    pub fn chela_version(&self) -> Option<ChelaVersion> {
+        ChelaVersion::from_start(&self.0.start)
     }
 }
 
@@ -623,6 +633,11 @@ impl fmt::Debug for Startup {
 }
 
 impl Startup {
+    /// The canonical folder selected at prepare time, not a re-resolution of the settings path.
+    pub fn canonical_work_folder(&self) -> Option<&std::path::Path> {
+        self.root.as_deref()
+    }
+
     pub fn child_observation(&self) -> ChildObservation {
         ChildObservation(self.owner.observer())
     }

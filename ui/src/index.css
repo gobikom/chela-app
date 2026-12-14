@@ -26,6 +26,15 @@
   --ok: 127.35 61.25% 68.63%; /* #7ee08a */
   --signal-border-opacity: 0.4;
   --radius: 10px;
+  --text-scale: 1;
+}
+
+:root[data-text-size="s"] {
+  --text-scale: 0.93;
+}
+
+:root[data-text-size="l"] {
+  --text-scale: 1.15;
 }
 
 :root[data-theme="light"] {
@@ -87,7 +96,7 @@ body {
 
 body {
   @apply bg-bg font-sans text-fg antialiased;
-  font-size: 14px;
+  font-size: calc(14px * var(--text-scale));
   line-height: 1.5;
 }
 
@@ -115,7 +124,7 @@ body:lang(th) {
   line-height: 1.6;
 }
 
-/* Tailwind's text-xs / text-sm / text-base carry their own fixed leading (16 / 20 / 24px), which beats the inherited 1.6.
+/* Tailwind's text-xs / text-sm / text-base carry their own scaled leading (16 / 20 / 24px at M), which beats the inherited 1.6.
    Thai body text needs that room for stacked vowels and tone marks. A component's explicit leading-* choice (headings,
    one-line chips, badges), and monospace, keep their values. English is unchanged. */
 :lang(th) :is(.text-xs, .text-sm, .text-base):not([class*="leading-"]):not(.font-mono) {
@@ -141,10 +150,10 @@ body:lang(th) {
 @layer components {
   /* v6 type roles: page title and the small uppercase section label. */
   .h1 {
-    @apply m-0 text-[22px] font-bold leading-[1.3] tracking-[-0.02em];
+    @apply m-0 text-22 font-bold leading-[1.3] tracking-[-0.02em];
   }
   .lbl {
-    @apply text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted;
+    @apply text-11.5 font-semibold uppercase tracking-[0.06em] text-muted;
   }
   :lang(th) .h1 {
     letter-spacing: 0;
@@ -152,8 +161,8 @@ body:lang(th) {
   }
   /* Thai has no capitals: uppercase would only shout the Latin words in a Thai label ("chela" must stay lowercase). */
   :lang(th) .lbl {
+    @apply text-12.5;
     letter-spacing: 0.01em;
-    font-size: 12.5px;
     text-transform: none;
   }
 }

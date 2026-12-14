@@ -126,15 +126,15 @@ function AccountRow({ provider, failed, children }: { provider: Provider; failed
         </span>
         <div className="flex min-w-[150px] flex-1 flex-col leading-[1.4] [overflow-wrap:anywhere] [&:lang(th)]:leading-[1.6]">
           <span className="font-semibold">{t(`ai.provider.${provider}`)}</span>
-          <span className="text-[13px] text-muted">{t(`ai.sub.${provider}`)}</span>
+          <span className="text-13 text-muted">{t(`ai.sub.${provider}`)}</span>
         </div>
         {failed ? (
-          <span className={`${CHIP} bg-warn/[.12] text-warn`}><span aria-hidden="true" className="text-[11px]">✕</span>{t("ai.chip.failed")}</span>
+          <span className={`${CHIP} bg-warn/[.12] text-warn`}><span aria-hidden="true" className="text-11">✕</span>{t("ai.chip.failed")}</span>
         ) : (
-          <span className={`${CHIP} bg-ctl-h text-text2`}><span aria-hidden="true" className="text-[11px]">–</span>{t(setup)}</span>
+          <span className={`${CHIP} bg-ctl-h text-text2`}><span aria-hidden="true" className="text-11">–</span>{t(setup)}</span>
         )}
       </div>
-      {children !== undefined && <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-[13px] text-text2">{children}</div>}
+      {children !== undefined && <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">{children}</div>}
     </li>
   );
 }
@@ -168,7 +168,7 @@ function ModelDefault() {
         <div className="flex min-h-[58px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-sm">
           <div className="flex min-w-[150px] flex-1 flex-col">
             <label htmlFor={id}>{t("ai.new_tasks")}</label>
-            <span id={hint} className="text-[13px] text-muted">{t(choice.canChoose ? "ai.new_tasks_hint" : "ai.model_single")}</span>
+            <span id={hint} className="text-13 text-muted">{t(choice.canChoose ? "ai.new_tasks_hint" : "ai.model_single")}</span>
           </div>
           {choice.canChoose ? (
             <select
@@ -211,7 +211,7 @@ export function AiServices() {
 
   return (
     <div className="flex flex-col gap-[22px]">
-      <p className="text-[13px] text-muted">{t("ai.intro")}</p>
+      <p className="text-13 text-muted">{t("ai.intro")}</p>
 
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.accounts")}</h2>
@@ -234,7 +234,7 @@ export function AiServices() {
         <ul className={CARD}>
           {keyed.map((provider) => <AccountRow key={provider} provider={provider} failed={failedProvider === provider} />)}
         </ul>
-        <p className="text-[13px] text-muted">{t("ai.keys.note")}</p>
+        <p className="text-13 text-muted">{t("ai.keys.note")}</p>
       </section>
 
       {neutral.length > 0 && (

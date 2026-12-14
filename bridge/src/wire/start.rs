@@ -90,7 +90,7 @@ pub const SANDBOX_REFUSED: &str =
 pub const SUPPORTED: &str = ">=1.50.0, <2.0.0";
 
 /// The one version rule (I-V): a semver inside [`SUPPORTED`].
-fn supports(v: &Version) -> bool {
+pub(crate) fn supports(v: &Version) -> bool {
     VersionReq::parse(SUPPORTED)
         .expect("valid SUPPORTED")
         .matches(v)

@@ -3,12 +3,11 @@ import { Popover } from "../ui/Popover";
 import { tabStops } from "./folder";
 
 /**
- * A composer chip's popover: the 1a Popover layer plus keyboard handling. The layer is portaled to the end of the
- * page, so Tab would leave it; here Tab cycles inside it, focus starts on the first control, and Escape (handled by
- * the layer) closes it and returns focus to the chip.
+ * A portaled popover with keyboard handling. Tab cycles inside it, focus starts on the first control, and Escape
+ * (handled by the layer) closes it and returns focus to its anchor.
  */
-export function PopoverPanel({ anchor, label, onClose, width, children }: {
-  anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; children: ReactNode;
+export function PopoverPanel({ anchor, label, onClose, width, escapeScope, children }: {
+  anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; escapeScope?: "document" | "popover"; children: ReactNode;
 }) {
   const inner = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -33,7 +32,7 @@ export function PopoverPanel({ anchor, label, onClose, width, children }: {
     }
   };
   return (
-    <Popover anchor={anchor} label={label} onClose={onClose} width={width}>
+    <Popover anchor={anchor} label={label} onClose={onClose} width={width} escapeScope={escapeScope}>
       <div ref={inner} tabIndex={-1} onKeyDown={onKeyDown} className="flex flex-col gap-px outline-none">{children}</div>
     </Popover>
   );

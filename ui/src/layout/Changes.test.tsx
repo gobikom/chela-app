@@ -27,6 +27,8 @@ async function open(groups: ChangesGroup[], showPaths = true) {
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(async () => { await i18n.changeLanguage("en"); });
 
+const totalStatus = () => screen.getAllByRole("status").find((node) => !screen.getByRole("complementary", { name: i18n.t("changes.preview_label") }).contains(node));
+
 const TWO = [
   g("a", 1, { folder: "shop", changes: { files: ["menu.txt", "docs/price list.txt", "docs/notes/a.md"], more: 2 } }),
   g("b", 2, { folder: "blog", state: "run", changes: { files: ["post.md"] } }),
@@ -44,7 +46,7 @@ it("shows the page title, intro, the Files/Folders control and no invented kinds
 
 it("counts: the screen total, each group header and the rail badge are the same sum (files + more)", async () => {
   await open(TWO);
-  expect(screen.getByRole("status")).toHaveTextContent("6 files changed in your open tasks.");
+  expect(totalStatus()).toHaveTextContent("6 files changed in your open tasks.");
   expect(screen.getByRole("button", { name: "Changes, 6 files" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 2, name: /^Task 1 · shop/ }).parentElement).toHaveTextContent("5 files");
   expect(screen.getByRole("heading", { level: 2, name: /^Task 2 · blog/ }).parentElement).toHaveTextContent("1 file");
@@ -77,7 +79,7 @@ it("task filter: All tasks plus each open task; picking one shows only its group
   expect(screen.getByRole("heading", { level: 2, name: /Task 2/ })).toBeVisible();
   expect(screen.getByText("post.md")).toBeInTheDocument();
   // The totals stay the sum over all open tasks.
-  expect(screen.getByRole("status")).toHaveTextContent("6 files");
+  expect(totalStatus()).toHaveTextContent("6 files");
   view.rerender(tree([TWO[0]!]));
   expect(screen.getByRole("combobox", { name: "Task" })).toHaveValue("all");
   expect(screen.getByRole("heading", { level: 2, name: /Task 1/ })).toBeVisible();
@@ -154,7 +156,7 @@ it("a task with no changed files has no Undo all; one with files does", async ()
 
 it("no open task: an honest empty line and a zero count", async () => {
   await open([]);
-  expect(screen.getByRole("status")).toHaveTextContent("No files changed yet.");
+  expect(totalStatus()).toHaveTextContent("No files changed yet.");
   expect(screen.getByText("Open a task and the files chela changes will show up here.")).toBeInTheDocument();
 });
 
@@ -167,7 +169,7 @@ it("Thai: every string is Thai, with paths still left to right", async () => {
   await act(async () => { await i18n.changeLanguage("th"); });
   render(tree(TWO));
   expect(screen.getByRole("heading", { level: 1, name: "การเปลี่ยนแปลง" })).toBeVisible();
-  expect(screen.getByRole("status")).toHaveTextContent("มีไฟล์ที่เปลี่ยนในงานที่เปิดอยู่ 6 ไฟล์");
+  expect(totalStatus()).toHaveTextContent("มีไฟล์ที่เปลี่ยนในงานที่เปิดอยู่ 6 ไฟล์");
   expect(screen.getByRole("button", { name: "โฟลเดอร์" })).toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "งาน" })).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "ย้อนกลับทั้งงานนี้" })[0]).toHaveAccessibleDescription("การย้อนกลับต้องรอ chela เวอร์ชันถัดไป");
@@ -199,15 +201,15 @@ it("a backslash is an ordinary filename character: it never splits or merges nam
 
 it("outside / unshown / unlisted changes alone never read as 'No files changed yet'", async () => {
   await open([g("a", 1, { changes: { outside: 2 } })]);
-  expect(screen.getByRole("status")).not.toHaveTextContent("No files changed yet");
-  expect(screen.getByRole("status")).toHaveTextContent("0 files changed in your open tasks.");
+  expect(totalStatus()).not.toHaveTextContent("No files changed yet");
+  expect(totalStatus()).toHaveTextContent("0 files changed in your open tasks.");
   expect(screen.getByText("2 changes outside the work folder (not shown)")).toBeInTheDocument();
   expect(screen.queryByText("chela hasn't changed any files in this task yet.")).toBeNull();
 });
 
 it("nothing known at all still says 'No files changed yet'", async () => {
   await open([g("a", 1)]);
-  expect(screen.getByRole("status")).toHaveTextContent("No files changed yet.");
+  expect(totalStatus()).toHaveTextContent("No files changed yet.");
 });
 
 it("a long name is truncated with its full text in a title", async () => {
@@ -298,9 +300,11 @@ it("picking a file again asks again, except while its answer is still loading", 
 it("the pane has an accessible label, invites a pick, then shows loading", async () => {
   const { view, user } = await open([g("a", 1, { changes: { files: ["menu.txt"] } })]);
   expect(screen.getByRole("complementary", { name: "Preview" })).toBeInTheDocument();
+  const status = pane().getByRole("status");
+  expect(status).toBeEmptyDOMElement();
   expect(pane().getByText("Select a file to preview it.")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
-  expect(pane().getByRole("status")).toHaveTextContent("Loading the preview…");
+  expect(pane().getByText("Loading the preview…")).toBe(status);
   view.unmount();
 });
 

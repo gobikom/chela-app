@@ -13,6 +13,7 @@ use crate::{
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
     models::{self, Catalog, MAX_MODELS, ModelId, Provider},
     preferences::{Language, Preferences, SafetyPreference, TextSize, Theme},
+    setup_check::SetupCheck,
     wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset},
 };
 use axum::{
@@ -189,6 +190,8 @@ enum Event<'a> {
         /// Absent when the host cannot save choices, so such a host's frame is unchanged.
         #[serde(skip_serializing_if = "Option::is_none")]
         preferences: Option<PreferencesEntry<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        setup_check: Option<&'a SetupCheck>,
     },
     Rejected {
         reason: &'static str,
@@ -559,6 +562,7 @@ where
                     .collect(),
                 default_model: catalog.default_model().map(ModelId::as_str),
                 preferences,
+                setup_check: view.snapshot.setup_check.as_ref(),
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {
                 return;
