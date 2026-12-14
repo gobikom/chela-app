@@ -166,7 +166,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
         </span>
         {total > 1 && <span id={position} className="text-xs text-muted">{t("approval.position", { index, total })}</span>}
       </div>
-      <h2 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h2>
+      <h3 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h3>
       <p className="m-0 text-13.5 text-text2">{t(`approval.caution.${ask.kind}`)}</p>
       {notWhole && <p id={partial} className="m-0 text-13.5 text-warn">{t(warning)}</p>}
       {visible && (
@@ -204,8 +204,9 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
           className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
           {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
         </button>
-        {sending && <span role="status" className="text-13 text-muted">{t("approval.sending")}</span>}
-        {stopping && !sending && <span role="status" className="text-13 text-muted">{t("approval.stopping")}</span>}
+        <span className={sending || stopping ? "text-13 text-muted" : "sr-only"}>
+          {sending ? t("approval.sending") : stopping ? t("approval.stopping") : ""}
+        </span>
         <span className="grow" />
         <button type="button" aria-disabled={blocked || undefined} aria-keyshortcuts="Escape" onClick={() => answer("reject")}
           className={`${button} border border-control bg-ctl px-3.5 font-medium text-bad hover:bg-ctl-h`}>

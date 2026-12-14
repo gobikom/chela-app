@@ -202,6 +202,8 @@ describe("ApprovalCard", () => {
 
   it("Allow sends exactly the once reply, bound to the card's nonce, disables the buttons and Show, and says sending", async () => {
     withDetails();
+    expect(screen.getByRole("heading", { level: 3 })).toBeVisible();
+    expect(screen.queryByRole("status")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Allow" }));
     expect(send.mock.calls).toEqual([[reply("once")]]);
     expect(store.getState().answering).toBe("a1");
@@ -213,7 +215,7 @@ describe("ApprovalCard", () => {
     expect(toggle).toHaveAttribute("aria-disabled", "true");
     await userEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByText("Sending your answer…")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Sending your answer…")).toBeVisible();
     // A second press while sending sends nothing more (AC3.4: once).
     await userEvent.click(screen.getByRole("button", { name: "Allow" }));
     await userEvent.click(screen.getByRole("button", { name: "Deny" }));
@@ -266,7 +268,7 @@ describe("ApprovalCard", () => {
     act(() => store.getState().noteStop());
     expect(screen.getByRole("button", { name: "Allow" })).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", { name: "Deny" })).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText("You pressed Stop. Waiting for chela to stop…")).toHaveAttribute("role", "status");
+    expect(screen.getByText("You pressed Stop. Waiting for chela to stop…")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Allow" }));
     screen.getByRole("button", { name: "Deny" }).focus();
     await userEvent.keyboard("{Escape}");

@@ -91,7 +91,9 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           <NotSentCard key={task} id={`home-notsent-${task}`} text={text} written={written} boxEmpty={draft === ""}
             onPut={() => onPutNotSent(task)} onDismiss={() => onDismissNotSent(task)} />
         ))}
-        {full && <p role="status" className="rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn" data-home-full>{hiddenCount > 0 ? t("home.full_hidden", { count: hiddenCount }) : t("home.full")}</p>}
+        <p role="status" className={full ? "rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn" : "sr-only"} data-home-full={full ? "" : undefined}>
+          {full ? (hiddenCount > 0 ? t("home.full_hidden", { count: hiddenCount }) : t("home.full")) : ""}
+        </p>
         {noService && (
           <div data-home-noservice className="flex flex-col gap-2 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13">
             <p role="status" className="flex gap-2 text-warn"><span aria-hidden="true">⚠</span><span>{t("home.noservice.text")}</span></p>

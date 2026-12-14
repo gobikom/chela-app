@@ -62,7 +62,7 @@ it.each(["failed", "failed_unconfirmed", "closing"])("a task that goes to %s bef
   expect(cards()).toHaveLength(1);
   // It was written but never receipted: never claimed as "not sent".
   expect(cards()[0]).toHaveAttribute("data-not-sent", "maybe");
-  expect(cards()[0]).toHaveTextContent(en["notsent.maybe_title"]);
+  expect(screen.getByRole("heading", { level: 2, name: en["notsent.maybe_title"] })).toContainElement(screen.getByRole("alert", { name: "" }));
   expect(cards()[0]).toHaveTextContent(en["notsent.maybe_body"]);
   expect(cards()[0]).not.toHaveTextContent(en["notsent.title"]);
   expect(cards()[0]!.querySelector("[data-held-text]")).toHaveTextContent("Tidy this folder");

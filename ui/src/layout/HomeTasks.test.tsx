@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -225,6 +225,37 @@ it("renames with IME-safe Enter, renders literal text, searches by name and rese
   await rename();
   await u.click(screen.getByRole("button", { name: "Use folder name" }));
   expect(rows()[0]).toHaveTextContent("Task 1 · shop");
+});
+
+it("keeps keyboard focus in Rename and returns it without closing the task", async () => {
+  managed(WITH_MODEL, [initial], { [first]: "~/shop" });
+  const u = user();
+  await u.click(plusButton());
+  const more = within(list()).getByRole("button", { name: /^More actions/ });
+  const rename = async () => {
+    await u.click(more);
+    await u.click(screen.getByRole("menuitem", { name: "Rename…" }));
+    return screen.getByRole("dialog");
+  };
+  const dialog = await rename();
+  const input = within(dialog).getByRole("textbox", { name: "Name" });
+  expect(input).toHaveFocus();
+  await u.tab({ shift: true });
+  expect(within(dialog).getByRole("button", { name: "Use folder name" })).toHaveFocus();
+  await u.tab();
+  expect(input).toHaveFocus();
+  fireEvent.keyDown(input, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+  expect(dialog).toBeVisible();
+  await u.keyboard("{Escape}");
+  expect(dialog).not.toBeInTheDocument();
+  expect(more).toHaveFocus();
+  expect(rows()).toHaveLength(1);
+
+  const reopened = await rename();
+  await u.click(screen.getByRole("heading", { level: 1, name: en["home.title"] }));
+  expect(reopened).not.toBeInTheDocument();
+  await waitFor(() => expect(more).toHaveFocus());
 });
 
 it("the Copy buttons copy the two constant commands", async () => {
