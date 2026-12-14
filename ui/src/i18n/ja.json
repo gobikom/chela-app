@@ -106,7 +106,7 @@
   "setup_check.state.fail": "問題あり",
   "setup_check.chela.title": "chela",
   "setup_check.chela.works": "chela {{version}} はこのアプリで使えます。",
-  "setup_check.chela.no_grok_login": "chela {{version}} はこのアプリで使えますが、バージョンが古いため、このバージョンが Grok のサインインに対応しているか、このアプリでは確認できません。",
+  "setup_check.chela.no_grok_login": "chela {{version}} はこのアプリで使えますが、バージョンが古いため、Grok のサインインに対応しているかをアプリで確認できません。",
   "setup_check.chela.no_grok_login_fix": "Grok を使うには、chela を更新してください。",
   "setup_check.config.title": "設定ファイル",
   "setup_check.config.complete": "設定は完了しています。",
