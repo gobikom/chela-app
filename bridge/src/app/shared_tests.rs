@@ -138,6 +138,38 @@ fn received(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Delegates to the real listener. Its token lets a test see that the serve task dropped
+/// this listener (#313): a check on the object, not on a port number another socket can hold.
+struct Tracked {
+    inner: tokio::net::TcpListener,
+    _alive: std::sync::Arc<()>,
+}
+
+impl axum::serve::Listener for Tracked {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        axum::serve::Listener::accept(&mut self.inner).await
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        self.inner.local_addr()
+    }
+}
+
+fn tracked(inner: tokio::net::TcpListener) -> (Tracked, std::sync::Weak<()>) {
+    let alive = std::sync::Arc::new(());
+    let weak = std::sync::Arc::downgrade(&alive);
+    (
+        Tracked {
+            inner,
+            _alive: alive,
+        },
+        weak,
+    )
+}
+
 fn assert_reaped(pid: u32, outcome: Teardown) {
     assert!(matches!(outcome, Teardown::Exited(_)), "{outcome:?}");
     // Linux provides an independent witness: the actual child PID is gone, not a zombie.
@@ -312,7 +344,7 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
     let (a_dir, b_dir) = (private.tempdir()?, private.tempdir()?);
     let listener = server::bind("127.0.0.1", 0)?;
     let port = listener.local_addr()?.port();
-    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let (listener, alive) = tracked(tokio::net::TcpListener::from_std(listener)?);
     let token = auth::new_token()?;
     let (a, a_router, a_pid) =
         child(a_dir.path(), "A", auth::Guard::new(token.clone(), port)).await;
@@ -340,6 +372,11 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
     }
     assert_reaped(a_pid, a.stop().await);
     closed(&mut ws_a).await;
+    // While this listener lives, no other socket can listen on its port, so the probe below
+    // can only reach it (#313). The mutation drops it here.
+    if alive.upgrade().is_none() {
+        return Err("the shared listener did not survive A's stop".into());
+    }
     let mut probe = timeout(LIMIT, tokio::net::TcpStream::connect(("127.0.0.1", port))).await??;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     timeout(
@@ -365,7 +402,10 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
     assert_reaped(b_pid, b.stop().await);
     closed(&mut ws_b).await;
     serving.stop().await;
-    drop(server::bind("127.0.0.1", port)?);
+    assert!(
+        alive.upgrade().is_none(),
+        "stopping the shared serve task kept its listener"
+    );
     Ok(())
 }
 
@@ -380,9 +420,8 @@ async fn losing_listener_during_driver_stop_fails_the_shared_fixture() {
         .await
         .expect_err("the listener-loss mutation must fail");
     assert_eq!(
-        err.downcast_ref::<io::Error>().map(io::Error::kind),
-        Some(io::ErrorKind::ConnectionRefused),
-        "{err}"
+        err.to_string(),
+        "the shared listener did not survive A's stop"
     );
 }
 
@@ -391,7 +430,14 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     let a_dir = tempfile::tempdir().unwrap();
     let b_dir = tempfile::tempdir().unwrap();
     let ui = tempfile::tempdir().unwrap();
-    let (listener, management) = TaskServer::bind(ui.path().to_owned()).unwrap();
+    let alive_token = std::sync::Arc::new(());
+    let alive = std::sync::Arc::downgrade(&alive_token);
+    let (listener, management) =
+        TaskServer::bind_with(ui.path().to_owned(), move |inner| Tracked {
+            inner,
+            _alive: alive_token,
+        })
+        .unwrap();
     let port = listener.port();
     let token = listener.url().split_once("#t=").unwrap().1.to_owned();
     let (startup, pending) = listener
@@ -519,7 +565,10 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     closed(&mut manager).await;
     closed(&mut ws_b).await;
     listener.shutdown().await;
-    drop(server::bind("127.0.0.1", port).unwrap());
+    assert!(
+        alive.upgrade().is_none(),
+        "TaskServer::shutdown kept its listener"
+    );
 }
 
 // Mounted `/manage` route (#171 S1). Real loopback through `TaskServer::bind`, real time.
