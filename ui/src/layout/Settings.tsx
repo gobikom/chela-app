@@ -6,7 +6,7 @@ import { Button } from "../ui/Button";
 import { PageTabs } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
-import { ThemeSwitch } from "./AppearanceSwitch";
+import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
@@ -19,7 +19,7 @@ function Row({ label, hint, labelId, hintId, children }: { label: string; hint?:
     <div data-row className="flex min-h-[58px] flex-wrap items-center gap-3 px-4 py-3 text-sm">
       <div className="flex min-w-0 grow flex-col">
         <span id={labelId}>{label}</span>
-        {hint && <span id={hintId} className="text-[13px] text-muted">{hint}</span>}
+        {hint && <span id={hintId} className="text-13 text-muted">{hint}</span>}
       </div>
       {children}
     </div>
@@ -33,6 +33,8 @@ export function Settings() {
   const preferences = usePreferences();
   const themeLabel = useId();
   const themeHint = useId();
+  const textSizeLabel = useId();
+  const textSizeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
   const { settingsTab, setSettingsTab } = useSection();
   const tabs = [
@@ -47,7 +49,7 @@ export function Settings() {
         {settingsTab === "ai" && <AiServices />}
         {settingsTab === "safety" && (
           <div>
-            <p className="mb-3 text-[13px] text-muted">{t("settings.safety_intro")}</p>
+            <p className="mb-3 text-13 text-muted">{t("settings.safety_intro")}</p>
             <SafetyChoiceSection />
             {preferences?.available && <p className={NOTE}>{t("settings.remembered")}</p>}
           </div>
@@ -57,6 +59,9 @@ export function Settings() {
             <Row label={t("lang.label")} hint={t("settings.lang_hint")}><LanguageSwitch /></Row>
             <Row label={t("settings.theme")} hint={t("settings.theme_hint")} labelId={themeLabel} hintId={themeHint}>
               <ThemeSwitch labelledBy={themeLabel} describedBy={themeHint} />
+            </Row>
+            <Row label={t("settings.text_size")} hint={t("settings.text_size_hint")} labelId={textSizeLabel} hintId={textSizeHint}>
+              <TextSizeSwitch labelledBy={textSizeLabel} describedBy={textSizeHint} />
             </Row>
           </div>
         )}

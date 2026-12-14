@@ -15,7 +15,7 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
   const [copied, setCopied] = useState(false);
   const reasonId = `${id}-reason`;
   const cautionId = `${id}-caution`;
-  const BUTTON = "min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-[13px] font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
+  const BUTTON = "min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
   const describedBy = [!boxEmpty && reasonId, written && cautionId].filter(Boolean).join(" ") || undefined;
   return (
     <section data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2 flex flex-col gap-2 rounded-xl border border-warn/[var(--signal-border-opacity)] bg-warn/[.08] px-3.5 py-3 text-start">
@@ -26,8 +26,8 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
           <span aria-hidden="true">×</span>
         </button>
       </div>
-      <p className="text-[13px] text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
-      <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card px-3 py-2 text-[13px] text-fg">{text}</p>
+      <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
+      <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card px-3 py-2 text-13 text-fg">{text}</p>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={BUTTON} onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)); }}>
           {t("notsent.copy")}

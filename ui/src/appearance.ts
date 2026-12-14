@@ -3,6 +3,10 @@ export const TEXT_SIZES = ["s", "m", "l"] as const;
 export type Theme = (typeof THEMES)[number];
 export type TextSize = (typeof TEXT_SIZES)[number];
 
+export function currentTextSize(): TextSize {
+  return TEXT_SIZES.find((size) => size === document.documentElement.dataset.textSize) ?? "m";
+}
+
 type Appearance = { theme: Theme | null; size: TextSize | null };
 
 /** Without a desktop launch choice the browser follows the OS. */

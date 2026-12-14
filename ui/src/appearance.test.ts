@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { applyAppearance, readAppearance } from "./appearance";
+import { applyAppearance, currentTextSize, currentTheme, readAppearance } from "./appearance";
 
 afterEach(() => applyAppearance({ theme: null, size: null }));
 
@@ -14,6 +14,20 @@ it.each([
   ["#th=Light&ts=L", { theme: null, size: null }],
 ])("reads only the closed appearance values from %s", (hash, expected) => {
   expect(readAppearance(hash)).toEqual(expected);
+});
+
+it("reads the active closed sizes, falling back to Medium", () => {
+  expect(currentTextSize()).toBe("m");
+  applyAppearance({ size: "l" });
+  expect(currentTextSize()).toBe("l");
+  document.documentElement.dataset.textSize = "invalid";
+  expect(currentTextSize()).toBe("m");
+});
+
+it("reads the active theme, falling back to System", () => {
+  expect(currentTheme()).toBe("system");
+  applyAppearance({ theme: "light" });
+  expect(currentTheme()).toBe("light");
 });
 
 it("sets, preserves and removes the HTML appearance attributes independently", () => {

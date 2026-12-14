@@ -29,7 +29,7 @@ export function FolderBar() {
   // A name that could spoof (rule #21) shows a fixed label, never the text.
   const hidden = spoofable(folder);
   return (
-    <p data-folder-bar data-unshown={hidden || undefined} title={hidden ? undefined : folder} className="flex min-w-0 max-w-[calc(100%-40px)] items-baseline gap-x-1 whitespace-nowrap text-[12.5px] text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
+    <p data-folder-bar data-unshown={hidden || undefined} title={hidden ? undefined : folder} className="flex min-w-0 max-w-[calc(100%-40px)] items-baseline gap-x-1 whitespace-nowrap text-12.5 text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
       <span className={narrow ? "sr-only" : "shrink-0"}>{t("folder.bar")}</span>
       {" "}
       <span className="min-w-0 truncate text-fg max-[720px]:max-w-full">{hidden ? t("ctx.folder_unshown") : <bdi dir="ltr">{narrow ? basename(folder) : folder}</bdi>}</span>

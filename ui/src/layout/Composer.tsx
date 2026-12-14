@@ -9,7 +9,7 @@ import { ModelChip } from "./ModelChip";
 export const COMPOSER_BOX =
   "flex shrink-0 flex-col gap-1 rounded-2xl border border-line2 bg-ctl p-2 focus-within:border-accent/45";
 export const COMPOSER_INPUT =
-  "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[14.5px] placeholder:text-muted focus:outline-none focus-visible:outline-none";
+  "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-14.5 placeholder:text-muted focus:outline-none focus-visible:outline-none";
 
 /** The round Send button (v6 `.send`, 34px). A refused send stays focusable and says why. */
 export function SendGlyph() {
@@ -28,7 +28,7 @@ export function SkillsChip() {
   const { show } = useSection();
   return (
     <TipButton label={t("home.skills_hint")} side="above-start" data-chip="skills" onActivate={() => show("skills", { focusHeading: true })}
-      className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-[9px] px-2.5 text-[12.5px] font-semibold text-text2 hover:bg-ctl-h hover:text-fg">
+      className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-[9px] px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg">
       <span aria-hidden="true" className="font-mono text-accent-t">/</span>
       {t("home.skills")}
     </TipButton>
