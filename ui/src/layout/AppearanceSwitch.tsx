@@ -1,22 +1,29 @@
-import { useId, useState } from "react";
+import { useCallback, useId, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { applyAppearance, currentTextSize, currentTheme, TEXT_SIZES, THEMES, type TextSize, type Theme } from "../appearance";
 import { usePreferences } from "./preferences";
 
+function subscribeTheme(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => observer.disconnect();
+}
+
+export function useThemeChange(): { current: Theme; change: (theme: Theme) => void } {
+  const preferences = usePreferences();
+  // Settings and the palette can both be mounted without a preferences host. Keep them in sync with the document.
+  const localTheme = useSyncExternalStore(subscribeTheme, currentTheme);
+  const change = useCallback((theme: Theme) => {
+    if (preferences) preferences.change({ theme });
+    else applyAppearance({ theme });
+  }, [preferences]);
+  return { current: preferences?.theme ?? localTheme, change };
+}
+
 export function ThemeSwitch({ labelledBy, describedBy }: { labelledBy: string; describedBy: string }) {
   const { t } = useTranslation();
   const name = useId();
-  const preferences = usePreferences();
-  const [localTheme, setLocalTheme] = useState(currentTheme);
-  const current = preferences?.theme ?? localTheme;
-
-  function change(theme: Theme) {
-    if (preferences) preferences.change({ theme });
-    else {
-      applyAppearance({ theme });
-      setLocalTheme(theme);
-    }
-  }
+  const { current, change } = useThemeChange();
 
   return (
     <div role="radiogroup" aria-labelledby={labelledBy} aria-describedby={describedBy} className="flex gap-0.5 rounded-md border border-control bg-bg p-0.5">

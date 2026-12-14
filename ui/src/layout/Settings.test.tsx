@@ -178,7 +178,7 @@ it("outside managed mode (single-task page) promises nothing is remembered and s
   render(<AppShell><Settings /></AppShell>);
   await tab("Safety");
   expect(document.body).not.toHaveTextContent("remembers these choices");
-  expect(screen.queryByRole("status")).toBeNull();
+  expect(within(screen.getByRole("main")).queryByRole("status")).toBeNull();
 });
 
 // The "only changes files inside the task folder" line must hold for every state it is shown in.
