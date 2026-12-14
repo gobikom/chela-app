@@ -375,7 +375,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
     maxRows: 6,
     placeholder: t("chat.placeholder"),
-    className: "min-h-[3rem] max-h-[10rem] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none",
+    className: "min-h-[3rem] max-h-[10rem] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none forced-colors:focus:[outline-style:none]",
   };
 
   return (

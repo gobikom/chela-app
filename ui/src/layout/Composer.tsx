@@ -9,7 +9,7 @@ import { ModelChip } from "./ModelChip";
 export const COMPOSER_BOX =
   "flex shrink-0 flex-col gap-1 rounded-2xl border border-line2 bg-ctl p-2 focus-within:border-accent/45 focus-within:outline focus-within:outline-2 focus-within:outline-accent";
 export const COMPOSER_INPUT =
-  "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-14.5 placeholder:text-muted focus:outline-none focus-visible:outline-none";
+  "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-14.5 placeholder:text-muted focus:outline-none focus-visible:outline-none forced-colors:focus:[outline-style:none]";
 
 /** The round Send button (v6 `.send`, 34px). A refused send stays focusable and says why. */
 export function SendGlyph() {
