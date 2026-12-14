@@ -19,6 +19,14 @@ const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={use
 
 const client = { send: vi.fn(() => true), retry: vi.fn() };
 
+function chatProgress() {
+  const region = screen.getByTestId("chat-progress");
+  expect(region).toHaveAttribute("role", "status");
+  expect(region.closest('[aria-busy="true"], [aria-live="off"], [role="log"]')).toBeNull();
+  expect(region).toHaveTextContent(/^$/);
+  return region;
+}
+
 beforeEach(async () => {
   await i18n.changeLanguage("en");
   client.send.mockClear();
@@ -68,15 +76,16 @@ describe("Chat", () => {
 
   it("keeps the racing managed prompt visibly uncertain after older output and terminal close", async () => {
     const { managed, socket, receive } = managedChat();
+    const log = within(screen.getByRole("log"));
     await userEvent.type(screen.getByRole("textbox"), "keep this prompt");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(screen.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    expect(log.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
     receive({ type: "turn_started" });
     receive({ type: "text", text: "Earlier reply" });
     receive({ type: "turn_ended", stop_reason: "done" });
-    expect(screen.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    expect(log.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
     act(() => socket.onclose({ code: 4001 }));
-    expect(screen.getByText("Bridge queue outcome unknown. Copy this prompt to keep it.")).toBeVisible();
+    expect(log.getByText("Bridge queue outcome unknown. Copy this prompt to keep it.")).toBeVisible();
     expect(screen.getByText("keep this prompt")).toBeVisible();
     expect(screen.getByText("Earlier reply")).toBeVisible();
     expect(socket.send).toHaveBeenCalledTimes(1);
@@ -85,21 +94,61 @@ describe("Chat", () => {
 
   it("retains a matching managed queue receipt across terminal close", async () => {
     const { managed, socket, receive } = managedChat();
+    const progress = chatProgress();
+    const log = within(screen.getByRole("log"));
     await userEvent.type(screen.getByRole("textbox"), "accepted prompt");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(progress).toHaveTextContent(en["chat.prompt_pending"]);
     const prompt = JSON.parse(socket.send.mock.calls[0]![0]);
     expect(prompt).toEqual({ type: "managed_prompt", id: 1, text: "accepted prompt" });
     await userEvent.type(screen.getByRole("textbox"), "next draft");
     expect(screen.getByRole("textbox")).toHaveValue("next draft");
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    const mutations = new MutationObserver(() => {});
+    mutations.observe(progress, { characterData: true, childList: true, subtree: true });
     receive({ type: "managed_prompt_queued", id: prompt.id + 1 });
-    expect(screen.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    expect(log.getByText(en["chat.prompt_pending"])).toBeVisible();
+    expect(mutations.takeRecords()).toHaveLength(0);
+    mutations.disconnect();
     receive({ type: "managed_prompt_queued", id: prompt.id });
+    expect(progress).toHaveTextContent(en["chat.prompt_queued"]);
+    expect(screen.getByTestId("chat-progress")).toBe(progress);
     act(() => socket.onclose({ code: 4001 }));
-    expect(screen.getByText("Queued by Bridge.")).toBeVisible();
+    expect(log.getByText(en["chat.prompt_queued"])).toBeVisible();
+    expect(progress).toHaveTextContent(en["chat.prompt_queued"]);
     expect(screen.getByRole("textbox")).toHaveValue("next draft");
     expect(screen.queryByText(/outcome unknown/)).not.toBeInTheDocument();
     managed.close();
+  });
+
+  it("announces a managed receipt timeout, then a late receipt without reviving an older prompt's status", () => {
+    vi.useFakeTimers();
+    const { managed, receive } = managedChat();
+    const progress = chatProgress();
+    const log = within(screen.getByRole("log"));
+    const send = (text: string) => {
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: text } });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(progress).toHaveTextContent(en["chat.prompt_pending"]);
+    };
+    try {
+      send("first prompt");
+      // Deliver the scheduled receipt timeout without sleeping or depending on its duration.
+      act(() => vi.runOnlyPendingTimers());
+      expect(progress).toHaveTextContent(en["chat.prompt_unknown"]);
+      expect(log.getByText(en["chat.prompt_unknown"])).toBeVisible();
+      receive({ type: "managed_prompt_queued", id: 1 });
+      expect(progress).toHaveTextContent(en["chat.prompt_queued"]);
+      send("second prompt");
+      act(() => vi.runOnlyPendingTimers());
+      expect(progress).toHaveTextContent(en["chat.prompt_unknown"]);
+      send("third prompt");
+      receive({ type: "managed_prompt_queued", id: 2 });
+      expect(progress).toHaveTextContent(en["chat.prompt_pending"]);
+      expect(screen.getByTestId("chat-progress")).toBe(progress);
+    } finally {
+      act(() => managed.close());
+    }
   });
 
   it("shows thinking… with elapsed seconds while a turn runs with no text, then the text", () => {
@@ -329,8 +378,10 @@ describe("Chat", () => {
 
     it("shows the lost-request line from the bridge's status alone, with no turn, no message, no card and no control", () => {
       render(<Chat client={client} />, { wrapper });
+      const empty = screen.getAllByRole("status").filter((node) => node.textContent === "");
       status(true);
-      expect(screen.getByText(WAIT)).toBeInTheDocument();
+      const line = screen.getByText(WAIT);
+      expect(empty).toContain(line);
       expect(useStore.getState().running).toBe(false);
       expect(useStore.getState().messages).toEqual([]);
       expect(screen.queryByRole("button", { name: /approve|allow|deny|don't allow/i })).toBeNull();
@@ -444,6 +495,28 @@ describe("Chat", () => {
       act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
       expect(screen.queryByRole("group")).toBeNull();
       expect(screen.getByText("You allowed it. chela is continuing.")).toHaveAttribute("role", "status");
+    });
+
+    it.each([
+      ["Allow", "approval.sending", { type: "approval_resolved", id: "secret-id", decision: "once", error: null }],
+      ["Stop", "approval.stopping", { type: "turn_ended", stop_reason: "interrupted" }],
+    ] as const)("announces %s progress outside the busy log until the card is cleared", async (button, key, end) => {
+      render(<Chat client={client} />, { wrapper });
+      const progress = chatProgress();
+      startAndAsk();
+      const group = screen.getByRole("group");
+      expect(group.closest('[aria-busy="true"][role="log"]')).not.toBeNull();
+      expect(progress.closest('[aria-busy="true"], [aria-live="off"]')).toBeNull();
+      if (button === "Allow") await waitFor(() => expect(group).toHaveAttribute("data-armed"));
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(progress).toHaveTextContent(en[key]);
+      const inline = within(group).getByText(en[key]);
+      expect(inline).toBeVisible();
+      expect(inline.closest('[role="status"], [aria-live]')).toBe(screen.getByRole("log"));
+      act(() => useStore.getState().apply(end));
+      expect(group).not.toBeInTheDocument();
+      expect(screen.getByTestId("chat-progress")).toBe(progress);
+      expect(progress).toHaveTextContent(/^$/);
     });
 
     it("hides Thinking while a card shows and brings it back afterwards", () => {
@@ -626,7 +699,7 @@ describe("Chat", () => {
       expect(screen.getByText(/input_rejected/)).toBeInTheDocument();
     });
 
-    it("Deny shows 'Not done — you said no' with ✕, never ✓", () => {
+    it("keeps the same denial announcement when the turn ends", () => {
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
       act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "reject", error: null }));
@@ -634,6 +707,12 @@ describe("Chat", () => {
       expect(outcome).toHaveAttribute("role", "status");
       expect(outcome).toHaveTextContent("✕Not done — you said no");
       expect(document.body.textContent).not.toContain("✓ Not done");
+      const mutations = new MutationObserver(() => {});
+      mutations.observe(outcome, { characterData: true, childList: true, subtree: true });
+      act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
+      expect(screen.getByText("Not done — you said no")).toBe(outcome);
+      expect(mutations.takeRecords()).toHaveLength(0);
+      mutations.disconnect();
     });
 
     it("Stop on a waiting card: the card goes, 'Stopped by you' ■ shows, never ✓, and clears on the next turn", async () => {
@@ -1325,12 +1404,9 @@ describe("a11y structure (item 6b)", () => {
 
   it("keeps the status region mounted while empty, then fills it (F7)", () => {
     render(<Chat client={client} />, { wrapper });
-    const region = () => screen.getAllByRole("status").find((el) => el.tagName === "P" && el.textContent !== "Connected")!;
-    const before = region();
-    expect(before).toHaveTextContent("");
+    const candidates = screen.getAllByRole("status").filter((el) => el.textContent === "");
     act(() => useStore.getState().setConnection("closed"));
-    expect(region()).toBe(before);
-    expect(before).not.toHaveTextContent("");
+    expect(candidates).toContain(screen.getByText(en["status.closed"], { selector: '[role="status"]' }));
   });
 
   it("an older bridge's raw chela error code is never rendered (#200)", async () => {
