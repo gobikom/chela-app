@@ -461,7 +461,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div role="status" className={toast ? `mx-4 self-end rounded-md border border-line bg-raised px-2 py-1 text-xs ${toast === "failed" ? "text-warn" : "text-fg"}` : "sr-only"}>
           {toast === "copied" ? t("copy.copied") : toast === "failed" ? t("copy.failed") : ""}
         </div>
-        <ComposerPrimitive.Root className={`m-3 ${COMPOSER_BOX} focus-within:outline focus-within:outline-2 focus-within:outline-accent`}>
+        <ComposerPrimitive.Root className={`m-3 ${COMPOSER_BOX}`}>
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>

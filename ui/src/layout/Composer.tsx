@@ -7,7 +7,7 @@ import { ModelChip } from "./ModelChip";
 
 /** The box both composers sit in (v6 `.box`): the Home one here, the task one in Chat. */
 export const COMPOSER_BOX =
-  "flex shrink-0 flex-col gap-1 rounded-2xl border border-line2 bg-ctl p-2 focus-within:border-accent/45";
+  "flex shrink-0 flex-col gap-1 rounded-2xl border border-line2 bg-ctl p-2 focus-within:border-accent/45 focus-within:outline focus-within:outline-2 focus-within:outline-accent";
 export const COMPOSER_INPUT =
   "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-14.5 placeholder:text-muted focus:outline-none focus-visible:outline-none";
 
