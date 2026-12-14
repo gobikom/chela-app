@@ -76,12 +76,19 @@ impl Slots {
 
     /// A slot for notification `id`, or `None` when all are taken.
     fn take(&'static self, id: u32) -> Option<Tracked> {
-        self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_TRACKED).then_some(n + 1)
-            })
-            .ok()
-            .map(|_| Tracked { id, slots: self })
+        let mut n = self.0.load(Ordering::Acquire);
+        loop {
+            if n >= MAX_TRACKED {
+                return None;
+            }
+            match self
+                .0
+                .compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return Some(Tracked { id, slots: self }),
+                Err(current) => n = current,
+            }
+        }
     }
 
     #[cfg(test)]
