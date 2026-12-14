@@ -1,7 +1,22 @@
 #!/usr/bin/env bash
 # Sourced by desktop-smoke.sh, with its Xvfb and app lifecycle helpers.
 
-command -v dbus-daemon dbus-send >/dev/null || fail "theme-portal: dbus-daemon/dbus-send missing"
+# start launches the theme app in its own session so teardown owns the fake too,
+# even if startup fails before the PID marker. Non-interactive Bash has job control off,
+# so setsid execs the app in place and $! is also the new process group ID.
+theme_app=
+theme_cleanup() {
+  if [ -n "$theme_app" ]; then
+    if alive "$theme_app"; then
+      echo quit >"$CHELA_APP_SMOKE_ACT_FILE" && gone "$theme_app" 100
+    fi
+    # A failed/ignored Quit can leave the fixture behind. Signal only the private
+    # group, never a possibly stale PID from the fixture's marker file.
+    kill -KILL -- "-$theme_app" 2>/dev/null || :
+  fi
+  cleanup
+}
+trap theme_cleanup EXIT
 # No service directories: the portal's initial Settings.Read cannot activate a host service.
 cat >"$T/theme-bus.conf" <<EOF || fail "theme-portal: could not write private bus configuration"
 <busconfig>
@@ -32,8 +47,8 @@ portal() {
 theme_case() {
   local tag=$1 saved=$2 skip=$3 final=$4 XCFG=$T/xdg-theme-$1 S=$T/theme-status-$1
   local value terminal expected actual last rc
+  local -a SENV=() want=() got=()
   shift 4
-  local -a want=() got=()
   mkdir -p "$XCFG" || fail "$tag: could not create isolated config home"
   if [ "$saved" != - ]; then
     mkdir -p "$XCFG/digital.goko.chela-app" || fail "$tag: could not create preference directory"
@@ -43,7 +58,7 @@ theme_case() {
   SENV=(-u CHELA_APP_SMOKE_SKIP_THEME_REASSERT "XDG_CONFIG_HOME=$XCFG" "DBUS_SESSION_BUS_ADDRESS=$BUS"
     CHELA_APP_SMOKE_THEME_TRACE=1 "CHELA_APP_SMOKE_STATUS_FILE=$S")
   if [ "$skip" = 1 ]; then SENV+=(CHELA_APP_SMOKE_SKIP_THEME_REASSERT=1); fi
-  start "$tag"; probe "$tag"
+  start "$tag" theme; probe "$tag"
   waitfor "$S" "reveal shown" 60 || fail "$tag: no chat reveal marker"
   if [ "$saved" != system ]; then
     waitfor "$S" "theme paint watch on" 30 || fail "$tag: no chat frame-clock watcher"
@@ -68,6 +83,7 @@ theme_case() {
   gone "$APP" 100 || fail "$tag: app did not quit"
   waitp "$APP" || fail "$tag: app exited nonzero"
   gone "$CPID" 50 || fail "$tag: fake chela still running after Quit"
+  theme_app=
   scan "$tag"
 
   # Quit is the barrier: check the entire trace, not just the lines that unblocked each step.
@@ -88,7 +104,6 @@ theme_case() {
       *) fail "$tag: could not inspect paint trace" ;;
     esac
   fi
-  SENV=()
   echo "smoke $tag ok"
 }
 
@@ -107,4 +122,5 @@ theme_case theme-noreassert dark 1 light 2 'theme event light reassert-dark-skip
 
 kill -TERM "$theme_bus_pid" || fail "theme-portal: could not stop private bus"
 waitp "$theme_bus_pid" || fail "theme-portal: private bus exited nonzero"
+trap cleanup EXIT
 echo "smoke theme-portal ok (4 cases + 2 controls)"
