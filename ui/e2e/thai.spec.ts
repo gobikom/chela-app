@@ -534,7 +534,7 @@ test.describe("Text size at 960x640", () => {
     en: { ready: "Task controls connected", tab: "Language & display", group: "Text size", preview: "Aa กขค", changes: "Changes", s: "Small", m: "Medium", l: "Large" },
     th: { ready: "เชื่อมต่อการควบคุมงานแล้ว", tab: "ภาษาและการแสดงผล", group: "ขนาดตัวอักษร", preview: "Aa กขค", changes: "การเปลี่ยนแปลง", s: "S เล็ก", m: "M กลาง", l: "L ใหญ่" },
     ja: { ready: "タスクを操作できます", tab: "言語と表示", group: "文字サイズ", preview: "Aa あア字", changes: "変更", s: "小", m: "中", l: "大" },
-    "zh-Hans": { ready: "任务管理功能已连接", tab: "语言和显示", group: "字体大小", preview: "Aa 简体中文", changes: "文件变更", s: "小", m: "中", l: "大" },
+    "zh-Hans": { ready: "任务管理功能已连接", tab: "语言和显示", group: "字体大小", preview: "Aa 中文字", changes: "文件变更", s: "小", m: "中", l: "大" },
   } as const;
   for (const lang of ["en", "th", "ja", "zh-Hans"] as const) test(`scales text without overflowing the shell (${lang})`, async ({ page }) => {
     const text = SHELL[lang];
