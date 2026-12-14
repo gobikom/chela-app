@@ -4,13 +4,18 @@ import type { SetupCheck as SetupFacts } from "../bridge/management";
 import type { ManagementState } from "../bridge/manager-client";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
+import { Icon, type IconName } from "../ui/icons";
 import { CARD, NOTE } from "./screen";
 
 type LinkStatus = ManagementState["status"];
 type CheckState = SetupFacts["chela"]["state"];
 export const SetupCheckContext = createContext<Pick<ManagementState, "setupCheck" | "status" | "firstSnapshotPending"> | null>(null);
 
-const ICON: Record<CheckState, string> = { ok: "✅", warn: "⚠️", fail: "❌" };
+const ICON: Record<CheckState, { name: IconName; tint: string }> = {
+  ok: { name: "check", tint: "text-ok" },
+  warn: { name: "alert", tint: "text-warn" },
+  fail: { name: "x", tint: "text-bad" },
+};
 const CONNECTION = {
   ready: { state: "ok", code: "ready" },
   connecting: { state: "warn", code: "connecting" },
@@ -25,7 +30,9 @@ function CheckRow({ state, title, label, hint, children }: {
   return (
     <li data-row>
       <div className="flex min-h-[58px] items-start gap-3 px-4 py-3 text-sm">
-        <span aria-hidden="true" className="w-6 shrink-0 text-center">{ICON[state]}</span>
+        <span aria-hidden="true" className={`flex w-6 shrink-0 justify-center pt-0.5 ${ICON[state].tint}`}>
+          <Icon name={ICON[state].name} size={18} />
+        </span>
         <span className="sr-only">{t(`setup_check.state.${state}`)}: </span>
         <div className="grid min-w-0 flex-1 gap-x-3 gap-y-0.5 [overflow-wrap:anywhere] sm:grid-cols-[9rem_minmax(0,1fr)] [&:lang(th)]:leading-relaxed">
           <span className="font-semibold">{title}</span>
