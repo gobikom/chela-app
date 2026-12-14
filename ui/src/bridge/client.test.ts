@@ -754,7 +754,7 @@ describe("file preview over the socket (#214)", () => {
       return s as unknown as WebSocket;
     }, delay: () => 100 });
     sockets[0]!.onopen!();
-    return { socket: sockets[0]!, client };
+    return { socket: sockets[0]!, sockets, client };
   };
   const list = (socket: FakeSocket, files: string[]) =>
     socket.onmessage!({ data: JSON.stringify({ type: "changed_files", files, more: 0, outside: 0, unshown: 0, unlisted: false }) });
@@ -917,6 +917,45 @@ describe("file preview over the socket (#214)", () => {
     frame(socket, { type: "preview", id: c, path: "SYNTHETIC_name.txt", text: 5 });
     const logged = JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
     for (const secret of ["SYNTHETIC_name", "SYNTHETIC_secret", c]) expect(logged).not.toContain(secret);
+    client.close();
+  });
+
+  it("the legacy /ws socket ending with a preview in flight (no per-id refusal) settles it: nothing stays loading, a redial starts clean (#304)", () => {
+    vi.useFakeTimers();
+    const { socket, sockets, client } = open();
+    list(socket, ["a.txt"]);
+    const id = pick(client, "a.txt");
+    expect(id).not.toBeNull();
+    expect(useStore.getState().preview).toEqual({ path: "a.txt", status: "loading" });
+    expect(useStore.getState().previewOut?.id).toBe(id);
+
+    socket.onclose!();
+    expect(useStore.getState()).toMatchObject({
+      connection: "closed", preview: null, previewOut: null, previewNext: null, changes: null,
+    });
+
+    vi.advanceTimersByTime(100);
+    expect(sockets).toHaveLength(2);
+    const redial = sockets[1]!;
+    redial.onopen!();
+    list(redial, ["a.txt"]);
+    expect(useStore.getState().preview).toBeNull();
+    frame(redial, { type: "preview", id, path: "a.txt", text: "late" });
+    expect(useStore.getState().preview).toBeNull();
+    client.close();
+  });
+
+  it("the legacy /ws socket ending also clears a waiting preview pick (#304)", () => {
+    vi.useFakeTimers();
+    const { socket, client } = open();
+    list(socket, ["a.txt", "b.txt"]);
+    const id = pick(client, "a.txt");
+    expect(pick(client, "b.txt")).toBeNull();
+    expect(sent(socket)).toEqual([{ type: "preview", id, path: "a.txt" }]);
+    expect(useStore.getState().previewNext).toBe("b.txt");
+
+    socket.onclose!();
+    expect(useStore.getState()).toMatchObject({ preview: null, previewOut: null, previewNext: null });
     client.close();
   });
 });

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTaskStore } from "../bridge/store";
 import i18n from "../i18n";
 import { AppShell, useChangesRegistry } from "./AppShell";
 import { Changes } from "./Changes";
@@ -306,6 +307,34 @@ it("the pane has an accessible label, invites a pick, then shows loading", async
   await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
   expect(pane().getByText("Loading the preview…")).toBe(status);
   view.unmount();
+});
+
+it("a socket that ends while a preview loads drops the pick: the pane invites a pick again, never stays loading (#304)", async () => {
+  const store = createTaskStore();
+  const list = () => store.getState().apply({ type: "changed_files", ...none, files: ["menu.txt"] });
+  const groups = () => {
+    const { changes, preview } = store.getState();
+    return [g("a", 1, { changes, preview })];
+  };
+  store.getState().setConnection("open");
+  list();
+  store.getState().previewAsk("menu.txt");
+  const { view, user } = await open(groups());
+  await user.click(screen.getByRole("button", { name: /^menu\.txt/ }));
+  expect(pane().getByText("Loading the preview…")).toBeVisible();
+
+  store.getState().setConnection("closed");
+  view.rerender(previewTree(groups()));
+  expect(pane().getByText("Select a file to preview it.")).toBeVisible();
+  expect(pane().queryByText("Loading the preview…")).toBeNull();
+  expect(pane().getByRole("status")).toBeEmptyDOMElement();
+
+  store.getState().setConnection("open");
+  list();
+  view.rerender(previewTree(groups()));
+  expect(screen.getByRole("button", { name: /^menu\.txt/ })).toBeVisible();
+  expect(pane().getByText("Select a file to preview it.")).toBeVisible();
+  expect(pane().queryByText("Loading the preview…")).toBeNull();
 });
 
 it("Must 1: the text is a plain text node: no markup, no link, no image, no raw bidi character", async () => {
