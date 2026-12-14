@@ -71,6 +71,11 @@ describe("i18n", () => {
     // The uppercase label style would print "โปรแกรม CHELA" in Thai.
     expect(css).toMatch(/html\[lang=th\] \.lbl \{[^}]*text-transform: none/);
   });
+  it("keeps Latin words as written in Japanese and Chinese section labels", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync("src/index.css", "utf8");
+    expect(css).toMatch(/:is\(:lang\(ja\), :lang\(zh-Hans\)\) \.lbl \{\s*text-transform: none;/);
+  });
   it("self-hosts the Thai font (no CDN)", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
