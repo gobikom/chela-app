@@ -186,6 +186,7 @@ mod tests {
     };
     use futures_util::{SinkExt, StreamExt};
     use std::{
+        collections::VecDeque,
         pin::Pin,
         sync::{Mutex, atomic::AtomicUsize},
         task::{Context, Poll},
@@ -667,12 +668,18 @@ mod tests {
     enum TestSocket<'a> {
         NonReader(Option<oneshot::Sender<()>>),
         Writable(&'a AtomicUsize, &'a Mutex<Vec<Message>>, bool),
+        Scripted(&'a Mutex<VecDeque<Message>>, &'a Mutex<Vec<Message>>),
     }
 
     impl Stream for TestSocket<'_> {
         type Item = std::result::Result<Message, std::io::Error>;
 
         fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if let Self::Scripted(reads, _) = *self
+                && let Some(message) = reads.lock().unwrap().pop_front()
+            {
+                return Poll::Ready(Some(Ok(message)));
+            }
             if let Self::Writable(reads, writes, acknowledge_close) = *self {
                 if reads.fetch_add(1, Ordering::Relaxed) == 0 {
                     return Poll::Ready(Some(Ok(Message::text(
@@ -703,8 +710,9 @@ mod tests {
         }
 
         fn start_send(self: Pin<&mut Self>, message: Message) -> std::io::Result<()> {
-            let Self::Writable(_, writes, _) = *self else {
-                unreachable!("non-reader")
+            let writes = match *self {
+                Self::Writable(_, writes, _) | Self::Scripted(_, writes) => writes,
+                Self::NonReader(_) => unreachable!("non-reader"),
             };
             writes.lock().unwrap().push(message);
             Ok(())
@@ -712,7 +720,7 @@ mod tests {
 
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
             match *self {
-                Self::Writable(..) => Poll::Ready(Ok(())),
+                Self::Writable(..) | Self::Scripted(..) => Poll::Ready(Ok(())),
                 Self::NonReader(_) => Poll::Pending,
             }
         }
@@ -1096,8 +1104,9 @@ mod tests {
         server.abort();
     }
 
-    /// #268: on the legacy socket only `preview` is forwarded after the stop; at the task's
-    /// close a preview is refused with its own id.
+    /// #268: on the legacy socket only `preview` is forwarded after the stop; the task's close
+    /// ends the socket (the refusal of a preview at close is proven in
+    /// `legacy_preview_after_close_is_refused_with_its_id`).
     #[tokio::test]
     async fn legacy_admission_after_stop_forwards_only_preview() {
         let (mut task, port, server) = legacy_fixture().await;
@@ -1135,16 +1144,17 @@ mod tests {
             Err(mpsc::error::TryRecvError::Empty)
         );
         task.closing.store(true, Ordering::Relaxed);
-        socket
-            .send(ClientMessage::text(
-                r#"{"type":"preview","id":"p2","path":"a.txt"}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(
-            frame(&mut socket).await,
-            serde_json::json!({"type":"error","code":"agent_stopped","id":"p2"})
-        );
+        timeout(LIMIT, async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(ClientMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(ClientMessage::Ping(_) | ClientMessage::Pong(_))) => continue,
+                    Some(Ok(_)) => panic!("no frame after the task's close"),
+                }
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(
             task.received.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
@@ -1194,6 +1204,50 @@ mod tests {
             reply,
             serde_json::json!({"type":"preview","id":"p1","path":"","refused":"unavailable"})
         );
+    }
+
+    /// Driven through `serve_controller` itself with polls only: no clock, no race with the fence (#294).
+    #[tokio::test]
+    async fn legacy_preview_after_close_is_refused_with_its_id() {
+        let mut fixture = fixture();
+        let slot = Slot::new(fixture.controller.clone(), false);
+        let events = fixture.controller.events.subscribe();
+        let (reads, writes) = (Mutex::new(VecDeque::new()), Mutex::new(Vec::new()));
+        let mut socket = TestSocket::Scripted(&reads, &writes);
+        let mut serving = std::pin::pin!(serve_controller(
+            &mut socket,
+            &slot,
+            &ControlRoute::Legacy,
+            events
+        ));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        assert_eq!(writes.lock().unwrap().len(), 3);
+
+        fixture.publish_natural_exit();
+        reads.lock().unwrap().push_back(Message::text(
+            r#"{"type":"preview","id":"p1","path":"a.txt"}"#,
+        ));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        assert!(
+            matches!(fixture.received.try_recv(), Ok(UiCommand::Preview { id, path })
+            if id == "p1" && path == "a.txt")
+        );
+        assert_eq!(writes.lock().unwrap().len(), 3);
+
+        fixture.closing.store(true, Ordering::Relaxed);
+        reads.lock().unwrap().push_back(Message::text(
+            r#"{"type":"preview","id":"p2","path":"a.txt"}"#,
+        ));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 4);
+        assert!(matches!(writes.last(), Some(Message::Text(text))
+            if serde_json::from_str::<serde_json::Value>(text.as_str()).ok()
+                == Some(serde_json::json!({"type":"error","code":"agent_stopped","id":"p2"}))));
+        assert!(matches!(
+            fixture.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     /// #268 S15: a legacy socket attached after the stop is told the stop and is not offered a preview.
