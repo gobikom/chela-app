@@ -69,7 +69,7 @@ it("S3: registry keys used by matchKey have bindings in the relevant handlers", 
   // Target the handlers that consume registry keys, not every onKeyDown in the app.
   const handlers = {
     "layout/Palette.tsx": ["palette"],
-    "layout/GlobalShortcuts.tsx": ["help"],
+    "layout/GlobalShortcuts.tsx": ["help", "new_task", "settings"],
     "chat/FindBar.tsx": ["find", "find_next", "find_previous"],
     "layout/AppShell.tsx": ["first_item", "last_item"],
     "layout/ManagedDeck.tsx": ["first_item", "last_item"],

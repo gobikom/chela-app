@@ -237,7 +237,7 @@ describe("content", () => {
     expect(screen.queryAllByRole("option")).toHaveLength(0);
     expect(screen.getByText("Nothing found.")).toBeVisible();
     expect(combo()).not.toHaveAttribute("aria-activedescendant");
-    expect(screen.getByRole("status")).toHaveTextContent("0 results");
+    expect(within(dialog()!).getByRole("status")).toHaveTextContent("0 results");
     await user.keyboard("{Enter}");
     expect(dialog()).not.toBeNull();
   });

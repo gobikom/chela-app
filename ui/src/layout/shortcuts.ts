@@ -13,6 +13,8 @@ export type Shortcut = {
 export const shortcut = {
   palette: { id: "palette", group: "general", labelKey: "shortcuts.palette", apple: ["⌘K"], other: ["Ctrl K"], aria: "Control+K Meta+K", code: "KeyK", key: "k", global: true },
   help: { id: "help", group: "general", labelKey: "shortcuts.help", apple: ["⌘/", "?"], other: ["Ctrl /", "?"], aria: "Meta+/ Control+/ Shift+/", code: "Slash", key: "/", global: true },
+  new_task: { id: "new_task", group: "general", labelKey: "rail.new_task", apple: ["⌘N"], other: ["Ctrl N"], aria: "Meta+N Control+N", code: "KeyN", key: "n", global: true },
+  settings: { id: "settings", group: "general", labelKey: "settings.title", apple: ["⌘,"], other: ["Ctrl ,"], aria: "Meta+, Control+,", code: "Comma", key: ",", global: true },
   find: { id: "find", group: "task", labelKey: "shortcuts.find", apple: ["⌘F"], other: ["Ctrl F"], aria: "Meta+F Control+F", code: "KeyF", key: "f", global: true },
   find_next: { id: "find_next", group: "task", labelKey: "shortcuts.find_next", apple: ["⏎"], other: ["⏎"], aria: "Enter", key: "enter", global: false },
   find_previous: { id: "find_previous", group: "task", labelKey: "shortcuts.find_previous", apple: ["⇧⏎"], other: ["Shift ⏎"], aria: "Shift+Enter", key: "enter", global: false },

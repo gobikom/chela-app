@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import { AppShell, TaskView, useNewTaskAction } from "./AppShell";
 import { GlobalShortcuts } from "./GlobalShortcuts";
 import { Palette, PaletteProvider } from "./Palette";
 import { ShortcutsSheet, ShortcutsSheetProvider } from "./ShortcutsSheet";
@@ -132,6 +133,76 @@ it.each([["MacIntel", false], ["Win32", true]] as const)("G11: Ctrl+/ on %s (han
   setup();
   expect(key({ ...chord, metaKey: false, ctrlKey: true })).toBe(handled);
   expect(Boolean(sheet())).toBe(handled);
+});
+
+const newTaskChord = { key: "n", code: "KeyN", metaKey: true };
+const settingsChord = { key: ",", code: "Comma", metaKey: true };
+
+function NewTaskAction({ open, reason }: { open: () => void; reason: string | null }) {
+  useNewTaskAction({ open, reason, openWithModel: open, startingReason: null });
+  return null;
+}
+
+it.each([["MacIntel", { metaKey: true }], ["Win32", { ctrlKey: true }]] as const)("G7/G9: New task and Settings act from the composer on %s with Thai physical keys", async (platform, mod) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} /><textarea aria-label="Message" /></TaskView></AppShell>);
+  const composer = screen.getByRole("textbox", { name: "Message" });
+  composer.focus();
+  expect(key({ key: "ื", code: "KeyN", ...mod })).toBe(true);
+  expect(open).toHaveBeenCalledOnce();
+  expect(key({ key: "ม", code: "Comma", ...mod })).toBe(true);
+  const heading = screen.getByRole("heading", { level: 1, name: "Settings" });
+  expect(heading).toHaveFocus();
+  expect(composer).toHaveValue("");
+  screen.getByRole("tab", { name: "Safety" }).click();
+  expect(key({ key: ",", ...mod })).toBe(true);
+  await vi.waitFor(() => expect(heading).toHaveFocus());
+  expect(screen.getByRole("tab", { name: "Safety" })).toHaveAttribute("aria-selected", "true");
+});
+
+it.each(["dialog", "menu", "palette", "sheet"])("G3/G8: both new chords yield to %s", (layer) => {
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} />
+    {(layer === "dialog" || layer === "menu") && <div role={layer}><button>Inside</button></div>}
+  </TaskView></AppShell>);
+  if (layer === "palette") key({ key: "k", metaKey: true });
+  if (layer === "sheet") key(chord);
+  expect(key(newTaskChord)).toBe(false);
+  expect(key(settingsChord)).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+});
+
+it("leaves new chords alone for IME, Shift, Alt, Ctrl on Apple, plain keys and consumed events", () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const open = vi.fn();
+  render(<AppShell><TaskView><NewTaskAction open={open} reason={null} /></TaskView></AppShell>);
+  for (const trigger of [newTaskChord, settingsChord]) {
+    for (const guard of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { altKey: true }, { metaKey: false, ctrlKey: true }, { metaKey: false }]) {
+      expect(key({ ...trigger, ...guard })).toBe(false);
+    }
+    key(trigger, document.body, true);
+  }
+  expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByRole("heading", { name: "Settings" })).toBeNull();
+});
+
+it.each(["tabs.reason.busy", "tabs.reason.single"])("G10: announces %s when New task is unavailable", (label) => {
+  const open = vi.fn();
+  const reason = i18n.t(label);
+  render(<AppShell>{label === "tabs.reason.busy" && <NewTaskAction open={open} reason={reason} />}</AppShell>);
+  const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement();
+  expect(key(newTaskChord)).toBe(true);
+  expect(status).toHaveTextContent(reason);
+  const first = status.firstElementChild;
+  expect(key(newTaskChord)).toBe(true);
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status.firstElementChild).not.toBe(first);
+  expect(status).toHaveTextContent(reason);
+  expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("opens from the composer with the chord, even if Shift is also down", () => {
