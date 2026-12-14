@@ -1,11 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { THEMES } from "../appearance";
 import { Icon, type IconName } from "../ui/icons";
 import { useSection, type Target } from "./AppShell";
+import { useThemeChange } from "./AppearanceSwitch";
 import { useLanguageChange } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
-import { isTypingIme, matchKey, shortcut } from "./shortcuts";
+import { useShortcutsSheet } from "./ShortcutsSheet";
+import { glyphs, isTypingIme, matchKey, shortcut } from "./shortcuts";
 
 export { isApple } from "./shortcuts";
 
@@ -116,12 +119,24 @@ type Item = {
 export const focusScreen = () => { setTimeout(() => [...document.querySelectorAll<HTMLElement>("main h1")].find((h) => !h.closest("[hidden]"))?.focus(), 0); };
 
 const norm = (s: string) => s.normalize("NFC").toLocaleLowerCase();
-/** Every typed word must appear somewhere in the item's text. */
-function matches(query: string, item: Item): boolean {
-  // The displayed task name is bidi-isolated; the controls are not part of the search text.
-  const label = item.group === "tasks" ? item.label.replace(/[\u2068\u2069]/g, "") : item.label;
-  const hay = norm(`${label} ${item.sub ?? ""} ${item.words}`);
-  return norm(query).split(/\s+/).filter(Boolean).every((word) => hay.includes(word));
+const searchLabel = (item: Item) => norm(item.group === "tasks" ? item.label.replace(/[\u2068\u2069]/g, "") : item.label);
+
+/** Keep groups and ties in their original order; rank matching tasks by title start, then word start. */
+function filterItems(query: string, items: Item[]): Item[] {
+  const words = norm(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return items;
+  const matches = items.flatMap((item) => {
+    // Bidi isolates in displayed task titles are not part of the search text.
+    const label = searchLabel(item);
+    const hay = `${label} ${norm(`${item.sub ?? ""} ${item.words}`)}`;
+    if (!words.every((word) => hay.includes(word))) return [];
+    const rank = item.group !== "tasks" ? 0
+      : words.some((word) => label.startsWith(word)) ? 2
+      : label.split(/[^\p{L}\p{M}\p{N}]+/u).some((part) => words.some((word) => part.startsWith(word))) ? 1 : 0;
+    return [{ item, rank }];
+  });
+  // Only task rows have a nonzero rank, and they already precede all other groups.
+  return matches.sort((a, b) => b.rank - a.rank).map(({ item }) => item);
 }
 
 /** ⌘K command palette (v6 B5): a modal combobox over a grouped listbox. Search open tasks, go to a screen, run an action that works today. */
@@ -136,6 +151,9 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const { show, newTask } = useSection();
   const changeLanguage = useLanguageChange();
   const modelChoice = useModelChoice();
+  const { current: themeNow, change: changeTheme } = useThemeChange();
+  const { openSheet } = useShortcutsSheet();
+  const helpHint = glyphs(shortcut.help)[0];
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -163,6 +181,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
     go("go-instructions", `${t("customize.title")}${sep}${t("instructions.title")}`, "doc", "customize instructions", "instructions");
     go("go-connectors", `${t("customize.title")}${sep}${t("connectors.title")}`, "plug", "customize connectors", "connectors");
     go("go-ai", `${t("settings.title")}${sep}${t("settings.tab.ai")}`, "settings", "settings ai services models", "ai_services");
+    go("go-settings", t("settings.title"), "settings", "settings preferences", "settings");
     go("go-safety", `${t("settings.title")}${sep}${t("settings.tab.safety")}`, "shield", "settings safety", "safety_settings");
     go("go-display", `${t("settings.title")}${sep}${t("settings.tab.display")}`, "globe", "settings language display", "display_settings");
     go("go-about", `${t("settings.title")}${sep}${t("settings.tab.about")}`, "settings", "settings about version", "about_settings");
@@ -181,10 +200,21 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       key: "act-lang", group: "actions", label: t("palette.switch_lang"), lang: thai ? "en" : "th", icon: "globe",
       words: "language thai english ภาษา", run: () => changeLanguage(thai ? "en" : "th"),
     });
+    for (const theme of THEMES) {
+      out.push({
+        key: `act-theme-${theme}`, group: "actions", label: t("palette.theme", { name: t(`settings.theme_${theme}`) }),
+        sub: theme === themeNow ? t("palette.theme_current") : undefined,
+        icon: "sliders", words: `theme appearance ธีม ${theme}`, run: () => { if (theme !== themeNow) changeTheme(theme); },
+      });
+    }
+    out.push({
+      key: "act-shortcuts", group: "actions", label: t("palette.shortcuts"), sub: helpHint, icon: "key", words: "keyboard shortcuts help",
+      run: () => openSheet(opener.current),
+    });
     return out;
-  }, [tasks, newTask, modelChoice.canChoose, thai, show, t, changeLanguage]);
+  }, [tasks, newTask, modelChoice.canChoose, thai, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
 
-  const shown = useMemo(() => items.filter((item) => matches(query, item)), [items, query]);
+  const shown = useMemo(() => filterItems(query, items), [items, query]);
   const active = Math.min(index, Math.max(0, shown.length - 1));
   const labels = { tasks: t("palette.tasks"), goto: t("palette.goto"), actions: t("palette.actions") } as const;
 
@@ -286,10 +316,11 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
           ))}
         </div>}
         {shown.length === 0 && <p className="m-2 rounded-xl border border-dashed border-line2 p-3.5 text-muted">{t("palette.empty")}</p>}
-        <div className="flex gap-3.5 border-t border-line px-3.5 py-2 text-xs text-muted">
+        <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 border-t border-line px-3.5 py-2 text-xs text-muted">
           <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> {t("palette.move")}</span>
           <span><Kbd>⏎</Kbd> {t("palette.open")}</span>
           <span><Kbd>Esc</Kbd> {t("palette.close")}</span>
+          <span><Kbd>{helpHint}</Kbd> {t("palette.shortcuts")}</span>
         </div>
         {/* Result count for screen readers: a live region that is always mounted, so a change is announced. */}
         <p role="status" className="sr-only">{query ? t("palette.count", { count: shown.length }) : ""}</p>

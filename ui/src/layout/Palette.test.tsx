@@ -1,10 +1,12 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyAppearance } from "../appearance";
 import i18n from "../i18n";
 import { expectNoA11yViolations } from "../test/axe";
 import { AppShell, TaskView, useNewTaskAction } from "./AppShell";
 import { usePaletteTasks } from "./Palette";
+import { PreferencesContext } from "./preferences";
 
 const select = vi.fn();
 const openNew = vi.fn();
@@ -27,7 +29,7 @@ beforeEach(async () => {
   select.mockClear();
   openNew.mockClear();
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); applyAppearance({ theme: null }); });
 
 describe("opening and closing", () => {
   it("opens from the header Search button and from Ctrl+K / Cmd+K, and toggles closed with the same key", async () => {
@@ -211,8 +213,8 @@ describe("content", () => {
     expect(names()).toEqual([
       "Task 1 · DownloadsWorking", "Task 2 · ShopDone",
       "New task", "Changes", "Customize › Skills", "Customize › Instructions", "Customize › Connectors",
-      "Settings › AI services", "Settings › Safety", "Settings › Language & display", "Settings › About",
-      "New task in another folder…", "เปลี่ยนภาษาเป็นไทย",
+      "Settings › AI services", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › About",
+      "New task in another folder…", "เปลี่ยนภาษาเป็นไทย", "Theme: Dark", "Theme: Light", "Theme: SystemCurrent", expect.stringMatching(/^Keyboard shortcuts/),
     ]);
   });
 
@@ -242,6 +244,17 @@ describe("content", () => {
     expect(dialog()).not.toBeNull();
   });
 
+  it("ranks title starts, then word starts, while preserving matching rules and stable ties (OD5)", async () => {
+    shell(<Registry tasks={["Bookshop Café", "A · \u2068Shop Café\u2069", "Shop Café", "B Shop Café", "Shop"]} />);
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("FE\u0301 shop");
+    expect(names()).toEqual(["Shop CaféDone", "A · \u2068Shop Café\u2069Done", "B Shop CaféDone", "Bookshop CaféWorking"]);
+    await user.clear(combo());
+    await user.keyboard("done");
+    expect(names()).toEqual(["A · \u2068Shop Café\u2069Done", "Shop CaféDone", "B Shop CaféDone", "ShopDone"]);
+  });
+
   it("resets to the first result when the query changes", async () => {
     shell();
     const user = userEvent.setup();
@@ -258,6 +271,7 @@ describe("content", () => {
     expect(footer).toHaveTextContent("move");
     expect(footer).toHaveTextContent("open");
     expect(footer).toHaveTextContent("close");
+    expect(footer).toHaveTextContent(/(?:⌘\/|Ctrl \/) Keyboard shortcuts/);
   });
 });
 
@@ -273,6 +287,67 @@ describe("running", () => {
     await user.keyboard("language{Enter}");
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
     expect(screen.getByRole("tab", { name: "Language & display" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("P4: opens Settings on its last tab and focuses its heading", async () => {
+    shell();
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("safety{Enter}");
+    await user.click(searchButton());
+    await user.keyboard("preferences{Enter}");
+    expect(dialog()).toBeNull();
+    expect(screen.getByRole("tab", { name: "Safety" })).toHaveAttribute("aria-selected", "true");
+    await vi.waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus());
+  });
+
+  it("P4: opens Keyboard shortcuts and returns focus to the original opener", async () => {
+    shell();
+    const user = userEvent.setup();
+    const search = searchButton();
+    await user.click(search);
+    await user.keyboard("shortcuts{Enter}");
+    expect(dialog()).toBeNull();
+    const help = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(within(help).getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(help).not.toBeInTheDocument();
+    expect(search).toHaveFocus();
+  });
+
+  it("P1/P2: marks the host theme, leaves it runnable without saving, and sends only the chosen theme", async () => {
+    const change = vi.fn();
+    render(<PreferencesContext.Provider value={{ theme: "dark", change, textSize: "m", notifications: false, available: true,
+      notSavedSettings: false, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {},
+      replaying: false, replay: () => {}, opener: null }}><AppShell><TaskView><Registry /></TaskView></AppShell></PreferencesContext.Provider>);
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("theme");
+    expect(names()).toEqual(["Theme: DarkCurrent", "Theme: Light", "Theme: System"]);
+    expect(options()[0]).not.toHaveAttribute("aria-disabled");
+    await user.keyboard("{Enter}");
+    expect(dialog()).toBeNull();
+    expect(change).not.toHaveBeenCalled();
+    await user.click(searchButton());
+    await user.keyboard("theme light{Enter}");
+    expect(dialog()).toBeNull();
+    expect(change).toHaveBeenCalledExactlyOnceWith({ theme: "light" });
+  });
+
+  it("P3: changes local appearance, synchronizes an open Settings screen, and restores focus", async () => {
+    shell();
+    const user = userEvent.setup();
+    await user.click(searchButton());
+    await user.keyboard("display{Enter}");
+    expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
+    await user.click(searchButton());
+    await user.keyboard("theme light");
+    expect(within(dialog()!).getAllByRole("option")).toEqual([screen.getByRole("option", { name: "Theme: Light" })]);
+    await user.keyboard("{Enter}");
+    expect(dialog()).toBeNull();
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
+    await vi.waitFor(() => expect(screen.getByRole("radio", { name: "Light" })).toBeChecked());
+    await vi.waitFor(() => expect(searchButton()).toHaveFocus());
   });
 
   it("New task and New task in another folder run the New task action", async () => {
@@ -341,6 +416,9 @@ describe("Thai", () => {
     expect(names()).toContain("Switch language to English");
     await userEvent.setup().keyboard("ความปลอดภัย");
     expect(names()).toEqual(["ตั้งค่า › ความปลอดภัย"]);
+    await userEvent.setup().clear(combo());
+    await userEvent.setup().keyboard("ธีม");
+    expect(names()).toEqual(["ธีม: มืด", "ธีม: สว่าง", "ธีม: ตามเครื่องใช้อยู่"]);
   });
 });
 

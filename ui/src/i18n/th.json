@@ -392,6 +392,8 @@
   "palette.model": "โมเดลของงานใหม่…",
   "palette.switch_lang": "Switch language to English",
   "palette.shortcuts": "แป้นพิมพ์ลัด",
+  "palette.theme": "ธีม: {{name}}",
+  "palette.theme_current": "ใช้อยู่",
   "shortcuts.title": "แป้นพิมพ์ลัด",
   "shortcuts.close": "ปิด",
   "shortcuts.group.general": "ทั่วไป",

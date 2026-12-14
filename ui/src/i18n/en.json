@@ -392,6 +392,8 @@
   "palette.model": "Model for new tasks…",
   "palette.switch_lang": "เปลี่ยนภาษาเป็นไทย",
   "palette.shortcuts": "Keyboard shortcuts",
+  "palette.theme": "Theme: {{name}}",
+  "palette.theme_current": "Current",
   "shortcuts.title": "Keyboard shortcuts",
   "shortcuts.close": "Close",
   "shortcuts.group.general": "General",

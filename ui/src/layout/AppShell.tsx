@@ -259,7 +259,7 @@ const SECTION_TARGET: Record<Target, { section: Section; customize?: CustomizeTa
  * 64px icon rail, and `main`. The frame is exactly the window (>= 960x640) and never scrolls: each screen scrolls
  * itself. Navigation is in-memory only: a reload starts on Tasks.
  */
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, palette = <Palette /> }: { children: ReactNode; palette?: ReactNode }) {
   const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; customizeTab: CustomizeTab; settingsTab: SettingsTab }>(
     { section: "tasks", focusHeading: false, customizeTab: "skills", settingsTab: "ai" });
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
@@ -291,7 +291,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Rail />
       <main className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col"><OfflineBanner />{children}</main>
     </div>
-    <Palette />
+    {palette}
     <GlobalShortcuts />
     <ShortcutsSheet />
     </ShortcutsSheetProvider>
