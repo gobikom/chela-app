@@ -177,6 +177,8 @@ body:lang(zh-Hans) {
     letter-spacing: 0.01em;
     text-transform: none;
   }
+  /* Japanese and Chinese have no capitals either: keep Latin words ("chela") as written. */
+  :is(:lang(ja), :lang(zh-Hans)) .lbl { text-transform: none; }
 }
 
 @media (forced-colors: active) {

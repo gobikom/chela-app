@@ -51,7 +51,7 @@ export function LanguageSwitch({ variant = "select", persist = true }: { variant
           <label
             key={l.code}
             lang={l.code}
-            className="flex min-h-[62px] cursor-pointer items-center gap-3 rounded-[14px] border border-line bg-card px-3.5 py-3 text-sm motion-safe:transition-colors hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_hsl(var(--accent)/.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+            className="flex min-h-[62px] cursor-pointer items-center gap-3 rounded-[14px] border border-line bg-card px-3.5 py-3 text-sm motion-safe:transition-[border-color,box-shadow] hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_hsl(var(--accent)/.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
           >
             <input type="radio" name="lang" value={l.code} checked={current === l.code} onChange={() => change(l.code)} className="peer sr-only" />
             <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
