@@ -121,7 +121,7 @@ it.each(["update", "initial"])("accepts setup diagnostics in the %s snapshot wit
   const socket = sockets[0]!;
   const base = {
     ...snapshot(task),
-    preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, model_reset: false, first_run: false },
+    preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false },
   };
   const setup_check = {
     chela: { state: "ok", code: "works", version: { major: 1, minor: 51, patch: 0 } },
@@ -140,7 +140,7 @@ it.each(["update", "initial"])("accepts setup diagnostics in the %s snapshot wit
       status: "ready", fault: null, setupCheck: { ...rows, signIn: sign_in },
     }));
     expect(socket.closes).toBe(0);
-    expect(manager.savePreferences({ language: "th", sandbox: null, model: null, theme: null, textSize: null })).toBe("sent");
+    expect(manager.savePreferences({ language: "th", sandbox: null, model: null, theme: null, textSize: null, notifications: null })).toBe("sent");
   } finally {
     manager.close();
   }
