@@ -164,7 +164,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
   return (
     <section aria-labelledby="home-tasks-title" data-home-tasks className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
-        <h2 id="home-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("home.tasks.title")}</h2>
+        <h2 id="home-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted outline-none focus:[outline-style:none]">{t("home.tasks.title")}</h2>
         {hiddenCount > 0 && <label className="inline-flex items-center gap-2 text-13 text-muted">
           <input type="checkbox" checked={showHidden} onChange={(event) => { setUsed(true); setShowHidden(event.target.checked); }} />
           {t("home.tasks.show_hidden", { count: hiddenCount })}

@@ -6,6 +6,7 @@ use crate::{
     child_owner::Observer,
     error,
     lifecycle::{Handle, SANDBOX_NOTICE},
+    preview::Refusal,
     protocol::{ActivityCategory, MAX_TEXT, UiCommand, UiEvent, parse_command, valid_prompt},
 };
 use axum::{
@@ -485,8 +486,8 @@ async fn serve_controller<S, E>(
     }
     loop {
         let mut final_event = false;
-        // The id of a preview reply that carries file text: it is not written once the task closes.
-        let mut content_of: Option<String> = None;
+        // The id and listed path of a preview reply that carries file text: rechecked at the write.
+        let mut content_of: Option<(String, String)> = None;
         let replies: Vec<String> = tokio::select! {
             frame = socket.next() => match frame {
                 Some(Ok(Message::Binary(_))) if route.managed() && route.rejects(&slot.0) => vec![],
@@ -558,8 +559,8 @@ async fn serve_controller<S, E>(
                 // Replies on the task-wide broadcast answer the old socket's requests: this one asked for none.
                 Ok(UiEvent::Preview { .. }) if attached_after_stop => vec![],
                 Ok(event) => {
-                    if let UiEvent::Preview { id, text: Some(_), .. } = &event {
-                        content_of = Some(id.clone());
+                    if let UiEvent::Preview { id, path, text: Some(_), .. } = &event {
+                        content_of = Some((id.clone(), path.clone()));
                     }
                     final_event = route.managed() && matches!(event, UiEvent::AgentStopped { .. });
                     vec![to_json(&event)]
@@ -587,12 +588,12 @@ async fn serve_controller<S, E>(
             // Checked at the write itself: once the close begins, no file text goes out (an id-tied
             // refusal does instead).
             let json = match &content_of {
-                Some(id) if slot.0.closed_for_preview() => to_json(&UiEvent::Preview {
-                    id: id.clone(),
-                    path: String::new(),
-                    text: None,
-                    refused: Some("unavailable"),
-                }),
+                Some((id, _)) if slot.0.closed_for_preview() => withheld(id, Refusal::Unavailable),
+                // The row may have been evicted while this reply waited in the queue (#286): the
+                // ChangeSet is read again here, at the write, and nothing is held across the send.
+                Some((id, path)) if !slot.0.changes.borrow().files.contains(path) => {
+                    withheld(id, Refusal::NotListed)
+                }
                 _ => json,
             };
             if socket.send(Message::text(json)).await.is_err() {
@@ -624,6 +625,16 @@ fn error_json_for(code: &str, id: Option<&str>) -> String {
         Some(id) => serde_json::json!({"type":"error","code":code,"id":id}).to_string(),
         None => error_json(code),
     }
+}
+
+/// A preview reply withheld at the write: id-tied, no path, no text.
+fn withheld(id: &str, refusal: crate::preview::Refusal) -> String {
+    to_json(&UiEvent::Preview {
+        id: id.to_owned(),
+        path: String::new(),
+        text: None,
+        refused: Some(refusal.as_str()),
+    })
 }
 
 /// The id of a frame that is a `preview` command whose id is valid, for tying a refusal to it
