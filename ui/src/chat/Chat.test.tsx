@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { connect } from "../bridge/client";
 import { MALFORMED_APPROVAL_ID, createTaskStore } from "../bridge/store";
-import { SHOW_APPROVAL_DETAILS } from "./ApprovalCard";
+import { ARMING_MS, SHOW_APPROVAL_DETAILS } from "./ApprovalCard";
 import { Lexer } from "marked";
 import { MD_MAX_CHARS } from "./markdown-reply";
 import { Chat } from "./Chat";
@@ -588,16 +588,20 @@ describe("Chat", () => {
       expect(next).not.toHaveAttribute("data-armed");
     });
 
-    it("a double-click on Allow answers the first card only: the next card is not armed yet (#251)", async () => {
+    it("a double-click on Allow answers the first card only: the next card is not armed yet (#251)", () => {
+      vi.useFakeTimers();
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
       act(() => useStore.getState().apply({ type: "approval_asked", id: "b", nonce: "n-b", tool: "bash", action: "rm b", action_masked: true, reason: "r" }));
-      await vi.waitFor(() => expect(screen.getByRole("group")).toHaveAttribute("data-armed"), { timeout: 3000 });
-      const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: "Allow" }));
-      // The bridge resolves the first ask before the second click lands, so the next card takes its place.
+      const first = screen.getByRole("group", { name: `${TITLE} 1 of 2` });
+      act(() => vi.advanceTimersByTime(ARMING_MS));
+      expect(first).toHaveAttribute("data-armed");
+      fireEvent.click(within(first).getByRole("button", { name: "Allow" }));
+      // Resolve the first ask between clicks without advancing the replacement's arming clock.
       act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
-      await user.click(screen.getByRole("button", { name: "Allow" }));
+      const next = screen.getByRole("group", { name: "chela wants to run a command" });
+      expect(next).not.toHaveAttribute("data-armed");
+      fireEvent.click(within(next).getByRole("button", { name: "Allow" }));
       expect((client.send as ReturnType<typeof vi.fn>).mock.calls.map(([c]) => c)).toEqual([
         { type: "approval_reply", id: "secret-id", nonce: "n1", decision: "once" },
       ]);
