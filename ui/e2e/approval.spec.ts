@@ -162,8 +162,7 @@ for (const lang of ["en", "th"] as const) {
       await composer.click();
       await page.keyboard.press("Control+Enter");
       await page.keyboard.press("Meta+Enter");
-      await page.waitForTimeout(300);
-      expect(bridge.sent.filter((c) => c.type === "approval_reply" || c.type === "interrupt")).toEqual([]);
+      // Any composer approval reply or interrupt would arrive before the exact Esc reply below.
       await expect(card).toBeVisible();
 
       // Inside the card, Esc denies once; the buttons wait (aria-disabled) and focus stays put.
@@ -171,9 +170,7 @@ for (const lang of ["en", "th"] as const) {
       await card.getByRole("button", { name: w.deny, exact: true }).focus();
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
-      await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([{ type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "reject" }]);
-      await page.waitForTimeout(300);
-      expect(bridge.sent.filter((c) => c.type === "approval_reply")).toHaveLength(1);
+      await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply" || c.type === "interrupt")).toEqual([{ type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "reject" }]);
       await expect(card.getByRole("button", { name: w.deny, exact: true })).toHaveAttribute("aria-disabled", "true");
       await expect(card.getByText(w.sending)).toBeVisible();
       await expectAxeClean(page, step("sending"));
@@ -196,13 +193,17 @@ for (const lang of ["en", "th"] as const) {
       await expect(allowBtn).not.toHaveAttribute("aria-keyshortcuts");
       await allowBtn.focus();
       await page.keyboard.press("Control+Enter");
-      await page.waitForTimeout(300);
-      expect(bridge.sent.filter((c) => c.type === "approval_reply" && c.id === "ap2")).toEqual([]);
+      // An early Allow would send the same reply as the deliberate one below, but would leave the card sending.
+      await expect(allowBtn).not.toHaveAttribute("aria-disabled", "true");
       await page.getByRole("group").getByRole("button", { name: w.show }).click();
       await expect(allowBtn).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
       await allowBtn.focus();
       await page.keyboard.press("Control+Enter");
-      await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply").at(-1)).toEqual({ type: "approval_reply", id: "ap2", nonce: "n-ap2", decision: "once" });
+      // The exact list also checks the second Esc and the shortcut with the details closed.
+      await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([
+        { type: "approval_reply", id: "ap1", nonce: "n-ap1", decision: "reject" },
+        { type: "approval_reply", id: "ap2", nonce: "n-ap2", decision: "once" },
+      ]);
       bridge.push({ type: "approval_resolved", id: "ap2", decision: "once", error: null });
 
       // Stop while chela waits: "Stopped by you" ■, never ✓.
@@ -233,14 +234,15 @@ test("the bridge's malformed approval id (#200) never gets a card or an Allow, a
   await expect(page.getByRole("group")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Allow" })).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("bridge-malformed-approval");
-  await page.waitForTimeout(300);
-  expect(bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([]);
   await expectAxeClean(page, "malformed id");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect.poll(() => bridge.sent.at(-1)).toEqual({ type: "interrupt" });
+  expect(bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([]);
 });
 
 test("several asks: one card at a time (1 of 2), a double-click answers only the first, every ask is announced (#251)", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
-  const bridge = await installFakeBridge(page);
+  const bridge = await installFakeBridge(page, { resolveApprovals: true });
   await page.goto(MANAGED_ROUTE);
   await startTask(page);
   bridge.push({ type: "turn_started" });
@@ -254,16 +256,17 @@ test("several asks: one card at a time (1 of 2), a double-click answers only the
   await expect(card).toHaveAttribute("data-armed");
   const allow = page.getByRole("button", { name: "Allow", exact: true });
   const box = (await allow.boundingBox())!;
-  // The first click answers q1; the bridge resolves it at once, so q2's card takes its place under the pointer.
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-  await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply")).toHaveLength(1);
-  bridge.push({ type: "approval_resolved", id: "q1", decision: "once", error: null });
-  await expect(page.getByRole("group", { name: "chela wants to run a command" })).toBeVisible();
-  const again = (await allow.boundingBox())!;
-  await page.mouse.click(again.x + again.width / 2, again.y + again.height / 2);
-  await page.waitForTimeout(200);
-  expect(bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([{ type: "approval_reply", id: "q1", nonce: "n-q1", decision: "once" }]);
+  // The second click hits either q1 while sending or q2 before it arms.
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+  const next = page.getByRole("group", { name: "chela wants to run a command", exact: true });
+  await expect(next).toBeVisible();
   await expect(page.locator("[aria-live=polite]").filter({ hasText: "Next request, 1 of 1: chela wants to run a command." })).toHaveCount(1);
+  await expect(next).toHaveAttribute("data-armed");
+  await next.getByRole("button", { name: "Deny", exact: true }).click();
+  await expect.poll(() => bridge.sent.filter((c) => c.type === "approval_reply")).toEqual([
+    { type: "approval_reply", id: "q1", nonce: "n-q1", decision: "once" },
+    { type: "approval_reply", id: "q2", nonce: "n-q2", decision: "reject" },
+  ]);
 });
 
 test("an unmasked ask shows its command behind Show with the raw note; a long one shows its head and tail; unsafe and multi-line ones are withheld", async ({ page }) => {
