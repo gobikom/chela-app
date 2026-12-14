@@ -146,7 +146,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   function dial() {
     if (ended) return;
     if (!target) {
-      publish({ status: "failed" });
+      publish({ status: "failed", firstSnapshotPending: false });
       return;
     }
     publish({ status: "connecting" });
@@ -155,7 +155,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     try {
       socket = open(target, [`chela.v1.${token}`]);
     } catch {
-      publish({ status: "failed" });
+      publish({ status: "failed", firstSnapshotPending: false });
       return;
     }
     if (ended) {

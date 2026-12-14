@@ -96,6 +96,16 @@ it("ends Checking and shows the lost connection if the socket closes before the 
   expect(panel().getByText("chela app lost its connection.")).toBeVisible();
 });
 
+it("shows unavailable, not Checking, if the socket cannot even be created", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  render(<ManagedApp token="fixture" open={() => { throw new Error("refused"); }} />);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(screen.getByRole("tab", { name: "Setup check" }));
+  expect(panel().queryByText("Checking…")).toBeNull();
+  expect(panel().getByText("Setup check results aren't available.")).toBeVisible();
+});
+
 it("lets the keyboard reach a read-only Setup check panel and return to its tab", async () => {
   const { user } = await setup();
   await user.click(screen.getByRole("tab", { name: "Language & display" }));
