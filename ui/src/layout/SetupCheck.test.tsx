@@ -162,7 +162,8 @@ it("warns for the visible task's sign-in failure; the button only selects and fo
   });
   const button = panel().getByRole("button", { name: "Open AI services" });
   const row = button.closest("li")!;
-  expect(row).toHaveTextContent("⚠️Warning:");
+  expect(row).toHaveTextContent("Warning:");
+  expect(row.querySelector("svg")).not.toBeNull();
   expect(row).toHaveTextContent("Your last task needed a sign-in.");
   screen.getByRole("tab", { name: "Setup check" }).focus();
   await user.tab();
