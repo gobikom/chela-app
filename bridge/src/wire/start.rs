@@ -1009,9 +1009,19 @@ pwd -P > ran
         let mut ends = [0; 2];
         // SAFETY: a two-element out-buffer; `pipe` (not `pipe2`) leaves `FD_CLOEXEC` clear.
         assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
-        // SAFETY: `pipe` returned two fresh descriptors this test now owns.
-        let (read, write) =
-            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // Move both ends to 100 or above, clear of the descriptors the fake shell opens itself
+        // (dash: 10-11, bash: 10 and 255), so a reused number cannot look like a leak.
+        let high = |fd: libc::c_int| {
+            // SAFETY: `F_DUPFD` on a descriptor this test owns; the copy has `FD_CLOEXEC` clear.
+            let moved = unsafe { libc::fcntl(fd, libc::F_DUPFD, 100) };
+            assert!(moved >= 100, "F_DUPFD failed");
+            // SAFETY: closes the original, which nothing else refers to.
+            unsafe { libc::close(fd) };
+            moved
+        };
+        let (r0, w0) = (high(ends[0]), high(ends[1]));
+        // SAFETY: `F_DUPFD` returned two fresh descriptors this test now owns.
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(r0), OwnedFd::from_raw_fd(w0)) };
         for fd in [&read, &write] {
             // SAFETY: `fcntl(F_GETFD)` on an open descriptor.
             let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
@@ -1030,6 +1040,10 @@ pwd -P > ran
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
+        // Owner-only whatever the umask: `pin` refuses a group-writable folder or parent.
+        for owned in [dir.path(), work.as_path()] {
+            std::fs::set_permissions(owned, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let folder = crate::folder::pin(&work).unwrap();
         let (owner, _handshake) =
             prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
