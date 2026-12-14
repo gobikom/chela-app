@@ -1292,7 +1292,12 @@ mod tests {
         after_queue(&fixture);
         assert!(futures_util::poll!(&mut serving).is_pending());
 
-        writes.lock().unwrap()[before..]
+        text_frames(&writes.lock().unwrap()[before..], expect_text)
+    }
+
+    /// The written frames as JSON; unless `expect_text`, none may carry the preview body.
+    fn text_frames(written: &[Message], expect_text: bool) -> Vec<serde_json::Value> {
+        written
             .iter()
             .map(|frame| {
                 let Message::Text(text) = frame else {
@@ -1317,21 +1322,46 @@ mod tests {
         reply
     }
 
+    /// #286 (T1): the queued reply is written while the loop's own ChangeSet receiver has not
+    /// consumed the eviction. The eviction is stored without waking that receiver, so its
+    /// `changed()` branch cannot be ready and the select can only take the queued reply: only the
+    /// delivery-time read can refuse it. The update is then published and reaches the socket after.
     #[tokio::test]
     async fn queued_preview_text_is_withheld_when_the_row_is_evicted_before_the_write() {
-        let frames = write_queued_preview(
-            ControlRoute::Legacy,
-            queued_preview_text(),
-            evict_preview_row,
-            false,
-        )
-        .await;
+        let fixture = fixture();
+        let controller = &fixture.controller;
+        controller.changes.send_replace(listed_files(&["a.txt"]));
+        let slot = Slot::new(controller.clone(), false);
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut socket = TestSocket::Writable(&reads, &writes, false);
+        let events = controller.events.subscribe();
+        let mut serving = std::pin::pin!(serve_controller(
+            &mut socket,
+            &slot,
+            &ControlRoute::Legacy,
+            events
+        ));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        let before = writes.lock().unwrap().len();
+        controller.events.send(queued_preview_text()).unwrap();
+        // Evicted, but not yet published to the loop's receiver.
+        assert!(!controller.changes.send_if_modified(|listed| {
+            *listed = ChangedFiles::default();
+            false
+        }));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        // Now the loop may consume the update: its frame follows the refusal.
+        controller.changes.send_modify(|_| {});
+        assert!(futures_util::poll!(&mut serving).is_pending());
+
+        let frames = text_frames(&writes.lock().unwrap()[before..], false);
         assert_eq!(
-            *preview_frame(&frames),
-            serde_json::json!({"type":"preview","id":"p1","path":"","refused":"not_listed"})
+            frames,
+            [
+                serde_json::json!({"type":"preview","id":"p1","path":"","refused":"not_listed"}),
+                no_changes(),
+            ]
         );
-        // The delivery check must not consume the socket's changed-files update.
-        assert!(frames.contains(&no_changes()));
     }
 
     #[tokio::test]
@@ -1377,6 +1407,50 @@ mod tests {
             *preview_frame(&frames),
             serde_json::json!({"type":"preview","id":"p1","path":"","refused":"not_listed"})
         );
+    }
+
+    /// #286 (T4): the managed loop has already processed `agent_stopped` (its tail flush is
+    /// observed) when a reply for an evicted row is written: still no file text. Without a close
+    /// the row's refusal goes out; once the close begins it wins (`unavailable`).
+    #[tokio::test]
+    async fn managed_socket_after_agent_stopped_withholds_evicted_preview_text() {
+        for (closing, refused) in [(false, "not_listed"), (true, "unavailable")] {
+            let fixture = fixture();
+            let controller = &fixture.controller;
+            controller.changes.send_replace(listed_files(&["a.txt"]));
+            let route = ControlRoute::Managed(Arc::default());
+            let slot = Slot::new(controller.clone(), true);
+            let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+            let mut socket = TestSocket::Writable(&reads, &writes, false);
+            let events = controller.events.subscribe();
+            let mut serving = std::pin::pin!(serve_controller(&mut socket, &slot, &route, events));
+            assert!(futures_util::poll!(&mut serving).is_pending());
+            assert!(!controller.managed_tail_flushed());
+            fixture.publish_natural_exit();
+            controller
+                .events
+                .send(UiEvent::AgentStopped {
+                    reason: crate::protocol::StopReason::ChelaEnded,
+                })
+                .unwrap();
+            assert!(futures_util::poll!(&mut serving).is_pending());
+            // The loop wrote the terminal frame and raised its tail signal.
+            assert!(controller.managed_tail_flushed());
+
+            let before = writes.lock().unwrap().len();
+            controller.events.send(queued_preview_text()).unwrap();
+            evict_preview_row(&fixture);
+            if closing {
+                fixture.closing.store(true, Ordering::Relaxed);
+            }
+            assert!(futures_util::poll!(&mut serving).is_pending());
+            let frames = text_frames(&writes.lock().unwrap()[before..], false);
+            assert_eq!(
+                *preview_frame(&frames),
+                serde_json::json!({"type":"preview","id":"p1","path":"","refused":refused}),
+                "closing: {closing}"
+            );
+        }
     }
 
     #[tokio::test]
