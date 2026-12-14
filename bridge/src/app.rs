@@ -911,6 +911,8 @@ mod tests {
     /// test waits for the owner's own terminal record (the event `activate` reads), bounded
     /// and failing loudly, never a fixed delay. A real private child does the handshake,
     /// then exits 3; `cancelled_startup_stops_chela` keeps the independent real-reap check.
+    /// The "never serves" check reads a connection queued on the prepared listener, so
+    /// reusing its port cannot affect the result (#310).
     #[cfg(unix)]
     #[tokio::test]
     async fn activation_refuses_an_ended_chela_and_keeps_its_status() {
@@ -962,13 +964,36 @@ mod tests {
             matches!(end, Terminal::Exited { status, stop: None, .. } if status.code() == Some(3)),
             "{end:?}"
         );
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Queued in this listener's own backlog: it cannot reach another test's listener on a
+        // reused port, unlike a fresh connect after the refusal released the port (#310).
+        let mut probe = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        .expect("probe connected within 10 s")
+        .expect("the prepared listener accepts into its backlog");
+        let request =
+            format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        probe.write_all(request.as_bytes()).await.unwrap();
         let refused = startup.activate(ready).unwrap_err();
         let error = refused.error.to_string();
         assert!(error.contains("ended before activation"), "{error}");
         assert!(error.contains("exit status: 3"), "{error}");
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_secs(10), probe.read(&mut buf))
+            .await
+            .expect(
+                "refused activation neither closed nor served the queued connection within 10 s",
+            );
         assert!(
-            std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
-            "a refused activation never serves"
+            matches!(&read, Ok(0))
+                || matches!(&read, Err(e) if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                )),
+            "a refused activation never serves: {read:?}"
         );
         assert!(matches!(refused.startup.stop().await, Teardown::Exited(_)));
     }
