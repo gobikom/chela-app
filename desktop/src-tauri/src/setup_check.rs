@@ -100,8 +100,7 @@ async fn bounded_folder(check: impl FnOnce() -> FolderNow + Send + 'static) -> F
     .await
     {
         Ok(Ok(now)) => now,
-        Err(_) => FolderCode::Unknown,
-        Ok(Err(_)) => {
+        Err(_) | Ok(Err(_)) => {
             warn_gather_failed();
             FolderCode::Unknown
         }
