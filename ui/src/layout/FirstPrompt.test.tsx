@@ -2,7 +2,7 @@
 // The message Home sends with a create is held until the new task can take it, and is never lost.
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { plusButton } from "../test/header";
 import { ManagedApp } from "../ManagedApp";
@@ -40,15 +40,16 @@ async function sendFromHome(text = "Tidy this folder") {
 const second = "0000000000000002";
 const prompts = (s?: FixtureSocket) => (s?.sent ?? []).filter((l) => l.includes("managed_prompt"));
 const open = (s?: FixtureSocket) => act(() => s?.onopen?.());
-const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 const RECEIPT_MS = 3_000;
-const settled = async () => { await act(async () => { await new Promise((r) => setTimeout(r, RECEIPT_MS + 100)); }); await tick(); };
+const settled = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(RECEIPT_MS + 100); }); await tick(); };
 const composerOf = (id: string) => document.getElementById(`composer-${id}`) as HTMLTextAreaElement;
 const cards = () => [...document.querySelectorAll("[data-not-sent]")];
 const promptId = (s: FixtureSocket) => (JSON.parse(prompts(s)[0]!) as { id: number }).id;
 const putButton = () => screen.getByRole("button", { name: en["notsent.put"] });
 
-beforeEach(async () => { await i18n.changeLanguage("en"); });
+beforeEach(async () => { vi.useFakeTimers({ shouldAdvanceTime: true }); await i18n.changeLanguage("en"); });
+afterEach(() => { vi.useRealTimers(); });
 
 it.each(["failed", "failed_unconfirmed", "closing"])("a task that goes to %s before the receipt shows a notice card; Home's draft and the composer are untouched", async (phase) => {
   const { management, snapshot, task } = setup();

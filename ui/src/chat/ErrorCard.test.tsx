@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -142,7 +142,8 @@ describe("the new-task action", () => {
     act(() => task.frame(info("chatgpt")));
     fail(task, "usage_limit");
     await userEvent.setup().click(within(card("usage_limit")).getByRole("button", { name: en["err.new_task"] }));
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    await waitFor(() => expect(within(screen.getByRole("dialog")).getByRole("radio", { checked: true })).toHaveFocus());
+    
     expect(within(screen.getByRole("dialog")).getByRole("radio", { checked: true })).toHaveFocus();
   });
   it("while a create is in flight the action is aria-disabled with a reason, then works once it settles (no lost picker request)", async () => {
