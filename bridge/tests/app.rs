@@ -431,6 +431,7 @@ async fn bind_failure_spawns_no_child() {
     let mut config = config(chela, dir.path());
     config.port = taken.local_addr().unwrap().port();
     assert!(app::prepare(config).is_err());
+    // NEG grace: cannot false-fail; detects a regression that spawns after the bind fails.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!pidfile.exists(), "a child ran although the bind failed");
 }

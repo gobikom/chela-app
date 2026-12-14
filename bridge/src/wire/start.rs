@@ -1053,6 +1053,7 @@ pwd -P > ran
         let wire = start(&exe, &work, "m").await.unwrap();
         let drain = wire.input.drain.as_ref().unwrap().0.abort_handle();
         let observer = wire.owner.observer();
+        // NEG grace: cannot false-fail; detects a regression that finishes the drain early.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!drain.is_finished(), "the drain must run while chela lives");
         drop(wire); // what the driver's end does: chela is stopped and `Input` drops

@@ -233,6 +233,16 @@ async fn attach_when_free(rig: &support::Rig) -> Ws {
     panic!("the controller slot was never released");
 }
 
+async fn assert_only_marker_recorded(rig: &support::Rig, ws: &mut Ws) {
+    send(ws, r#"{"type":"prompt","text":"marker"}"#).await;
+    let rec = rig.recorded_count(1).await;
+    assert!(
+        matches!(rec.as_slice(), [frame]
+        if frame["type"] == "prompt" && frame["text"] == "marker"),
+        "only the marker prompt should reach chela"
+    );
+}
+
 fn after_prompt(frames: &str) -> String {
     format!("read -r go; printf '%s\\n' '{REQUEST}'; {frames}cat >> \"$REC\"")
 }
@@ -250,12 +260,8 @@ async fn a_late_attach_sees_the_waiting_status_and_nothing_is_answered() {
         status_of(&mut late).await,
         "a late controller learns the last observed wait"
     );
-    // The fake consumed the prompt itself; nothing after it, so no approval answer was sent.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        rig.recorded().is_empty(),
-        "attach and detach sent nothing to chela"
-    );
+    // The fake consumed the first prompt itself; the marker fences the ordered stdin queue.
+    assert_only_marker_recorded(&rig, &mut late).await;
 }
 
 /// The two observations a correlated stale rejection must produce, in either order: the card
@@ -656,10 +662,5 @@ async fn a_cancelled_request_clears_the_wait_refuses_a_late_reply_and_a_reattach
         !status_of(&mut again).await,
         "a withdrawn request is not waiting after a reattach"
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        rig.recorded().is_empty(),
-        "nothing was answered to chela: {:?}",
-        rig.recorded()
-    );
+    assert_only_marker_recorded(&rig, &mut again).await;
 }

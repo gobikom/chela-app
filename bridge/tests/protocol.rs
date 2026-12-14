@@ -199,6 +199,17 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn wait_for_recorder_exit(pid: u32) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while alive(pid) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the recorder did not exit within 10 s");
+}
+
 /// The fake closes its stdin before it asks, so every write to it fails (EPIPE).
 const DEAF: &str = "read -r go; exec 0<&-; printf '%s\\n' '{\"type\":\"approval_request\",\"id\":\"p\",\"action_hash\":\"h1\",\"tool\":\"bash\",\"action\":\"ls\"}'; sleep 30";
 
@@ -385,9 +396,11 @@ async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_wri
     // the bridge wrongly wrote after the stop would land in the record (the recorder is
     // the same `cat >> $REC` the other tests prove live).
     let rig = rig(
-        "read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"",
+        "echo $$ > \"$REC.pid\"; read -r go; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; exec cat >> \"$REC\"",
     )
     .await;
+    #[cfg(target_os = "linux")]
+    let pid = pid_of(&rig).await;
     let mut ws = rig.connect().await;
     assert_eq!(
         ask(&mut ws, r#"{"type":"interrupt"}"#).await["type"],
@@ -395,8 +408,16 @@ async fn i_l_after_the_child_exits_commands_get_agent_stopped_and_nothing_is_wri
     );
     let late = ask(&mut ws, r#"{"type":"prompt","text":"late"}"#).await;
     assert_eq!(late, err("agent_stopped"));
+    // The recorder is gone, so REC is final (the shell execs the recorder in place).
+    #[cfg(target_os = "linux")]
+    wait_for_recorder_exit(pid).await;
+    // NEG grace on hosts without /proc: cannot false-fail.
+    #[cfg(not(target_os = "linux"))]
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
+    assert!(
+        rig.recorded().is_empty(),
+        "the refused command reached chela"
+    );
 }
 
 /// The exit status is logged only; the terminal event carries the fixed reason (#200).
@@ -420,16 +441,25 @@ async fn stop_reason_is_a_fixed_code_without_the_exit_status() {
 /// The fake ends at once and then idles: a command that arrives after the stop is refused.
 #[tokio::test]
 async fn a_command_after_the_stop_is_refused() {
-    let rig =
-        rig("printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; cat >> \"$REC\"").await;
+    let rig = rig("echo $$ > \"$REC.pid\"; printf '%s\\n' '{\"type\":\"process_end\",\"reason\":\"x\"}'; exec cat >> \"$REC\"").await;
+    #[cfg(target_os = "linux")]
+    let pid = pid_of(&rig).await;
     let mut ws = rig.connect().await;
     while next(&mut ws).await["type"] != "agent_stopped" {}
     assert_eq!(
         ask(&mut ws, r#"{"type":"prompt","text":"late"}"#).await,
         err("agent_stopped")
     );
+    // The recorder is gone, so REC is final (the shell execs the recorder in place).
+    #[cfg(target_os = "linux")]
+    wait_for_recorder_exit(pid).await;
+    // NEG grace on hosts without /proc: cannot false-fail.
+    #[cfg(not(target_os = "linux"))]
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(rig.recorded().is_empty(), "{:?}", rig.recorded());
+    assert!(
+        rig.recorded().is_empty(),
+        "the refused command reached chela"
+    );
 }
 
 /// The fake announces the end but stays alive (#25): the bridge stops it after its exit deadline.
