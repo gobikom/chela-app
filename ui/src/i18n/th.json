@@ -631,5 +631,10 @@
   "import.unrecognised": "ไฟล์นี้ไม่ใช่แชทของ Claude Code หรือ Codex",
   "import.empty": "ไฟล์นี้ไม่มีข้อความที่จะแสดง",
   "import.refresh_failed": "รีเฟรชแชทนี้ไม่ได้",
-  "home.closed.imported_at": "นำเข้าเมื่อ {{time}}"
+  "home.closed.imported_at": "นำเข้าเมื่อ {{time}}",
+  "closed.continue_title": "ทำต่อใน chela",
+  "closed.continue_placeholder": "อยากให้ chela ทำอะไรต่อ เช่น \"ทำรายงานที่ค้างอยู่ให้เสร็จ\"",
+  "closed.continue_note": "chela จะอ่านแชทนี้ช่วงล่าสุดเป็นบริบท ไม่ใช่ทำต่อจากจุดเดิมแบบเป๊ะๆ · แชทเดิมยังอยู่ใน แชทก่อนหน้า",
+  "chat.imported_note_claude_code": "แนบแชทที่นำเข้าแล้ว (Claude Code)",
+  "chat.imported_note_codex": "แนบแชทที่นำเข้าแล้ว (Codex)"
 }

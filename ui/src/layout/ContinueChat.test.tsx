@@ -1,0 +1,120 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+// "Continue in chela" on an imported chat (#352): the composer, the start path, and what is shown versus what is sent.
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { importChat } from "../bridge/desktop";
+import type { ClosedTask } from "../bridge/closed-tasks";
+import i18n from "../i18n";
+import en from "../i18n/en.json";
+import { ManagedApp } from "../ManagedApp";
+import { FixtureSocket } from "../test/fixture-socket";
+import { ClosedTaskView, type ContinueStart } from "./ClosedTaskView";
+
+vi.mock("../bridge/desktop", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../bridge/desktop")>()),
+  importChat: vi.fn(),
+  canRereadChat: vi.fn(() => false),
+}));
+
+const first = "0000000000000001";
+const SECRET = "SECRET-TRANSCRIPT-LINE";
+const file = [["user", `Plan my trip ${SECRET}`], ["assistant", "Here is a plan"]]
+  .map(([role, text]) => JSON.stringify({ type: role, message: { role, content: [{ type: "text", text }] } })).join("\n");
+
+beforeEach(async () => { await i18n.changeLanguage("en"); vi.mocked(importChat).mockResolvedValue({ outcome: "picked", text: file }); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+function setup() {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  const snapshot = (tasks: object[]) => act(() => management.frame({ type: "snapshot", tasks, sandbox_choice: true, recent_folders: ["~/shop"] }));
+  snapshot([]);
+  return { management, snapshot, task: (id: string) => sockets.get(`ws://127.0.0.1:44125/task/${id}/ws`)! };
+}
+const creates = (m: FixtureSocket) => m.sent.filter((l) => l.includes('"create"'));
+const requestOf = (m: FixtureSocket) => (JSON.parse(creates(m)[0]!) as { request: string }).request;
+
+async function openImported() {
+  const ctx = setup();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: en["home.closed.import"] }));
+  await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
+  return { ...ctx, user };
+}
+const box = () => screen.getByRole("textbox", { name: "Message to chela" });
+
+it("an imported chat shows Continue in chela with the Home folder chip, the fixed note and an example placeholder", async () => {
+  await openImported();
+  const section = document.querySelector("[data-continue]") as HTMLElement;
+  expect(within(section).getByRole("heading", { name: en["closed.continue_title"] })).toBeVisible();
+  expect(box()).toHaveAttribute("placeholder", en["closed.continue_placeholder"]);
+  expect(section.querySelector('[data-chip="folder"]')).not.toBeNull();
+  expect(section).toHaveTextContent(en["closed.continue_note"]);
+});
+
+it("Send starts a new task whose prompt is the chat as context + the request, and the bubble shows only the typed text and the note", async () => {
+  const { management, snapshot, task, user } = await openImported();
+  await user.type(box(), "Book the hotel{Enter}");
+  expect(creates(management)).toHaveLength(1);
+  act(() => management.frame({ type: "result", operation: "create", id: requestOf(management), disposition: "accepted" }));
+  snapshot([{ task: first, request: requestOf(management), phase: "ready" }]);
+  act(() => task(first).onopen?.());
+  await waitFor(() => expect(task(first).sent.some((l) => l.includes("managed_prompt"))).toBe(true));
+  const sent = (JSON.parse(task(first).sent.find((l) => l.includes("managed_prompt"))!) as { text: string }).text;
+  expect(sent).toContain("imported into chela-app for context");
+  expect(sent).toContain(`User: Plan my trip ${SECRET}`);
+  expect(sent).toContain("Claude Code: Here is a plan");
+  expect(sent.endsWith("Book the hotel")).toBe(true);
+  expect(await screen.findByText("Book the hotel")).toBeVisible();
+  expect(screen.getByText(en["chat.imported_note_claude_code"])).toBeVisible();
+  expect(document.body).not.toHaveTextContent(SECRET);
+  // The imported row stays in Earlier chats.
+  expect(document.querySelectorAll("[data-closed-task]")).toHaveLength(0);
+});
+
+it("an empty message is not sent", async () => {
+  const { management, user } = await openImported();
+  await user.type(box(), "   {Enter}");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(creates(management)).toHaveLength(0);
+});
+
+it("Esc while typing in the composer does not leave the view", async () => {
+  const { user } = await openImported();
+  await user.type(box(), "hello{Escape}");
+  expect(document.querySelector("[data-closed-view]")).not.toBeNull();
+  expect(box()).toHaveValue("hello");
+});
+
+// The view alone: which rows get the composer.
+const row = (source: ClosedTask["source"]): ClosedTask => ({ id: "r1" as ClosedTask["id"], source, number: 1, name: null, folder: null, closedAt: 0, messages: [{ id: "a", role: "user", text: "hi" }] });
+const start: ContinueStart = { folder: "~/shop", recent: ["~/shop"], onFolder: () => {}, full: false, connected: true, busy: false, sending: false, error: null };
+
+it.each([["imported-claude-code", true], ["imported-codex", true], ["closed", false]] as const)("%s row: composer shown = %s", (source, shown) => {
+  render(<ClosedTaskView task={row(source)} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={() => {}} start={start} />);
+  expect(document.querySelector("[data-continue]") !== null).toBe(shown);
+});
+
+it("Send hands the typed text to onContinue", async () => {
+  const onContinue = vi.fn();
+  render(<ClosedTaskView task={row("imported-codex")} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={onContinue} start={start} />);
+  await userEvent.setup().type(box(), "next step{Enter}");
+  expect(onContinue).toHaveBeenCalledWith("next step");
+});
+
+it("if the prompt is never confirmed, the 'not sent' card shows and copies only the typed text", async () => {
+  const { management, snapshot, task, user } = await openImported();
+  await user.type(box(), "Book the hotel{Enter}");
+  const request = requestOf(management);
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  snapshot([{ task: first, request, phase: "ready" }]);
+  act(() => task(first).onopen?.());
+  await waitFor(() => expect(task(first).sent.some((l) => l.includes("managed_prompt"))).toBe(true));
+  snapshot([{ task: first, request, phase: "failed" }]);
+  const card = await waitFor(() => { const c = document.querySelector("[data-not-sent]") as HTMLElement; expect(c).not.toBeNull(); return c; });
+  expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^Book the hotel$/);
+  expect(card).not.toHaveTextContent(SECRET);
+});

@@ -10,7 +10,7 @@ import { unsafeName } from "./drawable";
 import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
-import { useOnline } from "./online";
+import { useSendReason } from "./send-reason";
 
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
 export const SUGGESTIONS = [
@@ -74,20 +74,11 @@ export type HomeProps = {
  */
 export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false }: HomeProps) {
   const { t } = useTranslation();
-  const online = useOnline();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
   const { models } = useModelChoice();
   const noService = connected && models.length === 0;
-  // Priority: what the person cannot fix here first, then what they can.
-  const reason = !online ? t("offline.send_reason")
-    : !connected ? t("tabs.reason.offline")
-    : full ? t("tabs.reason.limit")
-      : busy ? t("tabs.reason.busy")
-        : sending ? t("home.reason.pending")
-        : folder === null || folder === "" ? t("home.reason.no_folder")
-          : draft.trim() === "" ? t("home.reason.empty")
-            : null;
+  const reason = useSendReason({ connected, full, busy, sending, folder, text: draft });
   // While a message is being created or handed to its task, the cards cannot replace what is held.
   const holding = sending;
   return (

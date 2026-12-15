@@ -26,7 +26,8 @@ test("EN: imports a Claude Code file, opens it read-only and finds text in it", 
   await expect(page.getByText("It is in the finance folder.")).toBeVisible();
   await expect(page.getByText("TOOL OUTPUT")).toHaveCount(0);
   await expect(page.getByText("private")).toHaveCount(0);
-  await expect(page.getByRole("textbox")).toHaveCount(0);
+  // The only message box is "Continue in chela"; the chat itself is read-only.
+  await expect(page.getByRole("textbox")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Refresh" })).toHaveCount(0);
 
   await page.keyboard.press("ControlOrMeta+f");
@@ -47,4 +48,31 @@ test("EN: a file that is not a chat shows one fixed notice", async ({ page }) =>
   await (await chooser).setFiles({ name: "notes.jsonl", mimeType: "application/json", buffer: Buffer.from("hello\nworld") });
   await expect(page.getByRole("status").filter({ hasText: "This file isn't a Claude Code or Codex chat." })).toHaveCount(1);
   await expect(page.locator("[data-closed-task]")).toHaveCount(0);
+});
+
+test("EN: Continue in chela starts a new task; the bubble shows only the typed text and the note", async ({ page }) => {
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Import a chat…" }).click();
+  await (await chooser).setFiles({ name: "session.jsonl", mimeType: "application/json", buffer: Buffer.from(FILE) });
+  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
+
+  const section = page.locator("[data-continue]");
+  await expect(section.getByRole("heading", { name: "Continue in chela" })).toBeVisible();
+  await expect(section).toContainText("This is not an exact resume.");
+  await section.getByRole("textbox", { name: "Message to chela" }).fill("Now write the summary");
+  await section.getByRole("button", { name: "Send" }).click();
+
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  const bubble = page.getByText("Now write the summary");
+  await expect(bubble).toBeVisible();
+  await expect(page.getByText("Imported chat attached (Claude Code)")).toBeVisible();
+  await expect(page.getByText("Where is the quarterly report?")).toHaveCount(0);
+  await expect(page.getByText("It is in the finance folder.")).toHaveCount(0);
+  // What was sent carries the chat as context; what is shown does not.
+  await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
+  const sent = String(bridge.sent.find((f) => f.type === "managed_prompt")!.text);
+  expect(sent).toContain("Where is the quarterly report?");
+  expect(sent.endsWith("Now write the summary")).toBe(true);
 });

@@ -53,10 +53,13 @@ type Props = {
   /** Open the model picker once (see ModelChip); `onModelOpened` clears the request. */
   modelOpen?: boolean;
   onModelOpened?: () => void;
+  /** Another composer reusing this one (Continue in chela): its own message-box id and placeholder. */
+  inputId?: string;
+  placeholder?: string;
 };
 
 /** Home's composer (v6 `05-home`): the message box, then folder + Safety, Skills, the model picker and Send. */
-export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0, modelOpen = false, onModelOpened }: Props) {
+export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0, modelOpen = false, onModelOpened, inputId = "home-input", placeholder }: Props) {
   const { t } = useTranslation();
   const field = useRef<HTMLTextAreaElement>(null);
   const picking = useRef(modelOpen);
@@ -82,8 +85,8 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   };
   return (
     <form className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); if (reason === null) onSend(); }}>
-      <label htmlFor="home-input" className="sr-only">{t("chat.input_label")}</label>
-      <textarea ref={field} id="home-input" rows={3} value={value} placeholder={t("home.placeholder")}
+      <label htmlFor={inputId} className="sr-only">{t("chat.input_label")}</label>
+      <textarea ref={field} id={inputId} rows={3} value={value} placeholder={placeholder ?? t("home.placeholder")}
         readOnly={busy} aria-readonly={busy || undefined}
         onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
         className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40`} />

@@ -631,5 +631,10 @@
   "import.unrecognised": "このファイルは Claude Code や Codex のチャットではありません。",
   "import.empty": "このファイルには表示できるメッセージがありません。",
   "import.refresh_failed": "このチャットを更新できませんでした。",
-  "home.closed.imported_at": "{{time}} にインポート"
+  "home.closed.imported_at": "{{time}} にインポート",
+  "closed.continue_title": "chelaで続ける",
+  "closed.continue_placeholder": "chelaに次に何をしてほしいですか？ 例：「作業中のレポートを仕上げて」",
+  "closed.continue_note": "chelaはこのチャットの最近の部分を背景として読みます。正確な再開ではありません。元のチャットは「以前のチャット」に残ります。",
+  "chat.imported_note_claude_code": "インポートしたチャットを添付しました（Claude Code）",
+  "chat.imported_note_codex": "インポートしたチャットを添付しました（Codex）"
 }

@@ -7,7 +7,7 @@ export const CLOSED_LIMIT = 10;
 /** The most UTF-8 text one kept chat may hold. */
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
 
-export type ClosedMessage = Pick<Message, "id" | "role" | "text" | "incomplete" | "promptStatus">;
+export type ClosedMessage = Pick<Message, "id" | "role" | "text" | "incomplete" | "promptStatus" | "note">;
 /** Where a row came from: a task closed this session, or a chat imported from a Claude Code / Codex file (#352). */
 export type ClosedSource = "closed" | "imported-claude-code" | "imported-codex";
 export type ClosedTask = {
@@ -64,8 +64,8 @@ export function createClosedTasks(): ClosedTasks {
       // An interrupted reply with no text stays (it says so); a task with no text at all is not kept.
       if (!messages.some((message) => message.text.trim() !== "")) return;
       const kept = messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
-        .map(({ id, role, text, incomplete, promptStatus }): ClosedMessage => ({
-          id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus }),
+        .map(({ id, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
+          id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus }), ...(note && { note }),
         }));
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
       set([entry, ...list.filter((old) => old.id !== row.id)].slice(0, CLOSED_LIMIT));

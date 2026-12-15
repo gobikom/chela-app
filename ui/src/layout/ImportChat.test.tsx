@@ -50,7 +50,9 @@ it("a picked file becomes a row 'Imported from Claude Code' and its read-only vi
   expect(within(view).getByText("Plan my trip")).toBeVisible();
   expect(within(view).getByText("a plan").tagName).toBe("STRONG");
   expect(view.querySelector("[data-closed-truncated]")).toBeNull();
-  expect(screen.queryByRole("textbox")).toBeNull();
+  // The only message box is "Continue in chela" (#352); the chat itself is read-only.
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  expect(screen.getByRole("textbox").closest("[data-continue]")).not.toBeNull();
   expect(within(view).getByRole("button", { name: en["closed.refresh"] })).toBeVisible();
   await user.click(within(view).getByRole("button", { name: en["closed.back"] }));
   const row = document.querySelector("[data-closed-task]") as HTMLElement;
