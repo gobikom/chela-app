@@ -4,6 +4,8 @@ import type { ClosedMessage, ClosedTask } from "../bridge/closed-tasks";
 import { Markdown } from "../chat/Markdown";
 import { lexReply, MD_MAX_CHARS } from "../chat/markdown-reply";
 import { unsafeName } from "./drawable";
+import { otherModalOpen } from "./Palette";
+import { isTypingIme } from "./shortcuts";
 import { useTabTitle } from "./TaskStatus";
 
 const noMatches: never[] = [];
@@ -19,6 +21,8 @@ function Bubble({ message }: { message: ClosedMessage }) {
       <span className="text-xs font-semibold text-muted">{t(assistant ? "chat.chela" : "chat.you")}</span>
       {tree ? <Markdown tree={tree} matches={noMatches} activeIndex={undefined} activeRef={{ current: null }} beginCopy={noCopy} />
         : <p style={{ whiteSpace: "pre-line" }}>{message.text}</p>}
+      {message.incomplete === true && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+      {message.promptStatus && <p className="text-xs text-muted">{t(`chat.prompt_${message.promptStatus}`)}</p>}
     </li>
   );
 }
@@ -33,12 +37,24 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, [task.id]);
+  // Esc is Back from anywhere (focus may be on the body), unless a popover, dialog, menu or the palette owns the key.
+  const back = useRef(onBack);
+  back.current = onBack;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isTypingIme(event)) return;
+      if (otherModalOpen() || document.querySelector("[data-palette]") !== null) return;
+      event.preventDefault();
+      back.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   const tabTitle = useTabTitle();
   const name = task.name !== null && !unsafeName(task.name) ? task.name : null;
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-closed-view
-      onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); onBack(); } }}>
+    <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-closed-view>
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-16 pt-8">
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" data-closed-back onClick={onBack}

@@ -313,6 +313,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
   homeOnRef.current = homeOn;
+  // A closed task's view belongs to Home: leaving Home (a task tab, Settings, ...) ends it.
+  useEffect(() => { if (!homeOn) setViewing(null); }, [homeOn]);
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
   const sectionRef = useRef(section);
@@ -411,9 +413,18 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     for (const row of closedRows) {
       const store = stores.current.get(row.task);
       const info = meta.current.get(row.task);
-      if (store && info) closedTasks.add({ id: row.task, ...info, messages: store.getState().messages });
+      if (store && info) {
+        // Closed mid-turn: the reply being written is cut off, and says so like any other interrupted reply.
+        const { messages, running } = store.getState();
+        const last = messages.length - 1;
+        closedTasks.add({ id: row.task, ...info, messages: running && messages[last]?.role === "assistant"
+          ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages });
+      }
     }
-    for (const row of settled) { stores.current.delete(row.task); meta.current.delete(row.task); }
+    // Forget every task that is no longer listed (a startup failure never reaches `settled`); one waiting for its receipt is still needed.
+    for (const id of new Set([...stores.current.keys(), ...meta.current.keys()])) {
+      if (id !== deferredRemoval.current?.task && !tasks.some((task) => task.task === id)) { stores.current.delete(id); meta.current.delete(id); }
+    }
     const closed = closedRows.length;
     setRemoval((event) => ({
       sequence: event.sequence + 1,
@@ -481,10 +492,10 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
 
   // Home is always reachable: it says itself why Send cannot run (offline, two tasks open, busy), in words.
   const [homeFocus, setHomeFocus] = useState(0);
-  const openNewTask = () => { show("home"); setHomeFocus((n) => n + 1); };
+  const openNewTask = () => { setViewing(null); show("home"); setHomeFocus((n) => n + 1); };
   // An error card's "Start a new task with another AI service": Home, with the model picker opened once.
   const [homeModelOpen, setHomeModelOpen] = useState(false);
-  const openNewTaskWithModel = () => { show("home"); setHomeModelOpen(true); };
+  const openNewTaskWithModel = () => { setViewing(null); show("home"); setHomeModelOpen(true); };
   // A request nobody consumed (Home went away) must not open the picker the next time Home shows.
   useEffect(() => { if (!homeOn) setHomeModelOpen(false); }, [homeOn]);
   useNewTaskAction({ reason: null, open: openNewTask, openWithModel: openNewTaskWithModel,
@@ -527,6 +538,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (!copy || draft !== "") return;
     setDraft(copy.text);
     patchHeld(task, () => null);
+    setViewing(null);
     show("home");
     setHomeFocus((n) => n + 1);
   };
@@ -547,6 +559,17 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     };
   }));
   const viewedClosed: ClosedTask | null = closedList.find((row) => row.id === viewing) ?? null;
+  // The viewed row went away (evicted by newer closes) while open: back to Home, focus on its list rather than the body.
+  const viewLost = useRef(false);
+  useLayoutEffect(() => {
+    if (viewing !== null && viewedClosed === null) { viewLost.current = true; setViewing(null); }
+    else if (viewing === null && viewLost.current) {
+      viewLost.current = false;
+      if (homeOn && (!document.activeElement || document.activeElement === document.body)) {
+        (document.getElementById("closed-tasks-title") ?? document.getElementById("home-tasks-title"))?.focus();
+      }
+    }
+  }, [viewing, viewedClosed, homeOn]);
   const backFromClosed = () => {
     const id = viewing;
     flushSync(() => setViewing(null));

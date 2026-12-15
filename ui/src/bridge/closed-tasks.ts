@@ -7,7 +7,7 @@ export const CLOSED_LIMIT = 10;
 /** The most UTF-8 text one kept chat may hold. */
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
 
-export type ClosedMessage = Pick<Message, "id" | "role" | "text">;
+export type ClosedMessage = Pick<Message, "id" | "role" | "text" | "incomplete" | "promptStatus">;
 export type ClosedTask = {
   id: TaskId;
   number: number;
@@ -47,9 +47,12 @@ export function createClosedTasks(): ClosedTasks {
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getState: () => list,
     add: ({ messages, closedAt, ...row }) => {
-      const kept = messages.filter((message) => message.text.trim() !== "")
-        .map(({ id, role, text }): ClosedMessage => ({ id, role, text }));
-      if (kept.length === 0) return;
+      // An interrupted reply with no text stays (it says so); a task with no text at all is not kept.
+      if (!messages.some((message) => message.text.trim() !== "")) return;
+      const kept = messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
+        .map(({ id, role, text, incomplete, promptStatus }): ClosedMessage => ({
+          id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus }),
+        }));
       const entry: ClosedTask = { ...row, closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
       set([entry, ...list.filter((old) => old.id !== row.id)].slice(0, CLOSED_LIMIT));
     },

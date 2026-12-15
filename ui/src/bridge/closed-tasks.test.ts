@@ -6,10 +6,10 @@ const id = (n: number) => n.toString(16).padStart(16, "0") as TaskId;
 const msgs = (text = "hi") => [{ id: "u", role: "user" as const, text }, { id: "a", role: "assistant" as const, text: "reply" }];
 const row = (n: number, messages = msgs(), extra = {}) => ({ id: id(n), number: n, name: null, folder: null, messages, ...extra });
 
-it("snapshots only role, id and text, and stamps the close time", () => {
+it("snapshots only role, id, text and the incomplete / prompt status, and stamps the close time", () => {
   const store = createClosedTasks();
   store.add(row(1, [{ id: "u", role: "user", text: "hi", promptStatus: "queued" } as never], { name: "Mine", folder: "shop", closedAt: 42 }));
-  expect(store.getState()).toEqual([{ id: id(1), number: 1, name: "Mine", folder: "shop", closedAt: 42, messages: [{ id: "u", role: "user", text: "hi" }] }]);
+  expect(store.getState()).toEqual([{ id: id(1), number: 1, name: "Mine", folder: "shop", closedAt: 42, messages: [{ id: "u", role: "user", text: "hi", promptStatus: "queued" }] }]);
 });
 
 it("keeps newest first and evicts the oldest past ten", () => {
