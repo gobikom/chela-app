@@ -23,6 +23,14 @@ test("EN: a closed task is listed on Home, opens read-only with its reply, and s
   await expect(page.getByText(REPLY)).toBeVisible();
   await expect(page.getByRole("textbox")).toHaveCount(0);
 
+  // #350: Find works in the closed chat; Esc closes the bar and the view stays.
+  await page.keyboard.press("ControlOrMeta+f");
+  await page.getByRole("searchbox", { name: "Find text" }).fill("short plan");
+  await expect(page.getByRole("search").getByText(/^1 of \d+$/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("search")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Task 1 (closed)" })).toBeVisible();
+
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Save chat as file…" }).click();
   const file = await download;

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef } from "react";
+import { Fragment, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { ClosedMessage, ClosedTask } from "../bridge/closed-tasks";
+import { FindProvider, useFind } from "../chat/FindBar";
+import { findMarkClass, findMatches } from "../chat/find-text";
 import { Markdown } from "../chat/Markdown";
 import { lexReply, MD_MAX_CHARS } from "../chat/markdown-reply";
 import { unsafeName } from "./drawable";
@@ -8,7 +10,8 @@ import { otherModalOpen } from "./Palette";
 import { isTypingIme } from "./shortcuts";
 import { useTabTitle } from "./TaskStatus";
 
-const noMatches: never[] = [];
+// The find bar returns focus to the element with this id (the heading) and points its buttons at `${id}-log`.
+const FIND_ID = "closed-task-find";
 const noCopy = () => () => {};
 
 function Bubble({ message }: { message: ClosedMessage }) {
@@ -16,11 +19,38 @@ function Bubble({ message }: { message: ClosedMessage }) {
   const assistant = message.role === "assistant";
   // The same safe renderer as a live reply; a reply it cannot draw is plain text.
   const tree = useMemo(() => assistant && message.text.length <= MD_MAX_CHARS ? lexReply(message.text) : null, [assistant, message.text]);
+  const { query, active, navigationRequest, register } = useFind();
+  const searchable = tree?.projection ?? message.text;
+  const matches = useMemo(() => findMatches(searchable, query), [searchable, query]);
+  const index = active?.messageId === message.id ? active.index : undefined;
+  const activeMark = useRef<HTMLElement>(null);
+  const id = message.id;
+  useEffect(() => { register(id, matches.length); }, [id, matches.length, register]);
+  useEffect(() => () => register(id, 0), [id, register]);
+  const activeStart = index === undefined ? undefined : matches[index]?.start;
+  useEffect(() => {
+    if (activeStart !== undefined) activeMark.current?.scrollIntoView?.({ block: "nearest" });
+  }, [index, activeStart, navigationRequest, query]);
+  const text = message.text;
   return (
     <li data-closed-message={message.role} className="flex flex-col gap-1 rounded-2xl border border-line bg-card px-3.5 py-2.5 text-14">
       <span className="text-xs font-semibold text-muted">{t(assistant ? "chat.chela" : "chat.you")}</span>
-      {tree ? <Markdown tree={tree} matches={noMatches} activeIndex={undefined} activeRef={{ current: null }} beginCopy={noCopy} />
-        : <p style={{ whiteSpace: "pre-line" }}>{message.text}</p>}
+      {tree ? <Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={noCopy} />
+        : (
+          <p style={{ whiteSpace: "pre-line" }}>
+            {matches.length === 0 ? text : (
+              <>
+                {matches.map(({ start, end }, i) => (
+                  <Fragment key={start}>
+                    {text.slice(matches[i - 1]?.end ?? 0, start)}
+                    <mark ref={index === i ? activeMark : undefined} data-active={index === i ? "" : undefined} className={findMarkClass(index === i)}>{text.slice(start, end)}</mark>
+                  </Fragment>
+                ))}
+                {text.slice(matches.at(-1)!.end)}
+              </>
+            )}
+          </p>
+        )}
       {message.incomplete === true && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {message.promptStatus && <p className="text-xs text-muted">{t(`chat.prompt_${message.promptStatus}`)}</p>}
     </li>
@@ -36,13 +66,16 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
 }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const searching = useRef(false);
   useEffect(() => { heading.current?.focus(); }, [task.id]);
-  // Esc is Back from anywhere (focus may be on the body), unless a popover, dialog, menu or the palette owns the key.
+  // Esc is Back from anywhere (focus may be on the body), unless a popover, dialog, menu or the palette owns the key,
+  // or the find bar is open (its field closes the bar and stops the key first; with focus elsewhere Esc does nothing).
   const back = useRef(onBack);
   back.current = onBack;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isTypingIme(event)) return;
+      if (event.key !== "Escape" || event.defaultPrevented || isTypingIme(event) || searching.current) return;
       if (otherModalOpen() || document.querySelector("[data-palette]") !== null) return;
       event.preventDefault();
       back.current();
@@ -54,7 +87,14 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
   const name = task.name !== null && !unsafeName(task.name) ? task.name : null;
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   return (
-    <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-closed-view>
+    <FindProvider rootRef={root} composerId={FIND_ID} visible messageIds={task.messages?.map((m) => m.id) ?? []}>
+      {(findBar, isSearching, findAnnouncement) => {
+        searching.current = isSearching;
+        return (
+    <div ref={root} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-closed-view>
+      {findBar}
+      {findAnnouncement}
+      <div className="min-h-0 flex-1 overflow-auto">
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-16 pt-8">
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" data-closed-back onClick={onBack}
@@ -63,7 +103,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
           </button>
         </div>
         <div className="flex min-w-0 flex-col">
-          <h1 ref={heading} tabIndex={-1} className="h1 outline-none">{t("closed.title", { number: task.number })}</h1>
+          <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{t("closed.title", { number: task.number })}</h1>
           {(name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}
         </div>
         <div className="flex flex-wrap gap-2">
@@ -80,8 +120,12 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
         </div>
         {task.messages === null
           ? <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-13 text-muted" data-closed-too-long>{t("closed.too_long")}</p>
-          : <ul aria-label={t("closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} />)}</ul>}
+          : <ul id={`${FIND_ID}-log`} aria-label={t("closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} />)}</ul>}
+      </div>
       </div>
     </div>
+        );
+      }}
+    </FindProvider>
   );
 }
