@@ -1,3 +1,5 @@
+import { chatFileName } from "../chat/transcript";
+
 /** The desktop shell's IPC commands for the chat window: the native folder picker and background notifications (#277). Plain web has no IPC. */
 type TauriInternals = { invoke?: (command: string, args?: object) => Promise<unknown> };
 
@@ -98,4 +100,39 @@ export function onNotificationClick(onClick: (id: number) => void): () => void {
   };
   window.addEventListener(NOTIFICATION_CLICK, listener);
   return () => window.removeEventListener(NOTIFICATION_CLICK, listener);
+}
+
+/** How a save ended: `cancelled` writes nothing and shows nothing; `failed` is never explained beyond the fixed text (rule #21). */
+export type SaveChatResult = "saved" | "cancelled" | "failed";
+
+/**
+ * Saves a task's chat as a Markdown file (#346). In the desktop shell the native save dialog opens and the desktop writes
+ * the file itself; the page never names a path. On plain web it downloads a Blob with the same default file name.
+ */
+export async function saveChat(markdown: string, number: number): Promise<SaveChatResult> {
+  const tauri = internals();
+  if (tauri?.invoke) {
+    try {
+      const outcome = await tauri.invoke("save_chat", { markdown, number });
+      return outcome === "saved" || outcome === "cancelled" ? outcome : "failed";
+    } catch (error) {
+      // Another dialog is open or this one just closed: nothing was written and nothing went wrong.
+      return error === "picker_cooling" || error === "picker_busy" ? "cancelled" : "failed";
+    }
+  }
+  try {
+    const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = chatFileName(number, new Date());
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    // Revoking in the same tick can abort the download in some engines; this is cleanup, not a wait.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    return "saved";
+  } catch {
+    return "failed";
+  }
 }

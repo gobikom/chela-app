@@ -16,6 +16,7 @@ mod quit;
 #[cfg(target_os = "linux")]
 mod quit_notice;
 mod run;
+mod save_chat;
 mod settings;
 mod setup_check;
 mod setup_cmd;
@@ -88,6 +89,7 @@ pub fn run() {
         run::smoke_rendered,
         picker::pick_folder,
         notify::notify_attention,
+        save_chat::save_chat,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
@@ -98,6 +100,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         picker::pick_folder,
         notify::notify_attention,
+        save_chat::save_chat,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,

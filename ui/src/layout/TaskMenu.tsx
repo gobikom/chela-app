@@ -1,15 +1,19 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import type { TaskId } from "../bridge/management";
+import { OwnerContext } from "../bridge/owner";
 import { placePopover } from "../ui/Popover";
 import { PopoverPanel } from "./PopoverPanel";
+import { useHasChat } from "./save-chat";
 import { checkName, hideable, nameLength, useTaskLabels } from "./task-labels";
 import type { TabState } from "./TaskStatus";
 
 const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
 
-export function TaskMenu({ id, title, state, onHide }: { id: TaskId; title: string; state: TabState; onHide: () => void }) {
+/** `onSaveChat` is given only where the task's chat is at hand (its own panel); the item shows only when that chat has messages. */
+export function TaskMenu({ id, title, state, onHide, onSaveChat }: { id: TaskId; title: string; state: TabState; onHide: () => void; onSaveChat?: () => void }) {
   const { t } = useTranslation();
+  const hasChat = useHasChat(useContext(OwnerContext));
   const { labels, update } = useTaskLabels();
   const label = labels[id];
   const button = useRef<HTMLButtonElement>(null);
@@ -66,6 +70,7 @@ export function TaskMenu({ id, title, state, onHide }: { id: TaskId; title: stri
           }}>
           {item(t("tasks.menu.rename"), () => setPanel("rename"))}
           {item(label?.pinned ? t("tasks.menu.unpin") : t("tasks.menu.pin"), () => { update(id, { pinned: !label?.pinned }); close(); })}
+          {onSaveChat && hasChat && item(t("tasks.menu.save_chat"), () => { close(); onSaveChat(); })}
           {label?.hidden ? item(t("tasks.menu.show"), () => { update(id, { hidden: false }); close(); })
             : hideable(state) && item(t("tasks.menu.hide"), () => { update(id, { hidden: true }); close(); onHide(); })}
         </div>

@@ -5,6 +5,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "pick_folder",
             "notify_attention",
+            "save_chat",
             "smoke_rendered",
             "setup_status",
             "setup_find_chela",

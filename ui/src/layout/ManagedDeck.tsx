@@ -26,6 +26,7 @@ import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
+import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
@@ -55,7 +56,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -86,6 +87,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   onVisible: (update: (current: TaskStore | null) => TaskStore | null) => void;
   /** Reports this task (null on unmount). Must be a stable callback. */
   onReport: (id: TaskId, report: TaskReport | null) => void;
+  /** Saves this task's chat as a Markdown file (#346). */
+  onSaveChat: (store: TaskStore, number: number, name: string | null) => void;
 }) {
   const { t } = useTranslation();
   const { section } = useSection();
@@ -142,7 +145,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
-          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name, true)} state={state} onHide={onHide} />}
+          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name, true)} state={state} onHide={onHide}
+            onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
           <TipButton data-task-action="close" aria-label={t("tabs.close", { number })} label={t("tabs.close", { number })}
             reason={closeReason} side="below-end" onActivate={onClose}
             className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${closeReason ? "text-dim" : "text-muted"}`}>
@@ -505,6 +509,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     show("home");
     setHomeFocus((n) => n + 1);
   };
+  const saveChat = useSaveChat();
+  const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task, index) => {
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
     const folder = reports[task.task]?.folder ?? null;
@@ -515,6 +521,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       titleDetail: taskTitleDetail(folder, name),
       state: stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
+      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, index + 1, name ?? null) : null,
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
     };
   }));
@@ -585,6 +592,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       <p role="status" className={modelRefusedClosed ? "px-3 py-1 text-sm text-warn" : "sr-only"}>
         {modelRefusedClosed ? t("ai.error.model_not_offered") : ""}
       </p>
+      <SaveChatNotice notice={saveChat.notice} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
@@ -650,6 +658,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
           onReport={onReport}
+          onSaveChat={saveChat.save}
         />
       ))}
       </TaskView>

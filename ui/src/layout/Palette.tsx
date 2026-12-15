@@ -13,7 +13,10 @@ import { glyphs, shortcut } from "./shortcuts";
 export { isApple } from "./shortcuts";
 
 /** One open task as the palette lists it: only what the tab already shows (rule #21). */
-export type PaletteTask = { id: string; title: string; titleDetail: string | null; state: string; select: () => void };
+export type PaletteTask = { id: string; title: string; titleDetail: string | null; state: string; select: () => void;
+  /** Set only for the visible task, and only when its chat has messages: saves that chat as a Markdown file (#346). */
+  save?: (() => void) | null;
+};
 
 type PaletteValue = {
   open: boolean;
@@ -55,9 +58,9 @@ export function usePaletteTasks(list: PaletteTask[]) {
   const { setTasks } = usePalette();
   const latest = useRef(list);
   latest.current = list;
-  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.titleDetail, task.state]));
+  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.titleDetail, task.state, task.save != null]));
   useEffect(() => {
-    setTasks(latest.current.map((task) => ({ ...task, select: () => latest.current.find((now) => now.id === task.id)?.select() })));
+    setTasks(latest.current.map((task) => ({ ...task, select: () => latest.current.find((now) => now.id === task.id)?.select(), save: task.save ? () => latest.current.find((now) => now.id === task.id)?.save?.() : null })));
     return () => setTasks([]);
   }, [signature, setTasks]);
 }
@@ -189,6 +192,10 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
         key: "act-model", group: "actions", label: t("palette.model"), icon: "sparkle", words: "switch model ai",
         run: () => { show("ai_services", { focusHeading: true }); focusScreen(); },
       });
+    }
+    const savable = tasks.find((task) => task.save);
+    if (savable?.save) {
+      out.push({ key: "act-save-chat", group: "actions", label: t("palette.save_chat"), icon: "doc", words: "save export chat markdown file download", run: savable.save });
     }
     out.push({
       key: "act-lang", group: "actions", label: t("palette.switch_lang", { lng: target === "th" ? "en" : "th" }), lang: target, icon: "globe",
