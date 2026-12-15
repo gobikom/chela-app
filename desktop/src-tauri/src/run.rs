@@ -439,6 +439,11 @@ fn managed(handle: &AppHandle) -> &Managed {
     &handle.state::<Bridge>().inner().managed
 }
 
+/// The notifier's view of this session's saved `notifications` preference (#277).
+pub(crate) fn notifications_on(handle: &AppHandle) -> bool {
+    managed(handle).notifications_on()
+}
+
 /// Main thread: `prepare` installs `Startup` under the lock; the task holds only `Pending`.
 pub fn start(handle: AppHandle) {
     smoke_act(&handle);

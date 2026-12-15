@@ -23,6 +23,20 @@ export function attentionOf(waiting: boolean, unseen: Unseen | null): Attention 
   return waiting ? "approval" : unseen;
 }
 
+type Ends = Pick<State, "stopped" | "lastEnd">;
+
+/**
+ * What one store frame raised: a turn that ended cleanly is a `reply`; one that ended badly, or the agent stopping, is a
+ * `problem`; anything else is `null`. Shared by the tab marker and the background notifier (#277) so the two cannot
+ * drift.
+ */
+export function attentionEdge(now: Ends, before: Ends): Unseen | null {
+  const stoppedNow = now.stopped !== null && before.stopped === null;
+  const endedNow = now.lastEnd !== null && now.lastEnd !== before.lastEnd;
+  if (!stoppedNow && !endedNow) return null;
+  return stoppedNow || now.lastEnd !== "clean" ? "problem" : "reply";
+}
+
 /**
  * One task's attention for the mounted owner. Approval shows while chela waits, even on screen (it is a state).
  * `problem` / `reply` are unseen markers: set only when a turn ends or the agent stops while the task is not
@@ -38,10 +52,8 @@ export function useTaskAttention(visible: boolean, interactive: boolean): Attent
   // ends at once) must still count as an end.
   useEffect(() => store.subscribe((now, before) => {
     if (onScreen.current) return;
-    const stoppedNow = now.stopped !== null && before.stopped === null;
-    const endedNow = now.lastEnd !== null && now.lastEnd !== before.lastEnd;
-    if (!stoppedNow && !endedNow) return;
-    const next: Unseen = stoppedNow || now.lastEnd !== "clean" ? "problem" : "reply";
+    const next = attentionEdge(now, before);
+    if (next === null) return;
     setUnseen((current) => (current === "problem" ? current : next));
   }), [store]);
   useEffect(() => { if (visible) setUnseen(null); }, [visible]);

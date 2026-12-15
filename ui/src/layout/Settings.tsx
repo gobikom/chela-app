@@ -87,7 +87,7 @@ export function Settings() {
             <Row label={t("settings.text_size")} hint={t("settings.text_size_hint")} labelId={textSizeLabel} hintId={textSizeHint}>
               <TextSizeSwitch labelledBy={textSizeLabel} describedBy={textSizeHint} />
             </Row>
-            {/* #277 PR 2: mount <NotificationsRow /> here after Text size, only when the notifier ships. */}
+            <NotificationsRow />
           </div>
         )}
         {active === "setup" && diagnostics && (

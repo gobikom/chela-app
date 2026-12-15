@@ -1,0 +1,137 @@
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { notifyKinds, resetNotificationClicks, taskForNotification, useAttentionNotify } from "./attention-notify";
+import type { TaskId } from "./management";
+import { TaskOwner } from "./owner";
+import { createTaskStore, type TaskStore } from "./store";
+
+const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+const base = { stopped: null, lastEnd: null, connection: "open", approvalStatus: null, running: false, pendingApprovals: [] } as const;
+
+let focused = false;
+let invoke: ReturnType<typeof vi.fn>;
+beforeEach(() => {
+  focused = false;
+  vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  invoke = vi.fn().mockResolvedValue(5);
+  w.__TAURI_INTERNALS__ = { invoke };
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete w.__TAURI_INTERNALS__;
+  resetNotificationClicks();
+});
+
+function setup(options: { enabled?: boolean; number?: number; interactive?: boolean; lang?: "en" | "th" } = {}) {
+  const store: TaskStore = createTaskStore();
+  store.getState().setConnection("open");
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(TaskOwner, { store, children });
+  const props = { enabled: true, number: 1, taskId: "t-1" as TaskId, interactive: true, lang: "en" as const, ...options };
+  const hook = renderHook((p: typeof props) => useAttentionNotify(p), { wrapper, initialProps: props });
+  const apply = async (...events: object[]) => {
+    await act(async () => { for (const event of events) store.getState().apply(event as never); });
+  };
+  const endTurn = () => apply({ type: "turn_started" }, { type: "turn_ended", stop_reason: "done" });
+  return { store, hook, apply, endTurn, props };
+}
+
+describe("notifyKinds", () => {
+  it.each([
+    ["clean end", { lastEnd: "clean" }, ["reply"]],
+    ["failed end", { lastEnd: "failed" }, ["problem"]],
+    ["interrupted end", { lastEnd: "interrupted" }, ["problem"]],
+    ["agent stopped", { stopped: "exited" }, ["problem"]],
+    ["approval starts", { approvalStatus: true }, ["approval"]],
+    ["nothing changed", {}, []],
+  ] as const)("%s", (_name, patch, kinds) => {
+    expect(notifyKinds({ ...base, ...patch } as never, base as never, true)).toEqual(kinds);
+  });
+
+  it("a task that is not interactive raises no approval", () => {
+    expect(notifyKinds({ ...base, approvalStatus: true } as never, base as never, false)).toEqual([]);
+  });
+
+  it("an approval that was already waiting is not a new edge", () => {
+    const waiting = { ...base, approvalStatus: true };
+    expect(notifyKinds(waiting as never, waiting as never, true)).toEqual([]);
+  });
+});
+
+describe("useAttentionNotify", () => {
+  it("asks for one notification when a turn ends while the window has no focus", async () => {
+    const { endTurn } = setup({ number: 2, lang: "th" });
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "reply", number: 2, lang: "th" });
+    // The id that came back maps a click to this task.
+    expect(taskForNotification(5)).toBe("t-1");
+  });
+
+  it("asks for nothing while the window has focus", async () => {
+    focused = true;
+    const { endTurn } = setup();
+    await endTurn();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("asks for nothing while the toggle is off", async () => {
+    const { endTurn } = setup({ enabled: false });
+    await endTurn();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("asks for nothing for a tab number the desktop would refuse", async () => {
+    const { endTurn } = setup({ number: 100 });
+    await endTurn();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("dedupes a kind until the window gets focus again", async () => {
+    const { endTurn } = setup();
+    await endTurn();
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("a different kind is still sent", async () => {
+    const { endTurn, apply } = setup();
+    await endTurn();
+    await apply({ type: "agent_stopped", reason: "chela_ended" });
+    expect(invoke.mock.calls.map((call) => (call[1] as { kind: string }).kind)).toEqual(["reply", "problem"]);
+  });
+
+  it("an approval rising edge is an approval notification", async () => {
+    const { apply } = setup();
+    await apply({ type: "approval_status", waiting: true });
+    expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "approval", number: 1, lang: "en" });
+  });
+
+  it("a refused or untracked notification maps no click", async () => {
+    invoke.mockRejectedValue("notify_not_shown");
+    const refused = setup();
+    await refused.endTurn();
+    invoke.mockResolvedValue(null);
+    const untracked = setup();
+    await untracked.endTurn();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(taskForNotification(5)).toBeUndefined();
+  });
+
+  it("reads the latest toggle without resubscribing", async () => {
+    const { hook, endTurn, props } = setup({ enabled: false });
+    hook.rerender({ ...props, enabled: true });
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops listening when unmounted", async () => {
+    const { hook, endTurn } = setup();
+    hook.unmount();
+    await endTurn();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});

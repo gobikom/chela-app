@@ -1,11 +1,12 @@
-//! Native folder picker (PR 7c). `pick_folder` is the only app command the `chat` window may call.
-//! The bundled setup window reuses the dialog runner (`open`) through its own commands (#227).
+//! Native folder picker (PR 7c). `pick_folder` and `notify_attention` (#277, `notify.rs`) are the
+//! only app commands the `chat` window may call. The bundled setup window reuses the dialog
+//! runner (`open`) through its own commands (#227).
 //!
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
-//! that window gets nothing), and the single permission `allow-pick-folder`. The command checks
-//! the same thing again itself (`authorize`), so a mistake in either layer alone does not widen
-//! it. No dialog-plugin permission is granted to any window. The picked path is only text for the
+//! that window gets nothing), and exactly the permissions `allow-pick-folder` and
+//! `allow-notify-attention`. Each command checks the same thing again itself (`authorize`), so a
+//! mistake in either layer alone does not widen it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -120,11 +121,11 @@ fn cooling(last: Option<Instant>, now: Instant) -> bool {
 pub fn capability(port: u16) -> String {
     serde_json::json!({
         "identifier": "chat-picker",
-        "description": "Native folder picker for the bridge page in the chat window only.",
+        "description": "Folder picker and background notifications for the bridge page in the chat window only.",
         "windows": [CHAT],
         "local": false,
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
-        "permissions": ["allow-pick-folder"],
+        "permissions": ["allow-pick-folder", "allow-notify-attention"],
     })
     .to_string()
 }
@@ -145,9 +146,14 @@ pub fn grant<R: tauri::Runtime>(handle: &AppHandle<R>, port: u16) {
     }
 }
 
-/// Why `pick_folder` refused before opening anything.
+/// The bridge port the chat capability was granted for, if it was.
+pub(crate) fn granted() -> Option<u16> {
+    GRANTED.get().copied().flatten()
+}
+
+/// Why `pick_folder` or `notify_attention` refused before doing anything.
 #[derive(Debug, PartialEq, Eq)]
-enum Refusal {
+pub(crate) enum Refusal {
     Window,
     NotGranted,
     Origin,
@@ -155,7 +161,11 @@ enum Refusal {
 
 /// The command's own check, mirroring the capability: window `chat`, the granted port, and a page
 /// on exactly `http://127.0.0.1:<port>` (no credentials).
-fn authorize(label: &str, url: Option<&Url>, granted: Option<u16>) -> Result<(), Refusal> {
+pub(crate) fn authorize(
+    label: &str,
+    url: Option<&Url>,
+    granted: Option<u16>,
+) -> Result<(), Refusal> {
     if label != CHAT {
         return Err(Refusal::Window);
     }
@@ -189,11 +199,7 @@ fn absolute_utf8(path: tauri_plugin_dialog::FilePath) -> Option<String> {
 #[tauri::command]
 pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'static str> {
     let url = window.url().ok();
-    if let Err(why) = authorize(
-        window.label(),
-        url.as_ref(),
-        GRANTED.get().copied().flatten(),
-    ) {
+    if let Err(why) = authorize(window.label(), url.as_ref(), granted()) {
         crate::stop_log::warning(format!("chela-app: folder picker refused ({why:?})\n"));
         return Err(FAILED);
     }
@@ -262,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_is_one_window_one_origin_one_permission_and_not_local() {
+    fn capability_is_one_window_one_origin_two_permissions_and_not_local() {
         let cap: Value = serde_json::from_str(&capability(4321)).unwrap();
         assert_eq!(cap["windows"], serde_json::json!(["chat"]));
         assert_eq!(
@@ -270,7 +276,11 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:4321/*"])
         );
         assert_eq!(cap["local"], Value::Bool(false));
-        assert_eq!(cap["permissions"], serde_json::json!(["allow-pick-folder"]));
+        // Exactly these two: no `notification:*`, no `core:event:*`, no dialog permission (#277).
+        assert_eq!(
+            cap["permissions"],
+            serde_json::json!(["allow-pick-folder", "allow-notify-attention"])
+        );
         assert!(cap.get("webviews").is_none());
         assert!(cap.get("platforms").is_none() || cap["platforms"].is_array());
     }
@@ -286,6 +296,7 @@ mod tests {
         let perms = cap["permissions"].as_array().unwrap();
         assert!(perms.iter().any(|p| p == "allow-smoke-rendered"));
         assert!(!perms.iter().any(|p| p == "allow-pick-folder"));
+        assert!(!perms.iter().any(|p| p == "allow-notify-attention"));
         assert!(
             !perms
                 .iter()
@@ -405,17 +416,18 @@ mod tests {
     }
 
     /// The real Tauri ACL with the real capability JSON: only the chat window on the exact bridge
-    /// origin reaches `pick_folder`; a local page in the chat window (`local: false`), other ports,
-    /// `localhost` and other windows do not.
+    /// origin reaches `pick_folder` and `notify_attention` (#277); a local page in the chat window
+    /// (`local: false`), other ports, `localhost` and other windows do not. A command nobody was
+    /// granted stays unreachable even from the bridge page.
     #[test]
-    fn the_acl_reaches_pick_folder_only_from_the_chat_window_on_the_bridge_origin() {
+    fn the_acl_reaches_the_chat_commands_only_from_the_chat_window_on_the_bridge_origin() {
         use tauri::ipc::{CallbackFn, InvokeBody};
         use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
         use tauri::webview::InvokeRequest;
         use tauri::{WebviewUrl, WebviewWindowBuilder};
 
         let app = mock_builder()
-            // Stands in for the real command, so the ACL (not the dialog) is what this exercises.
+            // Stands in for the real commands, so the ACL (not the dialog) is what this exercises.
             .invoke_handler(|invoke| {
                 invoke.resolver.resolve("reached");
                 true
@@ -430,40 +442,45 @@ mod tests {
         let setup = WebviewWindowBuilder::new(&app, "setup", WebviewUrl::default())
             .build()
             .unwrap();
-        let call = |window: &tauri::WebviewWindow<tauri::test::MockRuntime>, url: &str| {
-            get_ipc_response(
-                window,
-                InvokeRequest {
-                    cmd: "pick_folder".into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    url: u(url),
-                    body: InvokeBody::default(),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.to_string(),
-                },
-            )
-            .is_ok()
-        };
-        assert!(
-            call(&chat, bridge.as_str()),
-            "the bridge page must reach it"
-        );
-        assert!(call(&chat, "http://127.0.0.1:4321/task/1/"));
-        for denied in [
-            "tauri://localhost/index.html",
-            "http://tauri.localhost/index.html",
-            "http://127.0.0.1:4322/",
-            "http://localhost:4321/",
-            "https://127.0.0.1:4321/",
-        ] {
-            assert!(!call(&chat, denied), "chat window on {denied}");
+        let call =
+            |window: &tauri::WebviewWindow<tauri::test::MockRuntime>, cmd: &str, url: &str| {
+                get_ipc_response(
+                    window,
+                    InvokeRequest {
+                        cmd: cmd.into(),
+                        callback: CallbackFn(0),
+                        error: CallbackFn(1),
+                        url: u(url),
+                        body: InvokeBody::default(),
+                        headers: Default::default(),
+                        invoke_key: INVOKE_KEY.to_string(),
+                    },
+                )
+                .is_ok()
+            };
+        for cmd in ["pick_folder", "notify_attention"] {
+            assert!(
+                call(&chat, cmd, bridge.as_str()),
+                "the bridge page must reach {cmd}"
+            );
+            assert!(call(&chat, cmd, "http://127.0.0.1:4321/task/1/"), "{cmd}");
+            for denied in [
+                "tauri://localhost/index.html",
+                "http://tauri.localhost/index.html",
+                "http://127.0.0.1:4322/",
+                "http://localhost:4321/",
+                "https://127.0.0.1:4321/",
+            ] {
+                assert!(!call(&chat, cmd, denied), "{cmd}: chat window on {denied}");
+            }
+            for url in [
+                "tauri://localhost/index.html",
+                "http://127.0.0.1:4321/?tasks=1",
+            ] {
+                assert!(!call(&setup, cmd, url), "{cmd}: setup window on {url}");
+            }
         }
-        for url in [
-            "tauri://localhost/index.html",
-            "http://127.0.0.1:4321/?tasks=1",
-        ] {
-            assert!(!call(&setup, url), "setup window on {url}");
-        }
+        // Granted to nobody: the setup window's own commands are not reachable from chat.
+        assert!(!call(&chat, "setup_save", bridge.as_str()));
     }
 }
