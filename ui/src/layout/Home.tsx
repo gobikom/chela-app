@@ -218,7 +218,6 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
           ))}
         </ul>
       )}
-      <p className="text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>
     </section>
   );
 }
@@ -238,6 +237,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
           </button>
         )}
       </div>
+      <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>
       {tasks.length > 0 && onOpen && <ul className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card p-0">
         {tasks.map((task) => {
           const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;

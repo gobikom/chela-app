@@ -15,7 +15,7 @@ test("EN: imports a Claude Code file, opens it read-only and finds text in it", 
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   const closed = page.locator("[data-home-closed]");
-  await expect(closed.getByRole("heading", { name: "Closed this session" })).toBeVisible();
+  await expect(closed.getByRole("heading", { name: "Earlier chats" })).toBeVisible();
 
   const chooser = page.waitForEvent("filechooser");
   await closed.getByRole("button", { name: "Import a chat…" }).click();

@@ -41,7 +41,7 @@ it("shows a closed task with a reply under Closed this session, and no rows befo
   const button = section.querySelector("[data-closed-task]") as HTMLElement;
   expect(button).toHaveTextContent("Task 1");
   expect(button).toHaveTextContent(/Closed .*\d/);
-  expect(document.querySelector("[data-home-history-soon]")).toHaveTextContent("Closed tasks with a chat stay here (up to 10) until you reload or quit the app.");
+  expect(document.querySelector("[data-home-history-soon]")).toHaveTextContent("Closed tasks and imported chats stay here (up to 10) until you reload or quit the app.");
 });
 
 it("has no rows when nothing closed (the section keeps only Import a chat…)", () => {

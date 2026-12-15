@@ -53,7 +53,7 @@ it("lists only the open tasks: icon, Task N · folder, the state in words, an Op
   expect(rows()[1]).toHaveTextContent("Ready");
   expect(rows()[0]!.querySelector("[data-state]")).toHaveAttribute("data-state", "run");
   // The muted line says history is not here yet, and nothing offers past tasks, a transcript or Continue.
-  expect(list().querySelector("[data-home-history-soon]")).toHaveTextContent(en["home.history.soon"]);
+  expect(document.querySelector("[data-home-closed] [data-home-history-soon]")).toHaveTextContent(en["home.history.soon"]);
   expect(list().textContent).not.toMatch(/Continue|Follow-up|transcript/i);
 });
 
@@ -138,7 +138,7 @@ it("the search filters open tasks by folder and by state, says how many, and say
   await u.type(search(), "zzz");
   expect(rows()).toHaveLength(0);
   expect(list().querySelector("[data-home-tasks-none]")).toHaveTextContent(en["home.tasks.none_match"]);
-  expect(list().querySelector("[data-home-history-soon]")).not.toBeNull();
+  expect(document.querySelector("[data-home-closed] [data-home-history-soon]")).not.toBeNull();
   await u.clear(search());
   expect(rows()).toHaveLength(2);
 });
@@ -147,7 +147,7 @@ it("with no open task there is an empty line, no search field and still the hist
   managed(WITH_MODEL, []);
   expect(list().querySelector("[data-home-tasks-empty]")).toHaveTextContent(en["home.tasks.empty"]);
   expect(screen.queryByRole("textbox", { name: "Search open tasks" })).toBeNull();
-  expect(list().querySelector("[data-home-history-soon]")).not.toBeNull();
+  expect(document.querySelector("[data-home-closed] [data-home-history-soon]")).not.toBeNull();
 });
 
 it("a folder name that could spoof is never drawn; a long one is cut, with its full text in the title", async () => {
@@ -306,7 +306,7 @@ it("Thai: every new string is drawn in Thai and the English never leaks", async 
   expect(rows()[0]).toHaveTextContent(th["tabs.state.run"]);
   expect(rows()[0]).toHaveTextContent(th["home.tasks.open"]);
   expect(screen.getByRole("textbox", { name: th["home.tasks.search"] })).toBeVisible();
-  expect(list().querySelector("[data-home-history-soon]")).toHaveTextContent(th["home.history.soon"]);
+  expect(document.querySelector("[data-home-closed] [data-home-history-soon]")).toHaveTextContent(th["home.history.soon"]);
   expect(document.querySelector("[data-home-noservice]")).toHaveTextContent(th["home.noservice.text"]);
   expect(document.querySelector("[data-home-noservice]")).toHaveTextContent("คีย์ API");
   expect(document.querySelector("[data-home-noservice]")!.textContent).not.toContain("API key");

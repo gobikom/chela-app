@@ -17,7 +17,7 @@ test("EN: a closed task is listed on Home, opens read-only with its reply, and s
   await expect(page.getByRole("tab")).toHaveCount(0);
 
   const closed = page.locator("[data-home-closed]");
-  await expect(closed.getByRole("heading", { name: "Closed this session" })).toBeVisible();
+  await expect(closed.getByRole("heading", { name: "Earlier chats" })).toBeVisible();
   await closed.getByRole("button", { name: /^Task 1/ }).click();
   await expect(page.getByRole("heading", { name: "Task 1 (closed)" })).toBeFocused();
   await expect(page.getByText(REPLY)).toBeVisible();
