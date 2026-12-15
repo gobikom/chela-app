@@ -2,7 +2,7 @@
 use crate::{
     changes::{ChangeSet, ChangedFiles},
     codes,
-    protocol::{ActivityCategory, StopReason, UiEvent},
+    protocol::{ActivityCategory, HelperKind, HelperStatus, StopReason, UiEvent},
 };
 use serde_json::{Value, json};
 use std::{
@@ -80,6 +80,36 @@ pub struct Session {
     seen: HashSet<String>,
     /// #251: the ids of `seen` that chela repeated: a reply to one is `duplicate_approval`.
     repeated: HashSet<String>,
+    /// Running helpers: chela's call id -> the bridge's helper number. Ids stay here only until the
+    /// helper ends, the turn ends or the agent stops; they never reach the UI or a log.
+    helpers: BTreeMap<String, u32>,
+    /// The next helper number (per session, never reused).
+    next_helper: u32,
+}
+
+/// How many helpers one turn may have open at once; further starts are ignored (memory bound).
+pub const MAX_OPEN_HELPERS: usize = 256;
+/// Longest chela call id the bridge keeps, in bytes.
+const MAX_CALL_ID: usize = 256;
+
+fn helper_kind(raw: &Value) -> HelperKind {
+    match raw.as_str() {
+        None => HelperKind::Other,
+        Some("general-purpose") => HelperKind::General,
+        Some("Explore") => HelperKind::Explore,
+        Some("fork") => HelperKind::Fork,
+        Some(_) => HelperKind::Custom,
+    }
+}
+
+fn helper_status(raw: &Value) -> HelperStatus {
+    match raw.as_str() {
+        Some("ok") => HelperStatus::Ok,
+        Some("error") => HelperStatus::Error,
+        Some("timeout") => HelperStatus::Timeout,
+        Some("interrupted") => HelperStatus::Interrupted,
+        _ => HelperStatus::Other,
+    }
 }
 
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
@@ -286,6 +316,7 @@ impl Session {
         self.ended.clear();
         self.auto_denials.clear();
         self.changes.end_turn();
+        self.helpers.clear();
         self.active = false;
         self.commands_blocked = false;
         self.gone = true;
@@ -366,6 +397,7 @@ impl Session {
                 // B11: an interrupt can leave an approval pending; no card survives the turn.
                 self.clear_pending("turn ended", &mut out);
                 self.changes.end_turn();
+                self.helpers.clear(); // the UI marks a helper still running as stopped
                 self.active = false;
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnEnded {
@@ -415,6 +447,7 @@ impl Session {
                     self.end_answers();
                 }
                 self.changes.end_turn();
+                self.helpers.clear();
                 self.active = false;
                 self.commands_blocked = false;
                 // A fixed code only: the UI may show it (#200).
@@ -432,6 +465,8 @@ impl Session {
                 out.extend(self.stop(StopReason::of_process_end(v["reason"].as_str())));
             }
             "process_end" => {} // idempotent after the first stop (I-L: exactly one agent_stopped)
+            "subagent_start" => self.on_helper_start(v, &mut out),
+            "subagent_end" => self.on_helper_end(v, &mut out),
             "provider_usage" => {} // per-turn usage telemetry; not shown in the UI
             other => out.push(UiEvent::Diagnostic {
                 // A known chela event name or a fixed word, never chela's own text (#200).
@@ -442,6 +477,53 @@ impl Session {
             }), // B16
         }
         out
+    }
+
+    /// A helper started. Only its kind (from a fixed list) and a syntax-checked model id cross; the
+    /// raw `subagent_type`, `child_agent_id` and the call id never do (#21). A start without a usable
+    /// call id, outside a turn, a repeat of an open one, or one past the bound is ignored.
+    fn on_helper_start(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
+        let Some(call) = v["call_id"].as_str() else {
+            return;
+        };
+        if !self.active
+            || call.is_empty()
+            || call.len() > MAX_CALL_ID
+            || self.helpers.contains_key(call)
+            || self.helpers.len() >= MAX_OPEN_HELPERS
+        {
+            return;
+        }
+        let helper = self.next_helper;
+        self.next_helper = self.next_helper.saturating_add(1);
+        self.helpers.insert(call.to_owned(), helper);
+        out.push(UiEvent::HelperStarted {
+            helper,
+            kind: helper_kind(&v["subagent_type"]),
+            model: crate::models::shown(v["model"].as_str().unwrap_or_default()),
+        });
+        out.push(UiEvent::Activity {
+            category: ActivityCategory::HelperStarted,
+        });
+    }
+
+    /// A helper ended. An unknown or already-ended call id is ignored, never echoed. The cost and
+    /// the child log path are never read.
+    fn on_helper_end(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
+        let Some(helper) = v["call_id"].as_str().and_then(|c| self.helpers.remove(c)) else {
+            return;
+        };
+        let duration_secs = v["duration_secs"]
+            .as_f64()
+            .filter(|d| d.is_finite() && *d >= 0.0);
+        out.push(UiEvent::HelperEnded {
+            helper,
+            status: helper_status(&v["status"]),
+            duration_secs,
+        });
+        out.push(UiEvent::Activity {
+            category: ActivityCategory::HelperFinished,
+        });
     }
 
     fn on_approval(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
@@ -604,9 +686,18 @@ mod tests {
                 call("t", "write_file", MARKER),
                 json!({"type":MARKER}),
                 json!({"type":"error","code":MARKER,"fatal":true,"message":MARKER}),
+                json!({"type":"turn_start"}),
+                json!({"type":"subagent_start","call_id":MARKER,"subagent_type":MARKER,"model":"m1","child_agent_id":MARKER,"prompt":MARKER,"description":MARKER}),
+                json!({"type":"subagent_end","call_id":MARKER,"status":"ok","duration_secs":1.5,"cost_usd":MARKER,"child_log":MARKER}),
+                json!({"type":"subagent_end","call_id":MARKER,"status":MARKER}),
                 json!({"type":"process_end","reason":MARKER}),
             ],
         ));
+        assert!(out.contains(&UiEvent::HelperStarted {
+            helper: 0,
+            kind: HelperKind::Custom,
+            model: "m1".into()
+        }));
         let frames = serde_json::to_string(&out).unwrap();
         assert!(!frames.contains(MARKER), "{frames}");
         assert!(
@@ -958,5 +1049,144 @@ mod tests {
                 .any(|e| matches!(e, UiEvent::ChangedFiles { .. })),
             "the snapshot is published by the driver, never as an on_event output"
         );
+    }
+
+    fn start(call: &str, kind: Value) -> Value {
+        json!({"type":"subagent_start","call_id":call,"subagent_type":kind,"model":"agent/claude-sonnet-5","child_agent_id":"c"})
+    }
+
+    fn end(call: &str, status: Value) -> Value {
+        json!({"type":"subagent_end","call_id":call,"status":status,"duration_secs":61.3,"cost_usd":0.04,"child_log":"/x/y"})
+    }
+
+    /// A session inside a turn: chela starts helpers only from a tool call in a turn.
+    fn in_turn() -> Session {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        assert!(s.active);
+        s
+    }
+
+    #[test]
+    fn a_helper_start_outside_a_turn_is_ignored() {
+        let mut s = Session::default();
+        assert!(s.on_event(&start("c0", json!("Explore"))).is_empty());
+        assert!(s.on_event(&end("c0", json!("ok"))).is_empty());
+    }
+
+    fn helper_events(out: Vec<UiEvent>) -> Vec<UiEvent> {
+        out.into_iter()
+            .filter(|e| !matches!(e, UiEvent::Activity { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn every_helper_kind_maps_to_its_fixed_kind() {
+        let cases = [
+            (json!("general-purpose"), HelperKind::General),
+            (json!("Explore"), HelperKind::Explore),
+            (json!("fork"), HelperKind::Fork),
+            (json!("my-reviewer"), HelperKind::Custom),
+            (json!("explore"), HelperKind::Custom),
+            (json!(""), HelperKind::Custom),
+            (json!(7), HelperKind::Other),
+            (Value::Null, HelperKind::Other),
+        ];
+        let mut s = in_turn();
+        for (n, (raw, kind)) in (0u32..).zip(cases) {
+            let out = s.on_event(&start(&format!("c{n}"), raw));
+            assert_eq!(
+                out,
+                [
+                    UiEvent::HelperStarted {
+                        helper: n,
+                        kind,
+                        model: "agent/claude-sonnet-5".into()
+                    },
+                    UiEvent::Activity {
+                        category: ActivityCategory::HelperStarted
+                    }
+                ]
+            );
+        }
+        let missing = s.on_event(&json!({"type":"subagent_start","call_id":"z"}));
+        assert_eq!(
+            missing[0],
+            UiEvent::HelperStarted {
+                helper: 8,
+                kind: HelperKind::Other,
+                model: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn every_helper_status_maps_and_an_unknown_one_is_other() {
+        let cases = [
+            (json!("ok"), HelperStatus::Ok),
+            (json!("error"), HelperStatus::Error),
+            (json!("timeout"), HelperStatus::Timeout),
+            (json!("interrupted"), HelperStatus::Interrupted),
+            (json!("cancelled"), HelperStatus::Other),
+            (json!(3), HelperStatus::Other),
+            (Value::Null, HelperStatus::Other),
+        ];
+        let mut s = in_turn();
+        for (n, (raw, status)) in (0u32..).zip(cases) {
+            s.on_event(&start(&format!("c{n}"), json!("fork")));
+            let out = s.on_event(&end(&format!("c{n}"), raw));
+            assert_eq!(
+                out,
+                [
+                    UiEvent::HelperEnded {
+                        helper: n,
+                        status,
+                        duration_secs: Some(61.3)
+                    },
+                    UiEvent::Activity {
+                        category: ActivityCategory::HelperFinished
+                    }
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_end_without_a_start_or_a_second_end_is_ignored() {
+        let mut s = in_turn();
+        assert!(s.on_event(&end("nope", json!("ok"))).is_empty());
+        s.on_event(&start("a", json!("fork")));
+        assert_eq!(helper_events(s.on_event(&end("a", json!("ok")))).len(), 1);
+        assert!(s.on_event(&end("a", json!("ok"))).is_empty());
+        // A repeated start of an open call id and a start without a call id are ignored too.
+        s.on_event(&start("b", json!("fork")));
+        assert!(s.on_event(&start("b", json!("Explore"))).is_empty());
+        assert!(s.on_event(&json!({"type":"subagent_start"})).is_empty());
+    }
+
+    #[test]
+    fn a_bad_duration_or_model_is_dropped_and_numbers_are_never_reused() {
+        let mut s = in_turn();
+        s.on_event(&json!({"type":"subagent_start","call_id":"a","model":"bad model"}));
+        let bad = json!({"type":"subagent_end","call_id":"a","status":"ok","duration_secs":-1});
+        assert_eq!(
+            helper_events(s.on_event(&bad)),
+            [UiEvent::HelperEnded {
+                helper: 0,
+                status: HelperStatus::Ok,
+                duration_secs: None
+            }]
+        );
+        let again = s.on_event(&start("a", json!("fork")));
+        assert!(matches!(again[0], UiEvent::HelperStarted { helper: 1, .. }));
+    }
+
+    #[test]
+    fn a_turn_end_or_stop_forgets_open_helpers() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&start("a", json!("fork")));
+        s.on_event(&json!({"type":"turn_end","stop_reason":"done"}));
+        assert!(s.on_event(&end("a", json!("ok"))).is_empty());
     }
 }

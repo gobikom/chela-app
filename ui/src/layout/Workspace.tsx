@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
+import { Helpers } from "./Helpers";
 
 /**
  * Whether Changed files and the Changes screen list file paths. Off: only counts and fixed lines reach the DOM.
@@ -52,7 +53,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   );
 }
 
-/** Right pane for the selected task: Changed files above Activity. */
+/** Right pane for the selected task: Changed files, Helpers (when there are any), then Activity. */
 export function Workspace({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}) {
   const { t } = useTranslation();
   const activity = useOwner((s) => s.activity);
@@ -63,6 +64,7 @@ export function Workspace({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = 
       className="flex h-full min-w-0 flex-col gap-3.5 overflow-y-auto border-l border-line bg-panel p-4 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
     >
       <ChangedFiles showPaths={showPaths} />
+      <Helpers className={CARD} />
       <section aria-labelledby="activity-title" className={CARD}>
         <h2 id="activity-title" className="text-sm font-semibold">{t("workspace.activity")}</h2>
         {activity.length === 0 && <p className="mt-2 text-sm text-muted">{t("workspace.empty")}</p>}

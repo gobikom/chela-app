@@ -139,7 +139,7 @@ it("keeps the Japanese Grok capability warning separate from sign-in status", as
   } });
   await act(() => i18n.changeLanguage("ja"));
   const [chelaRow, , signInRow] = panel().getAllByRole("listitem");
-  expect(chelaRow).toHaveTextContent("chela 1.50.0 はこのアプリで使えますが、バージョンが古いため、このバージョンが Grok のサインインに対応しているか、このアプリでは確認できません。");
+  expect(chelaRow).toHaveTextContent(i18n.t("setup_check.chela.no_grok_login", { version: "1.50.0" }));
   expect(signInRow).toHaveTextContent(i18n.t("setup_check.sign_in.no_problem_seen"));
 });
 
