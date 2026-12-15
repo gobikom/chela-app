@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_TAB } from "./attention-notify";
-import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat } from "./desktop";
+import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat, forgetChat } from "./desktop";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetPickerWait(); });
@@ -224,6 +224,20 @@ describe("importChat and rereadChat (#352)", () => {
       expect(await importChat()).toEqual({ outcome: "picked", text: "ok" });
     });
 
+    it("a new pick supersedes a pending one, which ends as cancelled", async () => {
+      const handlers: HTMLInputElement[] = [];
+      vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) { handlers.push(this); });
+      const older = importChat();
+      const newer = importChat();
+      expect(await older).toEqual({ outcome: "cancelled" });
+      expect(handlers).toHaveLength(2);
+      Object.defineProperty(handlers[1]!, "files", { value: [{ size: 2, text: async () => "ok" }] });
+      handlers[1]!.dispatchEvent(new Event("change"));
+      expect(await newer).toEqual({ outcome: "picked", text: "ok" });
+      // A late event on the older input changes nothing.
+      handlers[0]!.dispatchEvent(new Event("cancel"));
+    });
+
     it("a cancel, no file, or an unreadable file", async () => {
       chooseWith(null);
       expect(await importChat()).toEqual({ outcome: "cancelled" });
@@ -234,5 +248,20 @@ describe("importChat and rereadChat (#352)", () => {
       chooseWith([{ size: 1, text: async () => { throw new Error("secret/path"); } }]);
       expect(await importChat()).toEqual({ outcome: "failed" });
     });
+  });
+});
+
+describe("forgetChat (#352)", () => {
+  afterEach(() => { delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
+  it("calls forget_chat with the id only, and never throws", async () => {
+    const invoke = vi.fn(async () => undefined);
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+    await forgetChat(4);
+    expect(invoke).toHaveBeenCalledWith("forget_chat", { id: 4 });
+    invoke.mockRejectedValueOnce("save_chat_failed");
+    await expect(forgetChat(5)).resolves.toBeUndefined();
+  });
+  it("does nothing on plain web", async () => {
+    await expect(forgetChat(4)).resolves.toBeUndefined();
   });
 });

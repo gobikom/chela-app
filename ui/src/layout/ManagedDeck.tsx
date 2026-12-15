@@ -3,7 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useAttentionNotify, taskForNotification } from "../bridge/attention-notify";
 import { connect, type Client } from "../bridge/client";
-import { canRereadChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
+import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
@@ -719,9 +719,17 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
-          onSave={(row) => { if (row.messages) saveChat.saveMessages(row.messages.map((m) => ({ ...m })), Math.max(row.number, 1), row.source === "closed" ? row.name : row.source === "imported-codex" ? "Imported from Codex" : "Imported from Claude Code"); }}
+          onSave={(row) => {
+            if (!row.messages) return;
+            const messages = row.messages.map((m) => ({ ...m }));
+            if (row.source === "closed") saveChat.saveMessages(messages, Math.max(row.number, 1), row.name);
+            else if (row.source === "imported-codex") saveChat.saveMessages(messages, 0, t("closed.imported_codex"), "Codex");
+            else saveChat.saveMessages(messages, 0, t("closed.imported_claude_code"), "Claude Code");
+          }}
           onRemove={(row) => {
             flushSync(() => { closedTasks.remove(row.id); setViewing(null); });
+            // The same file picked twice shares one id: forget it only when no other row still uses it.
+            if (row.importId !== undefined && !closedTasks.getState().some((other) => other.importId === row.importId)) void forgetChat(row.importId);
             (document.getElementById("closed-tasks-title") ?? document.getElementById("home-tasks-title"))?.focus();
           }} />
       )}

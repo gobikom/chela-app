@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { canRereadChat, importChat, rereadChat, saveChat } from "../bridge/desktop";
+import { canRereadChat, forgetChat, importChat, rereadChat, saveChat } from "../bridge/desktop";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
@@ -13,6 +13,7 @@ vi.mock("../bridge/desktop", async (importOriginal) => ({
   saveChat: vi.fn(async () => "saved"),
   importChat: vi.fn(),
   rereadChat: vi.fn(),
+  forgetChat: vi.fn(async () => {}),
   canRereadChat: vi.fn(() => true),
 }));
 
@@ -140,10 +141,59 @@ it("Find, Save chat and Remove work on an imported chat", async () => {
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: en["closed.save"] }));
   const [markdown, number, ] = vi.mocked(saveChat).mock.calls[0]!;
-  expect(number).toBe(1);
+  expect(number).toBe(0);
   expect(markdown).toContain("# Imported from Claude Code");
   expect(markdown).toContain("## You\n\nneedle in a haystack");
+  expect(markdown).toContain("## Claude Code\n\nreply text");
+  expect(markdown).not.toContain("## chela");
+  // The read-only view names the product, never chela.
+  const labels = [...document.querySelectorAll("[data-closed-message=assistant] > span")].map((n) => n.textContent);
+  expect(labels).toEqual(["Claude Code"]);
   await user.click(screen.getByRole("button", { name: en["closed.remove"] }));
   expect(document.querySelector("[data-closed-task]")).toBeNull();
   expect(importButton()).toBeVisible();
+});
+
+it("removing an imported row makes the desktop forget its id, once no other row shares it", async () => {
+  vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first import"]), 7));
+  const user = await home();
+  await user.click(importButton());
+  await screen.findByText("first import");
+  await user.click(screen.getByRole("button", { name: en["closed.remove"] }));
+  await waitFor(() => expect(forgetChat).toHaveBeenCalledWith(7));
+  expect(forgetChat).toHaveBeenCalledTimes(1);
+});
+
+it("a Codex chat is labelled Codex and saved as an imported file with ## Codex", async () => {
+  const codex = jl(
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "codex question" }] } },
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "codex answer" }] } },
+  );
+  vi.mocked(importChat).mockResolvedValue(picked(codex));
+  const user = await home();
+  await user.click(importButton());
+  await screen.findByText("codex answer");
+  expect([...document.querySelectorAll("[data-closed-message=assistant] > span")].map((n) => n.textContent)).toEqual(["Codex"]);
+  await user.click(screen.getByRole("button", { name: en["closed.save"] }));
+  const [markdown, number] = vi.mocked(saveChat).mock.calls[0]!;
+  expect(number).toBe(0);
+  expect(markdown).toContain("# Imported from Codex");
+  expect(markdown).toContain("## Codex\n\ncodex answer");
+});
+
+it("on the web a new Import click supersedes a pick that is still pending", async () => {
+  vi.mocked(canRereadChat).mockReturnValue(false);
+  let first!: (value: { outcome: "cancelled" }) => void;
+  vi.mocked(importChat).mockImplementationOnce(() => new Promise((resolve) => { first = resolve; }));
+  vi.mocked(importChat).mockResolvedValueOnce(picked(claude(["user", "second pick"])));
+  const user = await home();
+  await user.click(importButton());
+  expect(importButton()).not.toHaveAttribute("aria-disabled", "true");
+  await user.click(importButton());
+  await screen.findByText("second pick");
+  expect(importChat).toHaveBeenCalledTimes(2);
+  // The older pick finally ends as cancelled: nothing more happens.
+  await act(async () => { first({ outcome: "cancelled" }); });
+  expect(screen.getByText("second pick")).toBeVisible();
+  expect(notice()).toHaveTextContent("");
 });

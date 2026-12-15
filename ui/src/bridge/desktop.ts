@@ -166,10 +166,26 @@ async function invokeImport(command: string, args?: object): Promise<ImportFileR
   }
 }
 
-/** Picks a Claude Code / Codex session file (.jsonl) and returns its text: the native dialog on the desktop, a file input on plain web. */
+// The plain-web pick still waiting for a choice: a browser may never say the chooser was closed, so a new pick replaces it.
+let pendingWebPick: (() => void) | null = null;
+
+/**
+ * Picks a Claude Code / Codex session file (.jsonl) and returns its text: the native dialog on the desktop, a file input on
+ * plain web. On the web a new call supersedes a pick still pending: the older one ends as `cancelled`.
+ */
 export async function importChat(): Promise<ImportFileResult> {
   if (internals()?.invoke) return invokeImport("import_chat");
-  return new Promise<ImportFileResult>((resolve) => {
+  pendingWebPick?.();
+  return new Promise<ImportFileResult>((resolveOnce) => {
+    let settled = false;
+    const resolve = (result: ImportFileResult) => {
+      if (settled) return;
+      settled = true;
+      if (pendingWebPick === supersede) pendingWebPick = null;
+      resolveOnce(result);
+    };
+    const supersede = () => resolve({ outcome: "cancelled" });
+    pendingWebPick = supersede;
     const input = document.createElement("input");
     input.type = "file";
     input.accept = ".jsonl";
@@ -182,6 +198,13 @@ export async function importChat(): Promise<ImportFileResult> {
     });
     input.click();
   });
+}
+
+/** Tells the desktop to forget a picked file once its row is removed (no Refresh for it afterwards). Best effort: never throws. */
+export async function forgetChat(id: number): Promise<void> {
+  const tauri = internals();
+  if (!tauri?.invoke) return;
+  try { await tauri.invoke("forget_chat", { id }); } catch { /* nothing to report: the id only lives for this session */ }
 }
 
 /** Reads the file picked earlier again (Refresh). Desktop only; an unknown id is a failure. */

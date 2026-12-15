@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ClosedTask, ClosedTasks } from "../bridge/closed-tasks";
 import type { TaskId } from "../bridge/management";
-import { importChat, rereadChat, type ImportFileResult } from "../bridge/desktop";
+import { canRereadChat, importChat, rereadChat, type ImportFileResult } from "../bridge/desktop";
 import { parseChat, type ImportedChat } from "../chat/import-chat";
 
 type Kind = "failed" | "too_large" | "unrecognised" | "empty" | "refresh_failed";
@@ -28,13 +28,24 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
     setNotice(null);
     try { await run(); } finally { working.current = false; setBusy(false); }
   }, []);
-  const importFile = useCallback(() => start(async () => {
-    const result = read(await importChat());
-    if (result === null) return;
-    if ("kind" in result) { fail(result.kind); return; }
-    const { chat, id } = result;
-    onImported(closedTasks.addImported({ source: chat.source, messages: chat.messages, truncated: chat.truncated, ...(id !== undefined && { importId: id }) }));
-  }), [start, fail, closedTasks, onImported]);
+  const latest = useRef(0);
+  const importFile = useCallback(async () => {
+    // The desktop has one native dialog at a time. On the web a click supersedes a pick still pending (it ends as cancelled).
+    const desktop = canRereadChat();
+    if (desktop && working.current) return;
+    const mine = ++latest.current;
+    if (desktop) { working.current = true; setBusy(true); }
+    setNotice(null);
+    try {
+      const result = read(await importChat());
+      if (result === null || mine !== latest.current) return;
+      if ("kind" in result) { fail(result.kind); return; }
+      const { chat, id } = result;
+      onImported(closedTasks.addImported({ source: chat.source, messages: chat.messages, truncated: chat.truncated, ...(id !== undefined && { importId: id }) }));
+    } finally {
+      if (desktop) { working.current = false; setBusy(false); }
+    }
+  }, [fail, closedTasks, onImported]);
   const refresh = useCallback((task: ClosedTask) => start(async () => {
     if (task.importId === undefined) return;
     const result = read(await rereadChat(task.importId));

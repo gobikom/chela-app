@@ -5,7 +5,7 @@
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
 //! that window gets nothing), and exactly the permissions `allow-pick-folder`,
-//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat` and `allow-reread-chat`. Each command checks the same thing again itself (`authorize`), so a
+//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat` and `allow-forget-chat`. Each command checks the same thing again itself (`authorize`), so a
 //! mistake in either layer alone does not widen it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
 use std::sync::{Mutex, OnceLock};
@@ -131,7 +131,7 @@ pub fn capability(port: u16) -> String {
         "windows": [CHAT],
         "local": false,
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
-        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat"],
+        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat"],
     })
     .to_string()
 }
@@ -282,7 +282,7 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:4321/*"])
         );
         assert_eq!(cap["local"], Value::Bool(false));
-        // Exactly these five: no `notification:*`, no `core:event:*`, no dialog permission (#277).
+        // Exactly these six: no `notification:*`, no `core:event:*`, no dialog permission (#277).
         assert_eq!(
             cap["permissions"],
             serde_json::json!([
@@ -290,7 +290,8 @@ mod tests {
                 "allow-notify-attention",
                 "allow-save-chat",
                 "allow-import-chat",
-                "allow-reread-chat"
+                "allow-reread-chat",
+                "allow-forget-chat"
             ])
         );
         assert!(cap.get("webviews").is_none());
@@ -312,6 +313,7 @@ mod tests {
         assert!(!perms.iter().any(|p| p == "allow-save-chat"));
         assert!(!perms.iter().any(|p| p == "allow-import-chat"));
         assert!(!perms.iter().any(|p| p == "allow-reread-chat"));
+        assert!(!perms.iter().any(|p| p == "allow-forget-chat"));
         assert!(
             !perms
                 .iter()
@@ -479,6 +481,7 @@ mod tests {
             "save_chat",
             "import_chat",
             "reread_chat",
+            "forget_chat",
         ] {
             assert!(
                 call(&chat, cmd, bridge.as_str()),

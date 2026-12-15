@@ -297,6 +297,8 @@
   "chat.incomplete_empty": "回复在输出文字前被中断，没有可显示的内容。",
   "chat.you": "你",
   "chat.chela": "chela",
+  "chat.claude_code": "Claude Code",
+  "chat.codex": "Codex",
   "chat.empty": "让 chela 帮您处理项目文件夹中的工作。",
   "status.connecting": "正在连接…",
   "status.closed": "连接已断开，正在重试…",

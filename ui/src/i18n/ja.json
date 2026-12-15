@@ -297,6 +297,8 @@
   "chat.incomplete_empty": "返信を書く前に処理が中断されました。",
   "chat.you": "あなた",
   "chat.chela": "chela",
+  "chat.claude_code": "Claude Code",
+  "chat.codex": "Codex",
   "chat.empty": "プロジェクトフォルダでしてほしい作業を chela に頼んでみましょう。",
   "status.connecting": "接続中…",
   "status.closed": "接続が切れました。再接続しています…",

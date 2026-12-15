@@ -14,7 +14,7 @@ import { useTabTitle } from "./TaskStatus";
 const FIND_ID = "closed-task-find";
 const noCopy = () => () => {};
 
-function Bubble({ message }: { message: ClosedMessage }) {
+function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTask["source"] }) {
   const { t } = useTranslation();
   const assistant = message.role === "assistant";
   // The same safe renderer as a live reply; a reply it cannot draw is plain text.
@@ -34,7 +34,7 @@ function Bubble({ message }: { message: ClosedMessage }) {
   const text = message.text;
   return (
     <li data-closed-message={message.role} className="flex flex-col gap-1 rounded-2xl border border-line bg-card px-3.5 py-2.5 text-14">
-      <span className="text-xs font-semibold text-muted">{t(assistant ? "chat.chela" : "chat.you")}</span>
+      <span className="text-xs font-semibold text-muted">{t(!assistant ? "chat.you" : source === "imported-codex" ? "chat.codex" : source === "imported-claude-code" ? "chat.claude_code" : "chat.chela")}</span>
       {tree ? <Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={noCopy} />
         : (
           <p style={{ whiteSpace: "pre-line" }}>
@@ -130,7 +130,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, onRefresh, refr
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
         {task.messages === null
           ? <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-13 text-muted" data-closed-too-long>{t("closed.too_long")}</p>
-          : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} />)}</ul>}
+          : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
       </div>
       </div>
     </div>

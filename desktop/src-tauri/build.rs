@@ -8,6 +8,7 @@ fn main() {
             "save_chat",
             "import_chat",
             "reread_chat",
+            "forget_chat",
             "smoke_rendered",
             "setup_status",
             "setup_find_chela",

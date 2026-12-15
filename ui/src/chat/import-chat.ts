@@ -21,15 +21,17 @@ type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
 const encoder = new TextEncoder();
 
-/** Injected wrappers and notices are not something the person typed. */
-function claudeUserText(text: string): boolean {
-  const t = text.trim();
-  return t !== "" && !t.startsWith("<") && !t.startsWith("[Request interrupted by user");
-}
+/** The wrappers and notices the tools inject into a user turn: text that starts with one of these was not typed. */
+const INJECTED = [
+  "<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>", "<local-command-stderr>",
+  "<local-command-caveat>", "<system-reminder>", "<environment_context>", "<user_instructions>", "<user-prompt-submit-hook>",
+  "<bash-input>", "<bash-stdout>", "<bash-stderr>", "<task-notification>", "# AGENTS.md", "[Request interrupted by user",
+];
 
-function codexUserText(text: string): boolean {
+/** Only text the person typed: not empty and not an injected wrapper. Pasted HTML or XML is kept. */
+export function typedText(text: string): boolean {
   const t = text.trim();
-  return t !== "" && !t.startsWith("<") && !t.startsWith("# AGENTS.md");
+  return t !== "" && !INJECTED.some((prefix) => t.startsWith(prefix));
 }
 
 function blockTexts(content: unknown, type: string): string[] {
@@ -47,9 +49,9 @@ function claudeRecord(record: Obj): Piece[] | null {
   if ((record.type !== "user" && record.type !== "assistant") || !isObj(record.message)) return null;
   const role = record.message.role;
   if (role !== "user" && role !== "assistant") return null;
-  if (record.isSidechain === true || record.isMeta === true) return [];
+  if (record.isSidechain === true || record.isMeta === true || record.isCompactSummary === true || record.isVisibleInTranscriptOnly === true) return [];
   const texts = blockTexts(record.message.content, "text");
-  const kept = role === "user" ? texts.filter(claudeUserText) : texts;
+  const kept = role === "user" ? texts.filter(typedText) : texts;
   return kept.map((text) => ({ role, text }));
 }
 
@@ -59,7 +61,7 @@ function codexRecord(record: Obj): Piece[] | null {
   const { payload } = record;
   if (payload.type !== "message") return [];
   const role = payload.role;
-  if (role === "user") return blockTexts(payload.content, "input_text").filter(codexUserText).map((text) => ({ role, text }));
+  if (role === "user") return blockTexts(payload.content, "input_text").filter(typedText).map((text) => ({ role, text }));
   if (role === "assistant") return blockTexts(payload.content, "output_text").map((text) => ({ role, text }));
   return [];
 }

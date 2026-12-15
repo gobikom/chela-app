@@ -98,33 +98,69 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<String, ReadError> {
     String::from_utf8(bytes).map_err(|_| ReadError::Failed)
 }
 
+/// A file's identity: (device, inode) on Unix. Elsewhere there is none, so nothing is compared.
+pub(crate) type Identity = Option<(u64, u64)>;
+
+#[cfg(unix)]
+fn identity_of(meta: &std::fs::Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity_of(_meta: &std::fs::Metadata) -> Identity {
+    None
+}
+
+/// Refresh reads only the file that was picked: when an identity was recorded, the opened file must
+/// carry the same one. Without a recorded identity (the first read) anything passes.
+pub(crate) fn same_file(recorded: Identity, opened: Identity) -> bool {
+    match recorded {
+        None => true,
+        Some(_) => recorded == opened,
+    }
+}
+
 /// Opens `path` for reading without blocking on a pipe (Unix), so a named pipe cannot stall the read.
-fn open(path: &Path) -> std::io::Result<std::fs::File> {
+/// With `follow` false a symlink at `path` is not followed (`O_NOFOLLOW`).
+fn open(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        let nofollow = if follow { 0 } else { libc::O_NOFOLLOW };
+        options.custom_flags(libc::O_NONBLOCK | nofollow);
     }
+    #[cfg(not(unix))]
+    let _ = follow;
     options.open(path)
 }
 
 /// Reads one chat file with every check: regular file and size on the path, again on the opened
-/// handle, then a capped read and UTF-8.
-pub(crate) fn read_file(path: &Path) -> Result<String, ReadError> {
+/// handle, then a capped read and UTF-8. With a `recorded` identity (a re-read) the path is opened
+/// without following a symlink and the opened file must be the one that was picked. Returns the text
+/// and the opened file's identity.
+pub(crate) fn read_file(
+    path: &Path,
+    recorded: Identity,
+) -> Result<(String, Identity), ReadError> {
     let before = std::fs::metadata(path).map_err(|_| ReadError::Failed)?;
     check_meta(before.is_file(), before.len())?;
-    let file = open(path).map_err(|_| ReadError::Failed)?;
+    let file = open(path, recorded.is_none()).map_err(|_| ReadError::Failed)?;
     let opened = file.metadata().map_err(|_| ReadError::Failed)?;
     check_meta(opened.is_file(), opened.len())?;
-    decode(read_capped(file, MAX_BYTES)?)
+    let identity = identity_of(&opened);
+    if !same_file(recorded, identity) {
+        return Err(ReadError::Failed);
+    }
+    Ok((decode(read_capped(file, MAX_BYTES)?)?, identity))
 }
 
 /// The session-only table of picked paths: id → path, newest last, at most [`MAX_KEPT`].
 pub(crate) struct Kept {
     next: u32,
-    items: Vec<(u32, PathBuf)>,
+    items: Vec<(u32, PathBuf, Identity)>,
 }
 
 impl Kept {
@@ -137,10 +173,11 @@ impl Kept {
 
     /// Remembers `path` and returns its id (always above 0). The same path again keeps its id, so an
     /// older row's Refresh still works; once over the cap the oldest entry is dropped.
-    pub(crate) fn remember(&mut self, path: PathBuf) -> u32 {
-        if let Some(at) = self.items.iter().position(|(_, kept)| *kept == path) {
-            let entry = self.items.remove(at);
+    pub(crate) fn remember(&mut self, path: PathBuf, identity: Identity) -> u32 {
+        if let Some(at) = self.items.iter().position(|(_, kept, _)| *kept == path) {
+            let mut entry = self.items.remove(at);
             let id = entry.0;
+            entry.2 = identity;
             self.items.push(entry);
             return id;
         }
@@ -149,19 +186,24 @@ impl Kept {
             self.next = 1;
         }
         let id = self.next;
-        self.items.retain(|(old, _)| *old != id);
-        self.items.push((id, path));
+        self.items.retain(|(old, _, _)| *old != id);
+        self.items.push((id, path, identity));
         while self.items.len() > MAX_KEPT {
             self.items.remove(0);
         }
         id
     }
 
-    pub(crate) fn get(&self, id: u32) -> Option<PathBuf> {
+    pub(crate) fn get(&self, id: u32) -> Option<(PathBuf, Identity)> {
         self.items
             .iter()
-            .find(|(kept, _)| *kept == id)
-            .map(|(_, path)| path.clone())
+            .find(|(kept, _, _)| *kept == id)
+            .map(|(_, path, identity)| (path.clone(), *identity))
+    }
+
+    /// Drops `id` (an unknown id is nothing to do).
+    pub(crate) fn forget(&mut self, id: u32) {
+        self.items.retain(|(kept, _, _)| *kept != id);
     }
 }
 
@@ -202,7 +244,10 @@ pub async fn import_chat(window: WebviewWindow) -> Result<Imported, &'static str
         let Ok(path) = chosen.into_path() else {
             return Some(Err(ReadError::Failed));
         };
-        Some(read_file(&path).map(|text| (kept().remember(path), text)))
+        Some(
+            read_file(&path, None)
+                .map(|(text, identity)| (kept().remember(path, identity), text)),
+        )
     })
     .await;
     match done {
@@ -231,12 +276,13 @@ pub async fn reread_chat(window: WebviewWindow, id: u32) -> Result<Imported, &'s
         crate::stop_log::warning("chela-app: reread chat refused\n".into());
         return Err(why);
     }
-    let Some(path) = kept().get(id) else {
+    let Some((path, identity)) = kept().get(id) else {
         return Ok(Imported::only(Outcome::Failed));
     };
-    let read = tauri::async_runtime::spawn_blocking(move || read_file(&path)).await;
+    // Refresh needs the recorded identity; where there is none (not Unix) it reads as for a pick.
+    let read = tauri::async_runtime::spawn_blocking(move || read_file(&path, identity)).await;
     match read {
-        Ok(Ok(text)) => Ok(Imported {
+        Ok(Ok((text, _))) => Ok(Imported {
             outcome: Outcome::Picked,
             id: Some(id),
             text: Some(text),
@@ -250,6 +296,19 @@ pub async fn reread_chat(window: WebviewWindow, id: u32) -> Result<Imported, &'s
             Err(FAILED)
         }
     }
+}
+
+/// Forgets a picked file (`id`) once its row is removed, so Refresh can no longer reach it. Never fails
+/// on an unknown id; only the gate can refuse.
+#[tauri::command]
+pub async fn forget_chat(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
+    let url = window.url().ok();
+    if let Err(why) = gate(window.label(), url.as_ref(), crate::picker::granted()) {
+        crate::stop_log::warning("chela-app: forget chat refused\n".into());
+        return Err(why);
+    }
+    kept().forget(id);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -319,15 +378,18 @@ mod tests {
             .unwrap()
             .write_all(b"{\"type\":\"user\"}\n")
             .unwrap();
-        assert_eq!(read_file(&file).as_deref(), Ok("{\"type\":\"user\"}\n"));
-        assert_eq!(read_file(dir.path()), Err(ReadError::Failed));
         assert_eq!(
-            read_file(&dir.path().join("missing")),
+            read_file(&file, None).map(|(text, _)| text).as_deref(),
+            Ok("{\"type\":\"user\"}\n")
+        );
+        assert_eq!(read_file(dir.path(), None), Err(ReadError::Failed));
+        assert_eq!(
+            read_file(&dir.path().join("missing"), None),
             Err(ReadError::Failed)
         );
         let bad = dir.path().join("bad.jsonl");
         std::fs::write(&bad, [0xff, 0xff]).unwrap();
-        assert_eq!(read_file(&bad), Err(ReadError::Failed));
+        assert_eq!(read_file(&bad, None), Err(ReadError::Failed));
     }
 
     #[cfg(unix)]
@@ -336,40 +398,91 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-        assert_eq!(read_file(&link), Err(ReadError::Failed));
+        assert_eq!(read_file(&link, None), Err(ReadError::Failed));
+    }
+
+    #[test]
+    fn a_reread_wants_the_file_that_was_picked() {
+        assert!(same_file(None, None));
+        assert!(same_file(None, Some((1, 2))));
+        assert!(same_file(Some((1, 2)), Some((1, 2))));
+        assert!(!same_file(Some((1, 2)), Some((1, 3))));
+        assert!(!same_file(Some((1, 2)), Some((9, 2))));
+        assert!(!same_file(Some((1, 2)), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reread_refuses_a_swapped_file_and_a_swapped_in_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.jsonl");
+        std::fs::write(&file, "one\n").unwrap();
+        let (text, identity) = read_file(&file, None).unwrap();
+        assert_eq!(text, "one\n");
+        assert!(identity.is_some());
+        // The same file again reads.
+        assert_eq!(
+            read_file(&file, identity).map(|(text, _)| text),
+            Ok("one\n".to_string())
+        );
+        // A different file at the same path (kept alive so its inode cannot be reused).
+        let other = dir.path().join("b.jsonl");
+        std::fs::write(&other, "two\n").unwrap();
+        std::fs::rename(&file, dir.path().join("moved.jsonl")).unwrap();
+        std::fs::copy(&other, &file).unwrap();
+        assert_eq!(read_file(&file, identity), Err(ReadError::Failed));
+        // A link to another regular file is not followed.
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&other, &file).unwrap();
+        assert_eq!(read_file(&file, identity), Err(ReadError::Failed));
+        // The first read of a path (the picker's choice) may be a link.
+        assert!(read_file(&file, None).is_ok());
+    }
+
+    #[test]
+    fn forgetting_an_id_drops_only_that_entry() {
+        let mut kept = Kept::new();
+        let a = kept.remember(PathBuf::from("/x/a"), None);
+        let b = kept.remember(PathBuf::from("/x/b"), None);
+        kept.forget(a);
+        assert_eq!(kept.get(a), None);
+        assert_eq!(kept.get(b), Some((PathBuf::from("/x/b"), None)));
+        kept.forget(a);
+        kept.forget(0);
+        assert_eq!(kept.items.len(), 1);
     }
 
     #[test]
     fn at_most_ten_paths_are_kept_and_the_oldest_goes_first() {
         let mut kept = Kept::new();
         let ids: Vec<u32> = (0..MAX_KEPT + 2)
-            .map(|n| kept.remember(PathBuf::from(format!("/x/{n}"))))
+            .map(|n| kept.remember(PathBuf::from(format!("/x/{n}")), None))
             .collect();
         assert!(ids.iter().all(|id| *id > 0));
         assert_eq!(kept.items.len(), MAX_KEPT);
         assert_eq!(kept.get(ids[0]), None);
         assert_eq!(kept.get(ids[1]), None);
-        assert_eq!(kept.get(ids[2]), Some(PathBuf::from("/x/2")));
-        assert_eq!(kept.get(ids[MAX_KEPT + 1]), Some(PathBuf::from("/x/11")));
+        assert_eq!(kept.get(ids[2]), Some((PathBuf::from("/x/2"), None)));
+        assert_eq!(kept.get(ids[MAX_KEPT + 1]), Some((PathBuf::from("/x/11"), None)));
         assert_eq!(kept.get(0), None);
     }
 
     #[test]
     fn the_same_path_keeps_its_id_and_becomes_the_newest() {
         let mut kept = Kept::new();
-        let a = kept.remember(PathBuf::from("/x/a"));
-        let b = kept.remember(PathBuf::from("/x/b"));
+        let a = kept.remember(PathBuf::from("/x/a"), None);
+        let b = kept.remember(PathBuf::from("/x/b"), None);
         assert_ne!(a, b);
-        assert_eq!(kept.remember(PathBuf::from("/x/a")), a);
+        assert_eq!(kept.remember(PathBuf::from("/x/a"), None), a);
         assert_eq!(kept.items.len(), 2);
-        assert_eq!(kept.items.last().map(|(id, _)| *id), Some(a));
+        assert_eq!(kept.items.last().map(|(id, _, _)| *id), Some(a));
     }
 
     #[test]
     fn the_ids_never_wrap_to_zero() {
         let mut kept = Kept::new();
         kept.next = u32::MAX;
-        assert_eq!(kept.remember(PathBuf::from("/x/a")), 1);
+        assert_eq!(kept.remember(PathBuf::from("/x/a"), None), 1);
     }
 
     #[test]

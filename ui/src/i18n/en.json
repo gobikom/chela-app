@@ -297,6 +297,8 @@
   "chat.incomplete_empty": "No reply — interrupted before any text.",
   "chat.you": "You",
   "chat.chela": "chela",
+  "chat.claude_code": "Claude Code",
+  "chat.codex": "Codex",
   "chat.empty": "Ask chela to do something in your project folder.",
   "status.connecting": "Connecting…",
   "status.closed": "Connection lost. Trying again…",

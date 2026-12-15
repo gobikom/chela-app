@@ -18,8 +18,8 @@ type Notice = { kind: "saved" | "failed"; n: number } | null;
 /** Saves a task's chat (#346) and keeps the one fixed result line; a cancel shows nothing. */
 export function useSaveChat() {
   const [notice, setNotice] = useState<Notice>(null);
-  const saveMessages = useCallback((messages: readonly Message[], number: number, name: string | null) => {
-    const markdown = buildTranscript({ number, name, messages, date: new Date() });
+  const saveMessages = useCallback((messages: readonly Message[], number: number, name: string | null, assistant?: string) => {
+    const markdown = buildTranscript({ number, name, messages, date: new Date(), ...(assistant !== undefined && { assistant }) });
     setNotice(null);
     void saveChat(markdown, number).then((result) => {
       if (result !== "cancelled") setNotice((now) => ({ kind: result, n: (now?.n ?? 0) + 1 }));

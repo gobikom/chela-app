@@ -32,6 +32,31 @@ describe("Claude Code", () => {
     expect(out.ok && out.chat.messages.map((m) => m.text)).toEqual(["one\n\ntwo", "a\n\nb"]);
   });
 
+  it("drops a compaction summary and does not merge it into the next typed bubble", () => {
+    const out = parseChat(jl(
+      cu("First question"),
+      ca([{ type: "text", text: "First answer" }]),
+      cu("This session is being continued from a previous conversation (synthetic).", { isCompactSummary: true, isVisibleInTranscriptOnly: true }),
+      cu("Visible only in the transcript (synthetic).", { isVisibleInTranscriptOnly: true }),
+      cu("Second question"),
+    ));
+    expect(out.ok && out.chat.messages.map((m) => [m.role, m.text])).toEqual([
+      ["user", "First question"], ["assistant", "First answer"], ["user", "Second question"],
+    ]);
+  });
+
+  it("drops every known injected wrapper but keeps pasted HTML or XML the person typed", () => {
+    const wrappers = [
+      "<command-name>/x</command-name>", "<command-message>x</command-message>", "<command-args>x</command-args>",
+      "<local-command-stdout>x</local-command-stdout>", "<local-command-stderr>x</local-command-stderr>",
+      "<local-command-caveat>x</local-command-caveat>", "<system-reminder>x</system-reminder>", "<environment_context>x</environment_context>",
+      "<user_instructions>x</user_instructions>", "<user-prompt-submit-hook>x</user-prompt-submit-hook>", "<bash-input>ls</bash-input>",
+      "<bash-stdout>x</bash-stdout>", "<bash-stderr>x</bash-stderr>", "<task-notification>x</task-notification>", "# AGENTS.md instructions", "[Request interrupted by user for tool use]",
+    ];
+    const out = parseChat(jl(...wrappers.map((w) => cu(w)), cu("<div>why is this broken?</div>"), cu("<Foo bar=\"1\"/> fails to parse")));
+    expect(out.ok && out.chat.messages.map((m) => m.text)).toEqual(["<div>why is this broken?</div>\n\n<Foo bar=\"1\"/> fails to parse"]);
+  });
+
   it("skips lines that are not JSON", () => {
     const out = parseChat(`not json\n${jl(cu("kept"))}\n{broken`);
     expect(out.ok && out.chat.messages).toHaveLength(1);
@@ -39,6 +64,15 @@ describe("Claude Code", () => {
 });
 
 describe("Codex", () => {
+  it("keeps pasted markup the person typed and drops the injected wrappers", () => {
+    const out = parseChat(jl(
+      xm("user", "input_text", "<user-prompt-submit-hook>x</user-prompt-submit-hook>"),
+      xm("user", "input_text", "<task-notification>x</task-notification>"),
+      xm("user", "input_text", "<ul><li>why</li></ul>"),
+    ));
+    expect(out.ok && out.chat.messages.map((m) => m.text)).toEqual(["<ul><li>why</li></ul>"]);
+  });
+
   it("keeps input_text and output_text, skipping injected context, developer and other records", () => {
     const out = parseChat(jl(
       { type: "session_meta", payload: { id: "x" } },

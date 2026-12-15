@@ -297,6 +297,8 @@
   "chat.incomplete_empty": "ไม่มีคำตอบ — ถูกหยุดก่อนมีข้อความ",
   "chat.you": "คุณ",
   "chat.chela": "chela",
+  "chat.claude_code": "Claude Code",
+  "chat.codex": "Codex",
   "chat.empty": "ให้ chela ช่วยทำงานในโฟลเดอร์โปรเจกต์ของคุณ",
   "status.connecting": "กำลังเชื่อมต่อ…",
   "status.closed": "การเชื่อมต่อขาดหาย กำลังลองใหม่…",

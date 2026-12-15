@@ -1,7 +1,7 @@
 //! Save a task's chat as a Markdown file (#346). `save_chat` is a chat-window app command with the
 //! same gate as `pick_folder` (`picker::authorize`: window `chat`, the granted bridge origin).
 //!
-//! Invariant: the page supplies only the Markdown text and the tab number. It never supplies a
+//! Invariant: the page supplies only the Markdown text and the tab number (0 for an imported chat). It never supplies a
 //! path or a file name: the native save dialog (opened here) picks the place, and this side writes
 //! the bytes itself. The text is capped at [`MAX_BYTES`]. Only fixed messages are logged, never the
 //! path or the content (rule #21), and the page gets a closed outcome, never a path.
@@ -41,18 +41,22 @@ fn civil(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
-/// `chela-task-<number>-<yyyy-mm-dd>.md` for a UNIX time in seconds.
+/// `chela-task-<number>-<yyyy-mm-dd>.md` for a UNIX time in seconds; number 0 is an imported chat
+/// (no task), named `chela-imported-<yyyy-mm-dd>.md`.
 fn default_name(number: u32, unix_secs: i64) -> String {
     let (y, m, d) = civil(unix_secs.div_euclid(86_400));
+    if number == 0 {
+        return format!("chela-imported-{y:04}-{m:02}-{d:02}.md");
+    }
     format!("chela-task-{number}-{y:04}-{m:02}-{d:02}.md")
 }
 
-/// The request's own checks, before any dialog: size cap, and a tab number a task can have.
+/// The request's own checks, before any dialog: size cap, and a tab number a task can have (0 means an imported chat).
 fn check(markdown: &str, number: u32) -> Result<(), &'static str> {
     if markdown.len() > MAX_BYTES {
         return Err(TOO_LARGE);
     }
-    if number == 0 || number > MAX_NUMBER {
+    if number > MAX_NUMBER {
         return Err(FAILED);
     }
     Ok(())
@@ -143,7 +147,8 @@ mod tests {
         assert_eq!(check(&"a".repeat(MAX_BYTES + 1), 1), Err(TOO_LARGE));
         // Bytes, not characters: a Thai letter is three bytes.
         assert_eq!(check(&"ก".repeat(MAX_BYTES / 3 + 1), 1), Err(TOO_LARGE));
-        assert_eq!(check("", 0), Err(FAILED));
+        // 0 is an imported chat; anything above the highest tab is refused.
+        assert_eq!(check("", 0), Ok(()));
         assert_eq!(check("", 99), Ok(()));
         assert_eq!(check("", 100), Err(FAILED));
     }
@@ -159,6 +164,9 @@ mod tests {
         assert_eq!(default_name(1, 1_797_292_799), "chela-task-1-2026-12-14.md");
         // A leap day.
         assert_eq!(default_name(1, 1_709_164_800), "chela-task-1-2024-02-29.md");
+        // An imported chat (number 0) has no task number.
+        assert_eq!(default_name(0, 1_797_292_800), "chela-imported-2026-12-15.md");
+        assert_eq!(default_name(0, 0), "chela-imported-1970-01-01.md");
         // Before 1970 does not panic.
         assert_eq!(default_name(1, -1), "chela-task-1-1969-12-31.md");
     }
