@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { saveChat } from "../bridge/desktop";
@@ -131,4 +131,47 @@ it("Esc returns to Home even when focus is on the body", async () => {
   await user.keyboard("{Escape}");
   expect(document.querySelector("[data-closed-view]")).toBeNull();
   expect(document.querySelector("[data-home-closed]")).not.toBeNull();
+});
+
+it("Find works in a closed task: count, highlight, next/previous; Esc closes the bar first, then leaves", async () => {
+  const user = await closeATask("alpha one alpha two", "alpha one alpha two");
+  await user.click(document.querySelector("[data-closed-task]") as HTMLElement);
+  expect(screen.queryByRole("search")).toBeNull();
+  fireEvent.keyDown(document, { key: "f", metaKey: true });
+  const field = screen.getByRole("searchbox", { name: en["find.input"] });
+  expect(field).toHaveFocus();
+  expect(document.querySelectorAll("[role=search]")).toHaveLength(1);
+  await user.keyboard("alpha");
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  expect(within(screen.getByRole("search")).getByText("1 of 2")).toBeVisible();
+  const marks = () => [...view.querySelectorAll("mark")];
+  expect(marks()).toHaveLength(2);
+  expect(marks()[0]).toHaveAttribute("data-active");
+  await user.keyboard("{Enter}");
+  expect(within(screen.getByRole("search")).getByText("2 of 2")).toBeVisible();
+  expect(marks()[1]).toHaveAttribute("data-active");
+  await user.keyboard("{Shift>}{Enter}{/Shift}");
+  expect(within(screen.getByRole("search")).getByText("1 of 2")).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("search")).toBeNull();
+  expect(document.querySelector("[data-closed-view]")).not.toBeNull();
+  expect(screen.getByRole("heading", { name: "Task 1 (closed)" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(document.querySelector("[data-closed-view]")).toBeNull();
+  expect(document.querySelector("[data-home-closed]")).not.toBeNull();
+});
+
+it("the Find shortcut does nothing on a closed task whose chat was too long to keep", async () => {
+  const long = `kept ${"x".repeat(2 * 1024 * 1024)}`;
+  const user = await closeATask(long, long);
+  await user.click(document.querySelector("[data-closed-task]") as HTMLElement);
+  expect(screen.getByText(en["closed.too_long"])).toBeVisible();
+  fireEvent.keyDown(document, { key: "f", metaKey: true });
+  expect(screen.queryByRole("search")).toBeNull();
+});
+
+it("the Find shortcut does nothing on Home", async () => {
+  await closeATask();
+  fireEvent.keyDown(document, { key: "f", metaKey: true });
+  expect(screen.queryByRole("search")).toBeNull();
 });
