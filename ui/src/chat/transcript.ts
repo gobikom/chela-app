@@ -1,0 +1,36 @@
+import type { Message } from "../bridge/store";
+
+/** The messages that go into a saved chat: only what the person typed and what chela replied, never anything else about the task. */
+export function transcriptMessages(messages: readonly Message[]): Message[] {
+  return messages.filter((message) => message.text.trim() !== "");
+}
+
+/** True when the task has something to save. */
+export function hasTranscript(messages: readonly Message[]): boolean {
+  return transcriptMessages(messages).length > 0;
+}
+
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** `yyyy-mm-dd` in the person's own time zone. */
+export function localDate(date: Date): string {
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/** The default file name, the same on the desktop (`save_chat.rs`) and on the web page. */
+export function chatFileName(number: number, date: Date): string {
+  return `chela-task-${number}-${localDate(date)}.md`;
+}
+
+/**
+ * The Markdown for one task's chat. `name` is the task's custom name (already checked by `checkName`) or null.
+ * Only user prompts and chela's reply text are included: no activity, approvals, errors, diagnostics, previews or helpers.
+ */
+export function buildTranscript(input: { number: number; name: string | null; messages: readonly Message[]; date: Date }): string {
+  const heading = input.name && input.name.trim() !== "" ? input.name.trim() : `Task ${input.number}`;
+  const parts = [`# ${heading}`, `_Saved ${localDate(input.date)}_`];
+  for (const message of transcriptMessages(input.messages)) {
+    parts.push(`## ${message.role === "user" ? "You" : "chela"}\n\n${message.text.trim()}`);
+  }
+  return `${parts.join("\n\n")}\n`;
+}

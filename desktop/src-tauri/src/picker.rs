@@ -1,11 +1,11 @@
-//! Native folder picker (PR 7c). `pick_folder` and `notify_attention` (#277, `notify.rs`) are the
-//! only app commands the `chat` window may call. The bundled setup window reuses the dialog
+//! Native folder picker (PR 7c). `pick_folder`, `notify_attention` (#277, `notify.rs`) and `save_chat`
+//! (#346, `save_chat.rs`) are the only app commands the `chat` window may call. The bundled setup window reuses the dialog
 //! runner (`open`) through its own commands (#227).
 //!
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
-//! that window gets nothing), and exactly the permissions `allow-pick-folder` and
-//! `allow-notify-attention`. Each command checks the same thing again itself (`authorize`), so a
+//! that window gets nothing), and exactly the permissions `allow-pick-folder`,
+//! `allow-notify-attention` and `allow-save-chat`. Each command checks the same thing again itself (`authorize`), so a
 //! mistake in either layer alone does not widen it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
 use std::sync::{Mutex, OnceLock};
@@ -40,16 +40,19 @@ pub(crate) enum Picker {
     SetupChela,
     /// The setup window's work folder picker.
     SetupFolder,
+    /// The chat window's save dialog (`save_chat`, #346).
+    ChatSave,
 }
 
 impl Picker {
-    const COUNT: usize = 3;
+    const COUNT: usize = 4;
 
     fn slot(self) -> usize {
         match self {
             Picker::ChatFolder => 0,
             Picker::SetupChela => 1,
             Picker::SetupFolder => 2,
+            Picker::ChatSave => 3,
         }
     }
 }
@@ -94,10 +97,10 @@ fn pickers() -> std::sync::MutexGuard<'static, Pickers> {
 }
 
 /// Held while `which`'s dialog is open; closing it starts that picker's cooldown.
-struct OpenGuard(Picker);
+pub(crate) struct OpenGuard(Picker);
 
 impl OpenGuard {
-    fn take(which: Picker) -> Result<Self, &'static str> {
+    pub(crate) fn take(which: Picker) -> Result<Self, &'static str> {
         pickers()
             .begin(which, Instant::now())
             .map(|()| OpenGuard(which))
@@ -121,11 +124,11 @@ fn cooling(last: Option<Instant>, now: Instant) -> bool {
 pub fn capability(port: u16) -> String {
     serde_json::json!({
         "identifier": "chat-picker",
-        "description": "Folder picker and background notifications for the bridge page in the chat window only.",
+        "description": "Folder picker, background notifications and save chat for the bridge page in the chat window only.",
         "windows": [CHAT],
         "local": false,
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
-        "permissions": ["allow-pick-folder", "allow-notify-attention"],
+        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat"],
     })
     .to_string()
 }
@@ -268,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_is_one_window_one_origin_two_permissions_and_not_local() {
+    fn capability_is_one_window_one_origin_three_permissions_and_not_local() {
         let cap: Value = serde_json::from_str(&capability(4321)).unwrap();
         assert_eq!(cap["windows"], serde_json::json!(["chat"]));
         assert_eq!(
@@ -276,10 +279,14 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:4321/*"])
         );
         assert_eq!(cap["local"], Value::Bool(false));
-        // Exactly these two: no `notification:*`, no `core:event:*`, no dialog permission (#277).
+        // Exactly these three: no `notification:*`, no `core:event:*`, no dialog permission (#277).
         assert_eq!(
             cap["permissions"],
-            serde_json::json!(["allow-pick-folder", "allow-notify-attention"])
+            serde_json::json!([
+                "allow-pick-folder",
+                "allow-notify-attention",
+                "allow-save-chat"
+            ])
         );
         assert!(cap.get("webviews").is_none());
         assert!(cap.get("platforms").is_none() || cap["platforms"].is_array());
@@ -297,6 +304,7 @@ mod tests {
         assert!(perms.iter().any(|p| p == "allow-smoke-rendered"));
         assert!(!perms.iter().any(|p| p == "allow-pick-folder"));
         assert!(!perms.iter().any(|p| p == "allow-notify-attention"));
+        assert!(!perms.iter().any(|p| p == "allow-save-chat"));
         assert!(
             !perms
                 .iter()
@@ -458,7 +466,7 @@ mod tests {
                 )
                 .is_ok()
             };
-        for cmd in ["pick_folder", "notify_attention"] {
+        for cmd in ["pick_folder", "notify_attention", "save_chat"] {
             assert!(
                 call(&chat, cmd, bridge.as_str()),
                 "the bridge page must reach {cmd}"

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_TAB } from "./attention-notify";
-import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait } from "./desktop";
+import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat } from "./desktop";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetPickerWait(); });
@@ -111,5 +111,39 @@ describe("background notifications (#277)", () => {
     const rust = readFileSync(resolve(process.cwd(), "..", "desktop/src-tauri/src/notify.rs"), "utf8");
     expect(rust).toContain(`CLICK_EVENT: &str = "${NOTIFICATION_CLICK}";`);
     expect(rust).toContain(`MAX_TAB: u8 = ${MAX_TAB};`);
+  });
+});
+
+describe("saveChat (#346)", () => {
+  it("asks the desktop with only the text and the number, and maps the closed outcomes", async () => {
+    const invoke = vi.fn().mockResolvedValue("saved");
+    w.__TAURI_INTERNALS__ = { invoke };
+    expect(await saveChat("# Task 2", 2)).toBe("saved");
+    expect(invoke).toHaveBeenCalledWith("save_chat", { markdown: "# Task 2", number: 2 });
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue("cancelled") };
+    expect(await saveChat("x", 1)).toBe("cancelled");
+    for (const odd of ["failed", "", 7, null, undefined, "/tmp/x.md"]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
+      expect(await saveChat("x", 1)).toBe("failed");
+    }
+  });
+
+  it("a refusal is a failure, never shown", async () => {
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("save_chat_too_large") };
+    expect(await saveChat("x", 1)).toBe("failed");
+  });
+
+  it("falls back to a Blob download with the same default name on plain web", async () => {
+    const created: Blob[] = [];
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: (b: Blob) => { created.push(b); return "blob:x"; }, revokeObjectURL: revoke });
+    let name = "";
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { name = this.download; });
+    expect(await saveChat("# Task 4\n", 4)).toBe("saved");
+    expect(name).toMatch(/^chela-task-4-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(await created[0]!.text()).toBe("# Task 4\n");
+    expect(revoke).toHaveBeenCalledWith("blob:x");
+    click.mockRestore();
   });
 });

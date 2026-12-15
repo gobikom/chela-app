@@ -1,0 +1,42 @@
+import { expect, it } from "vitest";
+import type { Message } from "../bridge/store";
+import { buildTranscript, chatFileName, hasTranscript, localDate } from "./transcript";
+
+const date = new Date(2026, 11, 5, 10, 0, 0);
+const msgs: Message[] = [
+  { id: "u1", role: "user", text: "Plan my folder" },
+  { id: "a1", role: "assistant", text: "Here is a plan." },
+  { id: "u2", role: "user", text: "Thanks" },
+  { id: "a2", role: "assistant", text: "", failure: "usage_limit" },
+];
+
+it("orders messages as written, with the default heading and a date line", () => {
+  expect(buildTranscript({ number: 3, name: null, messages: msgs, date })).toBe(
+    "# Task 3\n\n_Saved 2026-12-05_\n\n## You\n\nPlan my folder\n\n## chela\n\nHere is a plan.\n\n## You\n\nThanks\n",
+  );
+});
+
+it("uses the task's custom name as the heading", () => {
+  expect(buildTranscript({ number: 3, name: "Invoices", messages: msgs, date }).startsWith("# Invoices\n")).toBe(true);
+});
+
+it("leaves out empty replies (a failed turn's marker carries no text)", () => {
+  const text = buildTranscript({ number: 1, name: null, messages: msgs, date });
+  expect(text.match(/^## chela$/gm)).toHaveLength(1);
+});
+
+it("includes only message text: nothing but the given messages can appear", () => {
+  const text = buildTranscript({ number: 1, name: null, messages: [{ id: "u", role: "user", text: "hi" }], date });
+  expect(text).not.toMatch(/activity|approval|error|helper|preview/i);
+});
+
+it("knows whether there is anything to save", () => {
+  expect(hasTranscript([])).toBe(false);
+  expect(hasTranscript([{ id: "a", role: "assistant", text: "  " }])).toBe(false);
+  expect(hasTranscript(msgs)).toBe(true);
+});
+
+it("names the file chela-task-<number>-<yyyy-mm-dd>.md", () => {
+  expect(localDate(date)).toBe("2026-12-05");
+  expect(chatFileName(12, date)).toBe("chela-task-12-2026-12-05.md");
+});
