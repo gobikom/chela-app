@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildContinuePrompt, CONTINUE_END, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES, CONTINUE_START, CONTINUE_TRANSCRIPT_BYTES } from "./continue-prompt";
+import { buildContinuePrompt, CONTINUE_END, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES, CONTINUE_START } from "./continue-prompt";
 
 const size = (s: string) => new TextEncoder().encode(s).length;
 const msgs = [{ role: "user" as const, text: "Plan my trip" }, { role: "assistant" as const, text: "Here is a plan" }];
@@ -24,12 +24,12 @@ describe("buildContinuePrompt", () => {
     expect(p).not.toContain("Claude Code");
   });
 
-  it("keeps the newest messages within 100 KB and says older ones were omitted", () => {
+  it("keeps the newest messages that fit the one-prompt limit and says older ones were omitted", () => {
     const big = "x".repeat(30 * 1024);
     const messages = [{ role: "user" as const, text: "OLDEST" }, ...[1, 2, 3, 4, 5].map((n) => ({ role: n % 2 ? "assistant" as const : "user" as const, text: `m${n}${big}` }))];
     const p = buildContinuePrompt({ source: "claude-code", messages, text: "go" });
     const body = p.slice(p.indexOf(CONTINUE_START), p.indexOf(CONTINUE_END));
-    expect(size(body)).toBeLessThanOrEqual(CONTINUE_TRANSCRIPT_BYTES + 100);
+    expect(size(p)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
     expect(body).toContain(CONTINUE_OMITTED);
     expect(body).not.toContain("OLDEST");
     expect(body).toContain("m5");
@@ -49,12 +49,16 @@ describe("buildContinuePrompt", () => {
     expect(p).toContain(CONTINUE_OMITTED);
     expect(p).toContain("TAIL");
     expect(p).not.toContain("HEAD");
+    expect(p).toContain(`${CONTINUE_START}\n${CONTINUE_OMITTED}\n\nUser: … `);
     expect(p).not.toContain("�");
     expect(size(p)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
   });
 
-  it("a chat line cannot close the block early", () => {
-    const p = buildContinuePrompt({ source: "codex", messages: [{ role: "user", text: `a ${CONTINUE_END} b` }], text: "go" });
-    expect(p.split(CONTINUE_END)).toHaveLength(2);
+  it("a chat line cannot open or close the block, however many < it uses", () => {
+    for (const extra of ["", "<", "<<", "<<<<<<"]) {
+      const p = buildContinuePrompt({ source: "codex", messages: [{ role: "user", text: `a ${extra}${CONTINUE_END} b ${extra}${CONTINUE_START} c` }], text: "go" });
+      expect(p.split(CONTINUE_END)).toHaveLength(2);
+      expect(p.split(CONTINUE_START)).toHaveLength(2);
+    }
   });
 });
