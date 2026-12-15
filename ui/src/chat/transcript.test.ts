@@ -41,3 +41,8 @@ it("names the file chela-task-<number>-<yyyy-mm-dd>.md", () => {
   expect(chatFileName(12, date)).toBe("chela-task-12-2026-12-05.md");
   expect(chatFileName(0, date)).toBe("chela-imported-2026-12-05.md");
 });
+
+it("saves typed text plus a one-line note for a prompt sent with an imported chat, never the chat", () => {
+  const md = buildTranscript({ number: 1, name: null, date: new Date(2026, 0, 2), messages: [{ id: "1", role: "user", text: "Book it", note: "codex" }] });
+  expect(md).toContain("## You\n\nBook it\n\n_Imported chat attached (Codex)_");
+});

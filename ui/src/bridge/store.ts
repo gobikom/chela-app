@@ -7,7 +7,12 @@ export type PromptStatus = "pending" | "queued" | "unknown";
 export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
+  /** A user message that went out with an imported chat attached as context: the chat itself is never kept here. */
+  note?: PromptNote;
 };
+/** What a prompt shows when it is not what was sent (#352): the typed text, and which imported chat was attached. */
+export type PromptNote = "claude-code" | "codex";
+export type PromptDisplay = { text: string; note?: PromptNote };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
 /**
  * The file preview of one task (#214): the listed `path` it is for and what is known of it. The text is untrusted file
@@ -164,7 +169,7 @@ export type State = {
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;
-  addUser: (text: string, promptStatus?: PromptStatus) => string;
+  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
@@ -318,9 +323,9 @@ export function createTaskStore(): TaskStore {
         previewNext: null,
         ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) }),
       })),
-    addUser: (text, promptStatus) => {
+    addUser: (text, promptStatus, note) => {
       const id = nextId();
-      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }) };
+      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }) };
       set((s) => ({ messages: [...s.messages, message], error: null }));
       return id;
     },

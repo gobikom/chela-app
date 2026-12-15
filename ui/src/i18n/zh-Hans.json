@@ -631,5 +631,10 @@
   "import.unrecognised": "此文件不是 Claude Code 或 Codex 的聊天。",
   "import.empty": "此文件中没有可显示的消息。",
   "import.refresh_failed": "无法刷新此聊天。",
-  "home.closed.imported_at": "{{time}} 导入"
+  "home.closed.imported_at": "{{time}} 导入",
+  "closed.continue_title": "在 chela 中继续",
+  "closed.continue_placeholder": "希望 chela 接下来做什么？例如“把我们在写的报告完成”",
+  "closed.continue_note": "chela 会读取此聊天的最近部分作为背景。这不是精确的接续。原聊天仍保留在“之前的聊天”中。",
+  "chat.imported_note_claude_code": "已附上导入的聊天（Claude Code）",
+  "chat.imported_note_codex": "已附上导入的聊天（Codex）"
 }

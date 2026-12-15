@@ -8,7 +8,8 @@ import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
-import { createTaskStore, type TaskStore } from "../bridge/store";
+import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
+import { buildContinuePrompt } from "../chat/continue-prompt";
 import { Chat } from "../chat/Chat";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
@@ -59,7 +60,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -74,6 +75,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   closeReason: string | null;
   /** What Home started this task with, until the task has sent it (or given it back as a draft). */
   firstPrompt: string | null;
+  /** What the bubble and the card show when it is not what is sent (Continue in chela). */
+  firstPromptDisplay?: PromptDisplay;
   /** The task cannot take it: show it back in the composer with a notice. */
   firstPromptFailed: boolean;
   firstPromptWritten: boolean;
@@ -172,6 +175,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
               showStopHint={ready || task.phase === "stopped"}
               bar={<><TaskContextChip /><SkillsChip /><TaskModelLabel /></>}
               firstPrompt={firstPrompt}
+              firstPromptDisplay={firstPromptDisplay}
               firstPromptFailed={firstPromptFailed}
               firstPromptWritten={firstPromptWritten}
               boxEmpty={boxEmpty}
@@ -235,10 +239,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const [homeError, setHomeError] = useState<string | null>(null);
   // The message Home sent with a create; once the new task appears it becomes that task's first prompt.
   const sending = useRef<string | null>(null);
+  // With it, that message was started from an imported chat (Continue in chela): the sent text is long context and the bubble shows this instead.
+  const sendingShown = useRef<PromptDisplay | undefined>(undefined);
   // Held per task, owned by that task id and nothing else: a later create, or any draft, can never overwrite it.
   // `sent`: the task's socket took it (written, not yet receipted). `failed`: no receipt will come: shown as a card, as
   // "not sent" when it was never written, or as "may not have been received" when it was. A held copy never blocks Home.
-  type Held = { text: string; sent?: boolean; failed?: boolean; message?: string | null };
+  type Held = { text: string; shown?: PromptDisplay; sent?: boolean; failed?: boolean; message?: string | null };
   const [held, setHeld] = useState<Record<string, Held>>({});
   const patchHeld = (task: string, patch: (now: Held) => Held | null) => setHeld((all) => {
     const now = all[task];
@@ -459,10 +465,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       // A task started from Home: show it, and hand it the message Home was holding.
       const text = sending.current;
       if (text !== null) {
+        const shown = sendingShown.current;
         sending.current = null;
         setHomeSending(false);
-        setDraft("");
-        setHeld((all) => ({ ...all, [added.task]: { text } }));
+        // Continue in chela (shown set) leaves Home's own draft alone.
+        if (!shown) setDraft("");
+        setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
       }
       // Followed to the new task, wherever it was started from.
       if (sectionRef.current === "home") show("tasks");
@@ -503,14 +511,15 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     startingReason: busy || homeSending ? t("tabs.reason.busy") : null });
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;
-  function sendHome() {
-    const text = draft.trim();
+  // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
+  function startFromHome(text: string, shown?: PromptDisplay) {
     if (text === "" || homeFolder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return;
     setHomeError(null);
     acceptedAt.current = null;
     homeRequest.current = null;
     follow.current = tasks.map((task) => task.task);
     sending.current = text;
+    sendingShown.current = shown;
     setHomeSending(true);
     if (!startIn(homeFolder)) {
       follow.current = null;
@@ -518,6 +527,14 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       setHomeSending(false);
       setHomeError("tabs.manager.not_sent");
     }
+  }
+  const sendHome = () => startFromHome(draft.trim());
+  // "Continue in chela" on an imported chat: a new task like Home's, whose first prompt is the chat as context + the request.
+  function sendContinue(row: ClosedTask, typed: string) {
+    const request = typed.trim();
+    if (request === "" || row.source === "closed" || row.messages === null) return;
+    const source = row.source === "imported-codex" ? "codex" : "claude-code";
+    startFromHome(buildContinuePrompt({ source, messages: row.messages, text: request }), { text: request, note: source });
   }
   // A definite failure before the receipt (the task failed, is closing, or is gone) turns the held copy into a notice card.
   // It never touches a composer or Home's draft, and it is never resent.
@@ -533,11 +550,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // Cards of tasks that are gone live on Home; a listed task shows its own in its view.
   const homeNotices = Object.entries(held)
     .filter(([id, copy]) => copy.failed && !tasks.some((task) => task.task === id))
-    .map(([task, copy]) => ({ task, text: copy.text, written: copy.sent === true }));
+    .map(([task, copy]) => ({ task, text: copy.shown?.text ?? copy.text, written: copy.sent === true }));
   const putNoticeInBox = (task: string) => {
     const copy = held[task];
     if (!copy || draft !== "") return;
-    setDraft(copy.text);
+    setDraft(copy.shown?.text ?? copy.text);
     patchHeld(task, () => null);
     setViewing(null);
     show("home");
@@ -574,6 +591,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [viewing, viewedClosed, homeOn]);
   const backFromClosed = () => {
     const id = viewing;
+    setHomeError(null);
     flushSync(() => setViewing(null));
     (document.querySelector<HTMLElement>(`[data-closed-task="${id}"]`) ?? document.getElementById("home-tasks-title"))?.focus();
   };
@@ -698,6 +716,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onHide={moveHomeAfterHide}
           closeReason={!connected ? t("tabs.reason.offline") : busy ? t("tabs.reason.busy") : task.phase === "closing" ? t("tabs.reason.closing") : task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped" ? t("tabs.reason.close_unavailable") : null}
           firstPrompt={held[task.task]?.text ?? null}
+          firstPromptDisplay={held[task.task]?.shown}
           firstPromptSent={held[task.task]?.sent === true}
           firstPromptFailed={held[task.task]?.failed === true}
           firstPromptWritten={held[task.task]?.sent === true}
@@ -718,6 +737,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       </TaskView>
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed}
+          onContinue={(typed) => sendContinue(viewedClosed, typed)}
+          start={{ folder: homeFolder, recent, onFolder: (folder) => { setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, sending: homeSending, error: homeError,
+            modelOpen: homeModelOpen, onModelOpened: () => setHomeModelOpen(false) }}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
           onSave={(row) => {
             if (!row.messages) return;
@@ -734,7 +756,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           }} />
       )}
       {homeOn && !viewedClosed && (
-        <Home closedTasks={closedList} onOpenClosed={setViewing} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
+        <Home closedTasks={closedList} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
             id: task.task, number: tasks.indexOf(task) + 1, folder: reports[task.task]?.folder ?? null,
             ...labels[task.task],
             state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),

@@ -631,5 +631,10 @@
   "import.unrecognised": "This file isn't a Claude Code or Codex chat.",
   "import.empty": "This file has no messages to show.",
   "import.refresh_failed": "Couldn't refresh this chat.",
-  "home.closed.imported_at": "Imported {{time}}"
+  "home.closed.imported_at": "Imported {{time}}",
+  "closed.continue_title": "Continue in chela",
+  "closed.continue_placeholder": "What should chela do next? e.g. \"Finish the report we were working on\"",
+  "closed.continue_note": "chela will read the recent part of this chat as context. This is not an exact resume. The original stays in Earlier chats.",
+  "chat.imported_note_claude_code": "Imported chat attached (Claude Code)",
+  "chat.imported_note_codex": "Imported chat attached (Codex)"
 }

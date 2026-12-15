@@ -20,7 +20,7 @@ import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
 import { useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
-import { answerable, type Message } from "../bridge/store";
+import { answerable, type Message, type PromptDisplay } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
 import { TipButton } from "../ui/Tooltip";
@@ -39,7 +39,7 @@ const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure } },
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, note: m.note } },
 });
 
 const textOf = (message: Pick<AppendMessage, "content">) =>
@@ -125,6 +125,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
+  const note = useAuiState((s) => s.message.metadata.custom?.note as Message["note"]);
   const { newTask } = useSection();
   const { canChoose, models } = useModelChoice();
   const provider = useOwner((o) => o.taskInfo?.provider ?? null);
@@ -152,6 +153,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+      {note && <p className="text-xs text-muted" data-prompt-note>{t(note === "codex" ? "chat.imported_note_codex" : "chat.imported_note_claude_code")}</p>}
       {promptStatus && <p className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}
     </MessagePrimitive.Root>
   );
@@ -170,7 +172,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptDisplay, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
@@ -181,6 +183,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   bar?: ReactNode;
   /** The message Home started this task with: sent once when the connection opens, or put back as a draft. */
   firstPrompt?: string | null;
+  /** What the bubble and the "not sent" card show when it is not the sent text (an imported chat is context, never drawn). */
+  firstPromptDisplay?: PromptDisplay;
   /** The task cannot take it (it failed to start): show it back in this box with a notice. */
   /** The bridge definitely did not take the message: the task's view shows it in a "Message not sent" card. */
   firstPromptFailed?: boolean;
@@ -292,14 +296,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     // Offline it waits (nothing is sent, nothing is lost) and goes out when the network is back.
     if (!(interactive && connection === "open" && online)) return;
     firstHandled.current = true;
-    const sent = client.sendPrompt ? client.sendPrompt(firstPrompt) : client.send({ type: "prompt", text: firstPrompt });
+    const sent = client.sendPrompt ? client.sendPrompt(firstPrompt, firstPromptDisplay) : client.send({ type: "prompt", text: firstPrompt });
     if (sent !== true) onFirstPromptFailed?.();
     else if (client.sendPrompt) onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
     else {
-      owner.getState().addUser(firstPrompt);
+      owner.getState().addUser(firstPromptDisplay?.text ?? firstPrompt, undefined, firstPromptDisplay?.note);
       onFirstPromptDone?.("queued");
     }
-  }, [firstPrompt, firstPromptSent, firstPromptFailed, interactive, connection, online, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
+  }, [firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, interactive, connection, online, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
   // The receipt is the exact-id `managed_prompt_queued`: the client marks that prompt's message "queued" (even after its
   // own timeout), and the message is found by its store id, never by text. A late receipt clears the copy and any card.
   // No receipt yet ("unknown") shows nothing.
@@ -428,7 +432,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
         </p>
         {firstPrompt !== null && firstPromptFailed && (
-          <NotSentCard id={`${composerId}-notsent`} text={firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
+          <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.text ?? firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
             onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
         )}
         {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}

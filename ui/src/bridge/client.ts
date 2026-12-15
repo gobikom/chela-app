@@ -1,12 +1,12 @@
 import { classifyEvent, type Classified, type UiCommand } from "../protocol";
-import type { TaskStore } from "./store";
+import type { PromptDisplay, TaskStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
 // Private to the managed task socket, mirrored by bridge/src/server.rs.
 const MANAGED_TERMINAL_CLOSE = 4001;
 const TERMINAL_DRAIN_MS = 1_000;
 const PROMPT_RECEIPT_MS = 3_000;
-const MAX_MANAGED_PROMPT_BYTES = 64 * 1024; // mirrors Bridge MAX_TEXT
+export const MAX_MANAGED_PROMPT_BYTES = 64 * 1024; // mirrors Bridge MAX_TEXT
 
 /** Read the launch token from `#t=...` and remove it from the address bar and history. */
 export function takeToken(win: Window = window): string | null {
@@ -25,7 +25,8 @@ export const QUIET = new Set(["thinking", "tool_started", "tool_finished", "diag
 export type Client = {
   send: (command: UiCommand) => boolean;
   /** Managed only. Records an attempt and waits for a Bridge queue receipt. */
-  sendPrompt?: (text: string) => boolean | "too_long";
+  /** `display`: what the bubble shows when it differs from what is sent (an imported chat is sent as context, never drawn). */
+  sendPrompt?: (text: string, display?: PromptDisplay) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
   /** Retire the client but let an already-open socket deliver its final frames. */
@@ -260,7 +261,7 @@ export function connect({
   };
   dial();
 
-  const sendPrompt = (text: string): boolean | "too_long" => {
+  const sendPrompt = (text: string, display?: PromptDisplay): boolean | "too_long" => {
     if (new TextEncoder().encode(text).length > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
@@ -270,7 +271,7 @@ export function connect({
       return false;
     }
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
-    pending = { id, message: store().addUser(text, "pending"), timeout };
+    pending = { id, message: store().addUser(display?.text ?? text, "pending", display?.note), timeout };
     return true;
   };
 
