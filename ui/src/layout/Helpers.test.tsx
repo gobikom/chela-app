@@ -1,0 +1,100 @@
+import type { ReactNode } from "react";
+import { act, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTaskStore } from "../bridge/store";
+import { TaskOwner } from "../bridge/owner";
+import i18n from "../i18n";
+import { parseEvent, type HelperKind, type HelperStatus } from "../protocol";
+import { Helpers, HELPER_ROWS, clock } from "./Helpers";
+
+const useStore = createTaskStore();
+const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={useStore}>{children}</TaskOwner>;
+const start = (helper: number, kind: HelperKind = "general", model: string | null = null, now = 1_000) =>
+  act(() => useStore.getState().apply({ type: "helper_started", helper, kind, model }, now));
+const end = (helper: number, status: HelperStatus, duration_secs: number | null = null, now = 5_000) =>
+  act(() => useStore.getState().apply({ type: "helper_ended", helper, status, duration_secs }, now));
+
+beforeEach(() => useStore.setState({ ...useStore.getInitialState(), running: true }, true));
+afterEach(async () => { vi.useRealTimers(); await i18n.changeLanguage("en"); });
+
+describe("Helpers card", () => {
+  it("renders nothing without helpers", () => {
+    const { container } = render(<Helpers />, { wrapper });
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("names every kind and every status in words", () => {
+    render(<Helpers />, { wrapper });
+    const kinds: HelperKind[] = ["general", "explore", "fork", "custom", "other"];
+    kinds.forEach((kind, i) => start(i, kind));
+    const statuses: HelperStatus[] = ["ok", "error", "timeout", "interrupted", "other"];
+    statuses.forEach((status, i) => end(i, status));
+    const text = screen.getByRole("region", { name: "Helpers" }).textContent ?? "";
+    for (const word of ["General helper", "Explore helper", "Copy of this task", "Custom helper", "Done", "Failed", "Timed out", "Stopped", "Unknown", "None running"]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it("shows running first, newest first, a summary and the model only when known", () => {
+    vi.useFakeTimers();
+    const t0 = Date.now();
+    render(<Helpers />, { wrapper });
+    act(() => useStore.getState().apply({ type: "task_info", folder: "~/p", sandbox: null, confined: false, model: "agent/claude-sonnet-5", provider: "claude_code", skills: null, connectors: null }));
+    start(0, "explore", "agent/claude-sonnet-5", t0);
+    start(1, "fork", "unknown/model-x", t0);
+    start(2, "general", null, t0);
+    end(0, "ok", 61.3, t0);
+    act(() => { vi.advanceTimersByTime(4000); });
+    const rows = within(screen.getByRole("region", { name: "Helpers" })).getAllByRole("listitem");
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "General helper · — · Running0:04",
+      "Copy of this task · — · Running0:04",
+      "✓Explore helper · claude-sonnet-5 · Done1:01",
+    ]);
+    expect(screen.getByText("2 running")).toBeInTheDocument();
+    expect(screen.queryByText("unknown/model-x", { exact: false })).not.toBeInTheDocument();
+  });
+
+  it("caps the rows and counts the rest", () => {
+    render(<Helpers />, { wrapper });
+    for (let i = 0; i < HELPER_ROWS + 3; i++) start(i);
+    expect(screen.getAllByRole("listitem")).toHaveLength(HELPER_ROWS);
+    expect(screen.getByText("+3 more")).toBeInTheDocument();
+  });
+
+  it("keeps the status mark decorative and the ticking clock out of any live region", () => {
+    vi.useFakeTimers();
+    const { container } = render(<Helpers />, { wrapper });
+    start(0, "general", null, Date.now());
+    expect(container.querySelector("[aria-live], [role=status], [role=timer]")).toBeNull();
+    for (const mark of container.querySelectorAll("li > span:first-child")) expect(mark).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByText("0:00")).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(screen.getByText("0:03")).toBeInTheDocument();
+  });
+
+  it("reads in Thai", async () => {
+    render(<Helpers />, { wrapper });
+    start(0, "custom");
+    await act(async () => { await i18n.changeLanguage("th"); });
+    expect(screen.getByRole("heading", { name: "ผู้ช่วย" })).toBeInTheDocument();
+    expect(screen.getByText("กำลังทำงาน 1 ตัว")).toBeInTheDocument();
+    expect(screen.getByText(/ผู้ช่วยแบบกำหนดเอง/)).toBeInTheDocument();
+  });
+
+  it("never draws chela's raw text: an odd kind, status or model is projected away", () => {
+    const marker = "ac21_marker";
+    const started = parseEvent(JSON.stringify({ type: "helper_started", helper: 0, kind: marker, model: `${marker} x`, subagent_type: marker, child_agent_id: marker }));
+    const ended = parseEvent(JSON.stringify({ type: "helper_ended", helper: 0, status: marker, duration_secs: 2, cost_usd: marker, child_log: marker }));
+    expect(started).toEqual({ type: "helper_started", helper: 0, kind: "other", model: null });
+    expect(ended).toEqual({ type: "helper_ended", helper: 0, status: "other", duration_secs: 2 });
+    const { container } = render(<Helpers />, { wrapper });
+    act(() => { useStore.getState().apply(started!); useStore.getState().apply(ended!); });
+    expect(container.textContent).not.toContain(marker);
+    expect(container.textContent).toContain("Unknown");
+  });
+
+  it("formats elapsed time as m:ss", () => {
+    expect([0, 7.9, 61, 3605, -3].map(clock)).toEqual(["0:00", "0:07", "1:01", "60:05", "0:00"]);
+  });
+});

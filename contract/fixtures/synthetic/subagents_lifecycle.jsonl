@@ -1,0 +1,10 @@
+{"type":"turn_start"}
+{"type":"subagent_start","call_id":"toolu_01","subagent_type":"general-purpose","model":"agent/claude-sonnet-5","child_agent_id":"ac21_marker"}
+{"type":"subagent_start","call_id":"toolu_02","subagent_type":"Explore","model":"chatgpt-codex/gpt-6.2-sol","child_agent_id":"ac21_marker"}
+{"type":"subagent_start","call_id":"toolu_03","subagent_type":"ac21_marker","model":"bad model","child_agent_id":"ac21_marker"}
+{"type":"subagent_end","call_id":"toolu_02","status":"ok","duration_secs":61.3,"cost_usd":0.04,"child_log":"/ac21_marker/log"}
+{"type":"subagent_end","call_id":"toolu_02","status":"ok","duration_secs":61.3,"cost_usd":0.04,"child_log":"/ac21_marker/log"}
+{"type":"subagent_end","call_id":"toolu_unknown","status":"error"}
+{"type":"subagent_end","call_id":"toolu_01","status":"timeout","cost_usd":0.5}
+{"type":"turn_end","stop_reason":"done"}
+{"type":"subagent_end","call_id":"toolu_03","status":"ok","duration_secs":2}

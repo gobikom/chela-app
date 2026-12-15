@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
+import { ACTIVITY_LIMIT, HELPER_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
 
 const useStore = createTaskStore();
 
@@ -681,5 +681,65 @@ describe("file preview (#214): one request in flight, replies matched by id", ()
     st().previewFailed("a.txt", "unavailable");
     expect(st().previewOut).toBeNull();
     expect(pick("a.txt")).not.toBeNull();
+  });
+});
+
+describe("helpers (#344)", () => {
+  const helpers = () => useStore.getState().helpers;
+  const started = (helper: number, now: number) => useStore.getState().apply({ type: "helper_started", helper, kind: "fork", model: null }, now);
+  beforeEach(() => useStore.setState({ running: true }));
+
+  it("ignores a helper that starts outside a turn", () => {
+    useStore.setState({ running: false });
+    started(0, 100);
+    expect(helpers()).toHaveLength(0);
+  });
+
+  it("starts running, ends with the bridge's status and duration, and ignores repeats and unknown numbers", () => {
+    started(0, 100);
+    started(0, 200);
+    expect(helpers()).toHaveLength(1);
+    useStore.getState().apply({ type: "helper_ended", helper: 7, status: "ok", duration_secs: 1 }, 300);
+    expect(helpers()[0]).toMatchObject({ status: "running" });
+    useStore.getState().apply({ type: "helper_ended", helper: 0, status: "timeout", duration_secs: 61.3 }, 400);
+    useStore.getState().apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 2 }, 500);
+    expect(helpers()[0]).toEqual({ number: 0, kind: "fork", model: null, status: "timeout", startedAt: 100, endedAt: 400, durationSecs: 61.3 });
+  });
+
+  it("a dangling helper becomes stopped when the turn ends, the agent stops, a new turn starts or the socket drops", () => {
+    const cases: [string, () => void][] = [
+      ["turn_ended", () => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }, 900)],
+      ["agent_stopped", () => useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" }, 900)],
+      ["turn_started", () => useStore.getState().apply({ type: "turn_started" }, 900)],
+      ["drop", () => useStore.getState().setConnection("closed")],
+    ];
+    for (const [name, trigger] of cases) {
+      useStore.setState(useStore.getInitialState(), true);
+      useStore.getState().apply({ type: "turn_started" }, 50);
+      started(0, 100);
+      useStore.getState().apply({ type: "helper_started", helper: 1, kind: "general", model: null }, 110);
+      useStore.getState().apply({ type: "helper_ended", helper: 1, status: "ok", duration_secs: null }, 120);
+      trigger();
+      expect(helpers().map((h) => h.status), name).toEqual(["stopped", "ok"]);
+      // A late end for a stopped helper changes nothing.
+      useStore.getState().apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 3 }, 1000);
+      expect(helpers()[0]!.status, name).toBe("stopped");
+    }
+  });
+
+  it("keeps helpers across a reconnect and bounds their number", () => {
+    started(0, 1);
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    expect(helpers()).toHaveLength(1);
+    useStore.setState({ running: true }); // a new turn after the reconnect
+    for (let i = 1; i < HELPER_LIMIT + 5; i++) started(i, i);
+    expect(helpers()).toHaveLength(HELPER_LIMIT);
+  });
+
+  it("announces a start and a finish once each through Activity", () => {
+    useStore.getState().apply({ type: "activity", category: "helper_started" });
+    useStore.getState().apply({ type: "activity", category: "helper_finished" });
+    expect(useStore.getState().activity.map((a) => a.category)).toEqual(["helper_started", "helper_finished"]);
   });
 });

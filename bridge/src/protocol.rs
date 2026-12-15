@@ -85,6 +85,32 @@ pub enum ActivityCategory {
     /// chela could not confine commands to this project folder (it holds chela credentials),
     /// so commands stay blocked. From `sandbox_confinement_downgraded`.
     SandboxUnavailable,
+    /// A chela helper (sub-agent) started / finished: announced once each in the Activity list.
+    HelperStarted,
+    HelperFinished,
+}
+
+/// What kind of helper chela started, from a closed set. Never carries chela's own `subagent_type`
+/// text (#21); a name the bridge does not know is `Custom`, a missing one `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperKind {
+    General,
+    Explore,
+    Fork,
+    Custom,
+    Other,
+}
+
+/// How a helper ended, from a closed set; anything chela sends that is not listed is `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperStatus {
+    Ok,
+    Error,
+    Timeout,
+    Interrupted,
+    Other,
 }
 
 /// Why a turn failed, from a closed set. Never carries upstream text, codes or identifiers (#21, #184).
@@ -266,6 +292,20 @@ pub enum UiEvent {
         text: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         refused: Option<&'static str>,
+    },
+    /// A chela helper (sub-agent) started. `helper` is the bridge's own per-session counter (chela's
+    /// call id never crosses). `model` passes the same id rule as `task_info.model` (empty: none).
+    HelperStarted {
+        helper: u32,
+        kind: HelperKind,
+        model: String,
+    },
+    /// A helper ended. `duration_secs` is chela's own figure when it is a finite, non-negative number.
+    /// Cost, log path and agent id are never sent (#21).
+    HelperEnded {
+        helper: u32,
+        status: HelperStatus,
+        duration_secs: Option<f64>,
     },
     /// `id`: set only when the error answers a `preview` command (it carries that command's id).
     Error {

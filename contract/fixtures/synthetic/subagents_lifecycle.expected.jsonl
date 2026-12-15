@@ -1,0 +1,12 @@
+{"type":"turn_started"}
+{"type":"helper_started","helper":0,"kind":"general","model":"agent/claude-sonnet-5"}
+{"type":"activity","category":"helper_started"}
+{"type":"helper_started","helper":1,"kind":"explore","model":"chatgpt-codex/gpt-6.2-sol"}
+{"type":"activity","category":"helper_started"}
+{"type":"helper_started","helper":2,"kind":"custom","model":""}
+{"type":"activity","category":"helper_started"}
+{"type":"helper_ended","helper":1,"status":"ok","duration_secs":61.3}
+{"type":"activity","category":"helper_finished"}
+{"type":"helper_ended","helper":0,"status":"timeout","duration_secs":null}
+{"type":"activity","category":"helper_finished"}
+{"type":"turn_ended","stop_reason":"done"}
