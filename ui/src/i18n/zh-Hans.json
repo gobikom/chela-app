@@ -521,7 +521,7 @@
   "home.tasks.none_match": "没有符合搜索条件的已打开任务。",
   "home.tasks.shown_one": "显示 {{count}} 个已打开的任务",
   "home.tasks.shown_other": "显示 {{count}} 个已打开的任务",
-  "home.history.soon": "已关闭的任务会保留在这里,直到你退出应用。",
+  "home.history.soon": "有聊天内容的已关闭任务会保留在这里(最多 10 个),直到你重新加载或退出应用。",
   "home.closed.title": "本次已关闭",
   "home.closed.at": "关闭于 {{time}}",
   "home.closed.open": "查看",

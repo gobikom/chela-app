@@ -521,7 +521,7 @@
   "home.tasks.none_match": "ไม่พบงานที่เปิดอยู่ตามที่ค้นหา",
   "home.tasks.shown_one": "แสดงงานที่เปิดอยู่ {{count}} งาน",
   "home.tasks.shown_other": "แสดงงานที่เปิดอยู่ {{count}} งาน",
-  "home.history.soon": "งานที่ปิดจะอยู่ที่นี่จนกว่าจะปิดแอป",
+  "home.history.soon": "งานที่ปิดแล้วและมีแชทจะอยู่ที่นี่ (สูงสุด 10 งาน) จนกว่าจะโหลดหน้าใหม่หรือปิดแอป",
   "home.closed.title": "ปิดแล้วในรอบนี้",
   "home.closed.at": "ปิดเมื่อ {{time}}",
   "home.closed.open": "ดู",
