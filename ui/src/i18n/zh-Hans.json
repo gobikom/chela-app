@@ -617,5 +617,17 @@
   "approval.not_shown": "此应用不会显示 chela 将执行的操作。如果不确定，请选择「拒绝」。",
   "ctx.folder_unshown": "无法显示名称的文件夹",
   "ctx.folder_unshown_n": "最近使用的文件夹 {{number}}（无法显示名称）",
-  "approval.announce_many": "请求 {{first}} 至 {{last}}：chela 有 {{count}} 项操作需要您确认。首先显示：{{title}}。"
+  "approval.announce_many": "请求 {{first}} 至 {{last}}：chela 有 {{count}} 项操作需要您确认。首先显示：{{title}}。",
+  "home.closed.import": "导入聊天…",
+  "closed.refresh": "刷新",
+  "closed.imported_claude_code": "从 Claude Code 导入",
+  "closed.imported_codex": "从 Codex 导入",
+  "closed.imported_truncated": "不显示较早的消息。",
+  "closed.log_imported": "导入的聊天",
+  "import.failed": "无法导入此聊天。",
+  "import.too_large": "此文件太大，无法导入。",
+  "import.unrecognised": "此文件不是 Claude Code 或 Codex 的聊天。",
+  "import.empty": "此文件中没有可显示的消息。",
+  "import.refresh_failed": "无法刷新此聊天。",
+  "home.closed.imported_at": "{{time}} 导入"
 }

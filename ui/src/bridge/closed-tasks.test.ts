@@ -9,7 +9,7 @@ const row = (n: number, messages = msgs(), extra = {}) => ({ id: id(n), number: 
 it("snapshots only role, id, text and the incomplete / prompt status, and stamps the close time", () => {
   const store = createClosedTasks();
   store.add(row(1, [{ id: "u", role: "user", text: "hi", promptStatus: "queued" } as never], { name: "Mine", folder: "shop", closedAt: 42 }));
-  expect(store.getState()).toEqual([{ id: id(1), number: 1, name: "Mine", folder: "shop", closedAt: 42, messages: [{ id: "u", role: "user", text: "hi", promptStatus: "queued" }] }]);
+  expect(store.getState()).toEqual([{ id: id(1), source: "closed", number: 1, name: "Mine", folder: "shop", closedAt: 42, messages: [{ id: "u", role: "user", text: "hi", promptStatus: "queued" }] }]);
 });
 
 it("keeps newest first and evicts the oldest past ten", () => {
@@ -50,4 +50,42 @@ it("removes one row and tells subscribers", () => {
   expect(listener).toHaveBeenCalledTimes(3);
   store.remove(id(9));
   expect(listener).toHaveBeenCalledTimes(3);
+});
+
+const imp = (text = "hi", extra = {}) => ({ source: "claude-code" as const, messages: [{ id: "imp-0", role: "user" as const, text }], truncated: false, ...extra });
+
+it("keeps imported chats as rows in the same list: a source, an import id and the import time, newest first, same cap", () => {
+  const store = createClosedTasks();
+  const first = store.addImported(imp("one", { importId: 7, importedAt: 5 }));
+  const second = store.addImported({ ...imp("two"), source: "codex", truncated: true });
+  expect(first).not.toBe(second);
+  const [newest, oldest] = store.getState();
+  expect(newest).toMatchObject({ id: second, source: "imported-codex", truncated: true, number: 0, name: null, folder: null });
+  expect(newest).not.toHaveProperty("importId");
+  expect(oldest).toMatchObject({ id: first, source: "imported-claude-code", importId: 7, closedAt: 5, truncated: false });
+  for (let n = 0; n < CLOSED_LIMIT; n++) store.addImported(imp());
+  expect(store.getState()).toHaveLength(CLOSED_LIMIT);
+  expect(store.getState().some((r) => r.id === first)).toBe(false);
+});
+
+it("shares the ten-row cap with closed tasks", () => {
+  const store = createClosedTasks();
+  store.add(row(1));
+  for (let n = 0; n < CLOSED_LIMIT; n++) store.addImported(imp());
+  expect(store.getState().every((r) => r.source !== "closed")).toBe(true);
+});
+
+it("replaces an imported row's messages in place and ignores closed rows and unknown ids", () => {
+  const store = createClosedTasks();
+  store.add(row(1));
+  const a = store.addImported(imp("old", { importId: 3, importedAt: 9 }));
+  const b = store.addImported(imp("other"));
+  store.replaceImported(a, { messages: [{ id: "imp-0", role: "user", text: "new" }], truncated: true });
+  const rows = store.getState();
+  expect(rows.map((r) => r.id)).toEqual([b, a, id(1)]);
+  expect(rows[1]).toMatchObject({ importId: 3, closedAt: 9, truncated: true, messages: [{ id: "imp-0", role: "user", text: "new" }] });
+  const before = store.getState();
+  store.replaceImported(id(1), { messages: [], truncated: false });
+  store.replaceImported("nope" as TaskId, { messages: [], truncated: false });
+  expect(store.getState()).toBe(before);
 });

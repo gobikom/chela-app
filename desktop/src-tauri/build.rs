@@ -6,6 +6,8 @@ fn main() {
             "pick_folder",
             "notify_attention",
             "save_chat",
+            "import_chat",
+            "reread_chat",
             "smoke_rendered",
             "setup_status",
             "setup_find_chela",

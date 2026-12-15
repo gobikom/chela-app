@@ -136,3 +136,60 @@ export async function saveChat(markdown: string, number: number): Promise<SaveCh
     return "failed";
   }
 }
+
+/**
+ * What picking a chat file did (#352). `picked`: the file's text, and on the desktop an `id` that `rereadChat` takes (the
+ * path itself stays in the desktop). `cancelled`: nothing to show. `too_large` / `failed` get fixed text only (rule #21).
+ */
+export type ImportFileResult = { outcome: "picked"; text: string; id?: number } | { outcome: "cancelled" | "failed" | "too_large" };
+
+const IMPORT_MAX_BYTES = 64 * 1024 * 1024;
+
+function importOutcome(value: unknown): ImportFileResult {
+  if (typeof value !== "object" || value === null) return { outcome: "failed" };
+  const { outcome, text, id } = value as { outcome?: unknown; text?: unknown; id?: unknown };
+  if (outcome === "cancelled" || outcome === "too_large") return { outcome };
+  if (outcome === "picked" && typeof text === "string") {
+    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? { outcome, text, id } : { outcome, text };
+  }
+  return { outcome: "failed" };
+}
+
+async function invokeImport(command: string, args?: object): Promise<ImportFileResult> {
+  const tauri = internals();
+  if (!tauri?.invoke) return { outcome: "failed" };
+  try {
+    return importOutcome(await (args ? tauri.invoke(command, args) : tauri.invoke(command)));
+  } catch (error) {
+    // Another dialog is open or this one just closed: a quiet cancel, as for saving.
+    return { outcome: error === "picker_cooling" || error === "picker_busy" ? "cancelled" : "failed" };
+  }
+}
+
+/** Picks a Claude Code / Codex session file (.jsonl) and returns its text: the native dialog on the desktop, a file input on plain web. */
+export async function importChat(): Promise<ImportFileResult> {
+  if (internals()?.invoke) return invokeImport("import_chat");
+  return new Promise<ImportFileResult>((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".jsonl";
+    input.addEventListener("cancel", () => resolve({ outcome: "cancelled" }));
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (!file) { resolve({ outcome: "cancelled" }); return; }
+      if (file.size > IMPORT_MAX_BYTES) { resolve({ outcome: "too_large" }); return; }
+      file.text().then((text) => resolve({ outcome: "picked", text }), () => resolve({ outcome: "failed" }));
+    });
+    input.click();
+  });
+}
+
+/** Reads the file picked earlier again (Refresh). Desktop only; an unknown id is a failure. */
+export async function rereadChat(id: number): Promise<ImportFileResult> {
+  return invokeImport("reread_chat", { id });
+}
+
+/** True when Refresh can work: only the desktop keeps the picked path. */
+export function canRereadChat(): boolean {
+  return internals() !== undefined;
+}

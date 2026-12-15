@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod cycle;
 mod diag;
+mod import_chat;
 mod life;
 mod managed;
 mod nav;
@@ -90,6 +91,8 @@ pub fn run() {
         picker::pick_folder,
         notify::notify_attention,
         save_chat::save_chat,
+        import_chat::import_chat,
+        import_chat::reread_chat,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
@@ -101,6 +104,8 @@ pub fn run() {
         picker::pick_folder,
         notify::notify_attention,
         save_chat::save_chat,
+        import_chat::import_chat,
+        import_chat::reread_chat,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,

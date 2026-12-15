@@ -61,8 +61,10 @@ function Bubble({ message }: { message: ClosedMessage }) {
  * A closed task's chat, read-only (#348): no composer, no approvals, no activity. Back / Esc returns to Home; Save and
  * Remove are the only actions. The heading takes focus when the view opens.
  */
-export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
+export function ClosedTaskView({ task, onBack, onSave, onRemove, onRefresh, refreshing = false }: {
   task: ClosedTask; onBack: () => void; onSave: (task: ClosedTask) => void; onRemove: (task: ClosedTask) => void;
+  /** Imported chats picked on the desktop only (#352): read the file again. */
+  onRefresh?: (task: ClosedTask) => void; refreshing?: boolean;
 }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -85,6 +87,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
   }, []);
   const tabTitle = useTabTitle();
   const name = task.name !== null && !unsafeName(task.name) ? task.name : null;
+  const imported = task.source !== "closed";
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   return (
     <FindProvider rootRef={root} composerId={FIND_ID} visible={task.messages !== null} messageIds={task.messages?.map((m) => m.id) ?? []}>
@@ -103,8 +106,8 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
           </button>
         </div>
         <div className="flex min-w-0 flex-col">
-          <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{t("closed.title", { number: task.number })}</h1>
-          {(name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}
+          <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{imported ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code") : t("closed.title", { number: task.number })}</h1>
+          {!imported && (name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}
         </div>
         <div className="flex flex-wrap gap-2">
           {task.messages !== null && (
@@ -113,14 +116,21 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
               {t("closed.save")}
             </button>
           )}
+          {imported && task.importId !== undefined && onRefresh && (
+            <button type="button" data-closed-refresh aria-disabled={refreshing || undefined} onClick={() => { if (!refreshing) onRefresh(task); }}
+              className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              {t("closed.refresh")}
+            </button>
+          )}
           <button type="button" data-closed-remove onClick={() => onRemove(task)}
             className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
             {t("closed.remove")}
           </button>
         </div>
+        {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
         {task.messages === null
           ? <p className="rounded-2xl border border-line bg-card px-3.5 py-3 text-13 text-muted" data-closed-too-long>{t("closed.too_long")}</p>
-          : <ul id={`${FIND_ID}-log`} aria-label={t("closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} />)}</ul>}
+          : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} />)}</ul>}
       </div>
       </div>
     </div>

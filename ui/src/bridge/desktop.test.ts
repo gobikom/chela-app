@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_TAB } from "./attention-notify";
-import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat } from "./desktop";
+import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat } from "./desktop";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetPickerWait(); });
@@ -156,5 +156,83 @@ describe("saveChat (#346)", () => {
     expect(await created[0]!.text()).toBe("# Task 4\n");
     expect(revoke).toHaveBeenCalledWith("blob:x");
     click.mockRestore();
+  });
+});
+
+describe("importChat and rereadChat (#352)", () => {
+  it("asks the desktop and returns the text and the id; no path is ever in the result", async () => {
+    const invoke = vi.fn().mockResolvedValue({ outcome: "picked", id: 4, text: "{}" });
+    w.__TAURI_INTERNALS__ = { invoke };
+    expect(await importChat()).toEqual({ outcome: "picked", id: 4, text: "{}" });
+    expect(invoke).toHaveBeenCalledWith("import_chat");
+    expect(await rereadChat(4)).toEqual({ outcome: "picked", id: 4, text: "{}" });
+    expect(invoke).toHaveBeenLastCalledWith("reread_chat", { id: 4 });
+    expect(canRereadChat()).toBe(true);
+  });
+
+  it("passes the closed outcomes through and treats anything odd as a failure", async () => {
+    for (const outcome of ["cancelled", "too_large", "failed"] as const) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ outcome }) };
+      expect(await importChat()).toEqual({ outcome });
+    }
+    for (const odd of [undefined, null, "picked", { outcome: "picked" }, { outcome: "other" }, { outcome: "picked", text: 5 }]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
+      expect(await importChat()).toEqual({ outcome: "failed" });
+    }
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ outcome: "picked", text: "x", id: -1 }) };
+    expect(await importChat()).toEqual({ outcome: "picked", text: "x" });
+  });
+
+  it("a busy or cooling dialog is a quiet cancel; any other refusal is a failure", async () => {
+    for (const code of ["picker_busy", "picker_cooling"]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue(code) };
+      expect(await importChat()).toEqual({ outcome: "cancelled" });
+    }
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("import_chat_failed") };
+    expect(await importChat()).toEqual({ outcome: "failed" });
+    expect(await rereadChat(1)).toEqual({ outcome: "failed" });
+  });
+
+  describe("on plain web", () => {
+    const chooseWith = (files: unknown[] | null) => {
+      const click = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) {
+        expect(this.type).toBe("file");
+        expect(this.accept).toBe(".jsonl");
+        Object.defineProperty(this, "files", { value: files });
+        this.dispatchEvent(new Event(files === null ? "cancel" : "change"));
+      });
+      return click;
+    };
+    afterEach(() => vi.restoreAllMocks());
+
+    it("reads the chosen file's text, and has no Refresh", async () => {
+      chooseWith([{ size: 5, text: async () => "hello" }]);
+      expect(await importChat()).toEqual({ outcome: "picked", text: "hello" });
+      expect(canRereadChat()).toBe(false);
+      expect(await rereadChat(1)).toEqual({ outcome: "failed" });
+    });
+
+    it("is too_large over 64 MiB by its size, without reading it", async () => {
+      const text = vi.fn(async () => "x");
+      chooseWith([{ size: 64 * 1024 * 1024 + 1, text }]);
+      expect(await importChat()).toEqual({ outcome: "too_large" });
+      expect(text).not.toHaveBeenCalled();
+    });
+
+    it("accepts exactly 64 MiB", async () => {
+      chooseWith([{ size: 64 * 1024 * 1024, text: async () => "ok" }]);
+      expect(await importChat()).toEqual({ outcome: "picked", text: "ok" });
+    });
+
+    it("a cancel, no file, or an unreadable file", async () => {
+      chooseWith(null);
+      expect(await importChat()).toEqual({ outcome: "cancelled" });
+      vi.restoreAllMocks();
+      chooseWith([]);
+      expect(await importChat()).toEqual({ outcome: "cancelled" });
+      vi.restoreAllMocks();
+      chooseWith([{ size: 1, text: async () => { throw new Error("secret/path"); } }]);
+      expect(await importChat()).toEqual({ outcome: "failed" });
+    });
   });
 });

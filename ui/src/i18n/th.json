@@ -617,5 +617,17 @@
   "approval.not_shown": "แอปนี้ไม่ได้แสดงว่า chela จะทำอะไร ถ้าไม่แน่ใจ ให้เลือก \"ไม่อนุญาต\"",
   "ctx.folder_unshown": "โฟลเดอร์ที่แสดงชื่อไม่ได้",
   "ctx.folder_unshown_n": "โฟลเดอร์ล่าสุดที่ {{number}} (แสดงชื่อไม่ได้)",
-  "approval.announce_many": "คำขอที่ {{first}} ถึง {{last}}: chela ต้องให้คุณอนุญาต {{count}} เรื่อง แสดงก่อน: {{title}}"
+  "approval.announce_many": "คำขอที่ {{first}} ถึง {{last}}: chela ต้องให้คุณอนุญาต {{count}} เรื่อง แสดงก่อน: {{title}}",
+  "home.closed.import": "นำเข้าแชท…",
+  "closed.refresh": "รีเฟรช",
+  "closed.imported_claude_code": "นำเข้าจาก Claude Code",
+  "closed.imported_codex": "นำเข้าจาก Codex",
+  "closed.imported_truncated": "ไม่แสดงข้อความที่เก่ากว่านี้",
+  "closed.log_imported": "แชทที่นำเข้า",
+  "import.failed": "นำเข้าแชทนี้ไม่ได้",
+  "import.too_large": "ไฟล์นี้ใหญ่เกินกว่าจะนำเข้า",
+  "import.unrecognised": "ไฟล์นี้ไม่ใช่แชทของ Claude Code หรือ Codex",
+  "import.empty": "ไฟล์นี้ไม่มีข้อความที่จะแสดง",
+  "import.refresh_failed": "รีเฟรชแชทนี้ไม่ได้",
+  "home.closed.imported_at": "นำเข้าเมื่อ {{time}}"
 }
