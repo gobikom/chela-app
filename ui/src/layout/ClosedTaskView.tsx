@@ -87,7 +87,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove }: {
   const name = task.name !== null && !unsafeName(task.name) ? task.name : null;
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   return (
-    <FindProvider rootRef={root} composerId={FIND_ID} visible messageIds={task.messages?.map((m) => m.id) ?? []}>
+    <FindProvider rootRef={root} composerId={FIND_ID} visible={task.messages !== null} messageIds={task.messages?.map((m) => m.id) ?? []}>
       {(findBar, isSearching, findAnnouncement) => {
         searching.current = isSearching;
         return (

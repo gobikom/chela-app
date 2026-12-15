@@ -161,6 +161,15 @@ it("Find works in a closed task: count, highlight, next/previous; Esc closes the
   expect(document.querySelector("[data-home-closed]")).not.toBeNull();
 });
 
+it("the Find shortcut does nothing on a closed task whose chat was too long to keep", async () => {
+  const long = `kept ${"x".repeat(2 * 1024 * 1024)}`;
+  const user = await closeATask(long, long);
+  await user.click(document.querySelector("[data-closed-task]") as HTMLElement);
+  expect(screen.getByText(en["closed.too_long"])).toBeVisible();
+  fireEvent.keyDown(document, { key: "f", metaKey: true });
+  expect(screen.queryByRole("search")).toBeNull();
+});
+
 it("the Find shortcut does nothing on Home", async () => {
   await closeATask();
   fireEvent.keyDown(document, { key: "f", metaKey: true });
