@@ -46,6 +46,8 @@ pub enum Kind {
 pub enum Lang {
     En,
     Th,
+    Ja,
+    ZhHans,
 }
 
 /// The fixed title and body for `kind` in `lang`, naming tab `n`. Only `n` is substituted.
@@ -57,6 +59,12 @@ pub(crate) fn text(kind: Kind, lang: Lang, n: u8) -> (&'static str, String) {
         (Kind::Reply, Lang::Th) => format!("งาน {n} มีคำตอบใหม่"),
         (Kind::Problem, Lang::En) => format!("Task {n} stopped before it finished."),
         (Kind::Problem, Lang::Th) => format!("งาน {n} หยุดก่อนทำเสร็จ"),
+        (Kind::Approval, Lang::Ja) => format!("タスク {n} は許可を待っています。"),
+        (Kind::Reply, Lang::Ja) => format!("タスク {n} に新しい返信があります。"),
+        (Kind::Problem, Lang::Ja) => format!("タスク {n} は完了前に止まりました。"),
+        (Kind::Approval, Lang::ZhHans) => format!("任务 {n} 需要您的允许。"),
+        (Kind::Reply, Lang::ZhHans) => format!("任务 {n} 有新回复。"),
+        (Kind::Problem, Lang::ZhHans) => format!("任务 {n} 尚未完成就停止了。"),
     };
     (TITLE, body)
 }

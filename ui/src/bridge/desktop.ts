@@ -59,11 +59,15 @@ export const PICKER_FAILED = "newtask.picker_failed";
 /** The i18n key shown, with the button disabled, while the picker cannot open yet. */
 export const PICKER_WAIT = "newtask.picker_wait";
 
-/** The notification's fixed text language: Thai for a Thai page, English otherwise (the desktop has only these two). */
-export type NotifyLang = "en" | "th";
+/** The notification's fixed text language: the page's language when the desktop has text for it, English otherwise. */
+export type NotifyLang = "en" | "th" | "ja" | "zh_hans";
 
 export function notifyLang(language: string | undefined): NotifyLang {
-  return language === "th" || language?.startsWith("th-") ? "th" : "en";
+  const is = (tag: string) => language === tag || language?.startsWith(`${tag}-`) === true;
+  if (is("th")) return "th";
+  if (is("ja")) return "ja";
+  if (is("zh")) return "zh_hans";
+  return "en";
 }
 
 /**

@@ -89,7 +89,10 @@ describe("background notifications (#277)", () => {
   it("picks Thai for a Thai page and English for every other language", () => {
     expect(notifyLang("th")).toBe("th");
     expect(notifyLang("th-TH")).toBe("th");
-    for (const other of ["en", "ja", "zh-Hans", "tha", "", undefined]) expect(notifyLang(other)).toBe("en");
+    expect(notifyLang("ja")).toBe("ja");
+    expect(notifyLang("ja-JP")).toBe("ja");
+    expect(notifyLang("zh-Hans")).toBe("zh_hans");
+    for (const other of ["en", "tha", "jav", "zhx", "", undefined]) expect(notifyLang(other)).toBe("en");
   });
 
   it("passes a clicked notification's id on, and ignores any other detail", () => {

@@ -61,6 +61,12 @@ fn text_is_fixed_per_kind_and_lang() {
             "Task 2 stopped before it finished.",
         ),
         (Kind::Problem, Lang::Th, "งาน 2 หยุดก่อนทำเสร็จ"),
+        (Kind::Approval, Lang::Ja, "タスク 2 は許可を待っています。"),
+        (Kind::Reply, Lang::Ja, "タスク 2 に新しい返信があります。"),
+        (Kind::Problem, Lang::Ja, "タスク 2 は完了前に止まりました。"),
+        (Kind::Approval, Lang::ZhHans, "任务 2 需要您的允许。"),
+        (Kind::Reply, Lang::ZhHans, "任务 2 有新回复。"),
+        (Kind::Problem, Lang::ZhHans, "任务 2 尚未完成就停止了。"),
     ];
     for (kind, lang, body) in table {
         assert_eq!(text(kind, lang, 2), ("Chela App", body.to_string()));
@@ -157,10 +163,10 @@ fn unknown_kind_or_lang_fails_to_deserialize() {
     for bad in ["\"Approval\"", "\"done\"", "\"\"", "1", "null"] {
         assert!(serde_json::from_str::<Kind>(bad).is_err(), "{bad}");
     }
-    for ok in ["\"en\"", "\"th\""] {
+    for ok in ["\"en\"", "\"th\"", "\"ja\"", "\"zh_hans\""] {
         assert!(serde_json::from_str::<Lang>(ok).is_ok(), "{ok}");
     }
-    for bad in ["\"fr\"", "\"EN\"", "\"ja\"", "\"zh-Hans\"", "0"] {
+    for bad in ["\"fr\"", "\"EN\"", "\"zh-Hans\"", "\"zh\"", "0"] {
         assert!(serde_json::from_str::<Lang>(bad).is_err(), "{bad}");
     }
     // The number is a u8: anything larger or negative never reaches the range check.
