@@ -35,7 +35,7 @@ async function home() {
 const importButton = () => screen.getByRole("button", { name: en["home.closed.import"] });
 const notice = () => document.querySelector("[data-import-notice]") as HTMLElement;
 
-it("offers Import a chat… with the Closed this session heading even when the list is empty", async () => {
+it("offers Import a chat… with the Earlier chats heading even when the list is empty", async () => {
   await home();
   expect(importButton()).toBeVisible();
   expect(document.querySelector("[data-closed-task]")).toBeNull();

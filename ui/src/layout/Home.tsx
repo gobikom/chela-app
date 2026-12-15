@@ -62,7 +62,7 @@ export type HomeProps = {
   /** Tasks closed this session, newest first (#348); none → no section. */
   closedTasks?: readonly ClosedTask[];
   onOpenClosed?: (id: TaskId) => void;
-  /** "Import a chat…" (#352): shown with the Closed this session section, even when that list is empty. */
+  /** "Import a chat…" (#352): shown with the Earlier chats section, even when that list is empty. */
   onImportChat?: () => void;
   importing?: boolean;
 };

@@ -523,7 +523,7 @@
   "home.tasks.none_match": "検索条件に一致するタスクはありません。",
   "home.tasks.shown_one": "開いているタスクを {{count}} 件表示中",
   "home.tasks.shown_other": "開いているタスクを {{count}} 件表示中",
-  "home.history.soon": "閉じたタスクと取り込んだチャットは、再読み込みするかアプリを終了するまで、ここに最大 10 件残ります。",
+  "home.history.soon": "閉じたタスクとインポートしたチャットは、再読み込みするかアプリを終了するまで、ここに最大 10 件残ります。",
   "home.closed.title": "以前のチャット",
   "home.closed.at": "{{time}} に閉じました",
   "home.closed.open": "表示",
