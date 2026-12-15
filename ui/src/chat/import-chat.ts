@@ -64,13 +64,22 @@ function claudeRecord(record: Obj): Piece[] | null {
   return kept.map((text) => ({ role, text }));
 }
 
+const CODEX_FILES = "# Files mentioned by the user:";
+const CODEX_REQUEST = "\n## My request:\n";
+
+/** Codex wraps a prompt that has attachments in a header (file names, local paths): keep only the request. */
+export function codexRequest(text: string): string {
+  const at = text.indexOf(CODEX_REQUEST);
+  return text.trimStart().startsWith(CODEX_FILES) && at >= 0 ? text.slice(at + CODEX_REQUEST.length) : text;
+}
+
 /** A Codex record: `null` when it is not one, otherwise the pieces it holds (maybe none). */
 function codexRecord(record: Obj): Piece[] | null {
   if (record.type !== "response_item" || !isObj(record.payload)) return null;
   const { payload } = record;
   if (payload.type !== "message") return [];
   const role = payload.role;
-  if (role === "user") return blockTexts(payload.content, "input_text").filter(codexTypedText).map((text) => ({ role, text }));
+  if (role === "user") return blockTexts(payload.content, "input_text").map(codexRequest).filter(codexTypedText).map((text) => ({ role, text }));
   if (role === "assistant") return blockTexts(payload.content, "output_text").map((text) => ({ role, text }));
   return [];
 }
