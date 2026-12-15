@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { saveChat } from "../bridge/desktop";
-import type { TaskStore } from "../bridge/store";
+import type { Message, TaskStore } from "../bridge/store";
 import { buildTranscript, hasTranscript } from "../chat/transcript";
 
 /** True while the task's store holds something to save (false with no store, as on Home). */
@@ -18,14 +18,15 @@ type Notice = { kind: "saved" | "failed"; n: number } | null;
 /** Saves a task's chat (#346) and keeps the one fixed result line; a cancel shows nothing. */
 export function useSaveChat() {
   const [notice, setNotice] = useState<Notice>(null);
-  const save = useCallback((store: TaskStore, number: number, name: string | null) => {
-    const markdown = buildTranscript({ number, name, messages: store.getState().messages, date: new Date() });
+  const saveMessages = useCallback((messages: readonly Message[], number: number, name: string | null) => {
+    const markdown = buildTranscript({ number, name, messages, date: new Date() });
     setNotice(null);
     void saveChat(markdown, number).then((result) => {
       if (result !== "cancelled") setNotice((now) => ({ kind: result, n: (now?.n ?? 0) + 1 }));
     });
   }, []);
-  return { notice, save };
+  const save = useCallback((store: TaskStore, number: number, name: string | null) => saveMessages(store.getState().messages, number, name), [saveMessages]);
+  return { notice, save, saveMessages };
 }
 
 /** The result line, in a polite status that is always mounted so a change is announced. Fixed text only: never a path. */

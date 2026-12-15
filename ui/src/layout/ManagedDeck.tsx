@@ -6,6 +6,7 @@ import { connect, type Client } from "../bridge/client";
 import { hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
+import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type TaskStore } from "../bridge/store";
 import { Chat } from "../chat/Chat";
@@ -16,6 +17,7 @@ import { FolderBar } from "./FolderBar";
 import { SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
 import { MODEL_ERROR, createErrorKey } from "./folder";
+import { ClosedTaskView } from "./ClosedTaskView";
 import { Home } from "./Home";
 import { TaskModelLabel } from "./ModelChip";
 import { usePaletteTasks } from "./Palette";
@@ -56,7 +58,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -89,12 +91,15 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   onReport: (id: TaskId, report: TaskReport | null) => void;
   /** Saves this task's chat as a Markdown file (#346). */
   onSaveChat: (store: TaskStore, number: number, name: string | null) => void;
+  /** Hands the deck this task's store, so its chat can be kept if the task is closed (#348). */
+  onStore: (id: TaskId, store: TaskStore) => void;
 }) {
   const { t } = useTranslation();
   const { section } = useSection();
   const tabTitle = useTabTitle();
   const { labels } = useTaskLabels();
   const [store] = useState(createTaskStore);
+  useLayoutEffect(() => { onStore(task.task, store); }, [onStore, task.task, store]);
   const [client, setClient] = useState<Client | null>(null);
   const active = useRef<Client | null>(null);
   const url = taskSocket(task.task);
@@ -296,6 +301,15 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const [failedNotices, setFailedNotices] = useState<TaskId[]>([]);
   const [removal, setRemoval] = useState({ sequence: 0, closed: 0, unlisted: 0 });
   const deferredRemoval = useRef<ManagedTask | undefined>(undefined);
+  // Closed tasks of this session (#348), memory only. `stores` and `meta` remember what a task looked like while open: by the
+  // time the list drops it, its panel, report and label are already gone.
+  const [closedTasks] = useState(createClosedTasks);
+  const closedList = useClosedTasks(closedTasks);
+  const stores = useRef(new Map<TaskId, TaskStore>());
+  const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); }, []);
+  const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null }>());
+  tasks.forEach((task, index) => { meta.current.set(task.task, { number: index + 1, name: labels[task.task]?.name ?? null, folder: reports[task.task]?.folder ?? null }); });
+  const [viewing, setViewing] = useState<TaskId | null>(null);
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
   homeOnRef.current = homeOn;
@@ -393,13 +407,20 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     deferredRemoval.current = removed.find((row) => row.task === pendingClose && !wasClosing(row));
     const settled = removed.filter((row) => row !== deferredRemoval.current);
     if (!rowsChanged && settled.length === 0) return;
-    const closed = settled.filter((row) => wasClosing(row) || acceptedCloses?.includes(row.task)).length;
+    const closedRows = settled.filter((row) => wasClosing(row) || acceptedCloses?.includes(row.task));
+    for (const row of closedRows) {
+      const store = stores.current.get(row.task);
+      const info = meta.current.get(row.task);
+      if (store && info) closedTasks.add({ id: row.task, ...info, messages: store.getState().messages });
+    }
+    for (const row of settled) { stores.current.delete(row.task); meta.current.delete(row.task); }
+    const closed = closedRows.length;
     setRemoval((event) => ({
       sequence: event.sequence + 1,
       closed,
       unlisted: settled.length - closed,
     }));
-  }, [tasks, startupFailures, pendingClose, acceptedCloses]);
+  }, [tasks, startupFailures, pendingClose, acceptedCloses, closedTasks]);
 
   // Sends a create with the folder plus this session's Safety (or the given one) and model.
   function startIn(folder: string, sandbox?: SafetyChoice): boolean {
@@ -525,6 +546,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
     };
   }));
+  const viewedClosed: ClosedTask | null = closedList.find((row) => row.id === viewing) ?? null;
+  const backFromClosed = () => {
+    const id = viewing;
+    flushSync(() => setViewing(null));
+    (document.querySelector<HTMLElement>(`[data-closed-task="${id}"]`) ?? document.getElementById("home-tasks-title"))?.focus();
+  };
   const headerContent = (
     <>
       {displayed.length > 0 && <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
@@ -659,11 +686,20 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onVisible={setVisible}
           onReport={onReport}
           onSaveChat={saveChat.save}
+          onStore={onStore}
         />
       ))}
       </TaskView>
-      {homeOn && (
-        <Home openTasks={ordered.map((task) => ({
+      {homeOn && viewedClosed && (
+        <ClosedTaskView task={viewedClosed} onBack={backFromClosed}
+          onSave={(row) => { if (row.messages) saveChat.saveMessages(row.messages.map((m) => ({ ...m })), row.number, row.name); }}
+          onRemove={(row) => {
+            flushSync(() => { closedTasks.remove(row.id); setViewing(null); });
+            (document.getElementById("closed-tasks-title") ?? document.getElementById("home-tasks-title"))?.focus();
+          }} />
+      )}
+      {homeOn && !viewedClosed && (
+        <Home closedTasks={closedList} onOpenClosed={setViewing} openTasks={ordered.map((task) => ({
             id: task.task, number: tasks.indexOf(task) + 1, folder: reports[task.task]?.folder ?? null,
             ...labels[task.task],
             state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
