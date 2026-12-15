@@ -34,6 +34,15 @@ export function typedText(text: string): boolean {
   return t !== "" && !INJECTED.some((prefix) => t.startsWith(prefix));
 }
 
+/**
+ * Codex injects many tagged blocks into user turns (`<skill …>`, `<codex_internal_context …>`,
+ * `<subagent_notification>`, `<guardian_…>`, more with each release, some with attributes), and the
+ * person's own prompt is never such a block, so on Codex any user text that opens with a tag is dropped.
+ */
+export function codexTypedText(text: string): boolean {
+  return typedText(text) && !/^<[A-Za-z_][\w.:-]*[\s>/]/.test(text.trim());
+}
+
 function blockTexts(content: unknown, type: string): string[] {
   if (typeof content === "string") return type === "text" ? [content] : [];
   if (!Array.isArray(content)) return [];
@@ -61,7 +70,7 @@ function codexRecord(record: Obj): Piece[] | null {
   const { payload } = record;
   if (payload.type !== "message") return [];
   const role = payload.role;
-  if (role === "user") return blockTexts(payload.content, "input_text").filter(typedText).map((text) => ({ role, text }));
+  if (role === "user") return blockTexts(payload.content, "input_text").filter(codexTypedText).map((text) => ({ role, text }));
   if (role === "assistant") return blockTexts(payload.content, "output_text").map((text) => ({ role, text }));
   return [];
 }

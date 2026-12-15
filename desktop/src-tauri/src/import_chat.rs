@@ -244,6 +244,11 @@ pub async fn import_chat(window: WebviewWindow) -> Result<Imported, &'static str
         let Ok(path) = chosen.into_path() else {
             return Some(Err(ReadError::Failed));
         };
+        // Keep the resolved file, so a Refresh (which never follows a link) opens the file that
+        // was read here even when the person picked a link to it.
+        let Ok(path) = std::fs::canonicalize(&path) else {
+            return Some(Err(ReadError::Failed));
+        };
         Some(
             read_file(&path, None)
                 .map(|(text, identity)| (kept().remember(path, identity), text)),

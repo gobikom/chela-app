@@ -64,13 +64,16 @@ describe("Claude Code", () => {
 });
 
 describe("Codex", () => {
-  it("keeps pasted markup the person typed and drops the injected wrappers", () => {
+  it("drops every user block that opens with a tag (Codex injects many, some with attributes), keeps markup after typed text", () => {
     const out = parseChat(jl(
       xm("user", "input_text", "<user-prompt-submit-hook>x</user-prompt-submit-hook>"),
-      xm("user", "input_text", "<task-notification>x</task-notification>"),
-      xm("user", "input_text", "<ul><li>why</li></ul>"),
+      xm("user", "input_text", '<skill name="report">SKILL TEXT</skill>'),
+      xm("user", "input_text", '<codex_internal_context source="x">INTERNAL</codex_internal_context>'),
+      xm("user", "input_text", "<subagent_notification>x</subagent_notification>"),
+      xm("user", "input_text", "<guardian_context_omission>x</guardian_context_omission>"),
+      xm("user", "input_text", "Why does <ul><li>why</li></ul> break?"),
     ));
-    expect(out.ok && out.chat.messages.map((m) => m.text)).toEqual(["<ul><li>why</li></ul>"]);
+    expect(out.ok && out.chat.messages.map((m) => m.text)).toEqual(["Why does <ul><li>why</li></ul> break?"]);
   });
 
   it("keeps input_text and output_text, skipping injected context, developer and other records", () => {
