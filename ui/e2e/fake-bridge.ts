@@ -86,7 +86,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(JSON.stringify(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
-      const command = JSON.parse(String(raw)) as { type: string; request?: string; language?: unknown; notifications?: unknown };
+      const command = JSON.parse(String(raw)) as { type: string; request?: string; task?: unknown; language?: unknown; notifications?: unknown };
       bridge.managed.push(command);
       if (command.type === "preferences" && command.request) {
         if (command.language === null) language = null;
@@ -94,6 +94,11 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
         ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
         ws.send(JSON.stringify({ ...base, preferences: preferences(false) }));
+      }
+      if (command.type === "close" && typeof command.task === "string") {
+        // Closing the only task: accepted, then a list without it.
+        ws.send(JSON.stringify({ type: "result", operation: "close", id: command.task, disposition: "accepted" }));
+        ws.send(JSON.stringify({ ...base, tasks: [] }));
       }
       if (command.type === "create" && command.request) {
         // The first create makes TASK; a later one makes TASK2 next to it (a distinct id: the deck keys tasks by it).

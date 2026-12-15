@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { ClosedTask } from "../bridge/closed-tasks";
 import type { TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
@@ -58,6 +59,9 @@ export type HomeProps = {
   /** Open the model picker once (an error card sent the person here); `onModelOpened` clears the request. */
   modelOpen?: boolean;
   onModelOpened?: () => void;
+  /** Tasks closed this session, newest first (#348); none → no section. */
+  closedTasks?: readonly ClosedTask[];
+  onOpenClosed?: (id: TaskId) => void;
 };
 
 /**
@@ -65,7 +69,7 @@ export type HomeProps = {
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed }: HomeProps) {
   const { t } = useTranslation();
   const online = useOnline();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
@@ -128,6 +132,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           ))}
         </section>
         <OpenTasks tasks={openTasks} onOpen={onOpenTask} hiddenCount={hiddenCount} onHide={onHideTask} />
+        {closedTasks.length > 0 && onOpenClosed && <ClosedTasksList tasks={closedTasks} onOpen={onOpenClosed} />}
       </div>
     </div>
   );
@@ -211,6 +216,36 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
         </ul>
       )}
       <p className="text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>
+    </section>
+  );
+}
+
+/** Tasks closed this session (#348). Names and folders get the same unsafe-name handling and clipping as open rows. */
+function ClosedTasksList({ tasks, onOpen }: { tasks: readonly ClosedTask[]; onOpen: (id: TaskId) => void }) {
+  const { t, i18n } = useTranslation();
+  const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
+  return (
+    <section aria-labelledby="closed-tasks-title" data-home-closed className="flex flex-col gap-2">
+      <h2 id="closed-tasks-title" tabIndex={-1} className="m-0 text-xs font-semibold uppercase tracking-[.04em] text-muted outline-none focus:[outline-style:none]">{t("home.closed.title")}</h2>
+      <ul className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card p-0">
+        {tasks.map((task) => {
+          const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
+          const name = task.name && !unsafeName(task.name) ? task.name : null;
+          return (
+            <li key={task.id} className="flex min-w-0 items-center">
+              <button type="button" data-closed-task={task.id} onClick={() => onOpen(task.id)}
+                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+                <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium">
+                  {name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>
+                    : folder === null ? t("tabs.named", { number: task.number }) : <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>}
+                </span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t("home.closed.at", { time: time.format(task.closedAt) })}</span>
+                <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.closed.open")}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }
