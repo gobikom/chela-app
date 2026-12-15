@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type PreviewRefusal, type Provider, type SandboxPreset, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type PreviewRefusal, type Provider, type SandboxPreset, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -55,6 +55,26 @@ export function kindOf(tool: string): ApprovalKind {
   if (Object.hasOwn(KINDS, tool)) return KINDS[tool]!;
   if (tool.startsWith(CHELA_MCP)) return "other";
   return tool.startsWith("mcp__") ? "connector" : "other";
+}
+
+/** At most this many helpers are kept per task (the oldest are dropped). */
+export const HELPER_LIMIT = 200;
+/**
+ * One chela helper (sub-agent) of this task. `number` is the bridge's own counter. `status` is `running` until the
+ * bridge reports the end, or `stopped` when the turn, the agent or the connection ended first. Times are the UI's own
+ * clock (`startedAt`, `endedAt`); `durationSecs` is chela's figure when it sent one. Nothing else of the helper is kept.
+ */
+export type Helper = {
+  number: number; kind: HelperKind; model: string | null;
+  status: "running" | "stopped" | HelperStatus;
+  startedAt: number; endedAt: number | null; durationSecs: number | null;
+};
+
+/** Every helper still running becomes `stopped` (no change, and the same array, when none runs). */
+function stopHelpers(helpers: Helper[], now: number): Helper[] {
+  return helpers.some((h) => h.status === "running")
+    ? helpers.map((h) => (h.status === "running" ? { ...h, status: "stopped" as const, endedAt: now } : h))
+    : helpers;
 }
 
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
@@ -116,6 +136,8 @@ export type State = {
    * `approvalStatus`. It lists what chela's file tools changed and what the bridge's folder comparison found; `unlisted` says other tools may have changed more.
    */
   changes: ChangedFiles | null;
+  /** This task's helpers, oldest first; kept across reconnects, but one still running is `stopped` when the socket drops. */
+  helpers: Helper[];
   /** The file preview being shown for this task, or null. Per socket, like `changes`. */
   preview: PreviewState | null;
   /**
@@ -273,6 +295,7 @@ export function createTaskStore(): TaskStore {
     stoppedByYou: false,
     approvalStatus: null,
     changes: null,
+    helpers: [],
     preview: null,
     previewOut: null,
     previewNext: null,
@@ -293,7 +316,7 @@ export function createTaskStore(): TaskStore {
         preview: null,
         previewOut: null,
         previewNext: null,
-        ...(connection === "open" ? { error: null } : endTurn(s, false)),
+        ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) }),
       })),
     addUser: (text, promptStatus) => {
       const id = nextId();
@@ -339,7 +362,7 @@ export function createTaskStore(): TaskStore {
     })),
     noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
-    drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false) })),
+    drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) })),
     apply: (event, now = Date.now()) =>
       set((s) => {
         switch (event.type) {
@@ -360,6 +383,7 @@ export function createTaskStore(): TaskStore {
               stopSent: false,
               stoppedByYou: false,
               error: null,
+              helpers: stopHelpers(s.helpers, now),
               messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
             };
           }
@@ -371,7 +395,7 @@ export function createTaskStore(): TaskStore {
             return { messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }] };
           }
           case "turn_ended":
-            return endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason);
+            return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason), helpers: stopHelpers(s.helpers, now) };
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running
@@ -380,6 +404,7 @@ export function createTaskStore(): TaskStore {
           case "agent_stopped":
             return {
               ...endTurn(s, false),
+              helpers: stopHelpers(s.helpers, now),
               stopped: event.reason,
             };
           case "error":
@@ -398,10 +423,20 @@ export function createTaskStore(): TaskStore {
               // reply of that request is ignored (its id is no longer the one in flight).
               ...(event.code === "events_lost" && settled(s)),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
-              ...(event.code === "events_lost" ? endTurn(s, false) : {}),
+              ...(event.code === "events_lost" ? { ...endTurn(s, false), helpers: stopHelpers(s.helpers, now) } : {}),
             };
           case "activity":
             return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
+          case "helper_started":
+            // A number already known is ignored (the bridge never repeats one).
+            return s.helpers.some((h) => h.number === event.helper) ? {} : {
+              helpers: [...s.helpers, { number: event.helper, kind: event.kind, model: event.model, status: "running" as const, startedAt: now, endedAt: null, durationSecs: null }].slice(-HELPER_LIMIT),
+            };
+          case "helper_ended":
+            // Only a running helper ends; an unknown, stopped or already ended one is ignored.
+            return s.helpers.some((h) => h.number === event.helper && h.status === "running") ? {
+              helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, status: event.status, endedAt: now, durationSecs: event.duration_secs } : h)),
+            } : {};
           case "approval_status":
             return { approvalStatus: event.waiting };
           case "changed_files": {

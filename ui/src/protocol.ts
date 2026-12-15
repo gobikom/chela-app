@@ -11,8 +11,15 @@ export type UiCommand =
    */
   | { type: "preview"; id: string; path: string };
 
-export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable"] as const;
+export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable", "helper_started", "helper_finished"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
+
+/** What kind of helper chela started (bridge/src/protocol.rs `HelperKind`): fixed codes, never chela's own type text (#21). */
+export const HELPER_KINDS = ["general", "explore", "fork", "custom", "other"] as const;
+export type HelperKind = (typeof HELPER_KINDS)[number];
+/** How a helper ended (bridge/src/protocol.rs `HelperStatus`). The UI adds `stopped` (the turn or agent ended first) in its store. */
+export const HELPER_STATUSES = ["ok", "error", "timeout", "interrupted", "other"] as const;
+export type HelperStatus = (typeof HELPER_STATUSES)[number];
 
 export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
@@ -98,6 +105,9 @@ export type UiEvent =
     /** The bridge's own fact that chela is kept to the folder (#239); false when missing or not literally true. */
     confined: boolean;
   }
+  /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
+  | { type: "helper_started"; helper: number; kind: HelperKind; model: string | null }
+  | { type: "helper_ended"; helper: number; status: HelperStatus; duration_secs: number | null }
   | { type: "changed_files"; files: string[]; more: number; outside: number; unshown: number; unlisted: boolean }
   /**
    * The answer to a `preview` command: the request's own `id`, the listed `path` and exactly one of `text` (at most
@@ -127,6 +137,8 @@ export const EVENT_TYPES = [
   "diagnostic",
   "approval_status",
   "task_info",
+  "helper_started",
+  "helper_ended",
   "changed_files",
   "preview",
   "error",
@@ -134,7 +146,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -156,6 +168,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
     skills: "count|null", connectors: "count|null",
   },
+  helper_started: { helper: "count", kind: "helper-kind", model: "string" },
+  helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   error: { code: "string", id: "string?" },
@@ -251,6 +265,18 @@ function classifyInner(raw: string): Classified {
     // Fail closed (#239): only the literal `true` says chela is confined; a missing or odd value (an older bridge) is false.
     const confined = record.confined === true;
     return { kind: "known", event: { type, folder: record.folder, sandbox, model, provider, skills, connectors, confined } };
+  }
+  // A helper: only the fixed kind / status survive (an odd or newer one reads as "other"), the model only when it
+  // passes the id rule, the duration only when finite and non-negative. Nothing else rides along (#21).
+  if (type === "helper_started" || type === "helper_ended") {
+    if (typeof record.helper !== "number" || !Number.isSafeInteger(record.helper) || record.helper < 0) return { kind: "malformed", cause: `${type}.helper` };
+    if (type === "helper_started") {
+      const kind = HELPER_KINDS.find((allowed) => allowed === record.kind) ?? "other";
+      return { kind: "known", event: { type, helper: record.helper, kind, model: modelIdOk(record.model) ? record.model : null } };
+    }
+    const status = HELPER_STATUSES.find((allowed) => allowed === record.status) ?? "other";
+    const d = record.duration_secs;
+    return { kind: "known", event: { type, helper: record.helper, status, duration_secs: typeof d === "number" && Number.isFinite(d) && d >= 0 ? d : null } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.
