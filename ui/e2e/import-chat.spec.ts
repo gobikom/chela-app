@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
-// #352: on plain web "Import a chat…" opens a file chooser (.jsonl), lists the chat under Closed this session, opens it
+// #352: on plain web "Import a chat…" opens a file chooser (.jsonl), lists the chat under Earlier chats, opens it
 // read-only and Find works. The fixture is small and synthetic. Every wait is on an event or on what the page shows.
 
 const FILE = [
@@ -15,7 +15,7 @@ test("EN: imports a Claude Code file, opens it read-only and finds text in it", 
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   const closed = page.locator("[data-home-closed]");
-  await expect(closed.getByRole("heading", { name: "Closed this session" })).toBeVisible();
+  await expect(closed.getByRole("heading", { name: "Earlier chats" })).toBeVisible();
 
   const chooser = page.waitForEvent("filechooser");
   await closed.getByRole("button", { name: "Import a chat…" }).click();
