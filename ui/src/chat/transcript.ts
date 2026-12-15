@@ -17,20 +17,21 @@ export function localDate(date: Date): string {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
-/** The web page's default file name. The desktop (`save_chat.rs`) builds the same pattern with the UTC date, which can differ near midnight. */
+/** The web page's default file name; number 0 is an imported chat, which has no task number (as in `save_chat.rs`). The desktop (`save_chat.rs`) builds the same pattern with the UTC date, which can differ near midnight. */
 export function chatFileName(number: number, date: Date): string {
+  if (number === 0) return `chela-imported-${localDate(date)}.md`;
   return `chela-task-${number}-${localDate(date)}.md`;
 }
 
 /**
  * The Markdown for one task's chat. `name` is the task's custom name (already checked by `checkName`) or null.
- * Only user prompts and chela's reply text are included: no activity, approvals, errors, diagnostics, previews or helpers.
+ * `assistant` labels the replies (the product an imported chat came from; default "chela"). Only user prompts and the reply text are included: no activity, approvals, errors, diagnostics, previews or helpers.
  */
-export function buildTranscript(input: { number: number; name: string | null; messages: readonly Message[]; date: Date }): string {
+export function buildTranscript(input: { number: number; name: string | null; messages: readonly Message[]; date: Date; assistant?: string }): string {
   const heading = input.name && input.name.trim() !== "" ? input.name.trim() : `Task ${input.number}`;
   const parts = [`# ${heading}`, `_Saved ${localDate(input.date)}_`];
   for (const message of transcriptMessages(input.messages)) {
-    parts.push(`## ${message.role === "user" ? "You" : "chela"}\n\n${message.text.trim()}`);
+    parts.push(`## ${message.role === "user" ? "You" : input.assistant ?? "chela"}\n\n${message.text.trim()}`);
   }
   return `${parts.join("\n\n")}\n`;
 }

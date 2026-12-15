@@ -297,6 +297,8 @@
   "chat.incomplete_empty": "返信を書く前に処理が中断されました。",
   "chat.you": "あなた",
   "chat.chela": "chela",
+  "chat.claude_code": "Claude Code",
+  "chat.codex": "Codex",
   "chat.empty": "プロジェクトフォルダでしてほしい作業を chela に頼んでみましょう。",
   "status.connecting": "接続中…",
   "status.closed": "接続が切れました。再接続しています…",
@@ -617,5 +619,17 @@
   "approval.not_shown": "このアプリでは chela が行う操作を表示できません。判断できない場合は「許可しない」を選んでください。",
   "ctx.folder_unshown": "名前を表示できないフォルダ",
   "ctx.folder_unshown_n": "最近使ったフォルダ {{number}}（名前は表示できません）",
-  "approval.announce_many": "リクエスト {{first}} から {{last}}：chela は {{count}} 件の操作の許可を待っています。最初に表示するリクエスト：{{title}}。"
+  "approval.announce_many": "リクエスト {{first}} から {{last}}：chela は {{count}} 件の操作の許可を待っています。最初に表示するリクエスト：{{title}}。",
+  "home.closed.import": "チャットをインポート…",
+  "closed.refresh": "更新",
+  "closed.imported_claude_code": "Claude Code からインポート",
+  "closed.imported_codex": "Codex からインポート",
+  "closed.imported_truncated": "古いメッセージは表示されません。",
+  "closed.log_imported": "インポートしたチャット",
+  "import.failed": "このチャットをインポートできませんでした。",
+  "import.too_large": "このファイルは大きすぎてインポートできません。",
+  "import.unrecognised": "このファイルは Claude Code や Codex のチャットではありません。",
+  "import.empty": "このファイルには表示できるメッセージがありません。",
+  "import.refresh_failed": "このチャットを更新できませんでした。",
+  "home.closed.imported_at": "{{time}} にインポート"
 }

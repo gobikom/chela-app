@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-forget-chat"
+description = "Enables the forget_chat command without any pre-configured scope."
+commands.allow = ["forget_chat"]
+
+[[permission]]
+identifier = "deny-forget-chat"
+description = "Denies the forget_chat command without any pre-configured scope."
+commands.deny = ["forget_chat"]

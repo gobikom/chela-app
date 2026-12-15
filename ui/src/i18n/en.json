@@ -297,6 +297,8 @@
   "chat.incomplete_empty": "No reply — interrupted before any text.",
   "chat.you": "You",
   "chat.chela": "chela",
+  "chat.claude_code": "Claude Code",
+  "chat.codex": "Codex",
   "chat.empty": "Ask chela to do something in your project folder.",
   "status.connecting": "Connecting…",
   "status.closed": "Connection lost. Trying again…",
@@ -617,5 +619,17 @@
   "approval.not_shown": "This app doesn't show what chela will do. If you're not sure, choose Deny.",
   "ctx.folder_unshown": "A folder whose name can't be shown",
   "ctx.folder_unshown_n": "Recent folder {{number}} (name can't be shown)",
-  "approval.announce_many": "Requests {{first}} to {{last}}: chela needs your OK for {{count}} things. Shown first: {{title}}."
+  "approval.announce_many": "Requests {{first}} to {{last}}: chela needs your OK for {{count}} things. Shown first: {{title}}.",
+  "home.closed.import": "Import a chat…",
+  "closed.refresh": "Refresh",
+  "closed.imported_claude_code": "Imported from Claude Code",
+  "closed.imported_codex": "Imported from Codex",
+  "closed.imported_truncated": "Older messages aren't shown.",
+  "closed.log_imported": "Imported chat",
+  "import.failed": "Couldn't import this chat.",
+  "import.too_large": "This file is too large to import.",
+  "import.unrecognised": "This file isn't a Claude Code or Codex chat.",
+  "import.empty": "This file has no messages to show.",
+  "import.refresh_failed": "Couldn't refresh this chat.",
+  "home.closed.imported_at": "Imported {{time}}"
 }

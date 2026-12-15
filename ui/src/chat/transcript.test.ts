@@ -39,4 +39,5 @@ it("knows whether there is anything to save", () => {
 it("names the file chela-task-<number>-<yyyy-mm-dd>.md", () => {
   expect(localDate(date)).toBe("2026-12-05");
   expect(chatFileName(12, date)).toBe("chela-task-12-2026-12-05.md");
+  expect(chatFileName(0, date)).toBe("chela-imported-2026-12-05.md");
 });

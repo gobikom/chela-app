@@ -34,21 +34,21 @@ async function closeATask(reply = "Plan **done** <img src=x onerror=alert(1)>", 
   return Object.assign(user, { management, sockets });
 }
 
-it("shows a closed task with a reply under Closed this session, and no section before any task closed", async () => {
+it("shows a closed task with a reply under Closed this session, and no rows before any task closed", async () => {
   await closeATask();
   const section = document.querySelector("[data-home-closed]") as HTMLElement;
   expect(within(section).getByRole("heading", { name: en["home.closed.title"] })).toBeVisible();
-  const button = within(section).getByRole("button");
+  const button = section.querySelector("[data-closed-task]") as HTMLElement;
   expect(button).toHaveTextContent("Task 1");
   expect(button).toHaveTextContent(/Closed .*\d/);
   expect(document.querySelector("[data-home-history-soon]")).toHaveTextContent("Closed tasks with a chat stay here (up to 10) until you reload or quit the app.");
 });
 
-it("has no section when nothing closed", () => {
+it("has no rows when nothing closed (the section keeps only Import a chat…)", () => {
   const sockets = new Map<string, FixtureSocket>();
   render(<ManagedApp token="fixture" open={(url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; }} />);
   act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [] }));
-  expect(document.querySelector("[data-home-closed]")).toBeNull();
+  expect(document.querySelector("[data-closed-task]")).toBeNull();
 });
 
 it("a task closed with no chat is not listed", async () => {
@@ -59,7 +59,7 @@ it("a task closed with no chat is not listed", async () => {
   await userEvent.click(closeBtn());
   act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
   act(() => management.frame({ type: "snapshot", tasks: [] }));
-  expect(document.querySelector("[data-home-closed]")).toBeNull();
+  expect(document.querySelector("[data-closed-task]")).toBeNull();
 });
 
 it("opens a read-only view: heading focused, markdown drawn safely, no composer; Esc returns to Home", async () => {
@@ -88,8 +88,9 @@ it("saves the chat with the transcript and removes the row, focusing the list he
   expect(markdown).toContain("## chela\n\nplain reply");
   await user.click(screen.getByRole("button", { name: en["closed.remove"] }));
   expect(document.querySelector("[data-closed-view]")).toBeNull();
-  expect(document.querySelector("[data-home-closed]")).toBeNull();
-  expect(document.getElementById("home-tasks-title")).toHaveFocus();
+  expect(document.querySelector("[data-closed-task]")).toBeNull();
+  // The section stays (it holds Import a chat…), so its heading takes the focus.
+  expect(document.getElementById("closed-tasks-title")).toHaveFocus();
 });
 
 it("New task while viewing a closed task shows the Home composer", async () => {

@@ -3,7 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useAttentionNotify, taskForNotification } from "../bridge/attention-notify";
 import { connect, type Client } from "../bridge/client";
-import { hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
+import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { CreateOptions, Outcome } from "../bridge/manager-client";
 import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
@@ -28,6 +28,7 @@ import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
+import { ImportChatNotice, useImportChat } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
@@ -543,6 +544,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setHomeFocus((n) => n + 1);
   };
   const saveChat = useSaveChat();
+  const importChat = useImportChat(closedTasks, setViewing);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task, index) => {
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
@@ -643,6 +645,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         {modelRefusedClosed ? t("ai.error.model_not_offered") : ""}
       </p>
       <SaveChatNotice notice={saveChat.notice} />
+      <ImportChatNotice notice={importChat.notice} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task, index) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
@@ -715,14 +718,23 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       </TaskView>
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed}
-          onSave={(row) => { if (row.messages) saveChat.saveMessages(row.messages.map((m) => ({ ...m })), row.number, row.name); }}
+          onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
+          onSave={(row) => {
+            if (!row.messages) return;
+            const messages = row.messages.map((m) => ({ ...m }));
+            if (row.source === "closed") saveChat.saveMessages(messages, Math.max(row.number, 1), row.name);
+            else if (row.source === "imported-codex") saveChat.saveMessages(messages, 0, t("closed.imported_codex"), "Codex");
+            else saveChat.saveMessages(messages, 0, t("closed.imported_claude_code"), "Claude Code");
+          }}
           onRemove={(row) => {
             flushSync(() => { closedTasks.remove(row.id); setViewing(null); });
+            // The same file picked twice shares one id: forget it only when no other row still uses it.
+            if (row.importId !== undefined && !closedTasks.getState().some((other) => other.importId === row.importId)) void forgetChat(row.importId);
             (document.getElementById("closed-tasks-title") ?? document.getElementById("home-tasks-title"))?.focus();
           }} />
       )}
       {homeOn && !viewedClosed && (
-        <Home closedTasks={closedList} onOpenClosed={setViewing} openTasks={ordered.map((task) => ({
+        <Home closedTasks={closedList} onOpenClosed={setViewing} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
             id: task.task, number: tasks.indexOf(task) + 1, folder: reports[task.task]?.folder ?? null,
             ...labels[task.task],
             state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
