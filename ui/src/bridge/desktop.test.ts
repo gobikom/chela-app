@@ -133,13 +133,24 @@ describe("saveChat (#346)", () => {
     expect(await saveChat("x", 1)).toBe("failed");
   });
 
+  it("another dialog open or the cooldown is a quiet cancel, not a failure", async () => {
+    for (const code of ["picker_busy", "picker_cooling"]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue(code) };
+      expect(await saveChat("x", 1)).toBe("cancelled");
+    }
+  });
+
   it("falls back to a Blob download with the same default name on plain web", async () => {
     const created: Blob[] = [];
     const revoke = vi.fn();
     Object.assign(URL, { createObjectURL: (b: Blob) => { created.push(b); return "blob:x"; }, revokeObjectURL: revoke });
     let name = "";
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { name = this.download; });
+    vi.useFakeTimers();
     expect(await saveChat("# Task 4\n", 4)).toBe("saved");
+    expect(revoke).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    vi.useRealTimers();
     expect(name).toMatch(/^chela-task-4-\d{4}-\d{2}-\d{2}\.md$/);
     expect(click).toHaveBeenCalledTimes(1);
     expect(await created[0]!.text()).toBe("# Task 4\n");

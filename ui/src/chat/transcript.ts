@@ -17,7 +17,7 @@ export function localDate(date: Date): string {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
-/** The default file name, the same on the desktop (`save_chat.rs`) and on the web page. */
+/** The web page's default file name. The desktop (`save_chat.rs`) builds the same pattern with the UTC date, which can differ near midnight. */
 export function chatFileName(number: number, date: Date): string {
   return `chela-task-${number}-${localDate(date)}.md`;
 }

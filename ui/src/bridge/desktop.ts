@@ -115,8 +115,9 @@ export async function saveChat(markdown: string, number: number): Promise<SaveCh
     try {
       const outcome = await tauri.invoke("save_chat", { markdown, number });
       return outcome === "saved" || outcome === "cancelled" ? outcome : "failed";
-    } catch {
-      return "failed";
+    } catch (error) {
+      // Another dialog is open or this one just closed: nothing was written and nothing went wrong.
+      return error === "picker_cooling" || error === "picker_busy" ? "cancelled" : "failed";
     }
   }
   try {
@@ -128,7 +129,8 @@ export async function saveChat(markdown: string, number: number): Promise<SaveCh
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    // Revoking in the same tick can abort the download in some engines; this is cleanup, not a wait.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
     return "saved";
   } catch {
     return "failed";
