@@ -481,12 +481,13 @@ impl Session {
 
     /// A helper started. Only its kind (from a fixed list) and a syntax-checked model id cross; the
     /// raw `subagent_type`, `child_agent_id` and the call id never do (#21). A start without a usable
-    /// call id, a repeat of an open one, or one past the bound is ignored.
+    /// call id, outside a turn, a repeat of an open one, or one past the bound is ignored.
     fn on_helper_start(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
         let Some(call) = v["call_id"].as_str() else {
             return;
         };
-        if call.is_empty()
+        if !self.active
+            || call.is_empty()
             || call.len() > MAX_CALL_ID
             || self.helpers.contains_key(call)
             || self.helpers.len() >= MAX_OPEN_HELPERS
@@ -685,6 +686,7 @@ mod tests {
                 call("t", "write_file", MARKER),
                 json!({"type":MARKER}),
                 json!({"type":"error","code":MARKER,"fatal":true,"message":MARKER}),
+                json!({"type":"turn_start"}),
                 json!({"type":"subagent_start","call_id":MARKER,"subagent_type":MARKER,"model":"m1","child_agent_id":MARKER,"prompt":MARKER,"description":MARKER}),
                 json!({"type":"subagent_end","call_id":MARKER,"status":"ok","duration_secs":1.5,"cost_usd":MARKER,"child_log":MARKER}),
                 json!({"type":"subagent_end","call_id":MARKER,"status":MARKER}),
@@ -1057,6 +1059,21 @@ mod tests {
         json!({"type":"subagent_end","call_id":call,"status":status,"duration_secs":61.3,"cost_usd":0.04,"child_log":"/x/y"})
     }
 
+    /// A session inside a turn: chela starts helpers only from a tool call in a turn.
+    fn in_turn() -> Session {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        assert!(s.active);
+        s
+    }
+
+    #[test]
+    fn a_helper_start_outside_a_turn_is_ignored() {
+        let mut s = Session::default();
+        assert!(s.on_event(&start("c0", json!("Explore"))).is_empty());
+        assert!(s.on_event(&end("c0", json!("ok"))).is_empty());
+    }
+
     fn helper_events(out: Vec<UiEvent>) -> Vec<UiEvent> {
         out.into_iter()
             .filter(|e| !matches!(e, UiEvent::Activity { .. }))
@@ -1075,7 +1092,7 @@ mod tests {
             (json!(7), HelperKind::Other),
             (Value::Null, HelperKind::Other),
         ];
-        let mut s = Session::default();
+        let mut s = in_turn();
         for (n, (raw, kind)) in (0u32..).zip(cases) {
             let out = s.on_event(&start(&format!("c{n}"), raw));
             assert_eq!(
@@ -1114,7 +1131,7 @@ mod tests {
             (json!(3), HelperStatus::Other),
             (Value::Null, HelperStatus::Other),
         ];
-        let mut s = Session::default();
+        let mut s = in_turn();
         for (n, (raw, status)) in (0u32..).zip(cases) {
             s.on_event(&start(&format!("c{n}"), json!("fork")));
             let out = s.on_event(&end(&format!("c{n}"), raw));
@@ -1136,7 +1153,7 @@ mod tests {
 
     #[test]
     fn an_end_without_a_start_or_a_second_end_is_ignored() {
-        let mut s = Session::default();
+        let mut s = in_turn();
         assert!(s.on_event(&end("nope", json!("ok"))).is_empty());
         s.on_event(&start("a", json!("fork")));
         assert_eq!(helper_events(s.on_event(&end("a", json!("ok")))).len(), 1);
@@ -1149,7 +1166,7 @@ mod tests {
 
     #[test]
     fn a_bad_duration_or_model_is_dropped_and_numbers_are_never_reused() {
-        let mut s = Session::default();
+        let mut s = in_turn();
         s.on_event(&json!({"type":"subagent_start","call_id":"a","model":"bad model"}));
         let bad = json!({"type":"subagent_end","call_id":"a","status":"ok","duration_secs":-1});
         assert_eq!(

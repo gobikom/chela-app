@@ -14,7 +14,7 @@ const start = (helper: number, kind: HelperKind = "general", model: string | nul
 const end = (helper: number, status: HelperStatus, duration_secs: number | null = null, now = 5_000) =>
   act(() => useStore.getState().apply({ type: "helper_ended", helper, status, duration_secs }, now));
 
-beforeEach(() => useStore.setState(useStore.getInitialState(), true));
+beforeEach(() => useStore.setState({ ...useStore.getInitialState(), running: true }, true));
 afterEach(async () => { vi.useRealTimers(); await i18n.changeLanguage("en"); });
 
 describe("Helpers card", () => {
@@ -30,7 +30,7 @@ describe("Helpers card", () => {
     const statuses: HelperStatus[] = ["ok", "error", "timeout", "interrupted", "other"];
     statuses.forEach((status, i) => end(i, status));
     const text = screen.getByRole("region", { name: "Helpers" }).textContent ?? "";
-    for (const word of ["General helper", "Explore helper", "Copy of this task", "Custom helper", "Done", "Failed", "Timed out", "Stopped", "Unknown", "All finished"]) {
+    for (const word of ["General helper", "Explore helper", "Copy of this task", "Custom helper", "Done", "Failed", "Timed out", "Stopped", "Unknown", "None running"]) {
       expect(text).toContain(word);
     }
   });
@@ -79,7 +79,7 @@ describe("Helpers card", () => {
     await act(async () => { await i18n.changeLanguage("th"); });
     expect(screen.getByRole("heading", { name: "ผู้ช่วย" })).toBeInTheDocument();
     expect(screen.getByText("กำลังทำงาน 1 ตัว")).toBeInTheDocument();
-    expect(screen.getByText(/ผู้ช่วยที่คุณสร้างเอง/)).toBeInTheDocument();
+    expect(screen.getByText(/ผู้ช่วยแบบกำหนดเอง/)).toBeInTheDocument();
   });
 
   it("never draws chela's raw text: an odd kind, status or model is projected away", () => {

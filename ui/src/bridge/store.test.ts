@@ -687,6 +687,13 @@ describe("file preview (#214): one request in flight, replies matched by id", ()
 describe("helpers (#344)", () => {
   const helpers = () => useStore.getState().helpers;
   const started = (helper: number, now: number) => useStore.getState().apply({ type: "helper_started", helper, kind: "fork", model: null }, now);
+  beforeEach(() => useStore.setState({ running: true }));
+
+  it("ignores a helper that starts outside a turn", () => {
+    useStore.setState({ running: false });
+    started(0, 100);
+    expect(helpers()).toHaveLength(0);
+  });
 
   it("starts running, ends with the bridge's status and duration, and ignores repeats and unknown numbers", () => {
     started(0, 100);
@@ -725,6 +732,7 @@ describe("helpers (#344)", () => {
     useStore.getState().setConnection("closed");
     useStore.getState().setConnection("open");
     expect(helpers()).toHaveLength(1);
+    useStore.setState({ running: true }); // a new turn after the reconnect
     for (let i = 1; i < HELPER_LIMIT + 5; i++) started(i, i);
     expect(helpers()).toHaveLength(HELPER_LIMIT);
   });

@@ -428,8 +428,8 @@ export function createTaskStore(): TaskStore {
           case "activity":
             return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
           case "helper_started":
-            // A number already known is ignored (the bridge never repeats one).
-            return s.helpers.some((h) => h.number === event.helper) ? {} : {
+            // A number already known, or a start outside a turn, is ignored (the bridge never repeats one).
+            return !s.running || s.helpers.some((h) => h.number === event.helper) ? {} : {
               helpers: [...s.helpers, { number: event.helper, kind: event.kind, model: event.model, status: "running" as const, startedAt: now, endedAt: null, durationSecs: null }].slice(-HELPER_LIMIT),
             };
           case "helper_ended":

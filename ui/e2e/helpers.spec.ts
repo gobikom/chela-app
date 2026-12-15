@@ -44,10 +44,10 @@ test("EN: the Helpers card lists running and finished helpers, with status in wo
   // The ticking clock is not in a live region.
   expect(await card.locator("[aria-live]").count()).toBe(0);
   await expect(pane.getByText("Started a helper")).toHaveCount(2);
-  await expect(pane.getByText("Helper finished")).toHaveCount(1);
+  await expect(pane.getByText("A helper ended")).toHaveCount(1);
   // The turn ends with a helper still running: it reads Stopped.
   bridge.push({ type: "turn_ended", stop_reason: "done" });
-  await expect(card.getByText("All finished")).toBeVisible();
+  await expect(card.getByText("None running")).toBeVisible();
   await expect(rows.nth(0)).toContainText("Stopped");
 });
 
@@ -56,12 +56,13 @@ test("TH: the Helpers card reads in Thai", async ({ page }) => {
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTask(page, "ข้อความถึง chela", /^งาน 1/);
+  await expect(page.getByText(REPLY)).toBeVisible();
   push(bridge);
   const card = page.getByRole("complementary", { name: "รายละเอียดงาน" }).getByRole("region", { name: "ผู้ช่วย" });
   await expect(card).toBeVisible();
   await expect(card.getByText("กำลังทำงาน 1 ตัว")).toBeVisible();
   const rows = card.getByRole("listitem");
-  await expect(rows.nth(0)).toContainText("ผู้ช่วยที่คุณสร้างเอง");
+  await expect(rows.nth(0)).toContainText("ผู้ช่วยแบบกำหนดเอง");
   await expect(rows.nth(1)).toContainText("ผู้ช่วยสำรวจ");
   await expect(rows.nth(1)).toContainText("เสร็จ");
 });
