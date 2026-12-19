@@ -16,7 +16,8 @@ import { Chat } from "../chat/Chat";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
 import { TaskView, useChangesRegistry, useNewTaskAction, useSection } from "./AppShell";
-import { BotForm, type BotDraft } from "./BotForm";
+import { BotForm, type BotDraft, type BotPresetDraft } from "./BotForm";
+import { BotPresetPicker } from "./BotPresetPicker";
 import { FolderBar } from "./FolderBar";
 import { SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
@@ -550,13 +551,16 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
     });
   }, [tasks]);
+  type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string };
   type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit" } | { kind: "remove" };
-  const [botForm, setBotForm] = useState<{ mode: "new" } | { mode: "edit"; id: string } | null>(null);
+  const [botForm, setBotForm] = useState<BotFormState | null>(null);
+  // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
+  const [presetPick, setPresetPick] = useState(0);
   const [botFormError, setBotFormError] = useState<string | null>(null);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
   const [botPending, setBotPending] = useState<Pending | null>(null);
   const formOpener = useRef<HTMLElement | null>(null);
-  const openBotForm = (next: { mode: "new" } | { mode: "edit"; id: string }) => {
+  const openBotForm = (next: BotFormState) => {
     const active = document.activeElement;
     formOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
     setBotFormError(null);
@@ -891,15 +895,20 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
-          onNewBot={() => openBotForm({ mode: "new" })} onEditBot={(id) => openBotForm({ mode: "edit", id })} onRemoveBot={removeBot}
+          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => openBotForm({ mode: "edit", id })} onRemoveBot={removeBot}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}
           modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
       )}
+      {bots !== null && botForm?.mode === "pick" && (
+        <BotPresetPicker onPick={(preset) => { setPresetPick((n) => n + 1); setBotForm({ mode: "new", preset }); }} onCancel={closeBotForm} />
+      )}
       {bots !== null && (botForm?.mode === "new" || editing) && (
-        <BotForm key={botForm?.mode === "edit" ? botForm.id : "new"} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
+        <BotForm key={botForm?.mode === "edit" ? botForm.id : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
+          preset={botForm?.mode === "new" ? botForm.preset ?? undefined : undefined}
+          onBack={botForm?.mode === "new" ? () => setBotForm({ mode: "pick" }) : undefined}
           saving={botPending !== null && !(botPending.kind === "new" && botPending.detached)} error={botFormError} onSubmit={submitBot} onCancel={closeBotForm} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}

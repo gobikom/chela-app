@@ -15,7 +15,7 @@ export type BotDraft = {
   name: string; emoji: string; folder: string; model: string | null;
   role: string; personality: string; rules: string; callMe: string; language: BotLanguage;
 };
-/** Answers a preset (PR-2) can pre-fill; nothing passes one yet. */
+/** Answers a preset (the new-bot gallery) can pre-fill. */
 export type BotPresetDraft = Partial<Pick<BotDraft, "name" | "emoji" | "role" | "personality" | "rules" | "callMe">>;
 
 /** The bridge counts a folder in UTF-8 bytes (a Thai path is 3 bytes a character). */
@@ -37,11 +37,11 @@ const LANGUAGES: { value: BotLanguage; key: string }[] = [
 ];
 const length = (text: string) => [...text].length;
 
-export function BotForm({ mode, bot, preset, blocked = null, saving = false, error = null, onSubmit, onCancel }: {
+export function BotForm({ mode, bot, preset, blocked = null, saving = false, error = null, onSubmit, onCancel, onBack }: {
   mode: "new" | "edit";
   /** The bot being edited. */
   bot?: Bot;
-  /** The PR-2 seam: answers to start from (a preset). Unused until presets exist. */
+  /** Answers to start from (a preset picked in the gallery). */
   preset?: BotPresetDraft;
   /** The i18n key of why Create cannot run now (two tasks open, no Safety choice), or null. */
   blocked?: string | null;
@@ -51,6 +51,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   error?: string | null;
   onSubmit: (draft: BotDraft) => void;
   onCancel: () => void;
+  /** New bot from the gallery only: back to the gallery to pick another start. */
+  onBack?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const { models, defaultModel } = useModelChoice();
@@ -267,6 +269,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           {blocked !== null && <p role="status" className="text-13 text-warn" data-bot-blocked>{t(blocked)}</p>}
           <p role={error ? "alert" : "status"} className={error ? "text-13 text-warn" : "sr-only"}>{error ? t(error) : saving ? t("bots.saving") : ""}</p>
           <div className="flex flex-wrap justify-end gap-2">
+            {onBack && <button type="button" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }} className={BUTTON}>{t("bots.back")}</button>}
             <button type="button" onClick={onCancel} className={BUTTON}>{t("bots.cancel")}</button>
             <button type="submit" aria-disabled={blocked !== null || saving || undefined}
               className="min-h-[36px] rounded-lg bg-accent px-3.5 text-13 font-semibold text-accent-fg hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:opacity-60">

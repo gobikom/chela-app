@@ -12,12 +12,17 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const dialog = () => screen.getByRole("dialog");
 const newBot = () => document.querySelector<HTMLElement>("[data-bot-new]")!;
+/** New bot now opens the gallery first; these tests want the empty form. */
+async function openNew(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(newBot());
+  await user.click(within(dialog()).getByRole("button", { name: new RegExp(`^.*${en["bots.preset.blank.title"]}`) }));
+}
 const field = (name: string | RegExp) => within(dialog()).getByRole("textbox", { name });
 const send = () => within(dialog()).getByRole("button", { name: "Create and start first task" });
 const SECRET = "Never reveal the SECRET-ANSWER";
 
 async function fillNew(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(newBot());
+  await openNew(user);
   await user.type(field(/^Name/), "Accounting bot");
   await user.type(field(/^What it helps with/), "Sort receipts");
   await user.type(field(/^Rules/), SECRET);
@@ -27,7 +32,7 @@ async function fillNew(user: ReturnType<typeof userEvent.setup>) {
 it("F1: asks for the required fields and says so, sending nothing", async () => {
   const user = userEvent.setup();
   const { sent } = managedBots({ bots: [] });
-  await user.click(newBot());
+  await openNew(user);
   expect(dialog()).toHaveAccessibleName("New bot");
   await user.click(send());
   expect(within(dialog()).getByText(en["bots.name_required"])).toBeVisible();
@@ -42,7 +47,7 @@ it("F1: asks for the required fields and says so, sending nothing", async () => 
 it("F1: an answer over its cap is refused with the fixed message", async () => {
   const user = userEvent.setup();
   const { sent } = managedBots({ bots: [] });
-  await user.click(newBot());
+  await openNew(user);
   await user.type(field(/^Name/), "x");
   await user.type(field("Work folder"), "~/a");
   await user.click(field(/^What it helps with/));
@@ -104,7 +109,7 @@ it("F1: with two tasks open Create is blocked and says why", async () => {
   const tasks = [{ task: FIRST, request: null, phase: "ready" }, { task: "0000000000000002", request: "001122aabbccddee", phase: "ready" }];
   const { sent } = managedBots({ bots: [], tasks });
   await user.click(plusButton());
-  await user.click(newBot());
+  await openNew(user);
   expect(within(dialog()).getByText(en["home.full"])).toBeVisible();
   await user.type(field(/^Name/), "A");
   await user.type(field(/^What it helps with/), "B");
@@ -116,10 +121,10 @@ it("F1: with two tasks open Create is blocked and says why", async () => {
 it("Escape and Cancel close the form without saving", async () => {
   const user = userEvent.setup();
   const { sent } = managedBots({ bots: [] });
-  await user.click(newBot());
+  await openNew(user);
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
-  await user.click(newBot());
+  await openNew(user);
   await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent("bots")).toHaveLength(0);
@@ -149,7 +154,7 @@ it("F2: Edit pre-fills name, emoji, folder and model only, and saves the changed
 it("rejects a name that could spoof (an invisible character)", async () => {
   const user = userEvent.setup();
   const { sent } = managedBots({ bots: [] });
-  await user.click(newBot());
+  await openNew(user);
   await user.type(field(/^Name/), "Bot\u202Ename");
   await user.type(field(/^What it helps with/), "x");
   await user.type(field("Work folder"), "~/a");
@@ -161,7 +166,7 @@ it("rejects a name that could spoof (an invisible character)", async () => {
 it("a folder path over 1024 UTF-8 bytes (a long Thai path) gets its own message, not a save error", async () => {
   const user = userEvent.setup();
   const { sent } = managedBots({ bots: [] });
-  await user.click(newBot());
+  await openNew(user);
   await user.type(field(/^Name/), "x");
   await user.type(field(/^What it helps with/), "y");
   await user.click(field("Work folder"));

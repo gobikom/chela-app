@@ -35,6 +35,7 @@ test("EN: New bot saves the profile, then starts a setup task whose prompt stays
   const bridge = await installFakeBridge(page, { savedBots: [], savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
   await page.locator("[data-home-bots] [data-bot-new]").click();
+  await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
   const form = page.getByRole("dialog", { name: "New bot" });
   await form.getByRole("textbox", { name: /^Name/ }).fill("Accounting bot");
   await form.getByRole("textbox", { name: /^What it helps with/ }).fill("Sort receipts");
@@ -55,6 +56,24 @@ test("EN: New bot saves the profile, then starts a setup task whose prompt stays
   expect(prompt).toContain("Whenever you finish a piece of work, update memory/latest-handoff.md");
   await expect(page.getByText("Always ask before deleting")).toHaveCount(0);
   await expect(page.getByText("BOT ANSWERS")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("EN: New bot from the Accounting preset pre-fills the form, then creates the bot and its setup task", async ({ page }) => {
+  const bridge = await installFakeBridge(page, { savedBots: [], savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator("[data-home-bots] [data-bot-new]").click();
+  await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Accounting bot/ }).click();
+  const form = page.getByRole("dialog", { name: "New bot" });
+  await expect(form.getByRole("textbox", { name: /^Name/ })).toHaveValue("Accounting bot");
+  await expect(form.getByRole("textbox", { name: /^Rules/ })).toHaveValue(/Never delete or change the original files/);
+  expect(bridge.managed.filter((c) => c.type === "bots")).toHaveLength(0);
+  await form.getByRole("textbox", { name: "Work folder" }).fill("~/Accounts-2026");
+  await form.getByRole("button", { name: "Create and start first task" }).click();
+
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "bots").length).toBe(1);
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "create").length).toBe(1);
+  await expect(page.getByText("Setting up Accounting bot…")).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
