@@ -283,6 +283,6 @@ it("one Tab from the rail on Settings reaches the selected page tab, and Languag
   await user.keyboard("{ArrowRight}{ArrowRight}");
   expect(screen.getByRole("tab", { name: "Language & display" })).toHaveAttribute("aria-selected", "true");
   await user.tab();
-  expect(screen.getByRole("combobox", { name: "Language" })).toHaveFocus();
-  expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
+  expect(screen.getByRole("radio", { name: "English" })).toHaveFocus();
+  expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
 });

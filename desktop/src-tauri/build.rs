@@ -15,6 +15,10 @@ fn main() {
             "setup_pick_chela",
             "setup_pick_folder",
             "setup_save",
+            "preferences_notice",
+            "notify_test",
+            "open_notification_settings",
+            "recheck_setup",
         ]),
     ))
     .expect("failed to run tauri-build");

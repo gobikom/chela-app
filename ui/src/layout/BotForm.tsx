@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { hasNativePicker, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
+import { hasNativePicker, notifyLang, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
 import { BOT_EMOJI, spoofable, type Bot } from "../bridge/management";
 import { BOT_CAPS, type BotLanguage } from "../bots/setup-prompt";
 import { Icon } from "../ui/icons";
@@ -59,6 +59,14 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  // What the form may do now, read after the folder dialog closes: the props can change while it is open.
+  const live = useRef({ blocked, saving });
+  live.current = { blocked, saving };
+  // Bumped when the form is cancelled or unmounted: a folder dialog answering later must not create the bot (#366).
+  const epoch = useRef(0);
+  // Layout cleanup runs during unmount itself, before any later picker reply can land.
+  useLayoutEffect(() => () => { epoch.current += 1; }, []);
+  const cancel = () => { epoch.current += 1; onCancel(); };
   const [name, setName] = useState(bot?.name ?? preset?.name ?? "");
   const [emoji, setEmoji] = useState(bot?.emoji ?? preset?.emoji ?? BOT_EMOJI[0]);
   const [role, setRole] = useState(preset?.role ?? "");
@@ -93,7 +101,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      onCancel();
+      cancel();
     } else if (event.key === "Tab" && dialog.current) {
       const stops = tabStops(dialog.current);
       const first = stops[0];
@@ -108,7 +116,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     if (waiting || picking) return;
     setPickError(null);
     setPicking(true);
-    const picked = await pickFolder();
+    const turn = epoch.current;
+    const picked = await pickFolder("bot_folder", notifyLang(i18n.language));
+    if (turn !== epoch.current) return;
     setPicking(false);
     recheckWait();
     if (picked.kind === "picked") { setFolder(picked.path); setErrors((all) => ({ ...all, folder: undefined })); }
@@ -116,7 +126,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     else if (picked.kind === "wait") setPickError(PICKER_WAIT);
   }
 
-  function validate(): Errors {
+  function validate(folderValue: string = folder): Errors {
     const found: Errors = {};
     const trimmed = name.trim();
     if (trimmed === "") found.name = "bots.name_required";
@@ -129,26 +139,64 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
       if (length(rules.trim()) > BOT_CAPS.rules) found.rules = "bots.too_long";
       if (length(callMe.trim()) > BOT_CAPS.callMe) found.callMe = "bots.too_long";
     }
-    const path = folder.trim();
+    const path = folderValue.trim();
     if (path === "") found.folder = "bots.folder_required";
     else if (new TextEncoder().encode(path).length > FOLDER_LIMIT) found.folder = "bots.folder_too_long";
     else if (spoofable(path)) found.folder = "bots.folder_unsafe";
     return found;
   }
 
+  const FIELDS = ["name", "role", "personality", "rules", "callMe", "folder"] as const;
+
+  function finish(path: string) {
+    onSubmit({
+      name: name.trim(), emoji, folder: path.trim(), model: model === "" ? null : model,
+      role: role.trim(), personality: personality.trim(), rules: rules.trim(), callMe: callMe.trim(), language,
+    });
+  }
+
+  // Create with no folder yet opens the folder dialog, and a pick creates the bot: one click fewer (#366).
+  // Only the folder may be missing, so the person has already seen and filled every other field.
+  async function pickThenCreate() {
+    setPickError(null);
+    setPicking(true);
+    const turn = epoch.current;
+    const picked = await pickFolder("bot_folder", notifyLang(i18n.language));
+    // Cancelled or closed while the dialog was open: nothing is created and nothing changes.
+    if (turn !== epoch.current) return;
+    setPicking(false);
+    recheckWait();
+    if (picked.kind === "picked") {
+      setFolder(picked.path);
+      const found = validate(picked.path);
+      setErrors(found);
+      const first = FIELDS.find((field) => found[field]);
+      if (first) dialog.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
+      // The form may have been blocked or started saving while the dialog was open: nothing is created then.
+      else if (live.current.blocked === null && !live.current.saving) finish(picked.path);
+      return;
+    }
+    if (picked.kind === "failed") setPickError(PICKER_FAILED);
+    else if (picked.kind === "wait") setPickError(PICKER_WAIT);
+    else setErrors({ folder: "bots.folder_required" });
+    dialog.current?.querySelector<HTMLElement>('[data-field="folder"]')?.focus();
+  }
+
   function submit() {
-    if (blocked !== null || saving) return;
+    if (blocked !== null || saving || picking) return;
     const found = validate();
+    const first = FIELDS.find((field) => found[field]);
+    if (first === "folder" && found.folder === "bots.folder_required" && FIELDS.every((field) => field === "folder" || !found[field]) && canPick && !waiting) {
+      setErrors({});
+      void pickThenCreate();
+      return;
+    }
     setErrors(found);
-    const first = (["name", "role", "personality", "rules", "callMe", "folder"] as const).find((field) => found[field]);
     if (first) {
       dialog.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
       return;
     }
-    onSubmit({
-      name: name.trim(), emoji, folder: folder.trim(), model: model === "" ? null : model,
-      role: role.trim(), personality: personality.trim(), rules: rules.trim(), callMe: callMe.trim(), language,
-    });
+    finish(folder);
   }
 
   const message = (field: Field) => errors[field] ? <p id={`${id}-${field}-error`} role="alert" className="text-13 text-warn">{t(errors[field])}</p> : null;
@@ -187,7 +235,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
         className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line2 bg-raised text-fg shadow-[0_30px_80px_rgba(0,0,0,.65)]">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t(creating ? "bots.form_title_new" : "bots.form_title_edit")}</h2>
-          <button type="button" aria-label={t("shortcuts.close")} onClick={onCancel}
+          <button type="button" aria-label={t("shortcuts.close")} onClick={cancel}
             className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
             <Icon name="x" />
           </button>
@@ -270,7 +318,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           <p role={error ? "alert" : "status"} className={error ? "text-13 text-warn" : "sr-only"}>{error ? t(error) : saving ? t("bots.saving") : ""}</p>
           <div className="flex flex-wrap justify-end gap-2">
             {onBack && <button type="button" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }} className={BUTTON}>{t("bots.back")}</button>}
-            <button type="button" onClick={onCancel} className={BUTTON}>{t("bots.cancel")}</button>
+            <button type="button" onClick={cancel} className={BUTTON}>{t("bots.cancel")}</button>
             <button type="submit" aria-disabled={blocked !== null || saving || undefined}
               className="min-h-[36px] rounded-lg bg-accent px-3.5 text-13 font-semibold text-accent-fg hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:opacity-60">
               {t(saving ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}

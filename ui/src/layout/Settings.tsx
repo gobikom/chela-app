@@ -1,8 +1,8 @@
-import { useContext, useId, useRef, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
-import { hasNativePicker } from "../bridge/desktop";
+import { hasNativePicker, notifyLang, notifyTest, openNotificationSettings } from "../bridge/desktop";
 import { Button } from "../ui/Button";
 import { PageTabs, tabId, type PageTab } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
@@ -28,20 +28,55 @@ function Row({ label, hint, labelId, hintId, children }: { label: string; hint?:
   );
 }
 
+type TestLine = { kind: "attempted" | "unavailable" | "open_failed"; settings: boolean } | null;
+
 export function NotificationsRow() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const preferences = usePreferences();
   const labelId = useId();
   const hintId = useId();
+  const lineId = useId();
+  const [line, setLine] = useState<TestLine>(null);
+  // Only the newest toggle may write the line: an older test answering late must not show over a newer choice.
+  const latest = useRef(0);
+  const on = preferences?.notifications ?? false;
+  // The switch is off (turned off, or a failed save put it back): no test line may stay or arrive late.
+  useEffect(() => {
+    if (!on) { latest.current += 1; setLine(null); }
+  }, [on]);
   if (!hasNativePicker() || !preferences?.available) return null;
+  const toggle = (next: boolean) => {
+    const turn = ++latest.current;
+    preferences.change({ notifications: next });
+    if (!next) { setLine(null); return; }
+    void notifyTest(notifyLang(i18n.language)).then((result) => {
+      if (turn !== latest.current || !result) return;
+      setLine(result.outcome === "attempted" ? { kind: "attempted", settings: result.settings } : { kind: "unavailable", settings: false });
+    });
+  };
+  const openSettings = () => {
+    void openNotificationSettings().then((opened) => {
+      if (!opened) setLine((was) => (was ? { kind: "open_failed", settings: was.settings } : was));
+    });
+  };
+  // The test line and its button belong to the description column (same left edge and muted style); the switch stays on its own side whatever the text length (EN, TH, JA, ZH).
   return (
-    <Row label={t("settings.notifications")} hint={t("settings.notifications_hint")} labelId={labelId} hintId={hintId}>
-      <label className="grid min-h-11 cursor-pointer place-items-center">
-        <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={hintId}
-          checked={preferences.notifications} onChange={(event) => preferences.change({ notifications: event.currentTarget.checked })} />
+    <div data-row className="flex min-h-[58px] items-start gap-3 px-4 py-3 text-sm">
+      <div className="flex min-w-0 grow flex-col">
+        <span id={labelId}>{t("settings.notifications")}</span>
+        <span id={hintId} className="text-13 text-muted">{t("settings.notifications_hint")}</span>
+        {/* Always in the accessibility tree (hidden only by sight while empty) so the result is announced when it appears. The app reports an attempt (the test was handed to the system), not delivery: whether it is shown cannot be checked. */}
+        <p id={lineId} role="status" className="m-0 text-13 text-muted empty:sr-only">
+          {line && t(line.kind === "attempted" ? (line.settings ? "settings.notifications_test_attempted_settings" : "settings.notifications_test_attempted") : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
+        </p>
+        {line?.settings && <div className="mt-1.5"><Button variant="ghost" className="!px-3 !py-1 !text-13 !font-medium" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
+      </div>
+      <label className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
+        <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
+          checked={preferences.notifications} onChange={(event) => toggle(event.currentTarget.checked)} />
         <span aria-hidden="true" className="relative h-6 w-11 rounded-full border border-control bg-bg after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-fg after:content-[''] peer-checked:border-accent peer-checked:bg-accent peer-checked:after:translate-x-5 peer-checked:after:bg-accent-fg peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
       </label>
-    </Row>
+    </div>
   );
 }
 

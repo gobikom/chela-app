@@ -971,7 +971,7 @@ pub(crate) async fn setup_pick_folder(
 ) -> Result<Option<String>, &'static str> {
     form_window(&window)?;
     let handle = window.app_handle().clone();
-    let picked = picker::open(window, Picker::SetupFolder, Dialog::Folder).await?;
+    let picked = picker::open(window, Picker::SetupFolder, Dialog::Folder(None)).await?;
     if let Some(path) = &picked {
         handle.state::<Gate>().offer_folder(Path::new(path));
     }

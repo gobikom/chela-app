@@ -13,6 +13,7 @@ mod nav;
 mod notify;
 mod picker;
 mod preferences;
+mod prefs_notice;
 mod quit;
 #[cfg(target_os = "linux")]
 mod quit_notice;
@@ -90,6 +91,10 @@ pub fn run() {
         run::smoke_rendered,
         picker::pick_folder,
         notify::notify_attention,
+        notify::notify_test,
+        notify::open_notification_settings,
+        prefs_notice::preferences_notice,
+        setup_check::recheck_setup,
         save_chat::save_chat,
         import_chat::import_chat,
         import_chat::reread_chat,
@@ -104,6 +109,10 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         picker::pick_folder,
         notify::notify_attention,
+        notify::notify_test,
+        notify::open_notification_settings,
+        prefs_notice::preferences_notice,
+        setup_check::recheck_setup,
         save_chat::save_chat,
         import_chat::import_chat,
         import_chat::reread_chat,

@@ -155,10 +155,12 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(panel.getByText("reply A")).toBeVisible();
   expect(panel.getByText("chela reported a nonfatal error")).toBeVisible();
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
+  // #366: the line is announced but never drawn over the Find bar.
+  expect(within(screen.getByRole("status", { name: "Task updates" })).getByText("A task closed")).toHaveClass("sr-only");
   await user.click(panel.getByRole("button", { name: "Send" }));
   expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "keep A" }]);
   act(() => a.frame({ type: "managed_prompt_queued", id: 1 }));
-  expect(within(panel.getByRole("log")).getByText("Queued by Bridge.")).toBeVisible();
+  expect(within(panel.getByRole("log")).getByText("Sent.")).toBeVisible();
   expect(a.closed).toBe(false);
   expect(open).toHaveBeenCalledTimes(3);
 });
@@ -458,7 +460,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
     child.onclose?.({ code: 4001 });
   });
   expect(screen.getByText("reply after stopped snapshot")).toBeVisible();
-  expect(within(screen.getByRole("log")).getByText("Queued by Bridge.")).toBeVisible();
+  expect(within(screen.getByRole("log")).getByText("Sent.")).toBeVisible();
   expect(peer.closed).toBe(false);
   expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
   expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");
@@ -736,13 +738,13 @@ it("offers Language only in Settings, in every managed state, without touching t
   const user = userEvent.setup();
   const { sockets, open, management } = managed();
   const settingsRoundTrip = async () => {
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Language" })).toBeNull();
     const before = sockets.size;
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(screen.getByRole("tab", { name: "Language & display" }));
-    expect(screen.getByRole("combobox", { name: "Language" })).toBeVisible();
+    expect(screen.getByRole("radiogroup", { name: "Language" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Customize" }));
-    expect(screen.queryByRole("combobox", { name: "Language" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Language" })).toBeNull();
     expect(sockets.size).toBe(before);
   };
   const view = render(<ManagedApp token={null} open={open} />);
@@ -1319,6 +1321,8 @@ it("tab status after an approval: Deny then a clean end is 'Not done' ✕, Stop 
   expect(document.body.textContent).not.toMatch(/✓\s*Stopped|✓\s*Not done/);
 });
 
+const asked = (invoke: { mock: { calls: unknown[][] } }) => invoke.mock.calls.filter(([command]) => command !== "preferences_notice");
+
 it("#277: a turn that ends in the background asks for one notification, and its click opens that task", async () => {
   const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
   const invoke = vi.fn().mockResolvedValue(41);
@@ -1334,10 +1338,10 @@ it("#277: a turn that ends in the background asks for one notification, and its 
     act(() => task.onopen?.());
     // Focused: the in-app markers are enough, nothing reaches the desktop.
     await act(async () => { task.frame({ type: "turn_started" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
-    expect(invoke).not.toHaveBeenCalled();
+    expect(asked(invoke)).toHaveLength(0);
     focused = false;
     await act(async () => { task.frame({ type: "turn_started" }); task.frame({ type: "turn_ended", stop_reason: "failed" }); });
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(asked(invoke)).toHaveLength(1);
     expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "problem", number: 2, lang: "en" });
     expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true");
     // An id this page never got does nothing; the minted one opens task 2.
@@ -1349,4 +1353,16 @@ it("#277: a turn that ends in the background asks for one notification, and its 
     hasFocus.mockRestore();
     delete w.__TAURI_INTERNALS__;
   }
+});
+
+it("#366: a starting task's tab says Starting in words, once for the eyes and once for the ears", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
+  const tab = screen.getByRole("tab", { name: /^Task 1/ });
+  const visible = [...tab.querySelectorAll("span[aria-hidden=true]")].find((node) => node.textContent === "Starting");
+  expect(visible).toBeDefined();
+  expect(tab).toHaveAccessibleName(/, Starting$/);
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect([...screen.getByRole("tab", { name: /^Task 1/ }).querySelectorAll("span[aria-hidden=true]")].some((node) => node.textContent === "Starting")).toBe(false);
 });

@@ -12,6 +12,11 @@ describe("i18n", () => {
   it.each(OFFERED.filter((lang) => lang !== "th"))("has exactly the English keys in offered %s", (lang) => {
     expect(Object.keys(resources[lang].translation).sort()).toEqual(Object.keys(en).sort());
   });
+  it("words the prompt receipt without naming the bridge or a queue (#366)", () => {
+    for (const key of ["chat.prompt_pending", "chat.prompt_queued", "chat.prompt_unknown"]) {
+      expect((en as Record<string, string>)[key], key).not.toMatch(/Bridge|queue/i);
+    }
+  });
   it("registers every wire language and offers only registered wire languages", () => {
     for (const lang of OFFERED) expect(PREFERENCE_LANGUAGES).toContain(lang);
     for (const lang of PREFERENCE_LANGUAGES) expect(resources).toHaveProperty(lang);

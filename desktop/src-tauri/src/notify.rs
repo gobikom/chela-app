@@ -14,8 +14,18 @@
 //! (`wait_for_response`, which blocks until the banner is clicked or closed); at most
 //! [`MAX_TRACKED`] such threads exist, later notifications are shown untracked. A click brings
 //! the chat window forward and hands the page only a Rust-minted integer id.
+//!
+//! Two more chat-window commands (#366) belong to the Settings toggle. `notify_test` posts one
+//! fixed test notice right after the user turns notifications on; unlike `notify_attention` it
+//! does not need the window to be unfocused or the saved toggle to be on, because it is an
+//! explicit user action, and it is rate-limited ([`TEST_COOLDOWN`]). `open_notification_settings`
+//! opens the macOS Notifications pane through a compile-time URL. Neither can tell whether the
+//! system really shows notices: `notify-rust` on macOS has no authorization query, so the page
+//! only ever says a test notice was attempted (never that notices work).
 use serde::Deserialize;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{Manager, Runtime, WebviewWindow};
 
 /// Off, focused, or (for the UI) otherwise not shown: never an error the person sees.
@@ -67,6 +77,64 @@ pub(crate) fn text(kind: Kind, lang: Lang, n: u8) -> (&'static str, String) {
         (Kind::Problem, Lang::ZhHans) => format!("任务 {n} 尚未完成就停止了。"),
     };
     (TITLE, body)
+}
+
+/// The fixed body of the test notice (#366), in the page's language. Nothing is substituted.
+pub(crate) fn test_text(lang: Lang) -> (&'static str, &'static str) {
+    let body = match lang {
+        Lang::En => "This is a test notice from chela app.",
+        Lang::Th => "นี่คือการแจ้งเตือนทดสอบจาก chela app",
+        Lang::Ja => "chela アプリからのテスト通知です。",
+        Lang::ZhHans => "这是来自 chela 应用的测试通知。",
+    };
+    (TITLE, body)
+}
+
+/// The least time between two test notices: a flipped toggle cannot flood Notification Center.
+pub(crate) const TEST_COOLDOWN: Duration = Duration::from_secs(3);
+/// When the last test notice was requested.
+static LAST_TEST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How a test notice ended: a closed set of fixed words, so the page can require one (#366).
+/// `notify-rust` on macOS submits the notice when its handle is dropped and discards the error, so
+/// the best the app can say is that it tried; it can never say the system showed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestOutcome {
+    /// Handed over; the page may not claim more.
+    Attempted,
+    /// Handed over, and the page may offer the system notification settings (macOS).
+    AttemptedSettings,
+    /// The notification service refused the request itself.
+    Unavailable,
+}
+
+/// The decision for a test notice: `Ok(Attempted | AttemptedSettings)` it was handed to the OS,
+/// `Ok(Unavailable)` the OS refused it (fixed log line); `Err(NOT_SHOWN)` still cooling.
+pub(crate) fn decide_test(
+    shell: &impl Shell,
+    last: &Mutex<Option<Instant>>,
+    now: Instant,
+    lang: Lang,
+) -> Result<TestOutcome, &'static str> {
+    {
+        let mut last = last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|at| now.saturating_duration_since(at) < TEST_COOLDOWN) {
+            return Err(NOT_SHOWN);
+        }
+        *last = Some(now);
+    }
+    let (title, body) = test_text(lang);
+    match shell.post(title, body.to_owned(), None) {
+        Ok(()) if cfg!(target_os = "macos") => Ok(TestOutcome::AttemptedSettings),
+        Ok(()) => Ok(TestOutcome::Attempted),
+        Err(()) => {
+            crate::stop_log::warning("chela-app: a test notification could not be shown\n".into());
+            Ok(TestOutcome::Unavailable)
+        }
+    }
 }
 
 /// The script a click evaluates in the chat window: only the integer is interpolated.
@@ -305,6 +373,62 @@ pub async fn notify_attention(
         number,
         lang,
     )
+}
+
+/// Posts one fixed test notice for the Settings toggle; see the module docs.
+#[tauri::command]
+pub async fn notify_test(window: WebviewWindow, lang: Lang) -> Result<TestOutcome, &'static str> {
+    let url = window.url().ok();
+    if let Err(why) =
+        crate::picker::authorize(window.label(), url.as_ref(), crate::picker::granted())
+    {
+        crate::stop_log::warning(format!("chela-app: test notification refused ({why:?})\n"));
+        return Err(FAILED);
+    }
+    decide_test(&Live { window: &window }, &LAST_TEST, Instant::now(), lang)
+}
+
+/// The macOS Notifications pane. A compile-time literal: nothing from the page reaches `open`.
+#[cfg(target_os = "macos")]
+const SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+
+/// Opens the system notification settings (macOS only). The page sends nothing.
+#[tauri::command]
+pub async fn open_notification_settings(window: WebviewWindow) -> Result<(), &'static str> {
+    let url = window.url().ok();
+    if let Err(why) =
+        crate::picker::authorize(window.label(), url.as_ref(), crate::picker::granted())
+    {
+        crate::stop_log::warning(format!(
+            "chela-app: notification settings refused ({why:?})\n"
+        ));
+        return Err(FAILED);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let opened = tauri::async_runtime::spawn_blocking(|| {
+            std::process::Command::new("/usr/bin/open")
+                .arg(SETTINGS_URL)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+        .await
+        .unwrap_or(false);
+        if opened {
+            Ok(())
+        } else {
+            crate::stop_log::warning(
+                "chela-app: notification settings could not be opened\n".into(),
+            );
+            Err("open_failed")
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("unsupported")
+    }
 }
 
 #[cfg(test)]

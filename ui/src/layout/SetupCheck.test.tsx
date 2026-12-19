@@ -60,18 +60,18 @@ it("ends Checking on a native host whose snapshots omit setup check, but accepts
   expect(panel().getByText("Checking…")).toBeVisible();
   act(() => manager.onopen?.());
   expect(panel().getByText("Checking…")).toBeVisible();
-  expect(panel().queryByText(/Checked when chela app started/)).toBeNull();
+  expect(panel().queryByText(/These checks ran when chela app started/)).toBeNull();
 
   act(() => manager.frame(snapshot));
   expect(panel().queryByText("Checking…")).toBeNull();
   expect(panel().getByText("Setup check results aren't available.")).toBeVisible();
-  expect(panel().queryByText(/Checked when chela app started/)).toBeNull();
+  expect(panel().queryByText(/These checks ran when chela app started/)).toBeNull();
   expect(panel().getByText("chela app is connected.")).toBeVisible();
 
   act(() => manager.frame(withChecks));
   expect(panel().getAllByRole("listitem")).toHaveLength(5);
-  expect(panel().getByText(/Checked when chela app started/)).toBeVisible();
-  expect(invoke).not.toHaveBeenCalled();
+  expect(panel().getByText(/These checks ran when chela app started/)).toBeVisible();
+  expect(invoke.mock.calls.filter(([command]) => command !== "preferences_notice")).toHaveLength(0);
 });
 
 it("shows Checking, not unavailable, before the first snapshot, then the real state", async () => {
@@ -123,8 +123,10 @@ it("shows five passing rows in order, then translates the open panel to Thai", a
   await setup();
   expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["AI services", "Safety", "Language & display", "Setup check", "About"]);
   expect(panel().getByText("chela 1.51.0 works with this app.")).toBeVisible();
-  expect(panel().getAllByText("Passed:")).toHaveLength(5);
-  expect(panel().queryByRole("button")).toBeNull();
+  // The sign-in row is information, not a pass: four passes and one Info.
+  expect(panel().getAllByText("Passed:")).toHaveLength(4);
+  expect(panel().getAllByText("Info:")).toHaveLength(1);
+  expect(panel().getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again"]);
   await act(() => i18n.changeLanguage("th"));
   const rows = panel().getAllByRole("listitem");
   const expected = [th["setup_check.chela.works"].replace("{{version}}", "1.51.0"), th["setup_check.config.complete"],
@@ -148,7 +150,8 @@ it("keeps launch facts on socket close and updates the live connection row", asy
   const before = panel().getAllByRole("listitem").slice(0, 4).map((row) => row.textContent);
   act(() => manager.close());
   expect(panel().getByText("chela app lost its connection.")).toBeVisible();
-  expect(panel().queryByRole("status")).toBeNull();
+  // The panel's only live region is Check again's, and it stays empty: the notice above announces the connection.
+  expect(panel().queryAllByRole("status").every((region) => region.textContent === "")).toBe(true);
   expect(screen.getAllByRole("status").filter((notice) => notice.textContent?.includes("Reconnecting to task controls…"))).toHaveLength(1);
   expect(panel().getAllByRole("listitem").slice(0, 4).map((row) => row.textContent)).toEqual(before);
 });
@@ -169,6 +172,8 @@ it("warns for the visible task's sign-in failure; the button only selects and fo
   await user.tab();
   expect(screen.getByRole("tabpanel", { name: "Setup check" })).toHaveFocus();
   await user.tab();
+  expect(panel().getByRole("button", { name: "Check again" })).toHaveFocus();
+  await user.tab();
   expect(button).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(screen.getByRole("tabpanel", { name: "AI services" })).toBeVisible();
@@ -187,7 +192,7 @@ it("shows warnings and failure hints without destructive advice; passes axe", as
   expect(panel().getByText("If the setup window opens next time, follow its steps to review your settings.")).toBeVisible();
   expect(panel().getByText("Reopen chela app. If the setup window opens, choose an existing work folder.")).toBeVisible();
   expect(panel().getByText("Problem:")).toBeInTheDocument();
-  expect(panel().queryByRole("button")).toBeNull();
+  expect(panel().getAllByRole("button").map((button) => button.textContent)).toEqual(["Check again"]);
   await expectNoA11yViolations(document.body);
 });
 
@@ -213,4 +218,62 @@ it("rejects a frame with a synthetic marker in each diagnostic string field and 
   expect(manager.closed).toBe(true);
   expect(panel().getByText("chela 1.51.0 works with this app.")).toBeVisible();
   expect(document.body).not.toHaveTextContent(marker);
+});
+
+it("shows the sign-in row as information with a neutral icon, never the green tick (#366 item 6)", async () => {
+  await setup();
+  const row = panel().getAllByRole("listitem")[2]!;
+  expect(row).toHaveTextContent("Info:");
+  expect(row).not.toHaveTextContent("Passed:");
+  const icon = row.querySelector("span[aria-hidden=true]")!;
+  expect(icon.className).toContain("text-muted");
+  expect(icon.className).not.toContain("text-ok");
+  const checkMark = document.createElement("div");
+  checkMark.innerHTML = '<svg></svg>';
+  // The other passing rows keep the tick; this one must not share its drawing.
+  const passing = panel().getAllByRole("listitem")[0]!.querySelector("span[aria-hidden=true] svg")!.innerHTML;
+  expect(icon.querySelector("svg")!.innerHTML).not.toBe(passing);
+});
+
+it("Check again runs the host recheck, announces the result and ignores a second click while busy (#366 item 5)", async () => {
+  let finish: () => void = () => {};
+  const invoke = vi.fn((command: string) => command === "recheck_setup" ? new Promise<void>((resolve) => { finish = resolve; }) : Promise.resolve(null));
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const view = await settings(withChecks);
+  await view.user.click(screen.getByRole("tab", { name: "Setup check" }));
+  await view.user.click(panel().getByRole("button", { name: "Check again" }));
+  const busy = panel().getByRole("button", { name: "Checking…" });
+  expect(busy).toHaveAttribute("aria-disabled", "true");
+  await view.user.click(busy);
+  expect(invoke.mock.calls.filter(([command]) => command === "recheck_setup")).toHaveLength(1);
+  await act(async () => finish());
+  expect(await panel().findByText("Checked again.")).toHaveAttribute("role", "status");
+  expect(panel().getByRole("button", { name: "Check again" })).not.toHaveAttribute("aria-disabled", "true");
+});
+
+it("the Check again result region exists, empty and not display:none, before any result (so it is announced)", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  const view = await settings(withChecks);
+  await view.user.click(screen.getByRole("tab", { name: "Setup check" }));
+  const regions = panel().getAllByRole("status").filter((region) => region.textContent === "" && region.closest("div")?.querySelector("button"));
+  expect(regions.length).toBeGreaterThan(0);
+  for (const region of regions) expect(region.className).not.toMatch(/(^|\s)(empty:)?hidden(\s|$)/);
+});
+
+it("a failed Check again says so in fixed words and can be retried", async () => {
+  const invoke = vi.fn((command: string) => command === "recheck_setup" ? Promise.reject("failed") : Promise.resolve(null));
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const view = await settings(withChecks);
+  await view.user.click(screen.getByRole("tab", { name: "Setup check" }));
+  await view.user.click(panel().getByRole("button", { name: "Check again" }));
+  expect(await panel().findByText("Couldn't check again. Try again in a moment.")).toBeVisible();
+  await view.user.click(panel().getByRole("button", { name: "Check again" }));
+  await vi.waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === "recheck_setup")).toHaveLength(2));
+});
+
+it("has no Check again button before the first results", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  const { user } = await settings();
+  await user.click(screen.getByRole("tab", { name: "Setup check" }));
+  expect(panel().queryByRole("button", { name: "Check again" })).toBeNull();
 });

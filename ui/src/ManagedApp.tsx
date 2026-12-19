@@ -7,6 +7,7 @@ import { ModelCatalogProvider } from "./layout/model-choice";
 import { Palette } from "./layout/Palette";
 import { PreferencesProvider } from "./layout/preferences";
 import { PreferenceSaveNotice } from "./layout/SaveNotice";
+import { PrefsResetNotice } from "./layout/PrefsResetNotice";
 import { SafetyModeProvider } from "./layout/safety";
 import { SetupCheckContext } from "./layout/SetupCheck";
 import { Button } from "./ui/Button";
@@ -57,6 +58,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         ].filter(Boolean).join(" ")}
       </p>
       <PreferenceSaveNotice />
+      <PrefsResetNotice />
       {state.status === "failed" && (
         <div className="shrink-0 px-5 pb-1">
           <Button variant="ghost" onClick={() => {

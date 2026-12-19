@@ -92,7 +92,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     // The wire can carry languages that are not offered in the UI yet.
     const language = preferences.language;
     if (!touched.current.has("language") && isOffered(language)) {
-      void i18n.changeLanguage(language).catch((error: unknown) => console.warn("language change failed", error));
+      void i18n.changeLanguage(language).catch(() => console.warn("language change failed"));
       try {
         localStorage.setItem("lang", language); // in-session cache only
       } catch {

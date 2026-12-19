@@ -173,38 +173,165 @@ fn classifies_missing_read_only_refused_and_shared_folders() {
     assert_eq!(folder_now(&path), FolderCode::Shared);
 }
 
-#[tokio::test(start_paused = true)]
-async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
-    let (started, started_rx) = tokio::sync::oneshot::channel();
-    let (release, wait) = std::sync::mpsc::channel::<()>();
-    let check = tokio::spawn(bounded_folder(move || {
-        started.send(()).unwrap();
-        let _ = wait.recv();
-        FolderCode::Ok
-    }));
-    started_rx.await.unwrap();
-    tokio::time::advance(folder::CHECK_TIMEOUT).await;
-    assert_eq!(check.await.unwrap(), FolderCode::Unknown);
-    drop(release);
-}
-
-#[tokio::test(start_paused = true)]
-async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
-    let (started, started_rx) = tokio::sync::oneshot::channel();
-    let (release, wait) = std::sync::mpsc::channel::<()>();
-    let check = tokio::spawn(bounded_config(move || {
-        started.send(()).unwrap();
-        let _ = wait.recv();
-        ConfigNow::Complete
-    }));
-    started_rx.await.unwrap();
-    tokio::time::advance(CONFIG_CHECK_TIMEOUT).await;
-    assert_eq!(check.await.unwrap(), ConfigNow::Unknown);
-    drop(release);
+/// A deadline the test fires itself, so no clock decides the outcome.
+async fn fired(rx: tokio::sync::oneshot::Receiver<()>) {
+    let _ = rx.await;
 }
 
 #[tokio::test]
-async fn a_failed_config_worker_is_unknown() {
-    let now = bounded_config(|| panic!("fixture worker failure")).await;
+async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
+    let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (fire, deadline) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    static SLOT: Slot = Slot::new();
+    let check = tokio::spawn(bounded(
+        &SLOT,
+        move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+            FolderCode::Ok
+        },
+        FolderCode::Unknown,
+        fired(deadline),
+        "folder",
+    ));
+    started_rx.await.unwrap();
+    fire.send(()).unwrap();
+    assert_eq!(check.await.unwrap(), FolderCode::Unknown);
+    drop(release);
+    SLOT.1.notified().await;
+}
+
+#[tokio::test]
+async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
+    let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (fire, deadline) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    static SLOT: Slot = Slot::new();
+    let check = tokio::spawn(bounded(
+        &SLOT,
+        move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+            ConfigNow::Complete
+        },
+        ConfigNow::Unknown,
+        fired(deadline),
+        "config",
+    ));
+    started_rx.await.unwrap();
+    fire.send(()).unwrap();
+    assert_eq!(check.await.unwrap(), ConfigNow::Unknown);
+    drop(release);
+    SLOT.1.notified().await;
+}
+
+#[tokio::test]
+async fn a_failed_config_worker_is_unknown_and_frees_its_slot() {
+    static SLOT: Slot = Slot::new();
+    let now = bounded(
+        &SLOT,
+        || -> ConfigNow { panic!("fixture worker failure") },
+        ConfigNow::Unknown,
+        std::future::pending(),
+        "config",
+    )
+    .await;
     assert_eq!(now, ConfigNow::Unknown);
+    // The slot says so itself when the worker has exited.
+    SLOT.1.notified().await;
+    assert!(!SLOT.occupied());
+}
+
+#[tokio::test]
+async fn a_retry_after_the_deadline_starts_no_second_worker_until_the_first_exits() {
+    use std::sync::atomic::AtomicUsize;
+    static SLOT: Slot = Slot::new();
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let run = |wait: Option<std::sync::mpsc::Receiver<()>>,
+               started: Option<tokio::sync::oneshot::Sender<()>>,
+               deadline: Option<tokio::sync::oneshot::Receiver<()>>| {
+        bounded(
+            &SLOT,
+            move || {
+                STARTED.fetch_add(1, Ordering::AcqRel);
+                if let Some(started) = started {
+                    started.send(()).unwrap();
+                }
+                if let Some(wait) = wait {
+                    let _ = wait.recv();
+                }
+                FolderCode::Ok
+            },
+            FolderCode::Unknown,
+            async move {
+                match deadline {
+                    Some(rx) => {
+                        let _ = rx.await;
+                    }
+                    None => std::future::pending().await,
+                }
+            },
+            "folder",
+        )
+    };
+    let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (fire, deadline) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let first = tokio::spawn(run(Some(wait), Some(started), Some(deadline)));
+    started_rx.await.unwrap();
+    fire.send(()).unwrap();
+    assert_eq!(first.await.unwrap(), FolderCode::Unknown);
+    // The deadline passed but the worker is still stuck: "Check again" starts nothing new.
+    assert_eq!(run(None, None, None).await, FolderCode::Unknown);
+    assert_eq!(STARTED.load(Ordering::Acquire), 1);
+    // Once the worker has exited (the slot says so), a retry runs normally.
+    release.send(()).unwrap();
+    SLOT.1.notified().await;
+    assert_eq!(run(None, None, None).await, FolderCode::Ok);
+    assert_eq!(STARTED.load(Ordering::Acquire), 2);
+}
+
+// ---- #366: "Check again" ----
+
+fn inputs() -> Option<crate::managed::SetupInputs> {
+    Some(crate::managed::SetupInputs {
+        cwd: PathBuf::from("work"),
+        version: Some(VERSION),
+    })
+}
+
+#[tokio::test]
+async fn a_recheck_without_launch_inputs_is_unavailable_and_frees_the_gate() {
+    let flag = AtomicBool::new(false);
+    let ran = recheck_with(&flag, None, |_| async { Ok(()) }).await;
+    assert_eq!(ran, Err("unavailable"));
+    assert!(!flag.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn a_second_recheck_while_one_runs_is_busy_and_the_gate_frees_afterwards() {
+    let flag = AtomicBool::new(false);
+    let (started, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let first = recheck_with(&flag, inputs(), |_| async move {
+        started.send(()).unwrap();
+        let _ = released.await;
+        Ok(())
+    });
+    let second = async {
+        // Only starts once the first run holds the gate.
+        started_rx.await.unwrap();
+        let busy = recheck_with(&flag, inputs(), |_| async { Ok(()) }).await;
+        release.send(()).unwrap();
+        busy
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first, Ok(()));
+    assert_eq!(second, Err("busy"));
+    assert!(!flag.load(Ordering::Acquire));
+    assert_eq!(
+        recheck_with(&flag, inputs(), |_| async { Err("failed") }).await,
+        Err("failed")
+    );
 }

@@ -7,18 +7,44 @@ use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        Catalog, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
+        Catalog, ChelaVersion, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
         MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE, SafetyPreference,
         SetupCheck, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady,
         TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
     },
     bots::{self, Bot},
 };
+use std::path::PathBuf;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use tokio::sync::watch;
+
+/// Why the settings were reset at launch, for the one-time notice (#366).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetNotice {
+    /// The unreadable file was kept as `preferences.json.bad`; defaults were loaded.
+    Reset,
+    /// The unreadable file could not be backed up, so nothing is saved this session.
+    NotSaved,
+}
+
+/// How a Dismiss ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Dismiss {
+    /// The notice is gone and will not come back.
+    Done,
+    /// The write failed: the notice stays.
+    Failed,
+}
+
+/// What "Check again" needs from the launch that reached readiness (#366).
+#[derive(Clone)]
+pub(crate) struct SetupInputs {
+    pub cwd: PathBuf,
+    pub version: Option<ChelaVersion>,
+}
 
 struct Session {
     listener: TaskServer,
@@ -40,6 +66,9 @@ struct Session {
     /// The stored bot profiles (#356), always valid. Saved with the rest of the record.
     bots: Vec<Bot>,
     setup_check: Option<SetupCheck>,
+    setup_inputs: Option<SetupInputs>,
+    /// The one-time "settings were reset" notice; cleared by Dismiss (#366).
+    reset_notice: Option<ResetNotice>,
 }
 
 impl Session {
@@ -222,6 +251,7 @@ impl Managed {
         // unreadable or corrupt, means this is not a first launch, so the app never nags.
         // An unreadable config folder (a load `Err`) counts as not-first-run too (D3 "never nag").
         let first_run = matches!(loaded, Some(Ok(None)));
+        let mut reset_notice = None;
         let record = match loaded {
             None | Some(Ok(None)) => Record::default(),
             Some(Ok(Some(record))) => record,
@@ -231,9 +261,11 @@ impl Managed {
                 let kept = store.as_ref().is_some_and(|s| s.keep_bad().is_ok());
                 if kept {
                     crate::stop_log::warning(preferences::PREFERENCES_KEPT.into());
+                    reset_notice = Some(ResetNotice::Reset);
                 } else {
                     crate::stop_log::warning(preferences::PREFERENCES_NOT_KEPT.into());
                     store = None;
+                    reset_notice = Some(ResetNotice::NotSaved);
                 }
                 Record::default()
             }
@@ -262,6 +294,8 @@ impl Managed {
             store,
             bots,
             setup_check: None,
+            setup_inputs: None,
+            reset_notice,
         });
         drop(session);
         if rewrite {
@@ -545,6 +579,43 @@ impl Managed {
             // Project current state, including a concurrent Close or replacement.
             self.publish(life);
         }
+    }
+
+    /// The pending reset notice, if any. Never changes state.
+    pub(crate) fn reset_notice(&self) -> Option<ResetNotice> {
+        self.session().as_ref().and_then(|s| s.reset_notice)
+    }
+
+    /// Ends the notice for good: the current preferences are written to `preferences.json`
+    /// (`preferences.json.bad` stays untouched) so the notice does not return at the next launch.
+    /// `Failed` when the write did not work or there is nowhere to write: the notice stays.
+    pub(crate) fn dismiss_reset_notice(&self) -> Dismiss {
+        let has_store = {
+            let session = self.session();
+            let Some(session) = session.as_ref().filter(|s| s.reset_notice.is_some()) else {
+                return Dismiss::Done;
+            };
+            session.store.is_some()
+        };
+        // No store (`NotSaved`): nothing can be written, so the notice cannot end for good and the
+        // banner would return at the next launch. Same answer as a failed write: the notice stays.
+        if !has_store || !self.save() {
+            return Dismiss::Failed;
+        }
+        if let Some(session) = self.session().as_mut() {
+            session.reset_notice = None;
+        }
+        Dismiss::Done
+    }
+
+    pub(crate) fn set_setup_inputs(&self, inputs: SetupInputs) {
+        if let Some(session) = self.session().as_mut() {
+            session.setup_inputs = Some(inputs);
+        }
+    }
+
+    pub(crate) fn setup_inputs(&self) -> Option<SetupInputs> {
+        self.session().as_ref().and_then(|s| s.setup_inputs.clone())
     }
 
     pub(crate) fn set_setup_check(&self, check: SetupCheck) -> bool {

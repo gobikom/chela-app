@@ -1082,3 +1082,99 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
     assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Refused);
     managed.close_listener();
 }
+
+// ---- #366 item 1: the reset notice (notice only, no Restore) ----
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    found
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_readable_or_missing_file_has_no_notice_and_adds_no_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    write(&prefs, json!({"version": 1, "language": "th"}));
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(managed.reset_notice(), None);
+    assert_eq!(names(&prefs), [FILE_NAME]);
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_file_gives_the_reset_notice_and_keeps_only_the_bad_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    fs::create_dir_all(&prefs).unwrap();
+    fs::write(prefs.join(FILE_NAME), b"not json").unwrap();
+    let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Reset));
+    assert_eq!(shown["language"], Value::Null);
+    assert_eq!(
+        fs::read(prefs.join(crate::preferences::BAD_FILE_NAME)).unwrap(),
+        b"not json"
+    );
+    // A save or a Dismiss adds nothing but the record itself.
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Done);
+    assert_eq!(managed.reset_notice(), None);
+    assert_eq!(
+        names(&prefs),
+        [FILE_NAME, crate::preferences::BAD_FILE_NAME]
+    );
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dismiss_saves_the_defaults_so_the_notice_stays_gone_next_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    fs::create_dir_all(&prefs).unwrap();
+    fs::write(prefs.join(FILE_NAME), b"not json").unwrap();
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Done);
+    managed.close_listener();
+    let (again, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(again.reset_notice(), None);
+    again.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dismiss_keeps_the_notice_when_the_write_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    fs::create_dir_all(&prefs).unwrap();
+    fs::write(prefs.join(FILE_NAME), b"not json").unwrap();
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    // A directory where the file belongs: the rename cannot replace it.
+    fs::remove_file(prefs.join(FILE_NAME)).unwrap();
+    fs::create_dir(prefs.join(FILE_NAME)).unwrap();
+    fs::write(prefs.join(FILE_NAME).join("x"), b"x").unwrap();
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Failed);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Reset));
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_file_that_cannot_be_kept_gives_the_not_saved_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("taken");
+    fs::create_dir_all(taken.join(FILE_NAME)).unwrap();
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&taken)),
+        )
+        .unwrap();
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::NotSaved));
+    // No store: nothing can be saved, so Dismiss fails and the notice stays (it would return next launch).
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Failed);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::NotSaved));
+    managed.close_listener();
+}

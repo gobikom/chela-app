@@ -41,7 +41,7 @@ it("has one h1 and four page tabs; the default tab is AI services, with no fake 
 it("Language & display: a native Language dropdown and segmented Theme and Text size controls", async () => {
   render(<AppShell><Settings /></AppShell>);
   await tab("Language & display");
-  expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
+  expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
   const theme = screen.getByRole("radiogroup", { name: "Theme" });
   expect(theme).toHaveAccessibleDescription("System follows your computer's appearance.");
   expect(within(theme).getAllByRole("radio")).toHaveLength(3);
@@ -177,7 +177,7 @@ it("renders fully in Thai", async () => {
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("ตั้งค่า");
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["บริการ AI", "ความปลอดภัย", "ภาษาและการแสดงผล", "เกี่ยวกับ"]);
   await tab("ภาษาและการแสดงผล");
-  expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
+  expect(screen.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
   expect(screen.getByRole("radiogroup", { name: "ธีม" })).toHaveAccessibleDescription(/เลือกตามเครื่อง/);
   expect(screen.getByRole("radio", { name: "ตามเครื่อง" })).toBeChecked();
   expect(screen.getByRole("radiogroup", { name: "ขนาดตัวอักษร" })).toHaveAccessibleDescription("ปรับขนาดตัวอักษรทั้งแอป");
@@ -251,4 +251,133 @@ it("Safety: nothing says the rest of the computer is protected or that chela nev
   safetyPage("choose");
   await tab("Safety");
   expect(document.body.textContent).not.toMatch(/stays protected|never works outside/i);
+});
+
+// ---- #366 item 2: the test notice and its honest status line ----
+
+function notificationsHost(answers: { test?: () => Promise<unknown>; open?: () => Promise<unknown> }) {
+  const invoke = vi.fn((command: string) => {
+    if (command === "notify_test") return (answers.test ?? (() => Promise.resolve("attempted_settings")))();
+    if (command === "open_notification_settings") return (answers.open ?? (() => Promise.resolve(undefined)))();
+    return Promise.resolve(null);
+  });
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const row = () => render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
+    <NotificationsRow />
+  </PreferencesProvider>);
+  return { invoke, row };
+}
+
+it("turning notifications on sends the test notice and says only that the app can't check delivery", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({});
+  try {
+    row();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" });
+    const line = await screen.findByText(en["settings.notifications_test_attempted_settings"]);
+    expect(line).toHaveAttribute("role", "status");
+    expect(line.textContent).not.toMatch(/working|enabled|will appear/i);
+    expect(line).toHaveTextContent("Tried to send a test notice. Didn't see it? Allow notifications for chela app in System Settings.");
+    const open = screen.getByRole("button", { name: en["settings.notifications_open"] });
+    expect(open).toBeVisible();
+    // The line and the button sit in the description column, beside the hint: one place, one muted style.
+    const hint = screen.getByText(en["settings.notifications_hint"]);
+    expect(hint.parentElement).toContainElement(line);
+    expect(hint.parentElement).toContainElement(open);
+    expect(line.className).toContain("text-muted");
+    expect(open.className).not.toMatch(/\bw-full\b/);
+    // The delivery caveat is said once, in the test line only.
+    expect(hint.textContent).not.toMatch(/can't check|system|macOS/i);
+    // Turning it off clears the line and the button.
+    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    expect(screen.queryByText(en["settings.notifications_test_attempted_settings"])).toBeNull();
+    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers the settings button only when the host says it can open them", async () => {
+  await i18n.changeLanguage("en");
+  const { row } = notificationsHost({ test: () => Promise.resolve("attempted") });
+  try {
+    row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    const line = await screen.findByText(en["settings.notifications_test_attempted"]);
+    // Platform-neutral: no macOS, and it says only what to do if the notice did not appear.
+    expect(line).toHaveTextContent("Tried to send a test notice. If you didn't see it, check your system's notification settings.");
+    expect(line.textContent).not.toMatch(/macOS|chela app|shown|working/i);
+    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a refused test notice says notices may not appear, and a failed open says so in fixed words", async () => {
+  await i18n.changeLanguage("en");
+  const refused = notificationsHost({ test: () => Promise.resolve("unavailable") });
+  try {
+    refused.row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await screen.findByText(en["settings.notifications_test_failed"]);
+    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  cleanup();
+  const failedOpen = notificationsHost({ open: () => Promise.reject("open_failed") });
+  try {
+    failedOpen.row();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await user.click(await screen.findByRole("button", { name: en["settings.notifications_open"] }));
+    expect(await screen.findByText(en["settings.notifications_open_failed"])).toBeVisible();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a cooling-down test notice (not shown) adds no line", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({ test: () => Promise.reject("notify_not_shown") });
+  try {
+    row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" }));
+    expect(document.querySelector("p[role=status]")).toBeEmptyDOMElement();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a resolved value that is not an explicit word shows no test line (an old host's `true` is not a success)", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({ test: () => Promise.resolve(true) });
+  try {
+    row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" }));
+    expect(document.querySelector("p[role=status]")).toBeEmptyDOMElement();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("the notification result region is in the accessibility tree from the first render and the switch has its own line", async () => {
+  await i18n.changeLanguage("th");
+  const { row } = notificationsHost({});
+  try {
+    row();
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+    expect(status.className).not.toMatch(/\bhidden\b|empty:hidden/);
+    // Same place in every language: the switch is beside the text, never wrapped below it.
+    const sw = screen.getByRole("switch", { name: th["settings.notifications"] });
+    expect(sw.closest("label")!.parentElement!.className).not.toMatch(/wrap/);
+  } finally {
+    vi.unstubAllGlobals();
+    await i18n.changeLanguage("en");
+  }
 });

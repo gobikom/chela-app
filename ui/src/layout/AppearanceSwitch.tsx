@@ -54,6 +54,8 @@ export function TextSizeSwitch({ labelledBy, describedBy }: { labelledBy: string
 
   return (
     <div className="ms-auto flex shrink-0 items-center gap-3">
+      {/* The sample comes first so the segmented control ends where every other row's control ends. */}
+      <span aria-hidden="true" className="whitespace-nowrap text-13 text-muted">{t("settings.text_preview")}</span>
       <div role="radiogroup" aria-labelledby={labelledBy} aria-describedby={describedBy} className="flex gap-0.5 rounded-md border border-control bg-bg p-0.5">
         {TEXT_SIZES.map((size) => (
           <label key={size} className="grid h-8 w-9 cursor-pointer place-items-center rounded-md border border-transparent text-sm text-muted motion-safe:transition-colors hover:text-fg has-[:checked]:border-control has-[:checked]:bg-raised has-[:checked]:font-semibold has-[:checked]:text-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent forced-colors:has-[:checked]:border-[Highlight]">
@@ -62,7 +64,6 @@ export function TextSizeSwitch({ labelledBy, describedBy }: { labelledBy: string
           </label>
         ))}
       </div>
-      <span aria-hidden="true" className="w-14 whitespace-nowrap text-13 text-muted">{t("settings.text_preview")}</span>
     </div>
   );
 }

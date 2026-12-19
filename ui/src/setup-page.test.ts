@@ -180,6 +180,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  delete (navigator as unknown as { platform?: string }).platform;
   delete (window as unknown as { chelaSetupRefresh?: unknown }).chelaSetupRefresh;
 });
 
@@ -1027,7 +1028,7 @@ describe("setup page: starting and other errors", () => {
       expect(byId(`${which}-pick`).getAttribute("aria-disabled"), which).toBe("true");
       expect(visible(`${which}-wait`), which).toBe(true);
       expect(text(`${which}-wait`), which).toBe("Please wait a moment, then choose again.");
-      expect(byId(`${which}-pick`).getAttribute("aria-describedby"), which).toBe(`${which}-wait`);
+      expect(byId(`${which}-pick`).getAttribute("aria-describedby"), which).toBe(which === "chela" ? "chela-wait chela-label chela-hidden-hint" : `${which}-wait ${which}-label`);
     }
     // A click while it waits is not sent.
     await click("chela-pick");
@@ -1039,7 +1040,9 @@ describe("setup page: starting and other errors", () => {
     for (const which of ["chela", "folder"]) {
       expect(byId(`${which}-pick`).getAttribute("aria-disabled"), which).toBeNull();
       expect(visible(`${which}-wait`), which).toBe(false);
-      expect(byId(`${which}-pick`).hasAttribute("aria-describedby"), which).toBe(false);
+      // The chela button keeps the hidden-folder hint (#366); the folder button has nothing to describe.
+      // The label stays as the description (and the chela button keeps the hint too); only the wait text goes.
+      expect(byId(`${which}-pick`).getAttribute("aria-describedby"), which).toBe(which === "chela" ? "chela-label chela-hidden-hint" : `${which}-label`);
     }
     await click("chela-pick");
     expect(calls("setup_pick_chela")).toBe(2);
@@ -1281,5 +1284,42 @@ describe("setup page: one ordering, the backend version", () => {
     expect(byId("failed-change").getAttribute("aria-disabled")).toBeNull();
     await click("failed-change");
     expect(visible("view-setup")).toBe(true);
+  });
+});
+
+
+describe("setup page: hidden-folder hint for the chela picker (#366 item 13)", () => {
+  const setPlatform = (value: string) => Object.defineProperty(navigator, "platform", { value, configurable: true });
+
+  it("says how to show hidden folders, with the platform's shortcut, and describes the Choose button", async () => {
+    setPlatform("MacIntel");
+    mount(setupStatus());
+    await flush();
+    expect(text("chela-hidden-hint")).toMatch(/hidden folder/);
+    expect(text("chela-hidden-hint")).toContain("⌘⇧.");
+    expect(byId("chela-pick").getAttribute("aria-describedby")).toBe("chela-label chela-hidden-hint");
+  });
+
+  it("names Ctrl+H outside macOS and translates the hint to Thai", async () => {
+    setPlatform("Linux x86_64");
+    mount(setupStatus());
+    await flush();
+    expect(text("chela-hidden-hint")).toContain("Ctrl+H");
+    expect(text("chela-hidden-hint")).not.toContain("⌘");
+    await click("lang");
+    expect(text("chela-hidden-hint")).toMatch(/โฟลเดอร์ที่ซ่อน/);
+    expect(text("chela-hidden-hint")).toContain("Ctrl+H");
+  });
+
+  it("keeps the English and Thai tables on the same keys", () => {
+    const keys = (from: string, to: string) => {
+      const start = script.indexOf(from);
+      const block = script.slice(start, script.indexOf(to, start));
+      return [...block.matchAll(/^\s{6}'([\w.]+)':/gm)].map((m) => m[1]).sort();
+    };
+    const en = keys("    en: {", "    th: {");
+    const th = keys("    th: {", "\n    }\n");
+    expect(en.length).toBeGreaterThan(50);
+    expect(th).toEqual(en);
   });
 });

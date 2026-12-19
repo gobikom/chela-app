@@ -41,12 +41,15 @@ export function resetPickerWait(): void {
   lastReturned = null;
 }
 
-/** Opens the native folder dialog. */
-export async function pickFolder(): Promise<PickResult> {
+/** Why the folder dialog opens. Closed: the desktop picks the fixed dialog title for it (no page text becomes a title). */
+export type PickPurpose = "bot_folder";
+
+/** Opens the native folder dialog. `purpose` and `lang` are closed words; the desktop chooses the fixed title text. */
+export async function pickFolder(purpose?: PickPurpose, lang?: NotifyLang): Promise<PickResult> {
   const tauri = internals();
   if (!tauri?.invoke) return { kind: "failed" };
   try {
-    const picked = await tauri.invoke("pick_folder");
+    const picked = await (purpose === undefined ? tauri.invoke("pick_folder") : tauri.invoke("pick_folder", { purpose, lang: lang ?? "en" }));
     lastReturned = Date.now();
     if (picked === null) return { kind: "cancelled" };
     return typeof picked === "string" && picked !== "" ? { kind: "picked", path: picked } : { kind: "failed" };
@@ -215,4 +218,74 @@ export async function rereadChat(id: number): Promise<ImportFileResult> {
 /** True when Refresh can work: only the desktop keeps the picked path. */
 export function canRereadChat(): boolean {
   return internals() !== undefined;
+}
+
+/** What the desktop says about a launch whose settings could not be read (#366). Closed list. */
+export type PrefsNotice = "none" | "reset" | "not_saved";
+const PREFS_NOTICES: readonly string[] = ["none", "reset", "not_saved"];
+
+/** Reads or ends the one-time "settings were reset" notice. `null`: plain web, refused, or an unknown answer. */
+export async function preferencesNotice(action: "get"): Promise<PrefsNotice | null> {
+  const tauri = internals();
+  if (!tauri?.invoke) return null;
+  try {
+    const answer = await tauri.invoke("preferences_notice", { action });
+    return typeof answer === "string" && PREFS_NOTICES.includes(answer) ? (answer as PrefsNotice) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ends the notice for good. `dismissed`: it is gone. Anything else (the desktop's own `dismiss_failed`, a refusal, an unknown answer) is `dismiss_failed`: the notice stays. */
+export async function dismissPreferencesNotice(): Promise<"dismissed" | "dismiss_failed"> {
+  const tauri = internals();
+  if (!tauri?.invoke) return "dismiss_failed";
+  try {
+    return (await tauri.invoke("preferences_notice", { action: "dismiss" })) === "dismissed" ? "dismissed" : "dismiss_failed";
+  } catch {
+    return "dismiss_failed";
+  }
+}
+
+/**
+ * Sends one fixed test notice (#366). `attempted`: the desktop handed it to the system, which is all it can know
+ * (macOS gives no answer); `settings` is true when the desktop can open the system's notification settings.
+ * `unavailable`: the notification service refused the request itself. Only an explicit closed word counts: any other
+ * resolved value is ignored. `null`: cooling down, refused, or not the desktop: nothing new to show.
+ */
+export async function notifyTest(lang: NotifyLang): Promise<{ outcome: "attempted"; settings: boolean } | { outcome: "unavailable" } | null> {
+  const tauri = internals();
+  if (!tauri?.invoke) return null;
+  try {
+    const answer = await tauri.invoke("notify_test", { lang });
+    if (answer === "attempted") return { outcome: "attempted", settings: false };
+    if (answer === "attempted_settings") return { outcome: "attempted", settings: true };
+    return answer === "unavailable" ? { outcome: "unavailable" } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Opens the system's notification settings (macOS). `false`: it could not be opened. */
+export async function openNotificationSettings(): Promise<boolean> {
+  const tauri = internals();
+  if (!tauri?.invoke) return false;
+  try {
+    await tauri.invoke("open_notification_settings");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Runs the setup checks again (config and folder only). `busy`: one is already running. */
+export async function recheckSetup(): Promise<"ok" | "busy" | "failed"> {
+  const tauri = internals();
+  if (!tauri?.invoke) return "failed";
+  try {
+    await tauri.invoke("recheck_setup");
+    return "ok";
+  } catch (error) {
+    return error === "busy" ? "busy" : "failed";
+  }
 }

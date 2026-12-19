@@ -1,14 +1,16 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
+import { resetPickerWait } from "../bridge/desktop";
 import { plusButton } from "../test/header";
+import { BotForm } from "./BotForm";
 import { BOT, BOT_TWO, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); resetPickerWait(); });
 
 const dialog = () => screen.getByRole("dialog");
 const newBot = () => document.querySelector<HTMLElement>("[data-bot-new]")!;
@@ -242,4 +244,112 @@ it("focus lands on a real element, not the page body, when the edit target is re
   expect(document.querySelector(`[data-bot="${BOT_TWO.id}"]`)).toBeNull();
   await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   expect(document.activeElement).toBeInstanceOf(HTMLElement);
+});
+
+// ---- #366 item 8: Create opens the folder dialog when no folder was chosen ----
+
+async function fillAllButFolder(user: ReturnType<typeof userEvent.setup>) {
+  await openNew(user);
+  await user.type(field(/^Name/), "Accounting bot");
+  await user.type(field(/^What it helps with/), "Sort receipts");
+}
+
+it("#366: with the native picker, Create without a folder opens the dialog and a pick creates the bot", async () => {
+  const invoke = vi.fn().mockResolvedValue("/Users/a/Accounts");
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await fillAllButFolder(user);
+  await user.click(send());
+  await waitFor(() => expect(sent("bots")).toHaveLength(1));
+  expect(invoke.mock.calls.filter(([command]) => command === "pick_folder")).toHaveLength(1);
+  // The dialog says what it asks for through closed words only; the desktop owns the title text.
+  expect(invoke).toHaveBeenCalledWith("pick_folder", { purpose: "bot_folder", lang: "en" });
+  expect(within(dialog()).queryByText(en["bots.folder_required"])).toBeNull();
+  const list = sent("bots")[0]!.bots as { folder: string }[];
+  expect(list[0]!.folder).toBe("/Users/a/Accounts");
+});
+
+it("#366: cancelling the folder dialog creates nothing and says the folder is needed", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn().mockResolvedValue(null) });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await fillAllButFolder(user);
+  await user.click(send());
+  expect(await within(dialog()).findByText(en["bots.folder_required"])).toBeVisible();
+  expect(sent("bots")).toHaveLength(0);
+  expect(within(dialog()).getByRole("button", { name: /Choose folder/ })).toHaveFocus();
+});
+
+it("#366: another missing field is asked for first: the folder dialog does not open yet", async () => {
+  const invoke = vi.fn().mockResolvedValue("/Users/a/Accounts");
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await openNew(user);
+  await user.type(field(/^Name/), "Accounting bot");
+  await user.click(send());
+  expect(within(dialog()).getByText(en["bots.role_required"])).toBeVisible();
+  expect(invoke.mock.calls.filter(([command]) => command === "pick_folder")).toHaveLength(0);
+  expect(sent("bots")).toHaveLength(0);
+});
+
+it("#366: a failed folder dialog shows the fixed picker text and creates nothing", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn().mockRejectedValue("picker_failed") });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await fillAllButFolder(user);
+  await user.click(send());
+  expect(await within(dialog()).findByText(en["newtask.picker_failed"])).toBeVisible();
+  expect(sent("bots")).toHaveLength(0);
+});
+
+it("#366: a form that became blocked or started saving while the dialog was open creates nothing", async () => {
+  for (const change of [{ blocked: "home.full" }, { saving: true }]) {
+    let resolve!: (path: string) => void;
+    const invoke = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    const onSubmit = vi.fn();
+    const props = { mode: "new" as const, preset: { name: "Accounting bot", role: "Sort receipts" }, onSubmit, onCancel: () => {} };
+    const view = render(<BotForm {...props} />);
+    await userEvent.setup().click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalled());
+    view.rerender(<BotForm {...props} {...change} />);
+    await act(async () => { resolve("/Users/a/Accounts"); });
+    await waitFor(() => expect(document.querySelector("[data-bot-folder]")).toHaveTextContent("Accounts"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    cleanup();
+    vi.unstubAllGlobals();
+    resetPickerWait(); // the next round opens the dialog again
+  }
+});
+
+it("#366: a folder dialog answering after Cancel creates nothing", async () => {
+  let resolve!: (path: string) => void;
+  const invoke = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const onSubmit = vi.fn();
+  const onCancel = vi.fn();
+  const view = render(<BotForm mode="new" preset={{ name: "Accounting bot", role: "Sort receipts" }} onSubmit={onSubmit} onCancel={onCancel} />);
+  const user = userEvent.setup();
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalled());
+  await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
+  expect(onCancel).toHaveBeenCalled();
+  await act(async () => { resolve("/Users/a/Accounts"); });
+  expect(onSubmit).not.toHaveBeenCalled();
+  view.unmount();
+});
+
+it("#366: a folder dialog answering after the form unmounted creates nothing", async () => {
+  let resolve!: (path: string) => void;
+  const invoke = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const onSubmit = vi.fn();
+  const view = render(<BotForm mode="new" preset={{ name: "Accounting bot", role: "Sort receipts" }} onSubmit={onSubmit} onCancel={() => {}} />);
+  await userEvent.setup().click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalled());
+  view.unmount();
+  await act(async () => { resolve("/Users/a/Accounts"); });
+  expect(onSubmit).not.toHaveBeenCalled();
 });

@@ -35,6 +35,7 @@ export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
           className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-13 font-medium hover:bg-ctl hover:text-fg ${visible ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}>
           <StatusIcon state={report.state} />
           <span className="min-w-0 truncate">{title}</span>
+          {report.state === "starting" && <span aria-hidden="true" className="shrink-0 text-11 text-muted">{words}</span>}
           <span className="sr-only">{`, ${words}`}</span>
         </button>
       </div>
