@@ -256,6 +256,11 @@ body:lang(zh-Hans) {
   input:checked + .switch-track::after {
     background-color: HighlightText !important;
   }
+  /* forced-color-adjust: none keeps the authored accent ring, which can fall below contrast on the forced canvas, so the
+     keyboard focus ring takes a system colour. */
+  input:focus-visible + .switch-track {
+    outline-color: CanvasText !important;
+  }
   [role="tab"].task-tab {
     border-bottom-color: transparent;
   }

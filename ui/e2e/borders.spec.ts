@@ -13,6 +13,24 @@ async function startTask(page: Page) {
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
 }
 
+/** The underline of a tab as the browser computes it. */
+const underline = (target: Locator) =>
+  target.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { color: s.borderBottomColor, width: s.borderBottomWidth, style: s.borderBottomStyle };
+  });
+
+/** Resolve a CSS system colour keyword to the rgb() string the browser computes for it. */
+const systemColor = (page: Page, keyword: string, property: "color" | "borderBottomColor" = "color") =>
+  page.evaluate(([k, prop]) => {
+    const probe = document.createElement("div");
+    probe.style.setProperty(prop === "color" ? "color" : "border-bottom-color", k);
+    document.body.appendChild(probe);
+    const value = getComputedStyle(probe)[prop];
+    probe.remove();
+    return value;
+  }, [keyword, property] as const);
+
 /** Everything a forced-colors state could differ in, as one comparable string. */
 const paint = (target: Locator, pseudo?: string) =>
   target.evaluate((el, pseudoElement) => {
@@ -22,7 +40,8 @@ const paint = (target: Locator, pseudo?: string) =>
 
 test.describe("forced colors: selected and unselected states stay distinguishable", () => {
   test.beforeEach(async ({ page }) => {
-    await page.emulateMedia({ forcedColors: "active" });
+    // reducedMotion switches the tab's border-colour transition off, so computed styles are the settled values without any timed wait.
+    await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
     await page.setViewportSize({ width: 1280, height: 800 });
     // The notification switch only exists in the desktop shell: stub its IPC the way the #277 test does.
     await page.addInitScript(() => {
@@ -38,9 +57,13 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     // Task tab: selected while its task is open, unselected once Home is open.
     const taskTab = page.getByRole("tab", { name: /^Task 1/ });
     await expect(taskTab).toHaveAttribute("aria-selected", "true");
+    const highlight = await systemColor(page, "Highlight", "borderBottomColor");
+    await expect.poll(() => underline(taskTab), "selected task tab underline").toMatchObject({ color: highlight, style: "solid", width: "2px" });
     const taskOn = await paint(taskTab);
     await page.locator('[data-task-action="new"]').click();
     await expect(taskTab).toHaveAttribute("aria-selected", "false");
+    // Unselected: the underline is no longer the Highlight system colour (polled, never a fixed wait).
+    await expect.poll(async () => (await underline(taskTab)).color, "unselected task tab underline").not.toBe(highlight);
     expect(await paint(taskTab), "task tab").not.toBe(taskOn);
 
     // Segment: Files vs Folders.
@@ -58,6 +81,11 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     await expect(display).toHaveAttribute("aria-selected", "true");
     await expect(other).toHaveAttribute("aria-selected", "false");
     expect(await paint(display), "page tab").not.toBe(await paint(other));
+    const canvas = await systemColor(page, "Canvas", "borderBottomColor");
+    const highlightPage = await systemColor(page, "Highlight", "borderBottomColor");
+    await expect.poll(() => underline(display), "selected page tab underline").toMatchObject({ color: highlightPage, style: "solid" });
+    await expect.poll(async () => (await underline(other)).color, "unselected page tab underline").toBe(canvas);
+    expect((await underline(display)).width, "selected underline width").not.toBe("0px");
 
     const input = page.getByRole("switch", { name: "Notifications in the background" });
     const track = input.locator("xpath=following-sibling::span");
@@ -69,6 +97,17 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     const onThumb = await paint(track, "::after");
     expect(onTrack, "switch track").not.toBe(offTrack);
     expect(onThumb, "switch thumb").not.toBe(offThumb);
+    // Keyboard focus ring: the switch keeps authored colours (forced-color-adjust: none), so the ring must be a system colour, not the accent.
+    await page.locator("body").click({ position: { x: 1, y: 1 } });
+    await page.keyboard.press("Tab");
+    await input.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(input).toBeFocused();
+    expect(await input.evaluate((el) => el.matches(":focus-visible")), "keyboard focus").toBe(true);
+    const canvasText = await systemColor(page, "CanvasText");
+    await expect.poll(() => track.evaluate((el) => getComputedStyle(el).outlineColor), "switch focus ring").toBe(canvasText);
+    expect(await track.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
     // Track and thumb never share a fill, on or off.
     for (const [t, th] of [[offTrack, offThumb], [onTrack, onThumb]] as const) {
       expect(JSON.parse(t)[0], "thumb vs track fill").not.toBe(JSON.parse(th)[0]);
