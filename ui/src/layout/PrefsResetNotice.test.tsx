@@ -40,11 +40,12 @@ it("a reset launch shows the one-line notice with Dismiss only", async () => {
   expect(t("prefs_reset.text")).toBe("Your app preferences couldn't be read, so defaults were loaded.");
 });
 
-it("not_saved says changes will not be saved, with Dismiss only", async () => {
-  host({ get: "not_saved" });
+it("not_saved shows only the reopen guidance: no Dismiss, since nothing can be saved this session", async () => {
+  const invoke = host({ get: "not_saved" });
   render(<PrefsResetNotice />);
   expect((await screen.findAllByText(t("prefs_reset.not_saved"))).length).toBeGreaterThan(0);
-  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(invoke).not.toHaveBeenCalledWith("preferences_notice", { action: "dismiss" });
 });
 
 it("an unknown answer shows nothing", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { hasNativePicker, notifyLang, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
@@ -64,7 +64,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   live.current = { blocked, saving };
   // Bumped when the form is cancelled or unmounted: a folder dialog answering later must not create the bot (#366).
   const epoch = useRef(0);
-  useEffect(() => () => { epoch.current += 1; }, []);
+  // Layout cleanup runs during unmount itself, before any later picker reply can land.
+  useLayoutEffect(() => () => { epoch.current += 1; }, []);
   const cancel = () => { epoch.current += 1; onCancel(); };
   const [name, setName] = useState(bot?.name ?? preset?.name ?? "");
   const [emoji, setEmoji] = useState(bot?.emoji ?? preset?.emoji ?? BOT_EMOJI[0]);

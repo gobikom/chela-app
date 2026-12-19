@@ -65,7 +65,7 @@ export function NotificationsRow() {
       <div className="flex min-w-0 grow flex-col">
         <span id={labelId}>{t("settings.notifications")}</span>
         <span id={hintId} className="text-13 text-muted">{t("settings.notifications_hint")}</span>
-        {/* Always in the accessibility tree (hidden only by sight while empty) so the result is announced when it appears. The page can only say a test was handed to the system: whether it is shown cannot be checked. */}
+        {/* Always in the accessibility tree (hidden only by sight while empty) so the result is announced when it appears. The app reports an attempt (the test was handed to the system), not delivery: whether it is shown cannot be checked. */}
         <p id={lineId} role="status" className="m-0 text-13 text-muted empty:sr-only">
           {line && t(line.kind === "attempted" ? (line.settings ? "settings.notifications_test_attempted_settings" : "settings.notifications_test_attempted") : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
         </p>
