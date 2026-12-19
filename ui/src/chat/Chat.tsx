@@ -139,7 +139,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
       {user ? <p className="sr-only">{t(who)}</p> : (
         <div className="mb-1 flex items-center gap-1.5 text-xs text-muted">
           <p className="flex items-center gap-1.5"><span aria-hidden="true" className="font-mono text-accent">❯</span>{t(who)}</p>
-          {!empty && <CopyButton label={t("copy.reply_label")} beginCopy={beginCopy}
+          {!empty && <CopyButton icon label={t("copy.reply_label")} beginCopy={beginCopy}
             getText={() => textOf(aui.message().getState())} />}
         </div>
       )}

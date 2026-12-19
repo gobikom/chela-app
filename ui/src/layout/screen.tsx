@@ -3,8 +3,8 @@ import type { ReactNode, Ref } from "react";
 export const SECTION = "lbl mb-2 mt-8";
 export const NOTE = "mt-2 text-sm text-muted";
 /** v6 `.group`: a card whose rows are separated by hairlines. */
-export const CARD = "divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card";
-export const BOX = "rounded-2xl border border-line bg-card px-4 py-3 text-sm";
+export const CARD = "divide-y divide-row-line overflow-hidden rounded-2xl border border-card-line bg-card";
+export const BOX = "rounded-2xl border border-card-line bg-card px-4 py-3 text-sm";
 
 /**
  * Page frame (v6 `.pagewrap` / `.page`): a column that scrolls on its own, a 900px page with the title and its one-line

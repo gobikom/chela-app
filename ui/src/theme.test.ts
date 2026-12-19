@@ -46,6 +46,11 @@ it("gives the checked Theme option a system-color border in forced colors withou
   expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.theme-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
 });
 
+it("keeps the selected segment and task tab visible in forced colors with system-color borders", () => {
+  expect(css).toMatch(/\.seg-option\[aria-pressed="true"\]\s*{\s*border-color: Highlight;/);
+  expect(css).toMatch(/\.task-tab\[aria-selected="true"\]\s*{\s*border-bottom-color: Highlight;/);
+});
+
 it("uses scale-aware font sizes for text (decorative glyphs use named text-icon-* sizes)", () => {
   const src = resolve(process.cwd(), "src");
   const offenders = readdirSync(src, { recursive: true, encoding: "utf8" })
@@ -93,6 +98,31 @@ describe.each([["dark", dark], ["light", light]])("%s theme contrast", (_name, p
     expect(ratio("control-border", "panel")).toBeGreaterThanOrEqual(3);
     expect(ratio("control-border", "bg")).toBeGreaterThanOrEqual(3);
     expect(contrast(color("control-border"), over("warn", 0.12, "bg"))).toBeGreaterThanOrEqual(3);
+  });
+  /** An `H S% L% / a` or `H S% L%` token composited over a solid colour. */
+  const tinted = (name: string, base: Rgb): Rgb => {
+    const m = palette.match(new RegExp(`--${name}:\\s*([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%(?:\\s*/\\s*([\\d.]+))?`));
+    if (!m) throw new Error(`token --${name} missing`);
+    const alpha = m[4] === undefined ? 1 : Number(m[4]);
+    const f = rgb([Number(m[1]), Number(m[2]) / 100, Number(m[3]) / 100]);
+    return [0, 1, 2].map((i) => f[i]! * alpha + base[i]! * (1 - alpha)) as Rgb;
+  };
+  it("keeps the off switch track at 3:1 against the card, with the white thumb readable on it (#368)", () => {
+    const track = tinted("switch-off", color("card"));
+    expect(contrast(track, color("card"))).toBeGreaterThanOrEqual(3);
+    expect(contrast([1, 1, 1], track)).toBeGreaterThanOrEqual(3);
+  });
+  it("keeps selected and unselected segment text readable and the pill distinct from its track (#368)", () => {
+    const track = tinted("seg-track", color("card"));
+    const pill = tinted("seg-pill", track);
+    // Selected label on the accent pill (1.4.3) and the pill against the unselected track (1.4.11).
+    expect(contrast(color("seg-pill-fg"), pill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color("muted"), track)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(pill, track)).toBeGreaterThanOrEqual(3);
+    for (const surface of [...SURFACES, "ctl"]) {
+      const onSurface = tinted("seg-track", color(surface));
+      expect(contrast(tinted("seg-pill", onSurface), onSurface), `pill vs track on ${surface}`).toBeGreaterThanOrEqual(3);
+    }
   });
   it("meets WCAG text contrast for body text on every surface", () => {
     for (const surface of ["bg", "panel", "raised"]) expect(ratio("fg", surface)).toBeGreaterThanOrEqual(4.5);

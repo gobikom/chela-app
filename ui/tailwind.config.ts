@@ -50,6 +50,12 @@ export default {
         line: "hsl(var(--line))",
         line2: "hsl(var(--line2))",
         control: "hsl(var(--control-border))",
+        "card-line": "hsl(var(--line-card))",
+        "row-line": "hsl(var(--line-row))",
+        seg: "hsl(var(--seg-track))",
+        "seg-pill": "hsl(var(--seg-pill))",
+        "seg-pill-fg": "hsl(var(--seg-pill-fg))",
+        "switch-off": "hsl(var(--switch-off))",
         accent: "hsl(var(--accent))",
         "accent-fg": "hsl(var(--accent-fg))",
         "accent-t": "hsl(var(--accent-t))",
@@ -58,6 +64,7 @@ export default {
         ok: "hsl(var(--ok))",
       },
       // Deliberately overrides `rounded-md` everywhere to the theme radius (10px), so no per-file churn.
+      boxShadow: { seg: "var(--seg-shadow)" },
       borderRadius: { md: "var(--radius)" },
       fontFamily: {
         // v6 stack: system UI for Latin, then Thai faces; the bundled Noto Sans Thai is the guaranteed fallback.

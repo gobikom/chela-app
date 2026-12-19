@@ -18,6 +18,13 @@
   --line: 0 0% 100% / 0.08; /* decorative borders only (v6 --line) */
   --line2: 0 0% 100% / 0.14; /* v6 --line2: control outlines that also carry a text label */
   --control-border: 0 0% 43.92%; /* #707070 boundary of a bare control, 3:1 */
+  --line-card: 0 0% 100% / 0.05; /* card hairline (#368): near-invisible edge, the surface carries the card */
+  --line-row: 0 0% 100% / 0.06; /* divider between rows inside a card */
+  --seg-track: 0 0% 100% / 0.07; /* segmented control track */
+  --seg-pill: 187.94 50% 43%; /* selected segment: the accent hue, quieter (50% saturation); 3.8:1 against the track (WCAG 1.4.11) */
+  --seg-pill-fg: 190.5 86.96% 9.02%; /* selected segment label (= --accent-fg), 4.7:1 on the pill */
+  --seg-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+  --switch-off: 0 0% 100% / 0.35; /* off switch track: 3.2:1 against --card */
   --accent: 187.94 85.71% 53.33%; /* #22d3ee chela cyan */
   --accent-fg: 190.5 86.96% 9.02%; /* #03242b text on cyan */
   --accent-t: 186.99 92.41% 69.02%; /* #67e8f9 cyan text on a dark or tinted surface */
@@ -52,6 +59,13 @@
   --line: 0 0% 0% / 0.08;
   --line2: 0 0% 0% / 0.16;
   --control-border: 60 2.81% 49.5%;
+  --line-card: 0 0% 0% / 0.05;
+  --line-row: 0 0% 0% / 0.06;
+  --seg-track: 0 0% 0% / 0.06;
+  --seg-pill: 192.92 82.28% 29.5%;
+  --seg-pill-fg: 0 0% 100%;
+  --seg-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+  --switch-off: 0 0% 0% / 0.44; /* 3.2:1 against white --card */
   --accent: 192.92 82.28% 29.5%;
   --accent-fg: 0 0% 100%;
   --accent-t: 194.37 69.57% 27.06%;
@@ -77,6 +91,13 @@
     --line: 0 0% 0% / 0.08;
     --line2: 0 0% 0% / 0.16;
     --control-border: 60 2.81% 49.5%;
+    --line-card: 0 0% 0% / 0.05;
+    --line-row: 0 0% 0% / 0.06;
+    --seg-track: 0 0% 0% / 0.06;
+    --seg-pill: 192.92 82.28% 29.5%;
+  --seg-pill-fg: 0 0% 100%;
+    --seg-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+    --switch-off: 0 0% 0% / 0.44; /* 3.2:1 against white --card */
     --accent: 192.92 82.28% 29.5%;
     --accent-fg: 0 0% 100%;
     --accent-t: 194.37 69.57% 27.06%;
@@ -115,6 +136,28 @@ body {
 
 [role="tab"]:focus-visible {
   outline-offset: -2px;
+}
+
+/* Page tabs: a rounded ring outside the box so it never covers the selected underline. */
+[role="tab"].page-tab:focus-visible {
+  border-radius: 6px 6px 0 0;
+  outline-offset: 1px;
+}
+
+/* Task tabs (header): the 2px underline is the tab's own bottom border, flush with the header line. The ring sits just
+   above it, inside the tab box (a scroll strip would clip an outside ring), so the two cues stay separate. */
+[role="tab"].task-tab:focus-visible {
+  outline-offset: -4px;
+}
+
+/* Reserve the width of the bold selected label so choosing a tab never shifts its neighbours. */
+.page-tab-label::after {
+  content: attr(data-label);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 600;
 }
 
 /* Thai: v6 stack (IBM Plex Sans Thai first) and looser leading; letter-spacing pulls vowels and tone marks away from their consonants. */
@@ -184,6 +227,45 @@ body:lang(zh-Hans) {
 @media (forced-colors: active) {
   .theme-option:has(input:checked) {
     border-color: Highlight;
+  }
+  /* The pill fill is dropped in forced colors, so the selected segment (Changes view) keeps a border and the selected
+     task tab a real bottom border instead of its accent colour. */
+  .seg-option[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+  [role="tab"].page-tab {
+    border-bottom-color: Canvas;
+  }
+  [role="tab"].page-tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
+  }
+  /* Notification switch: authored fills are dropped, so track and thumb take system colours. Off = ButtonFace track with a
+     ButtonText outline and thumb; on = Highlight track with a HighlightText thumb (the thumb also moves). */
+  .switch-track {
+    forced-color-adjust: none;
+    background-color: ButtonFace !important;
+    border-color: ButtonText !important;
+  }
+  .switch-track::after {
+    background-color: ButtonText !important;
+  }
+  input:checked + .switch-track {
+    background-color: Highlight !important;
+    border-color: Highlight !important;
+  }
+  input:checked + .switch-track::after {
+    background-color: HighlightText !important;
+  }
+  /* forced-color-adjust: none keeps the authored accent ring, which can fall below contrast on the forced canvas, so the
+     keyboard focus ring takes a system colour. */
+  input:focus-visible + .switch-track {
+    outline-color: CanvasText !important;
+  }
+  [role="tab"].task-tab {
+    border-bottom-color: transparent;
+  }
+  [role="tab"].task-tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
   }
 }
 

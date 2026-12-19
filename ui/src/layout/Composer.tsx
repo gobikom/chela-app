@@ -28,7 +28,7 @@ export function SkillsChip() {
   const { show } = useSection();
   return (
     <TipButton label={t("home.skills_hint")} side="above-start" data-chip="skills" onActivate={() => show("skills", { focusHeading: true })}
-      className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-[9px] px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg">
+      className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg">
       <span aria-hidden="true" className="font-mono text-accent-t">/</span>
       {t("home.skills")}
     </TipButton>
@@ -64,7 +64,7 @@ type Props = {
 function BotChip({ emoji, name, onClear, disabled }: { emoji: string; name: string; onClear: () => void; disabled: boolean }) {
   const { t } = useTranslation();
   return (
-    <span data-chip="bot" className="inline-flex min-h-[30px] max-w-full items-center rounded-[9px] border border-accent/45 bg-accent/[.08]">
+    <span data-chip="bot" className="inline-flex min-h-[30px] max-w-full items-center rounded-md border border-accent/45 bg-accent/[.08]">
       <span className="flex min-w-0 items-center gap-1.5 ps-2.5 text-12.5 font-semibold text-fg">
         <span aria-hidden="true">{emoji}</span>
         <bdi dir="auto" className="block min-w-0 max-w-[200px] truncate">{name}</bdi>

@@ -236,7 +236,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
         className="mx-auto flex w-full max-w-[520px] flex-col gap-[22px] px-4 pb-[72px] pt-10"
       >
         <div className="flex flex-col items-center gap-3.5 text-center">
-          <span aria-hidden="true" className="grid h-14 w-14 place-items-center rounded-[17px] bg-accent font-mono text-icon-30 font-extrabold text-accent-fg shadow-[0_0_48px_-6px_rgba(34,211,238,.45)]">❯</span>
+          <span aria-hidden="true" className="grid h-14 w-14 place-items-center rounded-[17px] bg-accent font-mono text-icon-30 font-extrabold text-accent-fg shadow-[0_0_48px_-6px_hsl(var(--accent)/.45)]">❯</span>
           <p id={labelId} className="sr-only">{t("welcome.label")}</p>
           <p id={stepId} className="sr-only">{t("welcome.step", { n: step + 1 })}</p>
           <div className="flex flex-col gap-1">
@@ -267,7 +267,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
             <>
               {providers.length === 0 && <p className="text-sm text-muted">{t("welcome.ai_none")}</p>}
               {accounts.length > 0 && (
-                <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+                <ul className="divide-y divide-row-line overflow-hidden rounded-2xl border border-card-line bg-card">
                   {accounts.map((provider) => <ServiceRow key={provider} provider={provider} status={null} />)}
                 </ul>
               )}
@@ -283,7 +283,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
               </button>
               <div id={keysId} hidden={!keys}>
                 {keys && (
-                  <p className="rounded-2xl border border-line bg-card px-4 py-3 text-sm text-muted">{t("ai.keys.note")}</p>
+                  <p className="rounded-2xl border border-card-line bg-card px-4 py-3 text-sm text-muted">{t("ai.keys.note")}</p>
                 )}
               </div>
               <p className="text-center text-sm text-muted">{t("welcome.ai_honest")}</p>
@@ -293,7 +293,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
             <>
               {folder !== null && (
                 <div data-welcome-folder data-unshown={folderHidden || undefined} title={folderHidden ? undefined : folder}
-                  className="flex items-center gap-3 rounded-2xl border border-line bg-card px-4 py-3.5 text-sm">
+                  className="flex items-center gap-3 rounded-2xl border border-card-line bg-card px-4 py-3.5 text-sm">
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-raised text-accent-t"><Icon name="folder" size={16} /></span>
                   {folderHidden ? (
                     <span className="font-semibold leading-snug">{t("ctx.folder_unshown")}</span>

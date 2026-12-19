@@ -8,7 +8,7 @@ import { tabStops } from "./folder";
 import { isTypingIme } from "./shortcuts";
 
 const BUTTON = "min-h-[36px] rounded-lg border border-control bg-ctl px-3.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
-const CARD = "flex h-full w-full flex-col items-start gap-1 rounded-xl border border-line2 bg-ctl p-3 text-start hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
+const CARD = "flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
 
 /**
  * Step 1 of "New bot" (#356 PR-2): a gallery of ready-made starts. Picking one only hands its fixed text to the form

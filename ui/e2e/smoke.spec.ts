@@ -739,7 +739,7 @@ test("an unfinished language pick in step 0 does not survive a reload", async ({
 
 /**
  * Non-text contrast (3:1) measured in the real page. `edge` is the colour whose contrast is wanted: an element's border, or
- * the inset bar of the selected tab. It is compared with the element's own fill ("own") or with everything behind the element,
+ * the bottom bar (2px bottom border) of the selected tab. It is compared with the element's own fill ("own") or with everything behind the element,
  * the translucent surfaces above the page composited in order ("behind"). The outer edge of a bordered control is judged
  * against "behind" (a tinted warning box, for example), not only against its own fill.
  */
@@ -761,7 +761,7 @@ async function edgeContrast(locator: import("@playwright/test").Locator, edge: "
     };
     const style = getComputedStyle(el);
     const base = mode === "own" ? flatten(el) : flatten(el.parentElement);
-    const colour = edgeKind === "border" ? parse(style.borderTopColor) : parse((style.boxShadow.match(/rgba?\([^)]*\)/g) ?? []).filter((c) => (parse(c)[3] ?? 1) > 0).pop() ?? "");
+    const colour = parse(edgeKind === "border" ? style.borderTopColor : style.borderBottomColor);
     if (colour.length < 3) throw new Error(`no ${edgeKind} colour on ${el.tagName}`);
     const [hi, lo] = [lum(over(colour, base)), lum(base)].sort((x, y) => y - x);
     return (hi! + 0.05) / (lo! + 0.05);
@@ -781,7 +781,7 @@ for (const lang of ["en", "th"] as const) {
       if (lang === "th") await useThai(page);
       // A folder name too long for the row: cut with an ellipsis, never wrapped, never scrolled.
       bridge.push({ type: "task_info", folder: LONG_FOLDER, sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt", skills: 3, connectors: 0 });
-      // The selected task tab's cue (the inset accent bar) against the tab's own fill. Measured while the task page is on.
+      // The selected task tab's cue (its 2px accent bottom border) against the tab's own fill. Measured while the task page is on.
       const tab = page.getByRole("tab", { name: lang === "en" ? /^Task 1/ : /^งาน 1/ });
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
@@ -989,7 +989,7 @@ for (const lang of ["en", "th"] as const) {
 }
 
 for (const lang of ["en", "th"] as const) {
-  test(`Changes (${lang}): the selected Files/Folders segment keeps a marker that is 3:1 against its fill and the track, even when focus has left it`, async ({ page }) => {
+  test(`Changes (${lang}): the selected Files/Folders segment is an accent pill that is 3:1 against the track, even when focus has left it`, async ({ page }) => {
     await page.setViewportSize({ width: 960, height: 640 });
     await installFakeBridge(page);
     await page.goto(MANAGED_ROUTE);
@@ -1003,20 +1003,26 @@ for (const lang of ["en", "th"] as const) {
     await page.getByRole("combobox", { name: lang === "en" ? "Task" : "งาน" }).focus();
     const ratio = (el: HTMLElement) => {
       // Computed colours may come back as rgb(...) or as color(srgb r g b) with 0-1 channels.
-      const parse = (c: string) => { const n = (c.match(/[\d.]+/g) ?? []).map(Number); return c.startsWith("color(srgb") ? n.slice(0, 3).map((v) => v * 255) : n; };
       const lum = (c: number[]) => { const f = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c[0]!) + 0.7152 * f(c[1]!) + 0.0722 * f(c[2]!); };
       const cr = (a: number[], b: number[]) => { const [x, y] = [lum(a), lum(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-      const shadow = getComputedStyle(el).boxShadow;
-      // Tailwind adds two transparent ring shadows first: take the one drawn inset.
-      const marker = parse(/(rgba?\([^)]*\)|color\([^)]*\))[^,]*inset/.exec(shadow)?.[1] ?? "");
-      if (marker.length < 3) throw new Error(`unparsed marker: ${shadow}`);
-      return { shadow, fill: cr(marker, parse(getComputedStyle(el).backgroundColor)), track: cr(marker, parse(getComputedStyle(el.parentElement!).backgroundColor)) };
+      const rgba = (c: string) => { const n = (c.match(/[\d.]+/g) ?? []).map(Number); const srgb = c.startsWith("color(srgb"); return { c: n.slice(0, 3).map((v) => (srgb ? v * 255 : v)), a: n.length > 3 ? n[3]! : 1 }; };
+      // Composite translucent backgrounds over their ancestors, as the eye (and axe) sees them.
+      const solid = (node: Element | null): number[] => {
+        if (!node) return [255, 255, 255];
+        const { c, a } = rgba(getComputedStyle(node).backgroundColor);
+        if (a >= 1) return c;
+        const under = solid(node.parentElement);
+        return c.map((v, i) => v * a + under[i]! * (1 - a));
+      };
+      const fill = solid(el);
+      const track = solid(el.parentElement);
+      return { pill: cr(fill, track), text: cr(rgba(getComputedStyle(el).color).c, fill) };
     };
     const on = await folders.evaluate(ratio);
-    expect(on.shadow, "selected segment has an inset marker").toContain("inset");
-    expect(on.fill).toBeGreaterThanOrEqual(3);
-    expect(on.track).toBeGreaterThanOrEqual(3);
-    expect(await files.evaluate((el) => getComputedStyle(el).boxShadow), "unselected has no inset marker").not.toContain("inset");
+    // The selected pill (accent fill) is the cue: 3:1 against the track, and its label is readable on it.
+    expect(on.pill).toBeGreaterThanOrEqual(3);
+    expect(on.text).toBeGreaterThanOrEqual(4.5);
+    expect((await files.evaluate(ratio)).pill, "unselected has no pill").toBeLessThan(1.2);
     await expectAxeClean(page, `segment marker ${lang}`);
   });
 }

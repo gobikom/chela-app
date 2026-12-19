@@ -15,6 +15,7 @@ import { useSaveNotesClose } from "../bots/useSaveNotesClose";
 import { buildContinuePrompt } from "../chat/continue-prompt";
 import { Chat } from "../chat/Chat";
 import { Icon } from "../ui/icons";
+import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
 import { TaskView, useChangesRegistry, useNewTaskAction, useSection } from "./AppShell";
 import { BotForm, type BotDraft, type BotPresetDraft } from "./BotForm";
@@ -752,7 +753,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   };
   const headerContent = (
     <>
-      {displayed.length > 0 && <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
+      {displayed.length > 0 && <div role="tablist" aria-label={t("tabs.label")} className={`flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] ${TASK_TAB_LIST}`}>
         {displayed.map((task, index) => {
           const selected = current?.task === task.task;
           const report = reports[task.task];
@@ -769,7 +770,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
               aria-controls={`panel-${task.task}`}
               aria-selected={on}
               title={`${title} — ${words}`}
-              className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-13 font-medium motion-safe:transition-colors hover:bg-ctl hover:text-fg ${on ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}
+              className={taskTabClass(on)}
               tabIndex={selected ? 0 : -1}
               onClick={() => { setRequested(task.task); show("tasks"); }}
               onKeyDown={(event) => {
@@ -790,7 +791,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
               }}
             >
               <StatusIcon state={state} />
-              <span className="min-w-0 truncate">{title}</span>
+              <span className="page-tab-label min-w-0 truncate" data-label={title}>{title}</span>
               {/* The grey dot alone does not say "starting": the words are for the eyes, the sr-only line below for the ears. */}
               {state === "starting" && <span aria-hidden="true" className="shrink-0 text-11 text-muted">{words}</span>}
               <span className="sr-only">{`, ${words}`}</span>

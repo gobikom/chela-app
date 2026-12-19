@@ -15,14 +15,14 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
   const [copied, setCopied] = useState(false);
   const reasonId = `${id}-reason`;
   const cautionId = `${id}-caution`;
-  const BUTTON = "min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
+  const BUTTON = "min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
   const describedBy = [!boxEmpty && reasonId, written && cautionId].filter(Boolean).join(" ") || undefined;
   return (
     <section data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2 flex flex-col gap-2 rounded-xl border border-warn/[var(--signal-border-opacity)] bg-warn/[.08] px-3.5 py-3 text-start">
       <div className="flex items-start justify-between gap-2">
         <h2 id={`${id}-title`} className="text-sm font-semibold text-warn"><span role="alert">{t(written ? "notsent.maybe_title" : "notsent.title")}</span></h2>
         <button type="button" aria-label={t("notsent.dismiss_label")} title={t("notsent.dismiss")} onClick={onDismiss} data-dismiss
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg">
           <span aria-hidden="true">×</span>
         </button>
       </div>
