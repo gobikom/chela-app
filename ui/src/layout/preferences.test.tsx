@@ -426,6 +426,38 @@ it("#369: an edit queued behind a bots write goes out when the bots write settle
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ theme: "light", notifications: true }), R2);
 });
 
+it("#369: one write is out at a time: edits made before it settles wait for it, whatever the socket would accept, then go out as one write from the new snapshot", async () => {
+  function Controls() {
+    const prefs = usePreferences()!;
+    return <>
+      <button onClick={() => prefs.change({ theme: "light" })}>Theme fixture</button>
+      <button onClick={() => prefs.change({ textSize: "s" })}>Size fixture</button>
+      <button onClick={() => prefs.change({ notifications: true })}>Notify fixture</button>
+    </>;
+  }
+  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: "m", notifications: null, modelReset: false, firstRun: false };
+  const save = vi.fn(() => "sent" as const); // a socket that would take every write
+  const R2 = "0000000000000002" as Revision;
+  const tree = (preferences: Preferences, revision: Revision, settled: number, outcome: PreferenceOutcome | null = null) => (
+    <PreferencesProvider preferences={preferences} revision={revision} settled={settled} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(host, R1, 0));
+  await go("Theme fixture");
+  await go("Size fixture");
+  await go("Notify fixture");
+  expect(save).toHaveBeenCalledTimes(1); // the theme write is out; the other two wait
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "light", textSize: "m", notifications: null }), R1);
+  // It settles (accepted) with the snapshot that holds it, and the two waiting edits go out together, from that snapshot.
+  rerender(tree({ ...host, theme: "light", language: "th" }, R2, 1, "accepted"));
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith({ language: "th", sandbox: null, model: null, theme: "light", textSize: "s", notifications: true }, R2);
+  // Nothing more goes out until that one settles too.
+  rerender(tree({ ...host, theme: "light", language: "th", textSize: "s", notifications: true }, "0000000000000003" as Revision, 1, "accepted"));
+  expect(save).toHaveBeenCalledTimes(2);
+});
+
 it("#369: the values and the base of a save come from the same render", () => {
   function Control() {
     const prefs = usePreferences()!;
