@@ -252,3 +252,89 @@ it("Safety: nothing says the rest of the computer is protected or that chela nev
   await tab("Safety");
   expect(document.body.textContent).not.toMatch(/stays protected|never works outside/i);
 });
+
+// ---- #366 item 2: the test notice and its honest status line ----
+
+function notificationsHost(answers: { test?: () => Promise<unknown>; open?: () => Promise<unknown> }) {
+  const invoke = vi.fn((command: string) => {
+    if (command === "notify_test") return (answers.test ?? (() => Promise.resolve(true)))();
+    if (command === "open_notification_settings") return (answers.open ?? (() => Promise.resolve(undefined)))();
+    return Promise.resolve(null);
+  });
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const row = () => render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
+    <NotificationsRow />
+  </PreferencesProvider>);
+  return { invoke, row };
+}
+
+it("turning notifications on sends the test notice and says only that the app can't check delivery", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({});
+  try {
+    row();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" });
+    const line = await screen.findByText(en["settings.notifications_test_sent"]);
+    expect(line).toHaveAttribute("role", "status");
+    expect(line.textContent).not.toMatch(/working|enabled|will appear/i);
+    expect(screen.getByRole("button", { name: en["settings.notifications_open"] })).toBeVisible();
+    // Turning it off clears the line and the button.
+    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    expect(screen.queryByText(en["settings.notifications_test_sent"])).toBeNull();
+    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers the settings button only when the host says it can open them", async () => {
+  await i18n.changeLanguage("en");
+  const { row } = notificationsHost({ test: () => Promise.resolve(false) });
+  try {
+    row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await screen.findByText(en["settings.notifications_test_sent"]);
+    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a refused test notice says notices may not appear, and a failed open says so in fixed words", async () => {
+  await i18n.changeLanguage("en");
+  const refused = notificationsHost({ test: () => Promise.reject("notify_failed") });
+  try {
+    refused.row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await screen.findByText(en["settings.notifications_test_failed"]);
+    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  cleanup();
+  const failedOpen = notificationsHost({ open: () => Promise.reject("open_failed") });
+  try {
+    failedOpen.row();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await user.click(await screen.findByRole("button", { name: en["settings.notifications_open"] }));
+    expect(await screen.findByText(en["settings.notifications_open_failed"])).toBeVisible();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("a cooling-down test notice (not shown) adds no line", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({ test: () => Promise.reject("notify_not_shown") });
+  try {
+    row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" }));
+    expect(document.querySelector("p[role=status]")).toBeEmptyDOMElement();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

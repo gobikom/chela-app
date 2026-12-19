@@ -1,7 +1,8 @@
-import { createContext, type ReactNode } from "react";
+import { createContext, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { SetupCheck as SetupFacts } from "../bridge/management";
 import type { ManagementState } from "../bridge/manager-client";
+import { hasNativePicker, recheckSetup } from "../bridge/desktop";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/icons";
@@ -11,7 +12,11 @@ type LinkStatus = ManagementState["status"];
 type CheckState = SetupFacts["chela"]["state"];
 export const SetupCheckContext = createContext<Pick<ManagementState, "setupCheck" | "status" | "firstSnapshotPending"> | null>(null);
 
-const ICON: Record<CheckState, { name: IconName; tint: string }> = {
+/** `info`: a fact the app cannot judge ("no problem seen"). It is not a pass, so it never gets the green tick. */
+type RowState = CheckState | "info";
+
+const ICON: Record<RowState, { name: IconName; tint: string }> = {
+  info: { name: "info", tint: "text-muted" },
   ok: { name: "check", tint: "text-ok" },
   warn: { name: "alert", tint: "text-warn" },
   fail: { name: "x", tint: "text-bad" },
@@ -24,7 +29,7 @@ const CONNECTION = {
 } as const;
 
 function CheckRow({ state, title, label, hint, children }: {
-  state: CheckState; title: string; label: string; hint?: string; children?: ReactNode;
+  state: RowState; title: string; label: string; hint?: string; children?: ReactNode;
 }) {
   const { t } = useTranslation();
   return (
@@ -53,9 +58,26 @@ export function SetupCheck({ check, status, pending, onOpenAi }: {
   const { t } = useTranslation();
   const { failure } = useVisibleTask();
   const connection = CONNECTION[status];
+  const [again, setAgain] = useState<"idle" | "busy" | "done" | "failed">("idle");
+  const checkAgain = () => {
+    if (again === "busy") return;
+    setAgain("busy");
+    // Config and folder only: the chela version belongs to the launch, so the intro says it updates on reopen.
+    void recheckSetup().then((result) => setAgain(result === "ok" ? "done" : "failed"));
+  };
   return (
     <>
       <p className={NOTE}>{t(check ? "setup_check.intro" : pending ? "setup_check.checking" : "setup_check.unavailable")}</p>
+      {check && hasNativePicker() && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button variant="ghost" aria-disabled={again === "busy"} onClick={checkAgain}>
+            {t(again === "busy" ? "setup_check.checking_again" : "setup_check.check_again")}
+          </Button>
+          <p role="status" className="text-13 text-muted empty:hidden">
+            {again === "done" ? t("setup_check.checked_again") : again === "failed" ? t("setup_check.check_again_failed") : ""}
+          </p>
+        </div>
+      )}
       {/* Explicit role keeps list semantics in Safari when Tailwind removes the bullets. */}
       <ul role="list" className={CARD}>
         {check && (() => {
@@ -70,7 +92,7 @@ export function SetupCheck({ check, status, pending, onOpenAi }: {
               <CheckRow title={t("setup_check.config.title")} state={config.state}
                 label={t(`setup_check.config.${config.code}`)}
                 hint={config.state === "ok" ? undefined : t(`setup_check.config.${config.code}_fix`)} />
-              <CheckRow title={t("setup_check.sign_in.title")} state={needsSignIn ? "warn" : signIn.state}
+              <CheckRow title={t("setup_check.sign_in.title")} state={needsSignIn ? "warn" : signIn.code === "no_problem_seen" ? "info" : signIn.state}
                 label={t(`setup_check.sign_in.${needsSignIn ? "last_task_needs_sign_in" : signIn.code}`)}
                 hint={needsSignIn ? t("setup_check.sign_in.last_task_needs_sign_in_fix") : undefined}>
                 {needsSignIn && <Button variant="ghost" className="mt-2" onClick={onOpenAi}>{t("setup_check.sign_in.open_ai")}</Button>}
