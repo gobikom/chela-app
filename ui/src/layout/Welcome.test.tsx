@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PICKER_COOLDOWN_MS, resetPickerWait } from "../bridge/desktop";
@@ -419,6 +419,37 @@ it("Get started creates the task once, in the picked folder, with the step-3 Saf
   expect(saves(management)[0]).toMatchObject({ sandbox: "read-only" });
   expect(creates(management)).toHaveLength(1);
   expect(screen.getByRole("tab", { name: /Task 2/ })).toHaveAttribute("aria-selected", "true");
+});
+
+it("a Home send in the gap after the Welcome's create receipt takes neither its folder nor its follow (by request id)", async () => {
+  stubIpc(() => Promise.resolve("/Users/a/shop2"));
+  const { management } = setup();
+  const u = await toStep2();
+  await pickIn(u);
+  await u.click(screen.getByRole("button", { name: "Continue" }));
+  await u.click(screen.getByRole("button", { name: "Get started" }));
+  const welcome = creates(management)[0]!;
+  act(() => management.frame({ type: "result", operation: "create", id: welcome.request, disposition: "accepted" }));
+  // The receipt is in, the snapshot is not: Home starts another task, in its own folder (the recent one), and sends its message.
+  const preferences = management.sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => c.type === "preferences");
+  for (const save of preferences) act(() => management.frame({ type: "result", operation: "preferences", id: save.request, disposition: "accepted" }));
+  await u.click(plusButton());
+  await u.type(screen.getByRole("textbox", { name: "Message to chela" }), "Tidy");
+  await u.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(creates(management)).toHaveLength(2));
+  const home = creates(management)[1]!;
+  act(() => management.frame({ type: "result", operation: "create", id: home.request, disposition: "accepted" }));
+  const third = "0000000000000003";
+  act(() => management.frame({
+    type: "snapshot", tasks: [{ task: second, request: welcome.request, phase: "starting" }, { task: third, request: home.request, phase: "starting" }],
+    recent_folders: ["~/shop2"], sandbox_choice: true, models: [CLAUDE, GPT], default_model: CLAUDE.id, preferences: prefs({ first_run: false }),
+  }));
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs).toHaveLength(2);
+  // Each task keeps the folder of its own start, and the later start is the one shown.
+  expect(tabs[0]).toHaveTextContent(/· shop2/);
+  expect(tabs[1]).toHaveTextContent(/· shop(?!2)/);
+  expect(tabs[1]).toHaveAttribute("aria-selected", "true");
 });
 
 it("step 2 shows a fixed label for a launch folder whose name could spoof, instead of dropping the row", async () => {

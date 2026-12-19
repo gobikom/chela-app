@@ -100,8 +100,8 @@ function Group({ group, view, showPaths, picked, onOpen }: {
     <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-1.5 pb-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2.5 px-2.5 pb-1.5 pt-3.5">
         <StatusIcon state={group.state} />
-        <h2 id={headingId} title={tabTitle(group.number, group.folder, group.name, true)} className="m-0 min-w-0 max-w-full truncate text-sm font-semibold">
-          {tabTitle(group.number, group.folder, group.name, true)}
+        <h2 id={headingId} title={tabTitle(group.number, group.folder, group.name, true, group.bot ?? null)} className="m-0 min-w-0 max-w-full truncate text-sm font-semibold">
+          {tabTitle(group.number, group.folder, group.name, true, group.bot ?? null)}
           <span className="sr-only">{`, ${stateLabel(group.state)}`}</span>
         </h2>
         <span className="text-13 text-muted">{group.readOnly ? t("safety.read_only") : t("changes.group_count", { count: total })}</span>
@@ -226,7 +226,7 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
             <label htmlFor={filterId} className="sr-only">{t("changes.task_filter")}</label>
             <Select id={filterId} value={task} onChange={(event) => setPick(event.target.value)} wrapperClassName="w-[260px] min-w-[190px]">
               <option value={ALL}>{t("changes.all_tasks")}</option>
-              {changeGroups.map((group) => <option key={group.id} value={group.id}>{tabTitle(group.number, group.folder, group.name, true)}</option>)}
+              {changeGroups.map((group) => <option key={group.id} value={group.id}>{tabTitle(group.number, group.folder, group.name, true, group.bot ?? null)}</option>)}
             </Select>
             <p role="status" className="m-0 min-w-0 text-13 text-muted">{total > 0 || somethingElse ? t("changes.total", { count: total }) : t("changes.none")}</p>
           </div>

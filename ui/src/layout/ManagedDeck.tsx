@@ -272,8 +272,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // The bot that message was started for (#356), so the new task can show it.
   const sendingBot = useRef<string | null>(null);
   const [botByTask, setBotByTask] = useState<Record<TaskId, string>>({});
-  // The folder (its name only) a task was started in: its tab shows it until the task's own report brings the real one (#368).
-  const startFolder = useRef<string | null>(null);
+  // The folder (its name only) each create was started in, by the create's request id (Welcome and Home alike), so two
+  // overlapping starts can never take each other's. A task row that carries the request takes it into `folderByTask` (#368).
+  const startFolders = useRef(new Map<string, string>());
   const [folderByTask, setFolderByTask] = useState<Record<TaskId, string>>({});
   // A task keeps its number while the app runs (#368); the tab order is a separate matter.
   const numberOf = useTaskNumbers(tasks);
@@ -313,25 +314,30 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.data === next.data && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
+      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
   }, [setReports]);
   const attentionOf = (id: TaskId) => reports[id]?.attention ?? null;
-  const folderOf = (id: TaskId): string | null => reports[id]?.folder ?? folderByTask[id] ?? null;
+  // Until the task's own info arrives (no report, or one without it) the tab shows the folder it was started in; from then on
+  // the report is the only word, and a folder it suppressed stays hidden (never the provisional alias).
+  const folderOf = useCallback((id: TaskId): string | null => {
+    const report = reports[id];
+    return report?.known ? report.folder : folderByTask[id] ?? null;
+  }, [reports, folderByTask]);
   // A task started from a bot is named by the bot in its tab, like Home; a name the person gave it wins (#366).
-  const botNameOf = (id: TaskId): string | null => {
+  const botNameOf = useCallback((id: TaskId): string | null => {
     const bot = bots?.find((candidate) => candidate.id === botByTask[id]);
     return bot && !unsafeName(bot.name) ? t("bots.task_suffix", { emoji: bot.emoji, name: bot.name }) : null;
-  };
+  }, [bots, botByTask, t]);
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { headerSlot } = useSection();
   // Each open task's changed files, in tab order: the rail badge and the Changes screen read this one registry.
   useChangesRegistry(useMemo(() => tasks.map((task) => {
     const report = reports[task.task];
-    return { id: task.task, number: numberOf(task.task), folder: report?.folder ?? folderByTask[task.task] ?? null, name: labels[task.task]?.name ?? null, state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
-  }), [tasks, reports, labels, folderByTask, numberOf]));
+    return { id: task.task, number: numberOf(task.task), folder: folderOf(task.task), name: labels[task.task]?.name ?? null, bot: botNameOf(task.task), state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
+  }), [tasks, reports, labels, folderOf, botNameOf, numberOf]));
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested && (section === "tasks" || !labels[task.task]?.hidden))
     ?? tasks.find((task) => !labels[task.task]?.hidden);
@@ -488,13 +494,18 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
 
   // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
   // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
-  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }): boolean {
+  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false): boolean {
     const model = bot
       ? (bot.model !== null && bot.model !== modelChoice.defaultModel && modelChoice.models.some((m) => m.id === bot.model) ? bot.model : null)
       : modelChoice.sendId;
-    startFolder.current = folder;
     const sent = create({
-      onRequest: (request) => { homeRequest.current = request; },
+      onRequest: (request) => {
+        // A create that is refused never gets a row: keep only the latest few, so none can pile up.
+        if (startFolders.current.size >= 8) startFolders.current.delete(startFolders.current.keys().next().value as string);
+        startFolders.current.set(request, folder);
+        follow.current = { request, known: tasksRef.current.map((task) => task.task) };
+        if (home) homeRequest.current = request;
+      },
       folder,
       ...(safetyMode === "choose" && { sandbox: sandbox ?? preset }),
       ...(model !== null && { model }),
@@ -502,36 +513,51 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (sent) createSent.current = true;
     return sent;
   }
-  // The task the Welcome starts (Get started with a picked folder) is shown once it appears.
-  const follow = useRef<TaskId[] | null>(null);
+  // The create to show once its task appears (the latest start, from the Welcome or from Home), by its request id.
+  // `known`: the tasks listed when it was sent; a create the bridge already had (duplicate) shows the next task not in it.
+  const follow = useRef<{ request: string; known: TaskId[] } | null>(null);
+  // Each started task keeps the folder it was started in until its own report brings the real one. Matched by request id
+  // alone, so it never depends on which start is being followed.
   useEffect(() => {
-    const known = follow.current;
-    if (known === null) return;
-    // Home's create is matched by its request id; the Welcome's (no message to hand over) by the next new task.
+    if (startFolders.current.size === 0) return;
+    const taken: Record<TaskId, string> = {};
+    for (const task of tasks) {
+      const started = task.request === null ? undefined : startFolders.current.get(task.request);
+      if (started === undefined) continue;
+      startFolders.current.delete(task.request as string);
+      // Never an unsafe one.
+      if (!spoofable(started)) taken[task.task] = basename(started);
+    }
+    if (Object.keys(taken).length > 0) setFolderByTask((all) => ({ ...all, ...taken }));
+  }, [tasks]);
+  useEffect(() => {
+    const followed = follow.current;
+    // Home's create is matched by its request id; so is the Welcome's (it has no message to hand over).
     const mine = sending.current !== null ? homeRequest.current : null;
-    const added = mine !== null ? tasks.find((task) => task.request === mine) : tasks.find((task) => !known.includes(task.task));
+    if (followed === null && mine === null) return;
+    const added = mine !== null ? tasks.find((task) => task.request === mine) : undefined;
+    const followedRow = followed === null ? undefined
+      : tasks.find((task) => task.request === followed.request) ?? (mine === null ? tasks.find((task) => !followed.known.includes(task.task)) : undefined);
     if (added) {
+      // A task started from Home: hand it the message Home was holding.
+      const text = sending.current!;
+      const shown = sendingShown.current;
+      sending.current = null;
+      setHomeSending(false);
+      const botId = sendingBot.current;
+      sendingBot.current = null;
+      if (botId !== null) setBotByTask((all) => ({ ...all, [added.task]: botId }));
+      // Continue in chela (shown set) leaves Home's own draft alone.
+      if (!shown) setDraft("");
+      setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
+    }
+    if (followedRow) {
       follow.current = null;
-      setRequested(added.task);
-      // Until the task's own report brings its folder, the tab shows the one it was started in (never an unsafe one).
-      const started = startFolder.current;
-      startFolder.current = null;
-      if (started !== null && !spoofable(started)) setFolderByTask((all) => ({ ...all, [added.task]: basename(started) }));
-      // A task started from Home: show it, and hand it the message Home was holding.
-      const text = sending.current;
-      if (text !== null) {
-        const shown = sendingShown.current;
-        sending.current = null;
-        setHomeSending(false);
-        const botId = sendingBot.current;
-        sendingBot.current = null;
-        if (botId !== null) setBotByTask((all) => ({ ...all, [added.task]: botId }));
-        // Continue in chela (shown set) leaves Home's own draft alone.
-        if (!shown) setDraft("");
-        setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
-      }
+      setRequested(followedRow.task);
       // Followed to the new task, wherever it was started from.
       if (sectionRef.current === "home") show("tasks");
+    } else if (added) {
+      // Home's task appeared, but a later start is the one being followed.
     } else if (!inFlight && outcome !== null && outcome !== "accepted" && outcome !== "duplicate") {
       follow.current = null;
     } else if (acceptedAt.current !== null && tasks !== acceptedAt.current && sending.current !== null) {
@@ -548,7 +574,6 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const welcomeStart = {
     available: connected && tasks.length < 2,
     start: (folder: string, sandbox: SafetyChoice | undefined) => {
-      follow.current = tasks.map((task) => task.task);
       const sent = startIn(folder, sandbox);
       if (!sent) follow.current = null;
       return sent;
@@ -587,6 +612,13 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
     });
   }, [tasks]);
+  // Once a task's own info has arrived its report is authoritative: the provisional folder is dropped, so it can never come back.
+  useEffect(() => {
+    setFolderByTask((all) => {
+      const kept = Object.entries(all).filter(([id]) => !reports[id as TaskId]?.known);
+      return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
+    });
+  }, [reports]);
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string };
   type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit" } | { kind: "remove" };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
@@ -685,12 +717,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setHomeError(null);
     acceptedAt.current = null;
     homeRequest.current = null;
-    follow.current = tasks.map((task) => task.task);
+    follow.current = null;
     sending.current = text;
     sendingShown.current = shown;
     sendingBot.current = target?.botId ?? null;
     setHomeSending(true);
-    if (!startIn(folder, target?.sandbox, target)) {
+    if (!startIn(folder, target?.sandbox, target, true)) {
       follow.current = null;
       sending.current = null;
       sendingBot.current = null;

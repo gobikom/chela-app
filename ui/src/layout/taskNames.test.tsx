@@ -92,6 +92,56 @@ it("shows the folder a task was started in while it is starting, before the task
   await waitFor(() => expect(tab(/^Task 1/)).toHaveTextContent("Task 1 · work"));
 });
 
+/** Starts a task in `/x/work`; the task is listed as starting, so its tab shows the folder it was started in. */
+async function startInWork(user: ReturnType<typeof userEvent.setup>, ctx: ReturnType<typeof managedBots>) {
+  await user.click(plusButton());
+  await user.click(screen.getByRole("button", { name: /^Folder for this task:/ }));
+  const popover = screen.getByRole("dialog", { name: "Folder for this task" });
+  await user.type(within(popover).getByRole("textbox", { name: "Or type a folder path" }), "/x/work");
+  await user.click(within(popover).getByRole("button", { name: "Use this folder" }));
+  await user.keyboard("{Escape}");
+  await user.type(box(), "Tidy{Enter}");
+  await waitFor(() => expect(ctx.sent("create")).toHaveLength(1));
+  const request = ctx.sent("create")[0]!.request;
+  ctx.accept("create", request);
+  ctx.snapshot({ tasks: [{ task: FIRST, request, phase: "starting" }] });
+  expect(tab(/^Task 1/)).toHaveTextContent("Task 1 · work");
+  ctx.snapshot({ tasks: [{ task: FIRST, request, phase: "ready" }] });
+  act(() => ctx.task(FIRST).onopen?.());
+}
+
+it("replaces the folder a task was started in by the real one its own report brings", async () => {
+  const user = userEvent.setup();
+  const ctx = managedBots({ bots: [] });
+  await startInWork(user, ctx);
+  act(() => ctx.task(FIRST).frame({ type: "task_info", folder: "/x/elsewhere", sandbox: "workspace-write", model: null, provider: "chatgpt" }));
+  await waitFor(() => expect(tab(/^Task 1/)).toHaveTextContent("Task 1 · elsewhere"));
+  expect(tab(/^Task 1/)).not.toHaveTextContent("work");
+});
+
+it("draws no folder once the report suppresses it: the provisional one never outlives the real report", async () => {
+  const user = userEvent.setup();
+  const ctx = managedBots({ bots: [] });
+  await startInWork(user, ctx);
+  act(() => ctx.task(FIRST).frame({ type: "task_info", folder: "/x/wo\u00a0rk", sandbox: "workspace-write", model: null, provider: "chatgpt" }));
+  await waitFor(() => expect(tab(/^Task 1/)).not.toHaveTextContent("work"));
+  expect(tab(/^Task 1/)).toHaveAccessibleName("Task 1, Ready");
+});
+
+it("names a bot task in Changes (group heading and task filter) like its tab: Task N · bot · folder", async () => {
+  const user = userEvent.setup();
+  const ctx = managedBots();
+  const { appear } = await startBotTask(user, ctx, FIRST);
+  appear();
+  act(() => ctx.task(FIRST).onopen?.());
+  act(() => ctx.task(FIRST).frame({ type: "task_info", folder: "/Users/somchai/Accounts-2026", sandbox: "workspace-write", model: null, provider: "chatgpt" }));
+  act(() => ctx.task(FIRST).frame({ type: "changed_files", files: ["menu.txt"], more: 0, outside: 0, unshown: 0, unlisted: false }));
+  await user.click(screen.getByRole("button", { name: /^Changes/ }));
+  const title = "Task 1 · 🧾 Accounting bot · Accounts-2026";
+  expect(await screen.findByRole("heading", { level: 2, name: new RegExp(`^${title}`) })).toBeVisible();
+  expect(screen.getByRole("option", { name: title })).toBeInTheDocument();
+});
+
 it("draws no folder for a starting task whose folder name could spoof, and never logs a name or folder", async () => {
   const logs = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
   const user = userEvent.setup();

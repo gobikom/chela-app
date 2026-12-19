@@ -15,6 +15,8 @@ export type ChangesGroup = {
   folder: string | null;
   /** Session-only display name, when set by a managed task. */
   name?: string | null;
+  /** The bot the task was started from, as its tab shows it ("🧾 Bot"), or null. */
+  bot?: string | null;
   state: TabState;
   changes: ChangedFiles | null;
   readOnly: boolean;

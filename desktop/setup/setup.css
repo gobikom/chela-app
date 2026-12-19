@@ -81,6 +81,8 @@ select.field { appearance: none; background-image: linear-gradient(45deg, transp
 /* onboarding (P0-4) layout */
 .onb { min-height: 100%; background: radial-gradient(600px 300px at 50% 10%, rgba(34, 211, 238, .07), transparent) }
 .onbin { width: 100%; max-width: 520px; margin: 0 auto; padding: 16px 16px max(40px, calc(env(safe-area-inset-bottom, 0px) + 24px)); display: flex; flex-direction: column; gap: 22px }
+/* The Save row stays at the bottom of the window (#368): content scrolls under it, so the button is never below the fold. */
+.actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px)); background: var(--bg); border-top: 1px solid var(--line) }
 .bar { display: flex; justify-content: flex-end; min-height: 28px }
 .head { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center }
 .head-text { gap: 4px }

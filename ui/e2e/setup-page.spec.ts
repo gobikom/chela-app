@@ -175,23 +175,22 @@ test("setup page: enabled control borders reach 3:1 against both sides", async (
   }
 });
 
-// The Save button must be reachable at the smallest window and at the default one, in English and in the taller Thai text:
-// scrolled to the bottom it sits fully inside the window with room below it. (The report of a cut-off button could not be
-// reproduced in Chromium; the page is made explicitly scrollable with a bottom margin and this keeps it that way.)
+// The Save button is in a sticky footer: at the smallest window and at the default one, in English and in the taller Thai text,
+// it is fully inside the viewport without scrolling (#368), and it stays there after scrolling to the end.
 for (const lang of ["en", "th"] as const) {
   for (const size of [{ width: 560, height: 740 }, { width: 440, height: 420 }, { width: 440, height: 600 }]) {
-    test(`setup page (${lang}) ${size.width}x${size.height}: the Save button can be scrolled fully into view`, async ({ page }) => {
+    test(`setup page (${lang}) ${size.width}x${size.height}: the Save button is fully in view without scrolling`, async ({ page }) => {
       await page.setViewportSize(size);
       await open(page, base, lang);
       await expect(page.locator("#view-setup")).toBeVisible();
       await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
-      await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
-      await expect.poll(async () => {
+      const inside = async () => {
         const box = await page.locator("#save").boundingBox();
-        return box ? size.height - (box.y + box.height) : -1;
-      }).toBeGreaterThanOrEqual(16);
-      const box = (await page.locator("#save").boundingBox())!;
-      expect(box.y).toBeGreaterThanOrEqual(0);
+        return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height;
+      };
+      await expect.poll(inside).toBe(true);
+      await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
+      await expect.poll(inside).toBe(true);
     });
   }
 }
