@@ -74,6 +74,10 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const queued = useRef<Set<Control> | null>(null);
   const sent = useRef<Set<Control> | null>(null);
   const applied = useRef<string | null>(null);
+  // Bumped by `adopt` so the effect below runs again even when the snapshot itself did not change.
+  const [epoch, setEpoch] = useState(0);
+  // After a restore the host's unset language is the truth: the UI language and its cache must follow it once.
+  const followUnsetLanguage = useRef(false);
   const [theme, setTheme] = useState(currentTheme);
   const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
@@ -100,7 +104,16 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
       } catch {
         // Storage can be blocked: the language still applies.
       }
+    } else if (!touched.current.has("language") && language === null && followUnsetLanguage.current) {
+      // The restored record has no language: drop the cache and show the default, like a fresh launch.
+      void i18n.changeLanguage("en").catch((error: unknown) => console.warn("language change failed", error));
+      try {
+        localStorage.removeItem("lang");
+      } catch {
+        // Storage can be blocked: the language still applies.
+      }
     }
+    followUnsetLanguage.current = false;
     // Safety is only used when the host lets a new task choose it.
     if (!touched.current.has("sandbox") && mode === "choose") setPreset(preferences.sandbox ?? DEFAULT_SAFETY);
     if (!touched.current.has("model")) {
@@ -112,7 +125,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     if (theme !== undefined) setTheme(theme);
     if (size !== undefined) setTextSize(size ?? "m");
     applyAppearance({ theme, size });
-  }, [preferences, signature, mode, i18n, setPreset, select, reset]);
+  }, [preferences, signature, epoch, mode, i18n, setPreset, select, reset]);
 
   // The catalog dropped a model the person picked (the model choice resets itself): forget it here too, so a later
   // language or Safety save does not send a dropped id.
@@ -202,6 +215,8 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     values.current = {};
     queued.current = null;
     applied.current = null;
+    followUnsetLanguage.current = true;
+    setEpoch((n) => n + 1);
     setLocalNotifications(undefined);
     setFailed([]);
     setModelPicked(false);

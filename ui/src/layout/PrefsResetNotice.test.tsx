@@ -68,10 +68,44 @@ it("Restore forgets local choices before asking the host, then announces and clo
   render(<PreferencesContext.Provider value={api(() => order.push("adopt"))}><PrefsResetNotice /></PreferencesContext.Provider>);
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
-  expect(await screen.findByText(t("prefs_reset.restored"))).toBeInTheDocument();
-  expect(order.indexOf("adopt")).toBeGreaterThan(order.indexOf("invoke:get"));
-  expect(order.indexOf("adopt")).toBeLessThan(order.indexOf("invoke:restore"));
-  expect(screen.queryByRole("button", { name: t("prefs_reset.dismiss") })).toBeNull();
+  expect((await screen.findAllByText(t("prefs_reset.restored"))).length).toBeGreaterThan(0);
+  // Local choices are forgotten only once the host's outcome is known.
+  expect(order.indexOf("adopt")).toBeGreaterThan(order.indexOf("invoke:restore"));
+  // The result stays visible, not only in the screen-reader line, until it is dismissed.
+  const visible = screen.getAllByText(t("prefs_reset.restored")).find((node) => !node.closest(".sr-only"));
+  expect(visible).toBeVisible();
+  await user.click(screen.getByRole("button", { name: t("prefs_reset.dismiss") }));
+  expect(screen.queryAllByText(t("prefs_reset.restored")).filter((node) => !node.closest(".sr-only"))).toHaveLength(0);
+});
+
+it("a restore that worked in memory but could not be saved shows a visible warning", async () => {
+  host({ get: "restorable", restore: "restored_not_saved" });
+  const adopt = vi.fn();
+  render(<PreferencesContext.Provider value={api(adopt)}><PrefsResetNotice /></PreferencesContext.Provider>);
+  await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
+  const visible = (await screen.findAllByText(t("prefs_reset.restored_not_saved"))).find((node) => !node.closest(".sr-only"));
+  expect(visible).toBeVisible();
+  expect(visible!.closest("div")!.className).toContain("text-warn");
+  expect(adopt).toHaveBeenCalledTimes(1);
+});
+
+it("a failed restore does not drop pending edits (adopt is not called)", async () => {
+  host({ get: ["restorable", "restorable"], restore: "restore_failed" });
+  const adopt = vi.fn();
+  render(<PreferencesContext.Provider value={api(adopt)}><PrefsResetNotice /></PreferencesContext.Provider>);
+  await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
+  await screen.findAllByText(new RegExp(t("prefs_reset.restore_failed")));
+  expect(adopt).not.toHaveBeenCalled();
+});
+
+it("the banner says app preferences, not settings, in every language", async () => {
+  for (const lang of ["en", "th", "ja", "zh-Hans"]) {
+    await i18n.changeLanguage(lang);
+    for (const key of ["text", "not_saved", "restored", "restored_not_saved", "restore_failed"]) {
+      if (lang === "en") expect(t(`prefs_reset.${key}`)).toMatch(/app preferences/i);
+      expect(t(`prefs_reset.${key}`)).not.toBe(`prefs_reset.${key}`);
+    }
+  }
 });
 
 it("a failed Restore keeps the notice, says so, and asks the host again", async () => {

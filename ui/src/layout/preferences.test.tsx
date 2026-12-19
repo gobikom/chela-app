@@ -447,3 +447,21 @@ it("shows no save-failure notice when the host cannot save preferences", async (
   setup(null);
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
+
+it("adopt after a restore re-applies the snapshot, and an unset restored language resets the UI language and its cache", async () => {
+  localStorage.setItem("lang", "th");
+  await i18n.changeLanguage("th");
+  const unset = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false } satisfies Preferences;
+  function Adopt() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.adopt()}>adopt</button>;
+  }
+  render(<PreferencesProvider preferences={unset} inFlight={false} saving={false} outcome={null} save={() => "sent"}><Adopt /></PreferencesProvider>);
+  // A launch with no saved language never changes the UI by itself.
+  expect(i18n.language).toBe("th");
+  expect(localStorage.getItem("lang")).toBe("th");
+  // After a restore (adopt) the host's unset language wins, even though the snapshot object did not change.
+  await userEvent.setup().click(screen.getByRole("button", { name: "adopt" }));
+  await vi.waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBeNull();
+});
