@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ClosedTask } from "../bridge/closed-tasks";
-import type { TaskId } from "../bridge/management";
+import type { Bot, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 import { HomeComposer } from "./Composer";
+import { botName, HomeBots } from "./HomeBots";
 import { TaskMenu } from "./TaskMenu";
 import { unsafeName } from "./drawable";
 import { useModelChoice } from "./model-choice";
@@ -27,7 +28,7 @@ const LOGIN_SERVICES = [
   { provider: "grok", command: "chela login grok" },
 ] as const;
 
-export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState; name?: string | null; pinned?: boolean; hidden?: boolean };
+export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState; name?: string | null; pinned?: boolean; hidden?: boolean; bot?: { emoji: string; name: string } | null };
 
 export type HomeProps = {
   /** The open tasks (at most two), in tab order. Past tasks do not exist here. */
@@ -65,6 +66,15 @@ export type HomeProps = {
   /** "Import a chat…" (#352): shown with the Earlier chats section, even when that list is empty. */
   onImportChat?: () => void;
   importing?: boolean;
+  /** The stored bots (#356); null or absent when the host cannot keep them: no Bots section then. */
+  bots?: Bot[] | null;
+  /** Bots can start a task here (Safety can be chosen). */
+  botsUsable?: boolean;
+  selectedBotId?: string | null;
+  onSelectBot?: (id: string | null) => void;
+  onNewBot?: () => void;
+  onEditBot?: (id: string) => void;
+  onRemoveBot?: (id: string) => void;
 };
 
 /**
@@ -72,7 +82,7 @@ export type HomeProps = {
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false, bots = null, botsUsable = true, selectedBotId = null, onSelectBot, onNewBot, onEditBot, onRemoveBot }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -81,6 +91,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
   const reason = useSendReason({ connected, full, busy, sending, folder, text: draft });
   // While a message is being created or handed to its task, the cards cannot replace what is held.
   const holding = sending;
+  const selectedBot = bots?.find((bot) => bot.id === selectedBotId) ?? null;
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-home>
       <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
@@ -109,11 +120,16 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         )}
         <HomeComposer value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
           onFolder={onFolder} busy={sending || busy} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
-          folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined} />
+          folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined}
+          bot={selectedBot ? { emoji: selectedBot.emoji, name: botName(selectedBot, t("bots.unshown")), onClear: () => onSelectBot?.(null) } : undefined} />
         {/* Always mounted so a refusal or the wait is announced. */}
         <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : holding ? "text-sm text-muted" : "sr-only"}>
           {error ? t(error) : sending ? t("home.sending") : ""}
         </p>
+        {bots !== null && onSelectBot && onNewBot && onEditBot && onRemoveBot && (
+          <HomeBots bots={bots} selectedId={selectedBotId} usable={botsUsable} busy={sending || busy}
+            onSelect={onSelectBot} onNew={onNewBot} onEdit={onEditBot} onRemove={onRemoveBot} />
+        )}
         <section aria-label={t("home.suggestions")} className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2.5">
           {SUGGESTIONS.map(({ key, icon }) => (
             <button key={key} type="button" data-suggest={key} aria-disabled={holding || undefined} aria-describedby={holding ? "home-error" : undefined}
@@ -199,6 +215,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                   {/* The folder name is its own clipped box, so what is cut off never sits over the words beside it. */}
                   {row.name !== null ? <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi></>
                     : row.folder === null ? row.title : <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi></>}
+                  {row.bot && !unsafeName(row.bot.name) && <span className="flex min-w-0 shrink-0 max-w-[45%]" data-task-bot> · <bdi dir="auto" className="block min-w-0 truncate">{t("bots.task_suffix", { emoji: row.bot.emoji, name: row.bot.name })}</bdi></span>}
                 </span>
                 {row.hidden && <span className="shrink-0 rounded-full bg-ctl-h px-2 py-0.5 text-xs text-text2">{t("tasks.hidden_badge")}</span>}
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{row.words}</span>

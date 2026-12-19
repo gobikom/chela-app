@@ -91,6 +91,10 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         acceptedCloses={state.acceptedCloses}
         outcome={state.outcome}
         recentFolders={state.recentFolders}
+        bots={state.bots ?? null}
+        savingBots={state.savingBots}
+        botsOutcome={state.botsOutcome}
+        saveBots={(bots) => manager?.saveBots(bots) ?? "offline"}
         create={(options) => manager?.create(options) ?? false}
         close={(task) => { manager?.closeTask(task); }}
         notice={notice}
