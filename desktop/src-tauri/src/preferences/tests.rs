@@ -573,5 +573,5 @@ fn a_failed_keep_bad_leaves_an_older_copy_intact_and_no_stage_behind() {
         .map(|e| e.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names, [BAD_FILE_NAME, FILE_NAME]);
+    assert_eq!(names, [FILE_NAME, BAD_FILE_NAME]);
 }
