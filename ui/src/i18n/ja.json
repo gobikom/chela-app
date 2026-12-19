@@ -98,7 +98,7 @@
   "settings.notifications": "バックグラウンドでの通知",
   "settings.notifications_hint": "アプリがバックグラウンドにあるときに、対応が必要なタスクがあると通知します。",
   "settings.notifications_test_attempted": "テスト通知の送信を試みました。表示されなかった場合は、システムの通知設定を確認してください。",
-  "settings.notifications_test_attempted_settings": "テスト通知の送信を試みました。通知は chela アプリがバックグラウンドにあるときだけ表示されるため、通知センターを確認してください。そこにもない場合は、システム設定で chela アプリの通知を許可してください。",
+  "settings.notifications_test_attempted_settings": "テスト通知の送信を試みました。通知のバナーは chela アプリがバックグラウンドにあるときだけ表示されるため、まず通知センターを確認してください。そこにもない場合は、システム設定で chela アプリの通知を許可してください。",
   "settings.notifications_test_failed": "システムがテスト通知を受け付けませんでした。通知が表示されない可能性があります。",
   "settings.notifications_open": "通知設定を開く",
   "settings.notifications_open_failed": "システム設定を開けませんでした。システム設定 › 通知を自分で開いてください。",
