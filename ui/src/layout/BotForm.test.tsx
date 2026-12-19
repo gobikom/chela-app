@@ -4,11 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
+import { resetPickerWait } from "../bridge/desktop";
 import { plusButton } from "../test/header";
 import { BOT, BOT_TWO, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); resetPickerWait(); });
 
 const dialog = () => screen.getByRole("dialog");
 const newBot = () => document.querySelector<HTMLElement>("[data-bot-new]")!;
@@ -242,4 +243,60 @@ it("focus lands on a real element, not the page body, when the edit target is re
   expect(document.querySelector(`[data-bot="${BOT_TWO.id}"]`)).toBeNull();
   await waitFor(() => expect(document.activeElement).not.toBe(document.body));
   expect(document.activeElement).toBeInstanceOf(HTMLElement);
+});
+
+// ---- #366 item 8: Create opens the folder dialog when no folder was chosen ----
+
+async function fillAllButFolder(user: ReturnType<typeof userEvent.setup>) {
+  await openNew(user);
+  await user.type(field(/^Name/), "Accounting bot");
+  await user.type(field(/^What it helps with/), "Sort receipts");
+}
+
+it("#366: with the native picker, Create without a folder opens the dialog and a pick creates the bot", async () => {
+  const invoke = vi.fn().mockResolvedValue("/Users/a/Accounts");
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await fillAllButFolder(user);
+  await user.click(send());
+  await waitFor(() => expect(sent("bots")).toHaveLength(1));
+  expect(invoke.mock.calls.filter(([command]) => command === "pick_folder")).toHaveLength(1);
+  expect(within(dialog()).queryByText(en["bots.folder_required"])).toBeNull();
+  const list = sent("bots")[0]!.bots as { folder: string }[];
+  expect(list[0]!.folder).toBe("/Users/a/Accounts");
+});
+
+it("#366: cancelling the folder dialog creates nothing and says the folder is needed", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn().mockResolvedValue(null) });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await fillAllButFolder(user);
+  await user.click(send());
+  expect(await within(dialog()).findByText(en["bots.folder_required"])).toBeVisible();
+  expect(sent("bots")).toHaveLength(0);
+  expect(within(dialog()).getByRole("button", { name: /Choose folder/ })).toHaveFocus();
+});
+
+it("#366: another missing field is asked for first: the folder dialog does not open yet", async () => {
+  const invoke = vi.fn().mockResolvedValue("/Users/a/Accounts");
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await openNew(user);
+  await user.type(field(/^Name/), "Accounting bot");
+  await user.click(send());
+  expect(within(dialog()).getByText(en["bots.role_required"])).toBeVisible();
+  expect(invoke.mock.calls.filter(([command]) => command === "pick_folder")).toHaveLength(0);
+  expect(sent("bots")).toHaveLength(0);
+});
+
+it("#366: a failed folder dialog shows the fixed picker text and creates nothing", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn().mockRejectedValue("picker_failed") });
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await fillAllButFolder(user);
+  await user.click(send());
+  expect(await within(dialog()).findByText(en["newtask.picker_failed"])).toBeVisible();
+  expect(sent("bots")).toHaveLength(0);
 });

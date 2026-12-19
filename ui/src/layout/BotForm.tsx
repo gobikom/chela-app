@@ -116,7 +116,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     else if (picked.kind === "wait") setPickError(PICKER_WAIT);
   }
 
-  function validate(): Errors {
+  function validate(folderValue: string = folder): Errors {
     const found: Errors = {};
     const trimmed = name.trim();
     if (trimmed === "") found.name = "bots.name_required";
@@ -129,26 +129,60 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
       if (length(rules.trim()) > BOT_CAPS.rules) found.rules = "bots.too_long";
       if (length(callMe.trim()) > BOT_CAPS.callMe) found.callMe = "bots.too_long";
     }
-    const path = folder.trim();
+    const path = folderValue.trim();
     if (path === "") found.folder = "bots.folder_required";
     else if (new TextEncoder().encode(path).length > FOLDER_LIMIT) found.folder = "bots.folder_too_long";
     else if (spoofable(path)) found.folder = "bots.folder_unsafe";
     return found;
   }
 
+  const FIELDS = ["name", "role", "personality", "rules", "callMe", "folder"] as const;
+
+  function finish(path: string) {
+    onSubmit({
+      name: name.trim(), emoji, folder: path.trim(), model: model === "" ? null : model,
+      role: role.trim(), personality: personality.trim(), rules: rules.trim(), callMe: callMe.trim(), language,
+    });
+  }
+
+  // Create with no folder yet opens the folder dialog, and a pick creates the bot: one click fewer (#366).
+  // Only the folder may be missing, so the person has already seen and filled every other field.
+  async function pickThenCreate() {
+    setPickError(null);
+    setPicking(true);
+    const picked = await pickFolder();
+    setPicking(false);
+    recheckWait();
+    if (picked.kind === "picked") {
+      setFolder(picked.path);
+      const found = validate(picked.path);
+      setErrors(found);
+      const first = FIELDS.find((field) => found[field]);
+      if (first) dialog.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
+      else finish(picked.path);
+      return;
+    }
+    if (picked.kind === "failed") setPickError(PICKER_FAILED);
+    else if (picked.kind === "wait") setPickError(PICKER_WAIT);
+    else setErrors({ folder: "bots.folder_required" });
+    dialog.current?.querySelector<HTMLElement>('[data-field="folder"]')?.focus();
+  }
+
   function submit() {
-    if (blocked !== null || saving) return;
+    if (blocked !== null || saving || picking) return;
     const found = validate();
+    const first = FIELDS.find((field) => found[field]);
+    if (first === "folder" && found.folder === "bots.folder_required" && FIELDS.every((field) => field === "folder" || !found[field]) && canPick && !waiting) {
+      setErrors({});
+      void pickThenCreate();
+      return;
+    }
     setErrors(found);
-    const first = (["name", "role", "personality", "rules", "callMe", "folder"] as const).find((field) => found[field]);
     if (first) {
       dialog.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
       return;
     }
-    onSubmit({
-      name: name.trim(), emoji, folder: folder.trim(), model: model === "" ? null : model,
-      role: role.trim(), personality: personality.trim(), rules: rules.trim(), callMe: callMe.trim(), language,
-    });
+    finish(folder);
   }
 
   const message = (field: Field) => errors[field] ? <p id={`${id}-${field}-error`} role="alert" className="text-13 text-warn">{t(errors[field])}</p> : null;
