@@ -704,17 +704,6 @@ fn schedule_management(handle: AppHandle) {
     });
 }
 
-/// Main thread: the chat window follows the saved appearance. Uses the latest choice if another
-/// save arrived before this ran.
-pub(crate) fn sync_chat_theme(app: &AppHandle) {
-    if let Some(chat) = app.get_webview_window("chat") {
-        let saved = managed(app).appearance().0;
-        set_chat_theme(&chat, native_theme(saved));
-        let color = chat_background(saved, || chat.theme().ok());
-        set_chat_background(&chat, color);
-    }
-}
-
 fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
     match command {
         TaskCommand::Create { request, start } => {
@@ -770,7 +759,15 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             if before != preferences.appearance().0 {
                 let app = handle.clone();
                 if handle
-                    .run_on_main_thread(move || sync_chat_theme(&app))
+                    .run_on_main_thread(move || {
+                        if let Some(chat) = app.get_webview_window("chat") {
+                            // Use the latest choice if another save arrived before this callback.
+                            let saved = managed(&app).appearance().0;
+                            set_chat_theme(&chat, native_theme(saved));
+                            let color = chat_background(saved, || chat.theme().ok());
+                            set_chat_background(&chat, color);
+                        }
+                    })
                     .is_err()
                 {
                     stop_log::warning("chela-app: could not update the chat appearance\n".into());

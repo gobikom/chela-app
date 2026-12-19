@@ -59,25 +59,23 @@ export function NotificationsRow() {
       if (!opened) setLine((was) => (was ? { kind: "open_failed", settings: was.settings } : was));
     });
   };
-  // The switch has its own line, so it sits on the same side whatever the length of the text (EN, TH, JA, ZH).
+  // The test line and its button belong to the description column (same left edge and muted style); the switch stays on its own side whatever the text length (EN, TH, JA, ZH).
   return (
-    <div data-row className="flex min-h-[58px] flex-col gap-2 px-4 py-3 text-sm">
-      <div className="flex items-center gap-3">
-        <div className="flex min-w-0 grow flex-col">
-          <span id={labelId}>{t("settings.notifications")}</span>
-          <span id={hintId} className="text-13 text-muted">{t("settings.notifications_hint")}</span>
-        </div>
-        <label className="grid min-h-11 shrink-0 cursor-pointer place-items-center">
-          <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
-            checked={preferences.notifications} onChange={(event) => toggle(event.currentTarget.checked)} />
-          <span aria-hidden="true" className="relative h-6 w-11 rounded-full border border-control bg-bg after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-fg after:content-[''] peer-checked:border-accent peer-checked:bg-accent peer-checked:after:translate-x-5 peer-checked:after:bg-accent-fg peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
-        </label>
+    <div data-row className="flex min-h-[58px] items-center gap-3 px-4 py-3 text-sm">
+      <div className="flex min-w-0 grow flex-col">
+        <span id={labelId}>{t("settings.notifications")}</span>
+        <span id={hintId} className="text-13 text-muted">{t("settings.notifications_hint")}</span>
+        {/* Always in the accessibility tree (hidden only by sight while empty) so the result is announced when it appears. The page can only say a test was handed to the system: whether it is shown cannot be checked. */}
+        <p id={lineId} role="status" className="m-0 mt-1 text-13 text-muted empty:sr-only">
+          {line && t(line.kind === "attempted" ? (line.settings ? "settings.notifications_test_attempted_settings" : "settings.notifications_test_attempted") : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
+        </p>
+        {line?.settings && <div className="mt-1.5"><Button variant="ghost" className="!px-3 !py-1 !text-13 !font-medium" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
       </div>
-      {/* Always in the accessibility tree (hidden only by sight while empty) so the result is announced when it appears. The page can only say a test was attempted: whether the system shows notices cannot be checked. */}
-      <p id={lineId} role="status" className="text-13 text-muted empty:sr-only">
-        {line && t(line.kind === "attempted" ? (line.settings ? "settings.notifications_test_attempted_settings" : "settings.notifications_test_attempted") : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
-      </p>
-      {line?.settings && <div><Button variant="ghost" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
+      <label className="grid min-h-11 shrink-0 cursor-pointer place-items-center">
+        <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
+          checked={preferences.notifications} onChange={(event) => toggle(event.currentTarget.checked)} />
+        <span aria-hidden="true" className="relative h-6 w-11 rounded-full border border-control bg-bg after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-fg after:content-[''] peer-checked:border-accent peer-checked:bg-accent peer-checked:after:translate-x-5 peer-checked:after:bg-accent-fg peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
+      </label>
     </div>
   );
 }

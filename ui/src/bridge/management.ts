@@ -205,7 +205,7 @@ const BOT_KEYS = ["id", "name", "emoji", "folder", "model"];
  * characters with no edge space and no control or format character, an emoji from the fixed list, a folder as a
  * recent folder may be and a model id or null. `null` = the host has no bot store.
  */
-export function botsOf(value: unknown): Bot[] | null | "bad" {
+function botsOf(value: unknown): Bot[] | null | "bad" {
   if (value === null) return null;
   if (!Array.isArray(value) || value.length > BOT_LIMIT) return "bad";
   const bots: Bot[] = [];

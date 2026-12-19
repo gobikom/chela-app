@@ -1,8 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { applyAppearance, currentTextSize, currentTheme, type Theme, type TextSize } from "../appearance";
-import type { RestoredRecord } from "../bridge/desktop";
-import type { Bot, PreferenceLanguage, Preferences } from "../bridge/management";
+import type { PreferenceLanguage, Preferences } from "../bridge/management";
 import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/manager-client";
 import { isOffered } from "../i18n";
 import { useModelChoice } from "./model-choice";
@@ -36,16 +35,6 @@ type Api = {
   replay: (opener?: HTMLElement | null) => void;
   /** The element that opened the replay; focus goes back to it when the overlay closes. */
   opener: HTMLElement | null;
-  /** A Restore is running or its snapshot has not arrived: saves wait, so nothing built from the old state goes out after it. */
-  restoring: boolean;
-  /** The person asked the host to restore the last good settings: hold every save until it ends. */
-  beginRestore: () => void;
-  /**
-   * The host answered. A record: it replaced its settings with exactly that. Saves stay held (and `restoring` stays true)
-   * until a snapshot equal to it arrives; then local choices (made against the old state) are forgotten and that snapshot
-   * is applied as it is. `null`: nothing changed, edits made meanwhile are sent now.
-   */
-  endRestore: (restored: RestoredRecord | null) => void;
 };
 
 export const PreferencesContext = createContext<Api | null>(null);
@@ -56,8 +45,6 @@ export const usePreferences = () => useContext(PreferencesContext);
 type Props = {
   /** The host's remembered choices from the last snapshot; null or absent when it cannot save. */
   preferences: Preferences | null | undefined;
-  /** The stored bots from the last snapshot (a Restore replaces them too); null or absent when the host cannot save them. */
-  bots?: Bot[] | null;
   /** A create or close is waiting for its result. */
   inFlight: boolean;
   /** A preferences save is waiting for its result. */
@@ -73,7 +60,7 @@ type Props = {
  * The snapshot is the source of truth, except for a control the person changed on this page: that one keeps its
  * local value. Shows nothing itself; a failed save reaches the Settings and AI services pages through the Api.
  */
-export function PreferencesProvider({ preferences, bots = null, inFlight, saving, outcome, save, children }: Props) {
+export function PreferencesProvider({ preferences, inFlight, saving, outcome, save, children }: Props) {
   const { i18n } = useTranslation();
   const mode = useSafetyMode();
   const { setPreset } = useSafetyChoice();
@@ -85,16 +72,6 @@ export function PreferencesProvider({ preferences, bots = null, inFlight, saving
   const queued = useRef<Set<Control> | null>(null);
   const sent = useRef<Set<Control> | null>(null);
   const applied = useRef<string | null>(null);
-  // Bumped by `endRestore` so the effect below runs again even when the snapshot itself did not change.
-  const [epoch, setEpoch] = useState(0);
-  // A Restore is in flight: `flush` sends nothing until it ends.
-  const restoring = useRef(false);
-  const [restoringShown, setRestoringShown] = useState(false);
-  // What the host said it restored. The reply and the snapshot travel on different channels, so saves stay held
-  // until a snapshot equal to it arrives: nothing built from the old state can undo the Restore.
-  const restoredRecord = useRef<RestoredRecord | null>(null);
-  // After a restore the host's unset language is the truth: the UI language and its cache must follow it once.
-  const followUnsetLanguage = useRef(false);
   const [theme, setTheme] = useState(currentTheme);
   const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
@@ -121,16 +98,7 @@ export function PreferencesProvider({ preferences, bots = null, inFlight, saving
       } catch {
         // Storage can be blocked: the language still applies.
       }
-    } else if (!touched.current.has("language") && language === null && followUnsetLanguage.current) {
-      // The restored record has no language: drop the cache and show the default, like a fresh launch.
-      void i18n.changeLanguage("en").catch(() => console.warn("language change failed"));
-      try {
-        localStorage.removeItem("lang");
-      } catch {
-        // Storage can be blocked: the language still applies.
-      }
     }
-    followUnsetLanguage.current = false;
     // Safety is only used when the host lets a new task choose it.
     if (!touched.current.has("sandbox") && mode === "choose") setPreset(preferences.sandbox ?? DEFAULT_SAFETY);
     if (!touched.current.has("model")) {
@@ -142,7 +110,7 @@ export function PreferencesProvider({ preferences, bots = null, inFlight, saving
     if (theme !== undefined) setTheme(theme);
     if (size !== undefined) setTextSize(size ?? "m");
     applyAppearance({ theme, size });
-  }, [preferences, signature, epoch, mode, i18n, setPreset, select, reset]);
+  }, [preferences, signature, mode, i18n, setPreset, select, reset]);
 
   // The catalog dropped a model the person picked (the model choice resets itself): forget it here too, so a later
   // language or Safety save does not send a dropped id.
@@ -158,7 +126,7 @@ export function PreferencesProvider({ preferences, bots = null, inFlight, saving
   const flush = useCallback(() => {
     const controls = queued.current;
     const { preferences: held, mode: safetyMode, save: send } = latest.current;
-    if (!controls || !held || restoring.current) return;
+    if (!controls || !held) return;
     // Only offered choices enter values.current; untouched fields round-trip the wire-validated snapshot.
     const result = send({
       language: touched.current.has("language") ? values.current.language ?? null : held.language,
@@ -227,46 +195,6 @@ export function PreferencesProvider({ preferences, bots = null, inFlight, saving
     flush();
   }, [flush]);
 
-  const beginRestore = useCallback(() => {
-    restoring.current = true;
-    restoredRecord.current = null;
-    setRestoringShown(true);
-  }, []);
-
-  // The restored snapshot arrived: forget choices made against the old state, apply it as it is, release the holds.
-  const finishRestore = useCallback(() => {
-    restoredRecord.current = null;
-    touched.current.clear();
-    values.current = {};
-    queued.current = null;
-    applied.current = null;
-    // Its unset language wins over the cache, like a fresh launch.
-    followUnsetLanguage.current = true;
-    restoring.current = false;
-    setEpoch((n) => n + 1);
-    setLocalNotifications(undefined);
-    setFailed([]);
-    setModelPicked(false);
-    setRestoringShown(false);
-  }, []);
-
-  const endRestore = useCallback((restored: RestoredRecord | null) => {
-    if (restored) {
-      restoredRecord.current = restored;
-      // Still held: the snapshot in hand may be the old one. The effect below finishes when it equals the record.
-      setEpoch((n) => n + 1);
-      return;
-    }
-    restoring.current = false;
-    setRestoringShown(false);
-    flush();
-  }, [flush]);
-
-  useEffect(() => {
-    const target = restoredRecord.current;
-    if (target && preferences && bots && sameAsRestored(preferences, bots, target)) finishRestore();
-  }, [preferences, bots, epoch, finishRestore]);
-
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
     notifications,
@@ -281,20 +209,6 @@ export function PreferencesProvider({ preferences, bots = null, inFlight, saving
     replaying,
     replay,
     opener,
-    restoring: restoringShown,
-    beginRestore,
-    endRestore,
-  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener, restoringShown, beginRestore, endRestore]);
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
-}
-
-/** The snapshot holds exactly what the host said it restored (the closed preference fields and the bots). */
-function sameAsRestored(held: Preferences, bots: Bot[], record: RestoredRecord): boolean {
-  return held.language === record.language && held.sandbox === record.sandbox && held.model === record.model
-    && held.theme === record.theme && held.textSize === record.textSize && held.notifications === record.notifications
-    && bots.length === record.bots.length
-    && bots.every((bot, i) => {
-      const other = record.bots[i];
-      return other !== undefined && bot.id === other.id && bot.name === other.name && bot.emoji === other.emoji && bot.folder === other.folder && bot.model === other.model;
-    });
 }

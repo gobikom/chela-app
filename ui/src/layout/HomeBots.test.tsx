@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -9,7 +9,7 @@ import { plusButton } from "../test/header";
 import { BOT, BOT_TWO, DEFAULT_MODEL, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
-afterEach(() => { cleanup(); delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
+afterEach(() => { cleanup(); });
 
 const section = () => document.querySelector<HTMLElement>("[data-home-bots]");
 const card = (id: string) => document.querySelector<HTMLElement>(`[data-bot="${id}"]`)!;
@@ -209,27 +209,4 @@ it("the bot stays selected after a send", async () => {
   await user.click(plusButton());
   expect(chip()).toHaveTextContent("Accounting bot");
   expect(select(BOT.id)).toHaveAttribute("aria-pressed", "true");
-});
-
-it("H2: Remove is held (disabled with the busy reason) while a Restore replaces the saved settings, and works again when it fails", async () => {
-  const user = userEvent.setup();
-  let answer!: (value: string) => void;
-  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
-    invoke: vi.fn((_command: string, args?: { action?: string }) => args?.action === "get" ? Promise.resolve("restorable") : new Promise<string>((resolve) => { answer = resolve; })),
-  };
-  const { sent, accept } = managedBots({ bots: [BOT, BOT_TWO] });
-  await user.click(await screen.findByRole("button", { name: en["prefs_reset.restore"] }));
-  await user.click(card(BOT.id).querySelector<HTMLElement>("[data-bot-menu]")!);
-  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
-  // The Restore is running: the confirmation was built from the old list and must not send it.
-  const yes = screen.getByRole("button", { name: "Remove bot" });
-  expect(yes).toHaveAttribute("aria-disabled", "true");
-  await user.click(yes);
-  expect(sent("bots")).toHaveLength(0);
-  await act(async () => { answer("restore_failed"); });
-  await waitFor(() => expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled"));
-  await user.click(screen.getByRole("button", { name: "Remove bot" }));
-  expect(sent("bots")).toHaveLength(1);
-  expect(sent("bots")[0]!.bots).toEqual([BOT_TWO]);
-  accept("bots", sent("bots")[0]!.request);
 });

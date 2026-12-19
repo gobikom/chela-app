@@ -279,7 +279,17 @@ it("turning notifications on sends the test notice and says only that the app ca
     const line = await screen.findByText(en["settings.notifications_test_attempted_settings"]);
     expect(line).toHaveAttribute("role", "status");
     expect(line.textContent).not.toMatch(/working|enabled|will appear/i);
-    expect(screen.getByRole("button", { name: en["settings.notifications_open"] })).toBeVisible();
+    expect(line).toHaveTextContent("Test notice sent. Didn't see it? Allow notifications for chela app in System Settings.");
+    const open = screen.getByRole("button", { name: en["settings.notifications_open"] });
+    expect(open).toBeVisible();
+    // The line and the button sit in the description column, beside the hint: one place, one muted style.
+    const hint = screen.getByText(en["settings.notifications_hint"]);
+    expect(hint.parentElement).toContainElement(line);
+    expect(hint.parentElement).toContainElement(open);
+    expect(line.className).toContain("text-muted");
+    expect(open.className).not.toMatch(/\bw-full\b/);
+    // The delivery caveat is said once, in the test line only.
+    expect(hint.textContent).not.toMatch(/can't check|system|macOS/i);
     // Turning it off clears the line and the button.
     await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
     expect(screen.queryByText(en["settings.notifications_test_attempted_settings"])).toBeNull();
@@ -296,8 +306,9 @@ it("offers the settings button only when the host says it can open them", async 
     row();
     await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
     const line = await screen.findByText(en["settings.notifications_test_attempted"]);
-    // Platform-neutral: no macOS, no instruction to open settings.
-    expect(line.textContent).not.toMatch(/macOS|settings/i);
+    // Platform-neutral: no macOS, and it says only what to do if the notice did not appear.
+    expect(line).toHaveTextContent("Test notice sent. If you didn't see it, check your system's notification settings.");
+    expect(line.textContent).not.toMatch(/macOS|chela app|shown|working/i);
     expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {
     vi.unstubAllGlobals();
@@ -349,30 +360,6 @@ it("a resolved value that is not an explicit word shows no test line (an old hos
     await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" }));
     expect(document.querySelector("p[role=status]")).toBeEmptyDOMElement();
-  } finally {
-    vi.unstubAllGlobals();
-  }
-});
-
-it("the test line goes away when the switch goes back off without a click (a failed save, or adopt)", async () => {
-  await i18n.changeLanguage("en");
-  notificationsHost({});
-  function Reset() {
-    const preferences = usePreferences();
-    // The host restored the unset record, and the snapshot (the same) already holds it.
-    return <button onClick={() => preferences?.endRestore({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, bots: [] })}>reset</button>;
-  }
-  try {
-    render(<PreferencesProvider preferences={notificationPrefs} bots={[]} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
-      <NotificationsRow /><Reset />
-    </PreferencesProvider>);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
-    await screen.findByText(en["settings.notifications_test_attempted_settings"]);
-    await user.click(screen.getByRole("button", { name: "reset" }));
-    expect(screen.getByRole("switch", { name: en["settings.notifications"] })).not.toBeChecked();
-    expect(screen.queryByText(en["settings.notifications_test_attempted_settings"])).toBeNull();
-    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {
     vi.unstubAllGlobals();
   }

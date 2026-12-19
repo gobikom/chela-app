@@ -76,7 +76,6 @@ function ManagedSession({ token, open }: Props & { token: string }) {
     <ModelCatalogProvider models={state.models} defaultModel={state.defaultModel}>
     <PreferencesProvider
       preferences={state.preferences}
-      bots={state.bots ?? null}
       inFlight={state.inFlight}
       saving={state.saving}
       outcome={state.preferenceOutcome}

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_TAB } from "./attention-notify";
-import { dismissPreferencesNotice, hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat, forgetChat, preferencesNotice, restorePreferences, notifyTest, openNotificationSettings, recheckSetup } from "./desktop";
+import { dismissPreferencesNotice, hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat, forgetChat, preferencesNotice, notifyTest, openNotificationSettings, recheckSetup } from "./desktop";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetPickerWait(); });
@@ -276,20 +276,19 @@ describe("forgetChat (#352)", () => {
 describe("settings notice, test notice and recheck bridge (#366)", () => {
   it("every command is absent or a quiet failure without IPC", async () => {
     expect(await preferencesNotice("get")).toBeNull();
-    expect(await restorePreferences()).toEqual({ result: "restore_failed", record: null });
     expect(await notifyTest("en")).toBeNull();
     expect(await openNotificationSettings()).toBe(false);
     expect(await recheckSetup()).toBe("failed");
   });
 
   it("accepts only the closed answers of preferences_notice", async () => {
-    for (const answer of ["none", "restorable", "no_copy", "unprotected", "not_saved"]) {
+    for (const answer of ["none", "reset", "not_saved"]) {
       const invoke = vi.fn().mockResolvedValue(answer);
       w.__TAURI_INTERNALS__ = { invoke };
       expect(await preferencesNotice("get")).toBe(answer);
       expect(invoke).toHaveBeenCalledWith("preferences_notice", { action: "get" });
     }
-    for (const odd of ["restored", "/Users/a", 7, null, undefined]) {
+    for (const odd of ["restored", "restorable", "no_copy", "unprotected", "/Users/a", 7, null, undefined]) {
       w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
       expect(await preferencesNotice("get")).toBeNull();
     }
@@ -309,27 +308,6 @@ describe("settings notice, test notice and recheck bridge (#366)", () => {
     }
     w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notice_failed") };
     expect(await dismissPreferencesNotice()).toBe("dismiss_failed");
-  });
-
-  it("restore carries the restored record; a bare word, an unknown result or a malformed record is restore_failed", async () => {
-    const reply = { result: "restored", preferences: { language: "th", sandbox: "read-only", model: null, theme: "light", text_size: null, notifications: true }, bots: [{ id: "one", name: "One", emoji: "🤖", folder: "/work/one", model: null }] };
-    const invoke = vi.fn().mockResolvedValue(reply);
-    w.__TAURI_INTERNALS__ = { invoke };
-    expect(await restorePreferences()).toEqual({
-      result: "restored",
-      record: { language: "th", sandbox: "read-only", model: null, theme: "light", textSize: null, notifications: true, bots: reply.bots },
-    });
-    expect(invoke).toHaveBeenCalledWith("preferences_notice", { action: "restore" });
-    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ ...reply, result: "restored_not_saved" }) };
-    expect((await restorePreferences()).result).toBe("restored_not_saved");
-    const failed = { result: "restore_failed", record: null };
-    for (const odd of ["restore_failed", "restored", "restorable", { ...reply, result: "restore_failed" }, { ...reply, result: "/Users/a" },
-      { ...reply, preferences: { ...reply.preferences, language: "fr" } }, { ...reply, preferences: { language: "th" } }, { ...reply, bots: "x" }, { ...reply, bots: null }, null, 7]) {
-      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
-      expect(await restorePreferences()).toEqual(failed);
-    }
-    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("x") };
-    expect(await restorePreferences()).toEqual(failed);
   });
 
   it("notify_test: only an explicit closed word counts; everything else shows nothing", async () => {

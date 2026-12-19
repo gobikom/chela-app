@@ -1,6 +1,4 @@
 import { chatFileName } from "../chat/transcript";
-import { THEMES, TEXT_SIZES, type Theme, type TextSize } from "../appearance";
-import { botsOf, PREFERENCE_LANGUAGES, SAFETY_PREFERENCES, modelIdOk, type Bot, type PreferenceLanguage, type SafetyPreference } from "./management";
 
 /** The desktop shell's IPC commands for the chat window: the native folder picker and background notifications (#277). Plain web has no IPC. */
 type TauriInternals = { invoke?: (command: string, args?: object) => Promise<unknown> };
@@ -223,9 +221,8 @@ export function canRereadChat(): boolean {
 }
 
 /** What the desktop says about a launch whose settings could not be read (#366). Closed list. */
-export type PrefsNotice = "none" | "restorable" | "no_copy" | "unprotected" | "not_saved";
-const PREFS_NOTICES: readonly string[] = ["none", "restorable", "no_copy", "unprotected", "not_saved"];
-export type RestoreResult = "restored" | "restored_not_saved" | "restore_failed";
+export type PrefsNotice = "none" | "reset" | "not_saved";
+const PREFS_NOTICES: readonly string[] = ["none", "reset", "not_saved"];
 
 /** Reads or ends the one-time "settings were reset" notice. `null`: plain web, refused, or an unknown answer. */
 export async function preferencesNotice(action: "get"): Promise<PrefsNotice | null> {
@@ -247,50 +244,6 @@ export async function dismissPreferencesNotice(): Promise<"dismissed" | "dismiss
     return (await tauri.invoke("preferences_notice", { action: "dismiss" })) === "dismissed" ? "dismissed" : "dismiss_failed";
   } catch {
     return "dismiss_failed";
-  }
-}
-
-/** What a successful Restore put in the host's memory: the closed preference fields and the bots, as the snapshot will carry them. Never shown or logged. */
-export type RestoredRecord = {
-  language: PreferenceLanguage | null; sandbox: SafetyPreference | null; model: string | null;
-  theme: Theme | null; textSize: TextSize | null; notifications: boolean | null; bots: Bot[];
-};
-
-function restoredRecordOf(value: unknown): RestoredRecord | null {
-  if (typeof value !== "object" || value === null) return null;
-  const input = value as { preferences?: unknown; bots?: unknown };
-  const fields = input.preferences as Record<string, unknown> | null | undefined;
-  if (typeof fields !== "object" || fields === null || Object.keys(fields).length !== 6) return null;
-  const bots = botsOf(input.bots);
-  const one = <T,>(raw: unknown, allowed: readonly T[]): T | null | undefined => (raw === null ? null : allowed.find((item) => item === raw));
-  const language = one(fields.language, PREFERENCE_LANGUAGES);
-  const sandbox = one(fields.sandbox, SAFETY_PREFERENCES);
-  const theme = one(fields.theme, THEMES);
-  const textSize = one(fields.text_size, TEXT_SIZES);
-  const { model, notifications } = fields;
-  if (language === undefined || sandbox === undefined || theme === undefined || textSize === undefined
-    || (model !== null && !modelIdOk(model)) || (notifications !== null && typeof notifications !== "boolean")
-    || bots === null || bots === "bad") return null;
-  return { language, sandbox, model: model as string | null, theme, textSize, notifications: notifications as boolean | null, bots };
-}
-
-/**
- * Asks the desktop to load the last good settings copy. Never throws; anything unexpected is `restore_failed`.
- * A restore that changed the settings also carries what it restored (`record`), so the page can tell when the matching snapshot has arrived.
- */
-export async function restorePreferences(): Promise<{ result: RestoreResult; record: RestoredRecord | null }> {
-  const failed = { result: "restore_failed", record: null } as const;
-  const tauri = internals();
-  if (!tauri?.invoke) return failed;
-  try {
-    const answer = await tauri.invoke("preferences_notice", { action: "restore" });
-    const body = answer as { result?: unknown } | null;
-    const result = body?.result;
-    if (result !== "restored" && result !== "restored_not_saved") return failed;
-    const record = restoredRecordOf(body);
-    return record ? { result, record } : failed;
-  } catch {
-    return failed;
   }
 }
 
