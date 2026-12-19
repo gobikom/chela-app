@@ -14,7 +14,7 @@ const CARD = "flex h-full w-full flex-col items-start gap-1 rounded-xl border bo
  * Step 1 of "New bot" (#356 PR-2): a gallery of ready-made starts. Picking one only hands its fixed text to the form
  * (`onPick`); nothing is saved or sent here. `null` means "Start blank".
  */
-export function BotPresetPicker({ onPick, onCancel }: { onPick: (draft: BotPresetDraft | null) => void; onCancel: () => void }) {
+export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: (draft: BotPresetDraft | null) => void; onCancel: () => void; blocked?: string | null }) {
   const { t } = useTranslation();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -62,22 +62,25 @@ export function BotPresetPicker({ onPick, onCancel }: { onPick: (draft: BotPrese
         </div>
         <div className="flex flex-col gap-3.5 px-4 py-4">
           <p id={`${id}-sub`} className="m-0 text-13 text-text2">{t("bots.preset_subtitle")}</p>
-          <ul aria-label={t("bots.preset_group")} className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 min-[420px]:grid-cols-2 min-[640px]:grid-cols-3">
+          {blocked !== null && <p role="status" className="m-0 text-13 text-warn" data-bot-blocked>{t(blocked)}</p>}
+          <ul role="list" aria-label={t("bots.preset_group")} className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 min-[420px]:grid-cols-2 min-[640px]:grid-cols-3">
             {BOT_PRESET_IDS.map((preset) => (
               <li key={preset} className="flex">
-                <button type="button" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}>
+                <button type="button" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
+                  aria-labelledby={`${id}-${preset}-t`} aria-describedby={`${id}-${preset}-d ${id}-${preset}-e`}>
                   <span aria-hidden="true" className="text-2xl leading-none">{BOT_PRESET_EMOJI[preset]}</span>
-                  <span className="text-14 font-semibold text-fg">{t(`bots.preset.${preset}.title`)}</span>
-                  <span className="text-13 text-text2">{t(`bots.preset.${preset}.desc`)}</span>
-                  <span className="text-xs text-accent">{t(`bots.preset.${preset}.example`)}</span>
+                  <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg">{t(`bots.preset.${preset}.title`)}</span>
+                  <span id={`${id}-${preset}-d`} className="text-13 text-text2">{t(`bots.preset.${preset}.desc`)}</span>
+                  <span id={`${id}-${preset}-e`} className="text-13 text-accent">{t(`bots.preset.${preset}.example`)}</span>
                 </button>
               </li>
             ))}
             <li className="flex">
-              <button type="button" data-preset="blank" onClick={() => onPick(null)} className={CARD}>
+              <button type="button" data-preset="blank" onClick={() => onPick(null)} className={CARD}
+                aria-labelledby={`${id}-blank-t`} aria-describedby={`${id}-blank-d`}>
                 <span aria-hidden="true" className="grid size-6 place-items-center text-muted"><Icon name="plus" size={20} /></span>
-                <span className="text-14 font-semibold text-fg">{t("bots.preset.blank.title")}</span>
-                <span className="text-13 text-text2">{t("bots.preset.blank.desc")}</span>
+                <span id={`${id}-blank-t`} className="text-14 font-semibold text-fg">{t("bots.preset.blank.title")}</span>
+                <span id={`${id}-blank-d`} className="text-13 text-text2">{t("bots.preset.blank.desc")}</span>
               </button>
             </li>
           </ul>

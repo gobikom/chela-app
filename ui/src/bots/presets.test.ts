@@ -35,11 +35,22 @@ it.each(Object.entries(LOCALES))("P1: %s has every chrome and card key, and the 
   }
 });
 
-it("P2: no English preset promises sending, posting or web work", () => {
+/** Per-locale words that would promise sending, posting or web work; allowed only (negated) in drafting.rules. */
+const DENY: Record<string, RegExp> = {
+  en: /\b(send|post|publish|upload|browse|internet|website)\b/i,
+  th: /ส่ง|โพสต์|ค้นเว็บ|อินเทอร์เน็ต/,
+  ja: /送信|投稿|ウェブ|インターネット/,
+  "zh-Hans": /发送|发布|网页|互联网/,
+};
+const NEGATION: Record<string, RegExp> = { en: /\bnever\b/i, th: /ไม่/, ja: /しない|しません|ない/, "zh-Hans": /不/ };
+
+it.each(Object.entries(LOCALES))("P2: %s presets never promise sending, posting or web work", (lang, resources) => {
+  const deny = DENY[lang]!;
   for (const id of BOT_PRESET_IDS) {
-    const draft = presetDraft(id, translate(en));
-    for (const text of [draft.role, draft.personality, draft.rules]) {
-      expect(text.replace("never send or post anything", "")).not.toMatch(/\b(send|post|publish|upload|browse|internet|website)\b/i);
-    }
+    const draft = presetDraft(id, translate(resources));
+    const texts = id === "drafting" ? [draft.role, draft.personality] : [draft.role, draft.personality, draft.rules];
+    for (const text of texts) expect(text, `${lang}/${id}`).not.toMatch(deny);
   }
+  // The drafting rules may name the action, but only to rule it out.
+  expect(presetDraft("drafting", translate(resources)).rules).toMatch(NEGATION[lang]!);
 });

@@ -395,6 +395,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }
   useLayoutEffect(() => {
     const previous = lastFocus.current;
+    // A closing dialog hands focus back to what opened it (the effect above), not to the new-task fallback.
+    if (formOpener.current?.isConnected) return;
     if (previous && (!previous.isConnected || previous.matches(":disabled") || (current && previous === empty.current)) &&
       (document.activeElement === document.body || document.activeElement === previous)) {
       focusCurrent();
@@ -628,7 +630,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   };
   const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
   const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving ? "tabs.reason.busy"
-    : botForm?.mode !== "new" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
+    : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
@@ -903,7 +905,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
       )}
       {bots !== null && botForm?.mode === "pick" && (
-        <BotPresetPicker onPick={(preset) => { setPresetPick((n) => n + 1); setBotForm({ mode: "new", preset }); }} onCancel={closeBotForm} />
+        <BotPresetPicker blocked={botBlocked} onPick={(preset) => { setPresetPick((n) => n + 1); setBotForm({ mode: "new", preset }); }} onCancel={closeBotForm} />
       )}
       {bots !== null && (botForm?.mode === "new" || editing) && (
         <BotForm key={botForm?.mode === "edit" ? botForm.id : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}

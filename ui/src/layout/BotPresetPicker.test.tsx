@@ -1,11 +1,12 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
-import { managedBots } from "../test/bots-app";
+import { plusButton } from "../test/header";
+import { FIRST, managedBots } from "../test/bots-app";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -96,4 +97,83 @@ it("G6: Escape on the pre-filled form closes everything", async () => {
   await user.click(card(new RegExp(en["bots.preset.tidy.title"])));
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+const stops = () => within(dialog()).getAllByRole("button");
+
+it("G7: Tab past the last control wraps to the first stop, and Shift+Tab from the first wraps to the last", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  await user.click(newBot());
+  const all = stops();
+  const first = all[0]!; // the dialog's X close button precedes the cards in tab order
+  const last = all[all.length - 1]!;
+  expect(last).toHaveAccessibleName(en["bots.cancel"]);
+  expect(all[1]).toHaveAttribute("data-preset");
+  first.focus();
+  await user.tab({ shift: true });
+  expect(last).toHaveFocus();
+  await user.tab();
+  expect(first).toHaveFocus();
+  await user.tab();
+  expect(all[1]).toHaveFocus();
+});
+
+it("G8: Escape while composing (IME) does not close the gallery", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  await user.click(newBot());
+  fireEvent.keyDown(document.activeElement!, { key: "Escape", isComposing: true });
+  expect(dialog()).toBeVisible();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape", keyCode: 229 });
+  expect(dialog()).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("G9: the page behind is inert while the gallery is open and live again after a pick or a close", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  const behind = () => Array.from(document.body.children).filter((el) => !el.contains(dialog()));
+  await user.click(newBot());
+  expect(behind().length).toBeGreaterThan(0);
+  for (const el of behind()) expect(el).toHaveAttribute("inert");
+  await user.keyboard("{Escape}");
+  expect(document.querySelectorAll("[inert]")).toHaveLength(0);
+  await user.click(newBot());
+  await user.click(card(new RegExp(en["bots.preset.blank.title"])));
+  // The form takes over the same job; closing it must leave nothing inert.
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.querySelectorAll("[inert]")).toHaveLength(0);
+});
+
+it("G10: focus returns to New bot after Escape and after Cancel", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  await user.click(newBot());
+  await user.keyboard("{Escape}");
+  expect(newBot()).toHaveFocus();
+  await user.click(newBot());
+  await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
+  expect(newBot()).toHaveFocus();
+});
+
+it("G11: when New bot is blocked the gallery says why and the cards still work", async () => {
+  const user = userEvent.setup();
+  const tasks = [{ task: FIRST, request: null, phase: "ready" }, { task: "0000000000000002", request: "001122aabbccddee", phase: "ready" }];
+  managedBots({ bots: [], tasks });
+  await user.click(plusButton());
+  await user.click(newBot());
+  expect(within(dialog()).getByRole("status")).toHaveTextContent(en["home.full"]);
+  await user.click(card(new RegExp(en["bots.preset.blank.title"])));
+  expect(dialog()).toHaveAccessibleName(en["bots.form_title_new"]);
+});
+
+it("G12: each card is named by its title alone and described by its description and example", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  await user.click(newBot());
+  const button = card(en["bots.preset.accounting.title"]);
+  expect(button).toHaveAccessibleDescription(`${en["bots.preset.accounting.desc"]} ${en["bots.preset.accounting.example"]}`);
 });
