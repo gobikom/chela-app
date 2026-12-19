@@ -10,7 +10,7 @@ import { createTaskStore } from "../bridge/store";
 import { AppShell } from "./AppShell";
 import { SafetyModeProvider, type SafetyMode } from "./safety";
 import { NotificationsRow, Settings } from "./Settings";
-import { PreferencesProvider, usePreferences } from "./preferences";
+import { PreferencesProvider } from "./preferences";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 
