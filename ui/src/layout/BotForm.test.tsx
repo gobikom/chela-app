@@ -205,3 +205,41 @@ it("closing the form while a new bot is saving starts no task and says the bot c
   expect(await screen.findByText(en["bots.saved_later"])).toBeVisible();
   expect(sent("create")).toHaveLength(0);
 });
+
+it("focus lands on a real element, not the page body, when the first bot is created from the empty-state card (Home unmounts)", async () => {
+  const user = userEvent.setup();
+  const { management, snapshot, sent, accept } = managedBots({ bots: [] });
+  const card = document.querySelector<HTMLElement>("[data-bot-new-card]")!;
+  await user.click(card);
+  await user.click(within(dialog()).getByRole("button", { name: new RegExp(`^.*${en["bots.preset.blank.title"]}`) }));
+  await user.type(field(/^Name/), "Accounting bot");
+  await user.type(field(/^What it helps with/), "Sort receipts");
+  await user.type(field(/^Rules/), SECRET);
+  await user.type(field("Work folder"), "~/Accounts-2026");
+  await user.click(send());
+  const saved = sent("bots")[0]!;
+  const list = saved.bots as { id: string }[];
+  accept("bots", saved.request);
+  snapshot({ bots: list as never });
+  await waitFor(() => expect(sent("create")).toHaveLength(1));
+  const request = sent("create")[0]!.request;
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  snapshot({ bots: list as never, tasks: [{ task: FIRST, request, phase: "ready" }] });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(card.isConnected).toBe(false);
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(document.activeElement).toBeInstanceOf(HTMLElement);
+});
+
+it("focus lands on a real element, not the page body, when the edit target is removed while its form is open", async () => {
+  const user = userEvent.setup();
+  const { snapshot } = managedBots({ bots: [BOT, BOT_TWO] });
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+  expect(dialog()).toHaveAccessibleName("Edit bot");
+  snapshot({ bots: [BOT] });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(document.querySelector(`[data-bot="${BOT_TWO.id}"]`)).toBeNull();
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(document.activeElement).toBeInstanceOf(HTMLElement);
+});

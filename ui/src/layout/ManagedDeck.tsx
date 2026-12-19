@@ -562,8 +562,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
   const [botPending, setBotPending] = useState<Pending | null>(null);
   const formOpener = useRef<HTMLElement | null>(null);
+  // True from opening a form until its close has been handled, so the first mount never steals focus.
+  const formWasOpen = useRef(false);
   const openBotForm = (next: BotFormState) => {
     const active = document.activeElement;
+    formWasOpen.current = true;
     formOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
     setBotFormError(null);
     setBotForm(next);
@@ -572,10 +575,15 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const closeBotForm = () => { setBotForm(null); setBotPending((now) => (now?.kind === "new" ? { ...now, detached: true } : null)); setBotFormError(null); };
   // The dialog has unmounted and removed inert from what was behind it: focus goes back to what opened it.
   useEffect(() => {
-    if (botForm !== null) return;
+    if (botForm !== null || !formWasOpen.current) return;
+    formWasOpen.current = false;
     const opener = formOpener.current;
     formOpener.current = null;
-    if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
+    const unfocused = () => document.activeElement === document.body || !document.activeElement;
+    if (!unfocused()) return;
+    if (opener?.isConnected) opener.focus();
+    // The opener went away while the dialog was open (Home unmounted, edit target removed): same fallback as above.
+    if (unfocused()) focusCurrent();
   }, [botForm]);
   useEffect(() => {
     if (botForm?.mode === "edit" && bots !== null && !bots.some((bot) => bot.id === botForm.id)) setBotForm(null);
