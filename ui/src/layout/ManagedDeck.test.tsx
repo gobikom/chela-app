@@ -155,6 +155,8 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(panel.getByText("reply A")).toBeVisible();
   expect(panel.getByText("chela reported a nonfatal error")).toBeVisible();
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("A task closed");
+  // #366: the line is announced but never drawn over the Find bar.
+  expect(within(screen.getByRole("status", { name: "Task updates" })).getByText("A task closed")).toHaveClass("sr-only");
   await user.click(panel.getByRole("button", { name: "Send" }));
   expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "keep A" }]);
   act(() => a.frame({ type: "managed_prompt_queued", id: 1 }));
@@ -1351,4 +1353,16 @@ it("#277: a turn that ends in the background asks for one notification, and its 
     hasFocus.mockRestore();
     delete w.__TAURI_INTERNALS__;
   }
+});
+
+it("#366: a starting task's tab says Starting in words, once for the eyes and once for the ears", () => {
+  const management = new FixtureSocket();
+  render(<ManagedApp token="fixture" open={() => management as unknown as WebSocket} />);
+  act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "starting" }] }));
+  const tab = screen.getByRole("tab", { name: /^Task 1/ });
+  const visible = [...tab.querySelectorAll("span[aria-hidden=true]")].find((node) => node.textContent === "Starting");
+  expect(visible).toBeDefined();
+  expect(tab).toHaveAccessibleName(/, Starting$/);
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect([...screen.getByRole("tab", { name: /^Task 1/ }).querySelectorAll("span[aria-hidden=true]")].some((node) => node.textContent === "Starting")).toBe(false);
 });

@@ -33,6 +33,7 @@ import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
+import { unsafeName } from "./drawable";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { ImportChatNotice, useImportChat } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
@@ -68,7 +69,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -83,6 +84,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   isBot: boolean;
   /** Why Close does nothing right now (null while it works), in the person's language. */
   closeReason: string | null;
+  /** The bot's emoji and name as Home writes it, for a task started from a bot; null otherwise or when the name is not safe to draw. */
+  botName: string | null;
   /** What Home started this task with, until the task has sent it (or given it back as a draft). */
   firstPrompt: string | null;
   /** What the bubble and the card show when it is not what is sent (Continue in chela). */
@@ -166,7 +169,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
-          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name, true)} state={state} onHide={onHide}
+          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || botName, true)} state={state} onHide={onHide}
             onCloseNow={isBot ? notes.closeNow : undefined} closeNowReason={closeReason}
             onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
@@ -308,6 +311,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     });
   }, [setReports]);
   const attentionOf = (id: TaskId) => reports[id]?.attention ?? null;
+  // A task started from a bot is named by the bot in its tab, like Home; a name the person gave it wins (#366).
+  const botNameOf = (id: TaskId): string | null => {
+    const bot = bots?.find((candidate) => candidate.id === botByTask[id]);
+    return bot && !unsafeName(bot.name) ? t("bots.task_suffix", { emoji: bot.emoji, name: bot.name }) : null;
+  };
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { headerSlot } = useSection();
@@ -713,14 +721,14 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   usePaletteTasks(tasks.map((task, index) => {
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
     const folder = reports[task.task]?.folder ?? null;
-    const name = labels[task.task]?.name;
+    const name = labels[task.task]?.name || botNameOf(task.task);
     return {
       id: task.task,
       title: tabTitle(index + 1, folder, name, true),
       titleDetail: taskTitleDetail(folder, name),
       state: stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
-      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, index + 1, name ?? null) : null,
+      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, index + 1, labels[task.task]?.name ?? null) : null,
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
     };
   }));
@@ -749,7 +757,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           const selected = current?.task === task.task;
           const report = reports[task.task];
           const state = report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
-          const title = tabTitle(tasks.indexOf(task) + 1, report?.folder ?? null, labels[task.task]?.name, true);
+          const title = tabTitle(tasks.indexOf(task) + 1, report?.folder ?? null, labels[task.task]?.name || botNameOf(task.task), true);
           const words = stateLabel(state);
           const on = selected && section === "tasks";
           return (
@@ -783,6 +791,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
             >
               <StatusIcon state={state} />
               <span className="min-w-0 truncate">{title}</span>
+              {/* The grey dot alone does not say "starting": the words are for the eyes, the sr-only line below for the ears. */}
+              {state === "starting" && <span aria-hidden="true" className="shrink-0 text-11 text-muted">{words}</span>}
               <span className="sr-only">{`, ${words}`}</span>
             </button>
           );
@@ -838,7 +848,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         )}
         {(removal.closed > 0 || removal.unlisted > 0) && (
           <div key={removal.sequence}>
-            {removal.closed > 0 && <p className="text-muted">{t("tabs.closed", { count: removal.closed })}</p>}
+            {removal.closed > 0 && <p className="sr-only">{t("tabs.closed", { count: removal.closed })}</p>}
             {removal.unlisted > 0 && <p className="text-muted">{t("tabs.unlisted", { count: removal.unlisted })}</p>}
           </div>
         )}
@@ -858,6 +868,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           selected={current?.task === task.task}
           initial={task.request === null}
           isBot={botByTask[task.task] !== undefined}
+          botName={botNameOf(task.task)}
           number={index + 1}
           state={reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null })}
           folder={reports[task.task]?.folder ?? null}
