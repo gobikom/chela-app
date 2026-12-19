@@ -108,6 +108,7 @@
   "prefs_reset.dismiss": "Dismiss",
   "prefs_reset.dismiss_failed": "Couldn't clear this notice. Try again.",
   "prefs_reset.no_copy": "There's no earlier copy to restore.",
+  "prefs_reset.unprotected": "An earlier copy exists, but this app can't keep it safe right now, so Restore isn't offered.",
   "prefs_reset.not_saved": "Your app preferences couldn't be read, so defaults were loaded. Changes won't be saved until you reopen chela app.",
   "prefs_reset.restored": "App preferences restored.",
   "prefs_reset.restored_not_saved": "App preferences restored, but they couldn't be saved. They may be lost when you quit chela app.",

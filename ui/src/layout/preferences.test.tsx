@@ -2,7 +2,8 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Preferences } from "../bridge/management";
+import type { Bot, Preferences } from "../bridge/management";
+import type { RestoredRecord } from "../bridge/desktop";
 import type { PreferenceOutcome } from "../bridge/manager-client";
 import { applyAppearance, type Theme, type TextSize } from "../appearance";
 import { PreferencesProvider, usePreferences } from "./preferences";
@@ -450,42 +451,49 @@ it("shows no save-failure notice when the host cannot save preferences", async (
 
 const UNSET = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false } satisfies Preferences;
 
-function RestoreControls() {
+/** What the host says it restored, and the snapshot that carries it. */
+const restoredRecord = (over: Partial<RestoredRecord> = {}): RestoredRecord => ({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, bots: [], ...over });
+const BOT: Bot = { id: "one", name: "One", emoji: "🤖", folder: "/work/one", model: null };
+
+function RestoreControls({ record }: { record: RestoredRecord }) {
   const prefs = usePreferences()!;
   return <>
     <button onClick={() => prefs.beginRestore()}>begin</button>
-    <button onClick={() => prefs.endRestore(true)}>restored</button>
-    <button onClick={() => prefs.endRestore(false)}>failed</button>
+    <button onClick={() => prefs.endRestore(record)}>restored</button>
+    <button onClick={() => prefs.endRestore(null)}>failed</button>
     <button onClick={() => prefs.change({ theme: "light" })}>edit</button>
+    <output aria-label="restoring">{String(prefs.restoring)}</output>
   </>;
 }
 
-function mountRestore(save: () => "sent" = () => "sent") {
-  const view = (preferences: Preferences) => (
-    <PreferencesProvider preferences={preferences} inFlight={false} saving={false} outcome={null} save={save}><RestoreControls /></PreferencesProvider>
+function mountRestore(record: RestoredRecord, save: () => "sent" = () => "sent") {
+  const view = (preferences: Preferences, bots: Bot[]) => (
+    <PreferencesProvider preferences={preferences} bots={bots} inFlight={false} saving={false} outcome={null} save={save}><RestoreControls record={record} /></PreferencesProvider>
   );
-  const utils = render(view(UNSET));
-  return { ...utils, show: (preferences: Preferences) => utils.rerender(view(preferences)) };
+  const utils = render(view(UNSET, []));
+  return { ...utils, show: (preferences: Preferences, bots: Bot[] = []) => utils.rerender(view(preferences, bots)) };
 }
 
 it("a restored record with no language resets the UI language and its cache, whichever of the reply and the snapshot comes first", async () => {
   for (const snapshotFirst of [false, true]) {
     localStorage.setItem("lang", "th");
     await i18n.changeLanguage("th");
-    const { show, unmount } = mountRestore();
+    const { show, unmount } = mountRestore(restoredRecord({ theme: "light" }));
     const user = userEvent.setup();
     // A launch with no saved language never changes the UI by itself.
     expect(i18n.language).toBe("th");
     await user.click(screen.getByRole("button", { name: "begin" }));
     if (snapshotFirst) show({ ...UNSET, theme: "light" });
     await user.click(screen.getByRole("button", { name: "restored" }));
+    // The reply alone is not enough: the matching snapshot must have arrived.
+    if (!snapshotFirst) {
+      expect(screen.getByLabelText("restoring")).toHaveTextContent("true");
+      show({ ...UNSET, theme: "light" });
+    }
     await vi.waitFor(() => expect(i18n.language).toBe("en"));
     expect(localStorage.getItem("lang")).toBeNull();
-    // The restored snapshot arriving after the reply keeps it that way.
-    if (!snapshotFirst) show({ ...UNSET, theme: "light" });
     await vi.waitFor(() => expect(document.documentElement.dataset.theme ?? "light").toBe("light"));
-    expect(i18n.language).toBe("en");
-    expect(localStorage.getItem("lang")).toBeNull();
+    expect(screen.getByLabelText("restoring")).toHaveTextContent("false");
     unmount();
   }
 });
@@ -493,35 +501,69 @@ it("a restored record with no language resets the UI language and its cache, whi
 it("a restored language that arrives after the Restore's reply is applied when its snapshot arrives", async () => {
   localStorage.setItem("lang", "th");
   await i18n.changeLanguage("th");
-  const { show } = mountRestore();
+  const { show } = mountRestore(restoredRecord({ language: "ja" }));
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "begin" }));
   await user.click(screen.getByRole("button", { name: "restored" }));
-  // The reply came first: the old snapshot is unset, so the default language shows for now.
-  await vi.waitFor(() => expect(i18n.language).toBe("en"));
+  expect(screen.getByLabelText("restoring")).toHaveTextContent("true");
   show({ ...UNSET, language: "ja" });
   await vi.waitFor(() => expect(i18n.language).toBe("ja"));
   expect(localStorage.getItem("lang")).toBe("ja");
 });
 
-it("an edit made while a Restore runs is held, never sent after the restore, and sent when the restore fails", async () => {
+it("an edit made after the Restore's reply but before its snapshot is held and never overwrites the restored values", async () => {
   const save = vi.fn(() => "sent" as const);
-  const { show } = mountRestore(save);
+  const { show } = mountRestore(restoredRecord({ language: "ja", theme: "dark" }), save);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "begin" }));
   await user.click(screen.getByRole("button", { name: "edit" }));
-  expect(save).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "restored" }));
-  show({ ...UNSET, language: "ja", theme: "dark" });
-  // The edit was built on the state the Restore replaced: nothing goes out, and the restored theme wins.
+  // Reply first: the page still holds the old snapshot, and an edit now would build a full payload from it.
+  await user.click(screen.getByRole("button", { name: "edit" }));
   expect(save).not.toHaveBeenCalled();
+  show({ ...UNSET, theme: "light" });
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("restoring")).toHaveTextContent("true");
+  // The restored snapshot arrives: it is applied as it is, the edits made against the old state are gone.
+  show({ ...UNSET, language: "ja", theme: "dark" });
   await vi.waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(save).not.toHaveBeenCalled();
   expect(document.documentElement.dataset.theme ?? "dark").toBe("dark");
+  expect(screen.getByLabelText("restoring")).toHaveTextContent("false");
+  // From here edits go out, built from the restored values.
+  await user.click(screen.getByRole("button", { name: "edit" }));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ language: "ja", theme: "light" }));
+});
+
+it("a Restore that changes only the bots keeps saves held until the snapshot carries those bots", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const { show } = mountRestore(restoredRecord({ bots: [BOT] }), save);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "begin" }));
+  await user.click(screen.getByRole("button", { name: "restored" }));
+  // The old snapshot has identical preferences but no bots: not the restored one.
+  show(UNSET, []);
+  await user.click(screen.getByRole("button", { name: "edit" }));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("restoring")).toHaveTextContent("true");
+  show(UNSET, [BOT]);
+  await vi.waitFor(() => expect(screen.getByLabelText("restoring")).toHaveTextContent("false"));
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("a Restore whose snapshot already holds the restored record finishes at once", async () => {
+  const { show } = mountRestore(restoredRecord({ language: "ja" }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "begin" }));
+  show({ ...UNSET, language: "ja" });
+  await user.click(screen.getByRole("button", { name: "restored" }));
+  await vi.waitFor(() => expect(screen.getByLabelText("restoring")).toHaveTextContent("false"));
 });
 
 it("a failed Restore sends the edits made while it ran", async () => {
   const save = vi.fn(() => "sent" as const);
-  mountRestore(save);
+  mountRestore(restoredRecord(), save);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "begin" }));
   await user.click(screen.getByRole("button", { name: "edit" }));
@@ -536,7 +578,7 @@ it("a language-reset failure logs a fixed line, never the error object", async (
   const failing = vi.spyOn(i18n, "changeLanguage").mockRejectedValue(new Error("secret /Users/a/path"));
   try {
     localStorage.setItem("lang", "th");
-    const { show } = mountRestore();
+    const { show } = mountRestore(restoredRecord({ language: "ja" }));
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "begin" }));
     await user.click(screen.getByRole("button", { name: "restored" }));

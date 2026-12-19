@@ -108,6 +108,7 @@
   "prefs_reset.dismiss": "閉じる",
   "prefs_reset.dismiss_failed": "この通知を閉じられませんでした。もう一度お試しください。",
   "prefs_reset.no_copy": "復元できる以前のコピーがありません。",
+  "prefs_reset.unprotected": "以前のコピーはありますが、現在このアプリでは安全に保持できないため、復元は利用できません。",
   "prefs_reset.not_saved": "アプリの環境設定を読み込めなかったため、初期設定を読み込みました。chela アプリを開き直すまで、変更は保存されません。",
   "prefs_reset.restored": "アプリの環境設定を復元しました。",
   "prefs_reset.restored_not_saved": "アプリの環境設定を復元しましたが、保存できませんでした。chela アプリを終了すると失われる可能性があります。",

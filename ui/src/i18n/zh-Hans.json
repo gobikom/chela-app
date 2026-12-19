@@ -108,6 +108,7 @@
   "prefs_reset.dismiss": "关闭",
   "prefs_reset.dismiss_failed": "无法关闭此提示。请重试。",
   "prefs_reset.no_copy": "没有可恢复的早期副本。",
+  "prefs_reset.unprotected": "存在早期副本，但此应用目前无法安全保存它，因此不提供恢复。",
   "prefs_reset.not_saved": "无法读取应用偏好设置，已改用默认设置。重新打开 chela 应用之前，更改不会被保存。",
   "prefs_reset.restored": "应用偏好设置已恢复。",
   "prefs_reset.restored_not_saved": "应用偏好设置已恢复，但无法保存。退出 chela 应用后可能会丢失。",

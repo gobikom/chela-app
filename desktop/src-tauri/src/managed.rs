@@ -17,7 +17,10 @@ use chela_bridge::{
 use std::path::PathBuf;
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tokio::sync::watch;
 
@@ -28,6 +31,9 @@ pub(crate) enum ResetNotice {
     Restorable,
     /// No usable last-good copy.
     NoCopy,
+    /// A copy exists, but the recovery marker that protects it could not be written: Restore is not
+    /// offered, and the copy stays untouched for the whole session.
+    Unprotected,
     /// The unreadable file could not be backed up, so nothing is saved this session.
     NotSaved,
 }
@@ -41,6 +47,24 @@ pub(crate) enum Restore {
     MemoryOnly,
     /// Nothing changed: no restorable copy, or it could not be used.
     Failed,
+}
+
+/// What a successful Restore put in memory: the closed preference fields and the bots, exactly as the
+/// snapshot will carry them. The page waits for a snapshot equal to it. Never logged (rule #21).
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct RestoredView {
+    pub preferences: RestoredPreferences,
+    pub bots: Vec<Bot>,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct RestoredPreferences {
+    pub language: Option<Language>,
+    pub sandbox: Option<SafetyPreference>,
+    pub model: Option<String>,
+    pub theme: Option<Theme>,
+    pub text_size: Option<TextSize>,
+    pub notifications: Option<bool>,
 }
 
 /// How a Dismiss ended.
@@ -85,6 +109,9 @@ struct Session {
     /// While set, saves leave `preferences.last-good.json` alone so a Restore can still use it.
     /// Set only when the recovery marker was written durably; cleared only once it was removed.
     last_good_frozen: bool,
+    /// The marker could not be written: the copy stays frozen for this whole session, whatever
+    /// Dismiss or a save does (the next launch decides again).
+    keep_last_good: bool,
     /// Restore or Dismiss succeeded: the next save that lands removes the marker (retried until
     /// it works) and only then lets the last-good copy follow saves again (#366).
     thaw_on_save: bool,
@@ -225,6 +252,11 @@ pub(crate) struct Managed {
     /// the latest memory and Restore cannot interleave with a setter. Taken before (never while
     /// holding) the session lock; disk I/O never holds the session lock.
     saving: Mutex<()>,
+    /// Restores that have started and not ended, and how many have ended. A full preferences or
+    /// bots write that arrives while one runs, or that waited behind one, was built from the old
+    /// state and must not land on top of the restored one (the page also holds its writes).
+    restoring: AtomicUsize,
+    restored: AtomicUsize,
     /// Test-only: runs once inside Restore, after the last-good copy was read and before the
     /// session changes, so a test can interleave a setter at that exact point.
     #[cfg(test)]
@@ -250,6 +282,27 @@ impl Managed {
             hook();
         }
         self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `Some(seen)`: no Restore is running, and `seen` is how many ended so far. `None`: one runs.
+    fn restore_clear(&self) -> Option<usize> {
+        let seen = self.restored.load(Ordering::SeqCst);
+        (self.restoring.load(Ordering::SeqCst) == 0).then_some(seen)
+    }
+
+    /// Under `saving`: whether a Restore ran since [`Self::restore_clear`] said it was clear. Logs the
+    /// fixed line when the write must be dropped.
+    fn stale_write(&self, seen: Option<usize>) -> bool {
+        let stale = seen.is_none_or(|seen| seen != self.restored.load(Ordering::SeqCst));
+        if stale {
+            crate::stop_log::warning(preferences::WRITE_DURING_RESTORE.into());
+        }
+        stale
+    }
+
+    fn refuse_during_restore(&self) -> Save {
+        self.stale_write(None);
+        Save::Refused
     }
 
     fn session(&self) -> MutexGuard<'_, Option<Session>> {
@@ -369,12 +422,14 @@ impl Managed {
                         store.as_ref().map(PreferencesStore::load_last_good),
                         Some(Ok(Some(_)))
                     );
+                    let mut unprotected = false;
                     if let Some(s) = store.as_ref() {
                         // Restore is offered only if the marker is durable: it is what keeps a clean
                         // launch or a save from overwriting the copy. No marker, no promise.
                         if restorable && s.set_recovery_pending().is_err() {
                             crate::stop_log::warning(preferences::RECOVERY_NOT_MARKED.into());
                             restorable = false;
+                            unprotected = true;
                         }
                         if !restorable {
                             s.clear_recovery_pending();
@@ -382,6 +437,8 @@ impl Managed {
                     }
                     reset_notice = Some(if restorable {
                         ResetNotice::Restorable
+                    } else if unprotected {
+                        ResetNotice::Unprotected
                     } else {
                         ResetNotice::NoCopy
                     });
@@ -419,7 +476,11 @@ impl Managed {
             bots,
             setup_check: None,
             setup_inputs: None,
-            last_good_frozen: reset_notice == Some(ResetNotice::Restorable),
+            last_good_frozen: matches!(
+                reset_notice,
+                Some(ResetNotice::Restorable | ResetNotice::Unprotected)
+            ),
+            keep_last_good: reset_notice == Some(ResetNotice::Unprotected),
             thaw_on_save: false,
             reset_notice,
         });
@@ -474,7 +535,14 @@ impl Managed {
         text_size: Option<TextSize>,
         notifications: Option<bool>,
     ) -> Save {
+        let seen = self.restore_clear();
+        if seen.is_none() {
+            return self.refuse_during_restore();
+        }
         let _saving = self.lock_saving();
+        if self.stale_write(seen) {
+            return Save::Refused;
+        }
         {
             let mut session = self.session();
             let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
@@ -520,7 +588,14 @@ impl Managed {
     /// list and changes nothing. Preferences are never touched, and `set_preferences` never
     /// touches bots, so a theme flush cannot clobber a bot edit. The log line is fixed text (#21).
     pub(crate) fn set_bots(&self, list: &[Bot]) -> Save {
+        let seen = self.restore_clear();
+        if seen.is_none() {
+            return self.refuse_during_restore();
+        }
         let _saving = self.lock_saving();
+        if self.stale_write(seen) {
+            return Save::Refused;
+        }
         {
             let mut session = self.session();
             let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
@@ -729,12 +804,16 @@ impl Managed {
             let Some(session) = session.as_mut().filter(|s| s.reset_notice.is_some()) else {
                 return Dismiss::Done;
             };
-            session.thaw_on_save = session.last_good_frozen;
+            session.thaw_on_save = session.last_good_frozen && !session.keep_last_good;
             session.store.is_some()
         };
         // No store (`NotSaved`): nothing can be written and nothing is protected.
         let ended = !has_store
-            || (self.save_locked() && !self.session().as_ref().is_some_and(|s| s.last_good_frozen));
+            || (self.save_locked()
+                && self
+                    .session()
+                    .as_ref()
+                    .is_some_and(|s| s.keep_last_good || !s.last_good_frozen));
         let mut session = self.session();
         let Some(session) = session.as_mut() else {
             return Dismiss::Failed;
@@ -751,15 +830,36 @@ impl Managed {
 
     /// Loads the last-good copy over the defaults, then writes `preferences.json`. Only while the
     /// notice is `Restorable`; an unusable copy turns it into `NoCopy`. The caller publishes.
+    #[cfg(test)]
     pub(crate) fn restore_last_good(&self) -> Restore {
+        self.restore_with_view().0
+    }
+
+    /// [`Self::restore_last_good`] and, when the restored values are in memory, what the snapshot
+    /// will carry for them (taken under the same lock, so nothing can change it in between).
+    pub(crate) fn restore_with_view(&self) -> (Restore, Option<RestoredView>) {
+        struct Running<'a>(&'a Managed);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.restored.fetch_add(1, Ordering::SeqCst);
+                self.0.restoring.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.restoring.fetch_add(1, Ordering::SeqCst);
         let _saving = self.lock_saving();
+        // Dropped first: the count of ended Restores changes while `saving` is still held.
+        let _running = Running(self);
+        self.restore_locked()
+    }
+
+    fn restore_locked(&self) -> (Restore, Option<RestoredView>) {
         let Some(store) = self
             .session()
             .as_ref()
             .filter(|s| s.reset_notice == Some(ResetNotice::Restorable))
             .and_then(|s| s.store.clone())
         else {
-            return Restore::Failed;
+            return (Restore::Failed, None);
         };
         // Disk I/O before the session lock.
         let loaded = store.load_last_good();
@@ -781,13 +881,14 @@ impl Managed {
             }
             // The copy is gone: there is nothing left to protect.
             store.clear_recovery_pending();
-            return Restore::Failed;
+            return (Restore::Failed, None);
         };
         let bots = record.bots.clone();
+        let view;
         {
             let mut session = self.session();
             let Some(session) = session.as_mut() else {
-                return Restore::Failed;
+                return (Restore::Failed, None);
             };
             let (preferences, restored, _) =
                 restore(record, &session.catalog, SANDBOX_CHOICE, None);
@@ -801,15 +902,30 @@ impl Managed {
             session.recent = recent;
             session.preferences = preferences;
             session.bots = bots;
+            view = Some(RestoredView {
+                preferences: RestoredPreferences {
+                    language: session.preferences.language,
+                    sandbox: session.preferences.sandbox,
+                    model: session
+                        .preferences
+                        .model
+                        .as_ref()
+                        .map(|m| m.as_str().to_owned()),
+                    theme: session.preferences.theme,
+                    text_size: session.preferences.text_size,
+                    notifications: session.preferences.notifications,
+                },
+                bots: session.bots.clone(),
+            });
             session.reset_notice = None;
             // The copy stays protected until the restored record is on disk.
             session.thaw_on_save = true;
         }
         if self.save_locked() {
             crate::stop_log::warning(preferences::PREFERENCES_RESTORED.into());
-            Restore::Done
+            (Restore::Done, view)
         } else {
-            Restore::MemoryOnly
+            (Restore::MemoryOnly, view)
         }
     }
 

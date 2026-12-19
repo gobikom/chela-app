@@ -1186,7 +1186,14 @@ async fn restore_brings_back_the_settings_and_bots_and_writes_the_file() {
     let prefs = dir.path().join("config");
     unreadable_with_last_good(&prefs);
     let (managed, mut socket, _) = first_preferences(dir.path(), &prefs).await;
-    assert_eq!(managed.restore_last_good(), Restore::Done);
+    let (outcome, view) = managed.restore_with_view();
+    assert_eq!(outcome, Restore::Done);
+    // The reply carries exactly what the snapshot will: the closed fields and the bots.
+    let view = serde_json::to_value(view.unwrap()).unwrap();
+    assert_eq!(view["preferences"]["language"], "th");
+    assert_eq!(view["preferences"]["text_size"], "l");
+    assert!(view["preferences"]["theme"].is_null());
+    assert_eq!(view["bots"].as_array().map(Vec::len), Some(1));
     assert_eq!(managed.reset_notice(), None);
     managed.publish(&life());
     let snapshot = receive(&mut socket, |v| {
@@ -1322,53 +1329,47 @@ async fn a_restore_that_cannot_write_keeps_the_copy_protected_until_a_save_lands
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_setter_waits_for_a_restore_and_lands_on_top_of_it() {
+async fn a_full_write_that_overlaps_a_restore_is_ignored_and_the_restored_values_stay() {
     use std::sync::{Arc, mpsc};
-    #[derive(Debug, PartialEq)]
-    enum Step {
-        Waiting,
-        Finished,
-    }
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
     unreadable_with_last_good(&prefs);
     let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
     let managed = Arc::new(managed);
-    let (paused_tx, paused_rx) = mpsc::channel::<()>();
-    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<(Save, Save)>();
+    let inside = managed.clone();
+    // Restore has read the copy and holds the lock: a stale full write (and a bots write) arrives now.
     *managed.restore_pause.lock().unwrap() = Some(Box::new(move || {
-        paused_tx.send(()).unwrap();
-        go_rx.recv().unwrap();
+        let stale = inside.set_preferences(Some(Language::Ja), None, None, None, None, None);
+        let bots = inside.set_bots(&[]);
+        done_tx.send((stale, bots)).unwrap();
     }));
-    let (step_tx, step_rx) = mpsc::channel::<Step>();
-    let waiting = Mutex::new(step_tx.clone());
-    *managed.contended.lock().unwrap() = Some(Box::new(move || {
-        waiting.lock().unwrap().send(Step::Waiting).unwrap();
-    }));
-    let restoring = {
-        let managed = managed.clone();
-        std::thread::spawn(move || managed.restore_last_good())
-    };
-    // Restore has read the copy and holds the lock; nothing changed in memory yet.
-    paused_rx.recv().unwrap();
-    let setting = {
-        let managed = managed.clone();
-        std::thread::spawn(move || {
-            let saved = managed.set_preferences(Some(Language::Ja), None, None, None, None, None);
-            step_tx.send(Step::Finished).unwrap();
-            saved
-        })
-    };
-    // The setter itself reports that it has to wait for Restore: it did not run ahead of it.
-    assert_eq!(step_rx.recv().unwrap(), Step::Waiting);
-    go_tx.send(()).unwrap();
-    assert_eq!(restoring.join().unwrap(), Restore::Done);
-    assert_eq!(setting.join().unwrap(), Save::Written);
-    assert_eq!(step_rx.recv().unwrap(), Step::Finished);
-    // The setter ran after the restore: its value is on top of the restored record.
+    assert_eq!(managed.restore_last_good(), Restore::Done);
+    assert_eq!(done_rx.recv().unwrap(), (Save::Refused, Save::Refused));
     let now = saved(&prefs);
-    assert_eq!(now["language"], "ja");
+    assert_eq!(now["language"], "th");
     assert_eq!(now["bots"].as_array().map(Vec::len), Some(1));
+    // Once the Restore has ended, a write built from the restored state lands as usual.
+    assert_eq!(
+        managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(saved(&prefs)["language"], "ja");
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_that_waited_behind_a_restore_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    // A setter that passed the entry check, then found the lock held by a Restore that started after.
+    let seen = managed.restore_clear();
+    assert!(seen.is_some());
+    assert_eq!(managed.restore_last_good(), Restore::Done);
+    assert!(managed.stale_write(seen));
+    assert_eq!(saved(&prefs)["language"], "th");
     managed.close_listener();
 }
 
@@ -1405,27 +1406,31 @@ async fn edits_while_the_notice_shows_reach_the_file_and_leave_the_copy_restorab
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn without_a_durable_marker_restore_is_not_offered_and_the_copy_is_not_promised() {
+async fn without_a_durable_marker_restore_is_not_offered_and_the_copy_stays_frozen_all_session() {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
     unreadable_with_last_good(&prefs);
+    let before = fs::read(prefs.join(LAST_GOOD)).unwrap();
     block_marker(&prefs);
     let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
-    assert_eq!(managed.reset_notice(), Some(ResetNotice::NoCopy));
+    // The copy exists but cannot be protected: the notice says so (not "no copy"), Restore is not offered.
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Unprotected));
     assert_eq!(managed.restore_last_good(), Restore::Failed);
-    // Not frozen: a save may refresh the copy, which is fine because nothing promised it.
+    // Saves reach the primary file, never the copy.
     assert_eq!(
         managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
         Save::Written
     );
+    assert_eq!(saved(&prefs)["language"], "ja");
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    // Dismiss ends the notice, and the copy is still not overwritten in this session.
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Done);
+    assert_eq!(managed.reset_notice(), None);
     assert_eq!(
-        PreferencesStore::in_dir(&prefs)
-            .load_last_good()
-            .unwrap()
-            .unwrap()
-            .language,
-        Some(Language::Ja)
+        managed.set_preferences(Some(Language::En), None, None, None, None, None),
+        Save::Written
     );
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
     managed.close_listener();
 }
 

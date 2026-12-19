@@ -51,6 +51,8 @@ pub(crate) const RECOVERY_NOT_MARKED: &str =
     "chela-app: preferences recovery marker could not be saved\n";
 pub(crate) const RECOVERY_NOT_CLEARED: &str =
     "chela-app: preferences recovery marker could not be removed; will retry\n";
+pub(crate) const WRITE_DURING_RESTORE: &str =
+    "chela-app: a preferences write that overlapped a restore was ignored\n";
 pub(crate) const PREFERENCES_RESTORED: &str =
     "chela-app: preferences restored from the last-good copy\n";
 

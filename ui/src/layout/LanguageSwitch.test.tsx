@@ -61,6 +61,15 @@ describe("LanguageSwitch", () => {
     expect(screen.getByRole("radiogroup", { name })).toBeVisible();
   });
 
+  it("a failed language change logs a fixed line, never the rejection", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(i18n, "changeLanguage").mockRejectedValue(new Error("secret /Users/a/path"));
+    render(<LanguageSwitch />);
+    await userEvent.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    for (const call of warn.mock.calls) expect(call).toEqual(["language change failed"]);
+  });
+
   it("does not remember an unoffered language", () => {
     rememberLanguage("th");
     rememberLanguage("zh-hans" as Parameters<typeof rememberLanguage>[0]);

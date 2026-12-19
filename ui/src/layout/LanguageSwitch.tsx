@@ -26,7 +26,7 @@ export function useLanguageChange(persist = true) {
   const preferences = usePreferences();
   return (code: PreferenceLanguage) => {
     if (!isOffered(code)) return;
-    i18n.changeLanguage(code).catch((error: unknown) => console.warn("language change failed", error));
+    i18n.changeLanguage(code).catch(() => console.warn("language change failed"));
     if (persist) rememberLanguage(code);
     preferences?.change({ language: code });
   };

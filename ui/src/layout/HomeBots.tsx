@@ -127,7 +127,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
             ) : (
               <>
                 <p role="alert" className="m-0 px-3 py-2 text-13">{t("bots.remove_confirm")}</p>
-                <button type="button" data-bot-remove-yes className={`${control} px-3 py-2 text-start text-warn`} onClick={() => { setPanel(null); onRemove(); }}>{t("bots.remove_yes")}</button>
+                <button type="button" data-bot-remove-yes aria-disabled={busy || undefined} className={`${control} px-3 py-2 text-start text-warn aria-disabled:cursor-not-allowed aria-disabled:opacity-60`} onClick={() => { if (busy) return; setPanel(null); onRemove(); }}>{t("bots.remove_yes")}</button>
                 <button type="button" className={`${control} px-3 py-2 text-start`} onClick={close}>{t("bots.cancel")}</button>
               </>
             )}

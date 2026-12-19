@@ -359,10 +359,11 @@ it("the test line goes away when the switch goes back off without a click (a fai
   notificationsHost({});
   function Reset() {
     const preferences = usePreferences();
-    return <button onClick={() => preferences?.endRestore(true)}>reset</button>;
+    // The host restored the unset record, and the snapshot (the same) already holds it.
+    return <button onClick={() => preferences?.endRestore({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, bots: [] })}>reset</button>;
   }
   try {
-    render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
+    render(<PreferencesProvider preferences={notificationPrefs} bots={[]} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
       <NotificationsRow /><Reset />
     </PreferencesProvider>);
     const user = userEvent.setup();

@@ -294,7 +294,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // Set when this deck sent a create, so only that create's result can raise the refusal notice.
   const createSent = useRef(false);
   // New task and Close wait for any command, a preferences save included (one command at a time).
-  const busy = inFlight || saving || savingBots;
+  // A Restore of the saved settings replaces the bot list too: no bot write is built from the old one meanwhile.
+  const restoring = usePreferences()?.restoring === true;
+  const busy = inFlight || saving || savingBots || restoring;
   // Per-task report (attention, tab state, changed files, folder), sent by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
   const { labels } = useTaskLabels();
   const onReport = useCallback((id: TaskId, next: TaskReport | null) => {
@@ -650,12 +652,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   };
   const removeBot = (id: string) => {
     if (bots === null) return;
+    // Held while a Restore replaces the list: the confirmation was built from the old one.
+    if (restoring) { setHomeError("tabs.reason.busy"); return; }
     setHomeError(null);
     writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove" }, setHomeError);
   };
   const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
-  // A Restore of the saved settings replaces the bot list too: no bot write is built from the old one meanwhile.
-  const restoring = usePreferences()?.restoring === true;
   const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving || restoring ? "tabs.reason.busy"
     : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
   const recent = recentFolders;

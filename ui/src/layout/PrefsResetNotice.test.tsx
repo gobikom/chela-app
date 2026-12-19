@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import type { ContextType } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import type { RestoredRecord } from "../bridge/desktop";
 import { PrefsResetNotice } from "./PrefsResetNotice";
 import { PreferencesContext } from "./preferences";
 
@@ -10,17 +11,21 @@ type Api = NonNullable<ContextType<typeof PreferencesContext>>;
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 const t = (key: string) => i18n.t(key);
 
-function api(endRestore: (restored: boolean) => void = () => {}, beginRestore: () => void = () => {}): Api {
+const RECORD: RestoredRecord = { language: "th", sandbox: null, model: null, theme: null, textSize: null, notifications: null, bots: [] };
+/** What the desktop answers to a Restore that changed the settings. */
+const RESTORED = { result: "restored", preferences: { language: "th", sandbox: null, model: null, theme: null, text_size: null, notifications: null }, bots: [] };
+
+function api(endRestore: (restored: RestoredRecord | null) => void = () => {}, beginRestore: () => void = () => {}, restoring = false): Api {
   return {
     theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true,
     notSavedSettings: false, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {},
-    replaying: false, replay: () => {}, opener: null, restoring: false, beginRestore, endRestore,
+    replaying: false, replay: () => {}, opener: null, restoring, beginRestore, endRestore,
   };
 }
 
 /** `answers`: what `preferences_notice` says per action, in order for repeated actions. */
-function host(answers: Record<string, string | string[]>) {
-  const queue = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, Array.isArray(v) ? [...v] : [v]]));
+function host(answers: Record<string, unknown>) {
+  const queue = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, Array.isArray(v) ? [...(v as unknown[])] : [v]]));
   const invoke = vi.fn(async (_command: string, args?: { action?: string }) => {
     const next = queue[args?.action ?? ""];
     return next && next.length > 1 ? next.shift() : next?.[0];
@@ -60,10 +65,10 @@ it("not_saved says changes will not be saved and still has no Restore", async ()
 
 it("Restore holds saves before asking the host, forgets local choices once it answers, then announces and closes", async () => {
   const order: string[] = [];
-  const invoke = host({ get: "restorable", restore: "restored" });
+  const invoke = host({ get: "restorable", restore: RESTORED });
   invoke.mockImplementation(async (_c: string, args?: { action?: string }) => {
     order.push(`invoke:${args?.action}`);
-    return args?.action === "get" ? "restorable" : "restored";
+    return args?.action === "get" ? "restorable" : RESTORED;
   });
   render(<PreferencesContext.Provider value={api(() => order.push("end"), () => order.push("begin"))}><PrefsResetNotice /></PreferencesContext.Provider>);
   const user = userEvent.setup();
@@ -80,14 +85,14 @@ it("Restore holds saves before asking the host, forgets local choices once it an
 });
 
 it("a restore that worked in memory but could not be saved shows a visible warning", async () => {
-  host({ get: "restorable", restore: "restored_not_saved" });
+  host({ get: "restorable", restore: { ...RESTORED, result: "restored_not_saved" } });
   const end = vi.fn();
   render(<PreferencesContext.Provider value={api(end)}><PrefsResetNotice /></PreferencesContext.Provider>);
   await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
   const visible = (await screen.findAllByText(t("prefs_reset.restored_not_saved"))).find((node) => !node.closest(".sr-only"));
   expect(visible).toBeVisible();
   expect(visible!.closest("div")!.className).toContain("text-warn");
-  expect(end).toHaveBeenCalledWith(true);
+  expect(end).toHaveBeenCalledWith(RECORD);
 });
 
 it("a failed restore does not drop pending edits (the restore ends as not restored)", async () => {
@@ -96,8 +101,50 @@ it("a failed restore does not drop pending edits (the restore ends as not restor
   render(<PreferencesContext.Provider value={api(adopt)}><PrefsResetNotice /></PreferencesContext.Provider>);
   await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
   await screen.findAllByText(new RegExp(t("prefs_reset.restore_failed")));
-  expect(adopt).toHaveBeenCalledWith(false);
-  expect(adopt).not.toHaveBeenCalledWith(true);
+  expect(adopt).toHaveBeenCalledWith(null);
+  expect(adopt).toHaveBeenCalledTimes(1);
+});
+
+it("the Restore result and the notice wait for the restored snapshot to be applied", async () => {
+  host({ get: "restorable", restore: RESTORED });
+  // `beginRestore` holds the saves (the real provider's `restoring` turns true), before the host is asked.
+  const view = (restoring: boolean) => <PreferencesContext.Provider value={api(() => {}, () => rerender(view(true)), restoring)}><PrefsResetNotice /></PreferencesContext.Provider>;
+  const { rerender } = render(view(false));
+  await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
+  // The host answered, but its snapshot has not arrived: saves are still held, so nothing says "restored" yet.
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: t("prefs_reset.restore") })).toBeDisabled());
+  expect(screen.queryAllByText(t("prefs_reset.restored"))).toHaveLength(0);
+  expect(screen.getByRole("button", { name: t("prefs_reset.restore") })).toBeDisabled();
+  expect(screen.getByRole("button", { name: t("prefs_reset.dismiss") })).toBeDisabled();
+  // The snapshot arrived and was applied.
+  rerender(view(false));
+  expect((await screen.findAllByText(t("prefs_reset.restored"))).length).toBeGreaterThan(0);
+});
+
+it("a copy the app cannot protect is said honestly, with no Restore and never 'no earlier copy'", async () => {
+  host({ get: "unprotected" });
+  render(<PreferencesContext.Provider value={api()}><PrefsResetNotice /></PreferencesContext.Provider>);
+  expect((await screen.findAllByText(new RegExp(t("prefs_reset.unprotected")))).length).toBeGreaterThan(0);
+  expect(screen.queryByText(new RegExp(t("prefs_reset.no_copy")))).toBeNull();
+  expect(screen.queryByRole("button", { name: t("prefs_reset.restore") })).toBeNull();
+  for (const lang of ["en", "th", "ja", "zh-Hans"]) {
+    await i18n.changeLanguage(lang);
+    expect(t("prefs_reset.unprotected")).not.toBe("prefs_reset.unprotected");
+    expect(t("prefs_reset.unprotected")).not.toBe(t("prefs_reset.no_copy"));
+  }
+});
+
+it("a Dismiss failure is announced in the live region, also after a failed Restore", async () => {
+  host({ get: ["restorable", "restorable"], restore: "restore_failed", dismiss: "dismiss_failed" });
+  render(<PreferencesContext.Provider value={api()}><PrefsResetNotice /></PreferencesContext.Provider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: t("prefs_reset.dismiss") }));
+  await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t("prefs_reset.dismiss_failed")));
+  await user.click(screen.getByRole("button", { name: t("prefs_reset.restore") }));
+  await screen.findAllByText(new RegExp(t("prefs_reset.restore_failed")));
+  await user.click(screen.getByRole("button", { name: t("prefs_reset.dismiss") }));
+  await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t("prefs_reset.restore_failed")));
+  await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t("prefs_reset.dismiss_failed")));
 });
 
 it("the banner says app preferences, not settings, in every language", async () => {

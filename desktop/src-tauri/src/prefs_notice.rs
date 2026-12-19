@@ -1,8 +1,8 @@
 //! The chat window's command for the "settings were reset" notice (#366). The page sends one
 //! closed action; the answer is one of a closed set of fixed words. No path, file name or value
 //! crosses this command in either direction (rule #21).
-use crate::managed::{Dismiss, ResetNotice, Restore};
-use serde::Deserialize;
+use crate::managed::{Dismiss, ResetNotice, Restore, RestoredView};
+use serde::{Deserialize, Serialize};
 use tauri::{Manager, WebviewWindow};
 
 /// Refused (window or origin) or the app has no session.
@@ -26,6 +26,7 @@ fn word(notice: Option<ResetNotice>) -> &'static str {
         None => "none",
         Some(ResetNotice::Restorable) => "restorable",
         Some(ResetNotice::NoCopy) => "no_copy",
+        Some(ResetNotice::Unprotected) => "unprotected",
         Some(ResetNotice::NotSaved) => "not_saved",
     }
 }
@@ -38,11 +39,24 @@ fn restored(result: Restore) -> &'static str {
     }
 }
 
+/// The command's answer: one fixed word, or (a Restore that changed the settings) the word with what
+/// it restored, so the page can tell when the matching snapshot has arrived. Never logged.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Answer {
+    Word(&'static str),
+    Restored {
+        result: &'static str,
+        #[serde(flatten)]
+        view: RestoredView,
+    },
+}
+
 #[tauri::command]
 pub async fn preferences_notice(
     window: WebviewWindow,
     action: Action,
-) -> Result<&'static str, &'static str> {
+) -> Result<Answer, &'static str> {
     let url = window.url().ok();
     if let Err(why) =
         crate::picker::authorize(window.label(), url.as_ref(), crate::picker::granted())
@@ -53,7 +67,7 @@ pub async fn preferences_notice(
     let app = window.app_handle().clone();
     let managed = crate::run::managed(&app);
     match action {
-        Action::Get => Ok(word(managed.reset_notice())),
+        Action::Get => Ok(Answer::Word(word(managed.reset_notice()))),
         Action::Dismiss => {
             // Disk I/O: off the async runtime's threads.
             let job = app.clone();
@@ -62,16 +76,16 @@ pub async fn preferences_notice(
             })
             .await
             .map_err(|_| FAILED)?;
-            Ok(match result {
+            Ok(Answer::Word(match result {
                 Dismiss::Done => "dismissed",
                 Dismiss::Failed => "dismiss_failed",
-            })
+            }))
         }
         Action::Restore => {
             // Disk I/O: off the async runtime's threads.
             let job = app.clone();
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                crate::run::managed(&job).restore_last_good()
+            let (result, view) = tauri::async_runtime::spawn_blocking(move || {
+                crate::run::managed(&job).restore_with_view()
             })
             .await
             .map_err(|_| FAILED)?;
@@ -82,7 +96,13 @@ pub async fn preferences_notice(
                     crate::run::sync_chat_theme(&main);
                 });
             }
-            Ok(restored(result))
+            Ok(match view {
+                Some(view) => Answer::Restored {
+                    result: restored(result),
+                    view,
+                },
+                None => Answer::Word(restored(result)),
+            })
         }
     }
 }
@@ -97,6 +117,7 @@ mod tests {
             word(None),
             word(Some(ResetNotice::Restorable)),
             word(Some(ResetNotice::NoCopy)),
+            word(Some(ResetNotice::Unprotected)),
             word(Some(ResetNotice::NotSaved)),
             restored(Restore::Done),
             restored(Restore::MemoryOnly),
