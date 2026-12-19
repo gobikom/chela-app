@@ -4,7 +4,8 @@
 //! Loading fails softly: a bad field is dropped on its own, and an unreadable, oversized or
 //! non-object file gives the defaults. Before any save can replace such a file, the caller keeps a
 //! copy of it as `preferences.json.bad` ([`PreferencesStore::keep_bad`]); if that copy fails, the
-//! session saves nothing (#358). Saving stages a complete record in the same folder and
+//! session saves nothing (#358). A last-good copy, `preferences.last-good.json`, follows every clean
+//! load and save so a reset can be undone (#366); the unreadable `.bad` copy never can. Saving stages a complete record in the same folder and
 //! renames it over the old one, so a failed save leaves the old file whole. No error keeps the
 //! record, a path or an OS message (#21).
 
@@ -28,11 +29,22 @@ pub(crate) const FILE_NAME: &str = "preferences.json";
 pub(crate) const MAX_BYTES: usize = 32 * 1024;
 /// The copy of an unreadable `preferences.json`, kept next to it (#358). A newer one replaces an older.
 pub(crate) const BAD_FILE_NAME: &str = "preferences.json.bad";
+/// The last record that loaded or saved cleanly, kept next to `preferences.json` so a reset can be
+/// undone (#366). Same format, size limit and owner-only mode; it holds no secret.
+pub(crate) const LAST_GOOD_FILE_NAME: &str = "preferences.last-good.json";
 const VERSION: u32 = 1;
 
 /// Fixed log lines for the backup of an unreadable file: never a path or OS text (#21).
 pub(crate) const PREFERENCES_KEPT: &str = "chela-app: unreadable preferences kept as a backup\n";
 pub(crate) const PREFERENCES_NOT_KEPT: &str = "chela-app: unreadable preferences could not be backed up; settings will not be saved this session\n";
+
+/// Fixed log lines for the last-good copy: never a path or OS text (#21).
+pub(crate) const LAST_GOOD_NOT_SAVED: &str =
+    "chela-app: preferences last-good copy could not be saved\n";
+pub(crate) const LAST_GOOD_UNUSABLE: &str =
+    "chela-app: preferences last-good copy could not be used\n";
+pub(crate) const PREFERENCES_RESTORED: &str =
+    "chela-app: preferences restored from the last-good copy\n";
 
 /// Fixed log lines: never a path, a value or OS error text.
 /// One fixed log line per load failure: the kind only, never a path or OS text (#21).
@@ -204,20 +216,16 @@ impl PreferencesStore {
 
     /// `Ok(None)`: no file yet (the first launch), which is not a failure.
     pub(crate) fn load(&self) -> Result<Option<Record>, LoadError> {
-        match fs::metadata(&self.0) {
-            Ok(m) if m.is_file() => {}
-            Ok(_) => return Err(LoadError::Read),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(LoadError::Read),
-        }
-        let mut bytes = Vec::new();
-        File::open(&self.0)
-            .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
-            .map_err(|_| LoadError::Read)?;
-        if bytes.len() > MAX_BYTES {
-            return Err(LoadError::TooLarge);
-        }
-        decode(&bytes).map(Some)
+        load_path(&self.0)
+    }
+
+    /// The last-good copy next to the file: `Ok(None)` when there is none.
+    pub(crate) fn load_last_good(&self) -> Result<Option<Record>, LoadError> {
+        load_path(&self.last_good_path())
+    }
+
+    fn last_good_path(&self) -> PathBuf {
+        self.0.with_file_name(LAST_GOOD_FILE_NAME)
     }
 
     /// Copies the existing file to `preferences.json.bad` in the same folder (owner-only on Unix),
@@ -251,6 +259,22 @@ impl PreferencesStore {
         })
     }
 
+    /// Writes the last-good copy with the same staged, atomic, owner-only write as [`Self::save`].
+    pub(crate) fn save_last_good(&self, record: &Record) -> Result<(), SaveError> {
+        self.save_to(
+            &self.last_good_path(),
+            record,
+            File::write_all,
+            File::sync_all,
+            |staged, path| {
+                staged
+                    .persist(path)
+                    .map(drop)
+                    .map_err(|failure| failure.file)
+            },
+        )
+    }
+
     fn save_with(
         &self,
         record: &Record,
@@ -258,8 +282,19 @@ impl PreferencesStore {
         sync: impl FnOnce(&File) -> io::Result<()>,
         persist: impl FnOnce(NamedTempFile, &Path) -> Result<(), NamedTempFile>,
     ) -> Result<(), SaveError> {
+        self.save_to(&self.0, record, write, sync, persist)
+    }
+
+    fn save_to(
+        &self,
+        dest: &Path,
+        record: &Record,
+        write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+        persist: impl FnOnce(NamedTempFile, &Path) -> Result<(), NamedTempFile>,
+    ) -> Result<(), SaveError> {
         let bytes = encode(record)?;
-        let dir = self.0.parent().ok_or(SaveError::Folder)?;
+        let dir = dest.parent().ok_or(SaveError::Folder)?;
         create_folder(dir).map_err(|_| SaveError::Folder)?;
         let mut staged = NamedTempFile::new_in(dir).map_err(|_| SaveError::Stage)?;
         if write(staged.as_file_mut(), &bytes).is_err() {
@@ -268,8 +303,26 @@ impl PreferencesStore {
         if sync(staged.as_file()).is_err() {
             return Err(discard(staged, SaveError::Sync));
         }
-        persist(staged, &self.0).map_err(|staged| discard(staged, SaveError::Persist))
+        persist(staged, dest).map_err(|staged| discard(staged, SaveError::Persist))
     }
+}
+
+/// `Ok(None)`: no file there.
+fn load_path(path: &Path) -> Result<Option<Record>, LoadError> {
+    match fs::metadata(path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Err(LoadError::Read),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(LoadError::Read),
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|_| LoadError::Read)?;
+    if bytes.len() > MAX_BYTES {
+        return Err(LoadError::TooLarge);
+    }
+    decode(&bytes).map(Some)
 }
 
 fn create_folder(dir: &Path) -> io::Result<()> {

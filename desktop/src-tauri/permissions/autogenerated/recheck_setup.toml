@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recheck-setup"
+description = "Enables the recheck_setup command without any pre-configured scope."
+commands.allow = ["recheck_setup"]
+
+[[permission]]
+identifier = "deny-recheck-setup"
+description = "Denies the recheck_setup command without any pre-configured scope."
+commands.deny = ["recheck_setup"]

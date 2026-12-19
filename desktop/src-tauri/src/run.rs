@@ -431,11 +431,11 @@ fn describe(e: SettingsError) -> String {
     .into()
 }
 
-fn life(handle: &AppHandle) -> &Life<Startup, TaskDriver, ChildObservation> {
+pub(crate) fn life(handle: &AppHandle) -> &Life<Startup, TaskDriver, ChildObservation> {
     &handle.state::<Bridge>().inner().life
 }
 
-fn managed(handle: &AppHandle) -> &Managed {
+pub(crate) fn managed(handle: &AppHandle) -> &Managed {
     &handle.state::<Bridge>().inner().managed
 }
 
@@ -639,11 +639,21 @@ fn on_ready(
     }
 }
 
-fn schedule_setup_check(handle: AppHandle, cwd: PathBuf, version: Option<ChelaVersion>) {
+/// Where the setup check reads `config.json`, and whether it does at all (not in a dev env).
+pub(crate) fn setup_config_dir(handle: &AppHandle) -> (Option<PathBuf>, bool) {
     let reads_file = reads_config_file();
     let config_dir = reads_file
         .then(|| handle.path().app_config_dir().ok())
         .flatten();
+    (config_dir, reads_file)
+}
+
+fn schedule_setup_check(handle: AppHandle, cwd: PathBuf, version: Option<ChelaVersion>) {
+    let (config_dir, reads_file) = setup_config_dir(&handle);
+    managed(&handle).set_setup_inputs(crate::managed::SetupInputs {
+        cwd: cwd.clone(),
+        version,
+    });
     tauri::async_runtime::spawn(async move {
         let Some(check) = setup_check::gather(config_dir, reads_file, cwd, version).await else {
             return;
@@ -692,6 +702,17 @@ fn schedule_management(handle: AppHandle) {
             }
         }
     });
+}
+
+/// Main thread: the chat window follows the saved appearance. Uses the latest choice if another
+/// save arrived before this ran.
+pub(crate) fn sync_chat_theme(app: &AppHandle) {
+    if let Some(chat) = app.get_webview_window("chat") {
+        let saved = managed(app).appearance().0;
+        set_chat_theme(&chat, native_theme(saved));
+        let color = chat_background(saved, || chat.theme().ok());
+        set_chat_background(&chat, color);
+    }
 }
 
 fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
@@ -749,15 +770,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             if before != preferences.appearance().0 {
                 let app = handle.clone();
                 if handle
-                    .run_on_main_thread(move || {
-                        if let Some(chat) = app.get_webview_window("chat") {
-                            // Use the latest choice if another save arrived before this callback.
-                            let saved = managed(&app).appearance().0;
-                            set_chat_theme(&chat, native_theme(saved));
-                            let color = chat_background(saved, || chat.theme().ok());
-                            set_chat_background(&chat, color);
-                        }
-                    })
+                    .run_on_main_thread(move || sync_chat_theme(&app))
                     .is_err()
                 {
                     stop_log::warning("chela-app: could not update the chat appearance\n".into());

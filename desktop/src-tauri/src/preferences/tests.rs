@@ -575,3 +575,64 @@ fn a_failed_keep_bad_leaves_an_older_copy_intact_and_no_stage_behind() {
     names.sort();
     assert_eq!(names, [FILE_NAME, BAD_FILE_NAME]);
 }
+
+/// #366: the last-good copy round trips, is missing-safe and never touches the other two files.
+#[test]
+fn last_good_round_trips_and_is_none_when_missing() {
+    let (dir, store) = store();
+    assert_eq!(store.load_last_good(), Ok(None));
+    let record = full();
+    assert_eq!(store.save_last_good(&record), Ok(()));
+    assert_eq!(store.load_last_good(), Ok(Some(record)));
+    assert!(!dir.path().join(FILE_NAME).exists());
+    assert!(!dir.path().join(BAD_FILE_NAME).exists());
+}
+
+#[test]
+fn a_corrupt_or_oversized_last_good_is_an_error() {
+    let (dir, store) = store();
+    let path = dir.path().join(LAST_GOOD_FILE_NAME);
+    fs::write(&path, b"{not json").unwrap();
+    assert_eq!(store.load_last_good(), Err(LoadError::Invalid));
+    fs::write(&path, vec![b' '; MAX_BYTES + 1]).unwrap();
+    assert_eq!(store.load_last_good(), Err(LoadError::TooLarge));
+}
+
+#[test]
+fn saving_last_good_never_changes_the_main_file_or_the_backup() {
+    let (dir, store) = store();
+    let main = dir.path().join(FILE_NAME);
+    let bad = dir.path().join(BAD_FILE_NAME);
+    fs::write(&main, b"{not json").unwrap();
+    fs::write(&bad, b"older").unwrap();
+    assert_eq!(store.save_last_good(&full()), Ok(()));
+    assert_eq!(fs::read(&main).unwrap(), b"{not json");
+    assert_eq!(fs::read(&bad).unwrap(), b"older");
+    // No staged file is left behind.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_last_good_copy_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, store) = store();
+    store.save_last_good(&full()).unwrap();
+    let mode = fs::metadata(dir.path().join(LAST_GOOD_FILE_NAME))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn last_good_log_lines_are_fixed_text() {
+    for line in [
+        LAST_GOOD_NOT_SAVED,
+        LAST_GOOD_UNUSABLE,
+        PREFERENCES_RESTORED,
+    ] {
+        assert!(line.starts_with("chela-app: ") && line.ends_with('\n'));
+        assert!(!line.contains('{') && !line.contains('/'));
+    }
+}

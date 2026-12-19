@@ -5,7 +5,10 @@ use chela_bridge::{
     folder::{self, FolderError},
     wire,
 };
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Manager, WebviewWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConfigNow {
@@ -144,6 +147,79 @@ pub(crate) async fn gather(
         config,
         folder,
     })
+}
+
+/// One "Check again" at a time.
+static RECHECKING: AtomicBool = AtomicBool::new(false);
+
+/// Holds [`RECHECKING`] until dropped.
+struct Busy<'a>(&'a AtomicBool);
+
+impl<'a> Busy<'a> {
+    fn take(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Busy(flag))
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// The gate of "Check again": `Err("busy")` while another run holds `flag`, `Err("unavailable")`
+/// before the launch reached readiness (no inputs), else the result of `run`.
+pub(crate) async fn recheck_with<F: Future<Output = Result<(), &'static str>>>(
+    flag: &AtomicBool,
+    inputs: Option<crate::managed::SetupInputs>,
+    run: impl FnOnce(crate::managed::SetupInputs) -> F,
+) -> Result<(), &'static str> {
+    let Some(_busy) = Busy::take(flag) else {
+        return Err("busy");
+    };
+    let Some(inputs) = inputs else {
+        return Err("unavailable");
+    };
+    run(inputs).await
+}
+
+/// Runs the config and folder checks again and republishes the snapshot (#366). The chela version
+/// is the launch's: re-checking it would need a new launch. The page sends nothing.
+#[tauri::command]
+pub async fn recheck_setup(window: WebviewWindow) -> Result<(), &'static str> {
+    let url = window.url().ok();
+    if let Err(why) =
+        crate::picker::authorize(window.label(), url.as_ref(), crate::picker::granted())
+    {
+        crate::stop_log::warning(format!("chela-app: setup recheck refused ({why:?})\n"));
+        return Err("failed");
+    }
+    let handle = window.app_handle().clone();
+    let inputs = crate::run::managed(&handle).setup_inputs();
+    recheck_with(&RECHECKING, inputs, |inputs| async move {
+        let (config_dir, reads_file) = crate::run::setup_config_dir(&handle);
+        let check = gather(config_dir, reads_file, inputs.cwd, inputs.version)
+            .await
+            .ok_or("failed")?;
+        let (done, published) = tokio::sync::oneshot::channel();
+        let app = handle.clone();
+        handle
+            .run_on_main_thread(move || {
+                let kept = crate::run::managed(&app).set_setup_check(check);
+                if kept {
+                    crate::run::managed(&app).publish(crate::run::life(&app));
+                }
+                let _ = done.send(kept);
+            })
+            .map_err(|_| "failed")?;
+        match published.await {
+            Ok(true) => Ok(()),
+            _ => Err("failed"),
+        }
+    })
+    .await
 }
 
 fn warn_gather_failed(tag: &'static str) {

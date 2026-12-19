@@ -7,18 +7,48 @@ use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
     admission::{StartupFailures, TaskId},
     app::{
-        Catalog, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
+        Catalog, ChelaVersion, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
         MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE, SafetyPreference,
         SetupCheck, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady,
         TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
     },
     bots::{self, Bot},
 };
+use std::path::PathBuf;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use tokio::sync::watch;
+
+/// Why the settings were reset at launch, for the one-time notice (#366).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetNotice {
+    /// A readable last-good copy exists: Restore can bring it back.
+    Restorable,
+    /// No usable last-good copy.
+    NoCopy,
+    /// The unreadable file could not be backed up, so nothing is saved this session.
+    NotSaved,
+}
+
+/// How a restore ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Restore {
+    /// In memory and on disk.
+    Done,
+    /// In memory for this session only: the disk write failed.
+    MemoryOnly,
+    /// Nothing changed: no restorable copy, or it could not be used.
+    Failed,
+}
+
+/// What "Check again" needs from the launch that reached readiness (#366).
+#[derive(Clone)]
+pub(crate) struct SetupInputs {
+    pub cwd: PathBuf,
+    pub version: Option<ChelaVersion>,
+}
 
 struct Session {
     listener: TaskServer,
@@ -40,6 +70,11 @@ struct Session {
     /// The stored bot profiles (#356), always valid. Saved with the rest of the record.
     bots: Vec<Bot>,
     setup_check: Option<SetupCheck>,
+    setup_inputs: Option<SetupInputs>,
+    /// The one-time "settings were reset" notice; cleared by Dismiss or Restore (#366).
+    reset_notice: Option<ResetNotice>,
+    /// While set, saves leave `preferences.last-good.json` alone so a Restore can still use it.
+    last_good_frozen: bool,
 }
 
 impl Session {
@@ -58,6 +93,13 @@ impl Session {
             recent_folders: self.recent.iter().cloned().collect(),
             bots: self.bots.clone(),
         }
+    }
+}
+
+/// Best effort: a failed copy is one fixed line and never fails the caller (#366).
+fn mirror_last_good(store: &PreferencesStore, record: &Record) {
+    if store.save_last_good(record).is_err() {
+        crate::stop_log::warning(preferences::LAST_GOOD_NOT_SAVED.into());
     }
 }
 
@@ -180,15 +222,22 @@ impl Managed {
     /// fixed log line) or there is no session or store.
     fn save(&self) -> bool {
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((store, record)) = self
-            .session()
-            .as_ref()
-            .and_then(|session| Some((session.store.clone()?, session.record())))
-        else {
+        let Some((store, record, frozen)) = self.session().as_ref().and_then(|session| {
+            Some((
+                session.store.clone()?,
+                session.record(),
+                session.last_good_frozen,
+            ))
+        }) else {
             return false;
         };
         match store.save(&record) {
-            Ok(()) => true,
+            Ok(()) => {
+                if !frozen {
+                    mirror_last_good(&store, &record);
+                }
+                true
+            }
             Err(error) => {
                 crate::stop_log::warning(preferences::save_failed(error).into());
                 false
@@ -222,18 +271,35 @@ impl Managed {
         // unreadable or corrupt, means this is not a first launch, so the app never nags.
         // An unreadable config folder (a load `Err`) counts as not-first-run too (D3 "never nag").
         let first_run = matches!(loaded, Some(Ok(None)));
+        let mut reset_notice = None;
+        let mut mirror = None;
         let record = match loaded {
             None | Some(Ok(None)) => Record::default(),
-            Some(Ok(Some(record))) => record,
+            Some(Ok(Some(record))) => {
+                mirror = Some(record.clone());
+                record
+            }
             Some(Err(error)) => {
                 crate::stop_log::warning(preferences::read_failed(error).into());
                 // Keep the old bytes before any save can replace them; no copy, no store (#358).
                 let kept = store.as_ref().is_some_and(|s| s.keep_bad().is_ok());
                 if kept {
                     crate::stop_log::warning(preferences::PREFERENCES_KEPT.into());
+                    // Before the session lock: this reads the disk.
+                    reset_notice = Some(
+                        if matches!(
+                            store.as_ref().map(PreferencesStore::load_last_good),
+                            Some(Ok(Some(_)))
+                        ) {
+                            ResetNotice::Restorable
+                        } else {
+                            ResetNotice::NoCopy
+                        },
+                    );
                 } else {
                     crate::stop_log::warning(preferences::PREFERENCES_NOT_KEPT.into());
                     store = None;
+                    reset_notice = Some(ResetNotice::NotSaved);
                 }
                 Record::default()
             }
@@ -241,6 +307,7 @@ impl Managed {
         let bots = record.bots.clone();
         let (mut preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
         preferences.first_run = first_run;
+        let mirror_store = store.clone();
         let mut session = self.session();
         if session.is_some() {
             return Err(chela_bridge::error("desktop task listener already started").into());
@@ -262,8 +329,14 @@ impl Managed {
             store,
             bots,
             setup_check: None,
+            setup_inputs: None,
+            last_good_frozen: reset_notice == Some(ResetNotice::Restorable),
+            reset_notice,
         });
         drop(session);
+        if let (Some(record), Some(store)) = (mirror, mirror_store) {
+            mirror_last_good(&store, &record);
+        }
         if rewrite {
             // Best effort: a failure is the one fixed line, and the stale id is dropped in memory.
             self.save();
@@ -545,6 +618,85 @@ impl Managed {
             // Project current state, including a concurrent Close or replacement.
             self.publish(life);
         }
+    }
+
+    /// The pending reset notice, if any. Never changes state.
+    pub(crate) fn reset_notice(&self) -> Option<ResetNotice> {
+        self.session().as_ref().and_then(|s| s.reset_notice)
+    }
+
+    /// Ends the notice and lets saves refresh the last-good copy again.
+    pub(crate) fn dismiss_reset_notice(&self) {
+        if let Some(session) = self.session().as_mut() {
+            session.reset_notice = None;
+            session.last_good_frozen = false;
+        }
+    }
+
+    /// Loads the last-good copy over the defaults, then writes `preferences.json`. Only while the
+    /// notice is `Restorable`; an unusable copy turns it into `NoCopy`. The caller publishes.
+    pub(crate) fn restore_last_good(&self) -> Restore {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(store) = self
+            .session()
+            .as_ref()
+            .filter(|s| s.reset_notice == Some(ResetNotice::Restorable))
+            .and_then(|s| s.store.clone())
+        else {
+            return Restore::Failed;
+        };
+        // Disk I/O before the session lock.
+        let Ok(Some(record)) = store.load_last_good() else {
+            crate::stop_log::warning(preferences::LAST_GOOD_UNUSABLE.into());
+            if let Some(session) = self.session().as_mut() {
+                session.reset_notice = Some(ResetNotice::NoCopy);
+                session.last_good_frozen = false;
+            }
+            return Restore::Failed;
+        };
+        let bots = record.bots.clone();
+        let saved = {
+            let mut session = self.session();
+            let Some(session) = session.as_mut() else {
+                return Restore::Failed;
+            };
+            let (preferences, restored, _) =
+                restore(record, &session.catalog, SANDBOX_CHOICE, None);
+            let mut recent = std::mem::take(&mut session.recent);
+            for folder in restored {
+                if !recent.contains(&folder) {
+                    recent.push_back(folder);
+                }
+            }
+            recent.truncate(MAX_RECENT_FOLDERS);
+            session.recent = recent;
+            session.preferences = preferences;
+            session.bots = bots;
+            session.reset_notice = None;
+            session.last_good_frozen = false;
+            session.record()
+        };
+        match store.save(&saved) {
+            Ok(()) => {
+                mirror_last_good(&store, &saved);
+                crate::stop_log::warning(preferences::PREFERENCES_RESTORED.into());
+                Restore::Done
+            }
+            Err(error) => {
+                crate::stop_log::warning(preferences::save_failed(error).into());
+                Restore::MemoryOnly
+            }
+        }
+    }
+
+    pub(crate) fn set_setup_inputs(&self, inputs: SetupInputs) {
+        if let Some(session) = self.session().as_mut() {
+            session.setup_inputs = Some(inputs);
+        }
+    }
+
+    pub(crate) fn setup_inputs(&self) -> Option<SetupInputs> {
+        self.session().as_ref().and_then(|s| s.setup_inputs.clone())
     }
 
     pub(crate) fn set_setup_check(&self, check: SetupCheck) -> bool {

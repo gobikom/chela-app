@@ -273,3 +273,46 @@ fn on_tap_focuses_and_dispatches() {
         "window.dispatchEvent(new CustomEvent(\"chela-notification\",{detail:4294967295}))"
     );
 }
+
+// ---- #366: the test notice ----
+
+#[test]
+fn the_test_text_is_fixed_in_every_language() {
+    for lang in [Lang::En, Lang::Th, Lang::Ja, Lang::ZhHans] {
+        let (title, body) = test_text(lang);
+        assert_eq!(title, TITLE);
+        assert!(!body.is_empty() && !body.contains('{'));
+    }
+}
+
+#[test]
+fn the_test_notice_posts_once_and_a_cooldown_refuses_the_next() {
+    // Neither the saved toggle nor the focus matters: it is an explicit user action.
+    let shell = Fake::new(false, Ok(true));
+    let last = Mutex::new(None);
+    let now = Instant::now();
+    assert_eq!(
+        decide_test(&shell, &last, now, Lang::En),
+        Ok(cfg!(target_os = "macos"))
+    );
+    assert_eq!(decide_test(&shell, &last, now, Lang::En), Err(NOT_SHOWN));
+    assert_eq!(shell.posted.borrow().len(), 1);
+    // The injected clock moves; nothing sleeps.
+    assert!(decide_test(&shell, &last, now + TEST_COOLDOWN, Lang::Th).is_ok());
+    let posted = shell.posted.borrow();
+    assert_eq!(posted.len(), 2);
+    assert_eq!(posted[1].1, test_text(Lang::Th).1);
+    assert_eq!(posted[1].2, None);
+}
+
+#[test]
+fn a_refused_test_notice_is_a_fixed_failure() {
+    let mut shell = Fake::new(true, Ok(false));
+    shell.fails = true;
+    let last = Mutex::new(None);
+    assert_eq!(
+        decide_test(&shell, &last, Instant::now(), Lang::Ja),
+        Err(FAILED)
+    );
+    assert!(shell.posted.borrow().is_empty());
+}

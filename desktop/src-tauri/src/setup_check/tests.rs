@@ -208,3 +208,47 @@ async fn a_failed_config_worker_is_unknown() {
     let now = bounded_config(|| panic!("fixture worker failure")).await;
     assert_eq!(now, ConfigNow::Unknown);
 }
+
+// ---- #366: "Check again" ----
+
+fn inputs() -> Option<crate::managed::SetupInputs> {
+    Some(crate::managed::SetupInputs {
+        cwd: PathBuf::from("work"),
+        version: Some(VERSION),
+    })
+}
+
+#[tokio::test]
+async fn a_recheck_without_launch_inputs_is_unavailable_and_frees_the_gate() {
+    let flag = AtomicBool::new(false);
+    let ran = recheck_with(&flag, None, |_| async { Ok(()) }).await;
+    assert_eq!(ran, Err("unavailable"));
+    assert!(!flag.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn a_second_recheck_while_one_runs_is_busy_and_the_gate_frees_afterwards() {
+    let flag = AtomicBool::new(false);
+    let (started, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let first = recheck_with(&flag, inputs(), |_| async move {
+        started.send(()).unwrap();
+        let _ = released.await;
+        Ok(())
+    });
+    let second = async {
+        // Only starts once the first run holds the gate.
+        started_rx.await.unwrap();
+        let busy = recheck_with(&flag, inputs(), |_| async { Ok(()) }).await;
+        release.send(()).unwrap();
+        busy
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first, Ok(()));
+    assert_eq!(second, Err("busy"));
+    assert!(!flag.load(Ordering::Acquire));
+    assert_eq!(
+        recheck_with(&flag, inputs(), |_| async { Err("failed") }).await,
+        Err("failed")
+    );
+}

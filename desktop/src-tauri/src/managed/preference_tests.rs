@@ -1082,3 +1082,158 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
     assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Refused);
     managed.close_listener();
 }
+
+// ---- #366 item 1: the reset notice, the last-good copy and Restore ----
+
+const LAST_GOOD: &str = crate::preferences::LAST_GOOD_FILE_NAME;
+
+fn thai_record() -> Record {
+    Record {
+        language: Some(Language::Th),
+        text_size: Some(TextSize::L),
+        bots: vec![sample_bot("one")],
+        ..Record::default()
+    }
+}
+
+/// An unreadable `preferences.json` next to a decodable last-good copy.
+fn unreadable_with_last_good(prefs: &Path) {
+    fs::create_dir_all(prefs).unwrap();
+    fs::write(prefs.join(FILE_NAME), b"not json").unwrap();
+    PreferencesStore::in_dir(prefs)
+        .save_last_good(&thai_record())
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_clean_start_writes_the_last_good_copy_and_has_no_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    fs::create_dir_all(&prefs).unwrap();
+    PreferencesStore::in_dir(&prefs)
+        .save(&thai_record())
+        .unwrap();
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(managed.reset_notice(), None);
+    let copy = PreferencesStore::in_dir(&prefs).load_last_good();
+    assert_eq!(copy, Ok(Some(thai_record())));
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_file_with_a_last_good_copy_is_restorable_and_keeps_the_bad_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Restorable));
+    assert_eq!(shown["language"], Value::Null);
+    assert_eq!(
+        fs::read(prefs.join(crate::preferences::BAD_FILE_NAME)).unwrap(),
+        b"not json"
+    );
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_missing_or_corrupt_last_good_copy_means_no_copy() {
+    for corrupt in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("config");
+        fs::create_dir_all(&prefs).unwrap();
+        fs::write(prefs.join(FILE_NAME), b"not json").unwrap();
+        if corrupt {
+            fs::write(prefs.join(LAST_GOOD), b"also not json").unwrap();
+        }
+        let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+        assert_eq!(
+            managed.reset_notice(),
+            Some(ResetNotice::NoCopy),
+            "{corrupt}"
+        );
+        assert_eq!(managed.restore_last_good(), Restore::Failed, "{corrupt}");
+        managed.close_listener();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn saves_leave_the_last_good_copy_alone_until_the_notice_is_resolved() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let before = fs::read(prefs.join(LAST_GOOD)).unwrap();
+    assert_eq!(
+        managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    // Dismiss unfreezes: the next save refreshes the copy.
+    managed.dismiss_reset_notice();
+    assert_eq!(managed.reset_notice(), None);
+    assert_eq!(
+        managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    assert_ne!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    assert_eq!(managed.restore_last_good(), Restore::Failed);
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restore_brings_back_the_settings_and_bots_and_writes_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, mut socket, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(managed.restore_last_good(), Restore::Done);
+    assert_eq!(managed.reset_notice(), None);
+    managed.publish(&life());
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["language"] == "th"
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["text_size"], "l");
+    assert_eq!(snapshot["bots"].as_array().map(Vec::len), Some(1));
+    let now = saved(&prefs);
+    assert_eq!(now["language"], "th");
+    assert_eq!(now["bots"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        fs::read(prefs.join(crate::preferences::BAD_FILE_NAME)).unwrap(),
+        b"not json"
+    );
+    // A second Restore has nothing to do.
+    assert_eq!(managed.restore_last_good(), Restore::Failed);
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_last_good_copy_that_breaks_after_launch_turns_the_notice_into_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    fs::write(prefs.join(LAST_GOOD), b"broken").unwrap();
+    assert_eq!(managed.restore_last_good(), Restore::Failed);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::NoCopy));
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_file_that_cannot_be_kept_gives_the_not_saved_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("taken");
+    fs::create_dir_all(taken.join(FILE_NAME)).unwrap();
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&taken)),
+        )
+        .unwrap();
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::NotSaved));
+    assert_eq!(managed.restore_last_good(), Restore::Failed);
+    managed.close_listener();
+}
