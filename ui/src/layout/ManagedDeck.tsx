@@ -4,16 +4,19 @@ import { useTranslation } from "react-i18next";
 import { useAttentionNotify, taskForNotification } from "../bridge/attention-notify";
 import { connect, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
-import type { CreateOptions, Outcome } from "../bridge/manager-client";
-import { type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
+import type { BotsOutcome, CreateOptions, Outcome, SaveResult } from "../bridge/manager-client";
+import { type Bot, BOT_LIMIT, type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
+import { newBotId } from "../bots/bot-id";
+import { buildBotSetupPrompt } from "../bots/setup-prompt";
 import { buildContinuePrompt } from "../chat/continue-prompt";
 import { Chat } from "../chat/Chat";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
 import { TaskView, useChangesRegistry, useNewTaskAction, useSection } from "./AppShell";
+import { BotForm, type BotDraft } from "./BotForm";
 import { FolderBar } from "./FolderBar";
 import { SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
@@ -35,6 +38,9 @@ import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
 
 type Open = (url: string, protocols: string[]) => WebSocket;
+/** What a bot's task starts with (#356): its folder, Safety always workspace-write, and its model (used only while offered). */
+type BotTarget = { folder: string; sandbox: "workspace-write"; model: string | null; botId: string };
+const targetOf = (bot: Bot): BotTarget => ({ folder: bot.folder, sandbox: "workspace-write", model: bot.model, botId: bot.id });
 /** A task that has not reported yet cannot be asked for a preview (its rows are not listed either). */
 const noPreview = () => {};
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
@@ -212,6 +218,13 @@ type Props = {
   /** The bridge's answer to the last command, and the work folders it offers. */
   outcome?: Outcome | null;
   recentFolders?: string[];
+  /** The stored bots (#356); null or absent when the host cannot keep them (no bots UI then). */
+  bots?: Bot[] | null;
+  /** A bots save is waiting for its result; like a preferences save it never counts as a create result. */
+  savingBots?: boolean;
+  botsOutcome?: BotsOutcome | null;
+  /** Sends the full bot list (replace). Anything but "sent" means nothing went out. */
+  saveBots?: (bots: Bot[]) => SaveResult;
   close: (task: TaskId) => void;
   /** Rendered right after the strip (the management status line). */
   notice?: ReactNode;
@@ -223,7 +236,7 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
@@ -241,6 +254,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const sending = useRef<string | null>(null);
   // With it, that message was started from an imported chat (Continue in chela): the sent text is long context and the bubble shows this instead.
   const sendingShown = useRef<PromptDisplay | undefined>(undefined);
+  // The bot that message was started for (#356), so the new task can show it.
+  const sendingBot = useRef<string | null>(null);
+  const [botByTask, setBotByTask] = useState<Record<TaskId, string>>({});
   // Held per task, owned by that task id and nothing else: a later create, or any draft, can never overwrite it.
   // `sent`: the task's socket took it (written, not yet receipted). `failed`: no receipt will come: shown as a card, as
   // "not sent" when it was never written, or as "may not have been received" when it was. A held copy never blocks Home.
@@ -265,7 +281,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // Set when this deck sent a create, so only that create's result can raise the refusal notice.
   const createSent = useRef(false);
   // New task and Close wait for any command, a preferences save included (one command at a time).
-  const busy = inFlight || saving;
+  const busy = inFlight || saving || savingBots;
   // Per-task report (attention, tab state, changed files, folder), sent by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
   const { labels } = useTaskLabels();
   const onReport = useCallback((id: TaskId, next: TaskReport | null) => {
@@ -440,13 +456,17 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     }));
   }, [tasks, startupFailures, pendingClose, acceptedCloses, closedTasks]);
 
-  // Sends a create with the folder plus this session's Safety (or the given one) and model.
-  function startIn(folder: string, sandbox?: SafetyChoice): boolean {
+  // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
+  // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
+  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }): boolean {
+    const model = bot
+      ? (bot.model !== null && bot.model !== modelChoice.defaultModel && modelChoice.models.some((m) => m.id === bot.model) ? bot.model : null)
+      : modelChoice.sendId;
     const sent = create({
       onRequest: (request) => { homeRequest.current = request; },
       folder,
       ...(safetyMode === "choose" && { sandbox: sandbox ?? preset }),
-      ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
+      ...(model !== null && { model }),
     }) !== false;
     if (sent) createSent.current = true;
     return sent;
@@ -468,6 +488,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         const shown = sendingShown.current;
         sending.current = null;
         setHomeSending(false);
+        const botId = sendingBot.current;
+        sendingBot.current = null;
+        if (botId !== null) setBotByTask((all) => ({ ...all, [added.task]: botId }));
         // Continue in chela (shown set) leaves Home's own draft alone.
         if (!shown) setDraft("");
         setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
@@ -509,26 +532,119 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   useEffect(() => { if (!homeOn) setHomeModelOpen(false); }, [homeOn]);
   useNewTaskAction({ reason: null, open: openNewTask, openWithModel: openNewTaskWithModel,
     startingReason: busy || homeSending ? t("tabs.reason.busy") : null });
+  // Bots (#356). Only with the Safety choice: a bot's task is workspace-write. The selection is this window's, never saved.
+  const botsUsable = safetyMode === "choose";
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const selectedBot = botsUsable ? bots?.find((bot) => bot.id === selectedBotId) ?? null : null;
+  // A removed bot (here or in another window) leaves the composer.
+  useEffect(() => {
+    if (selectedBotId !== null && bots !== null && !bots.some((bot) => bot.id === selectedBotId)) setSelectedBotId(null);
+  }, [bots, selectedBotId]);
+  // A task row names its bot only while the task is open.
+  useEffect(() => {
+    setBotByTask((all) => {
+      const kept = Object.entries(all).filter(([id]) => tasks.some((task) => task.task === id));
+      return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
+    });
+  }, [tasks]);
+  type Pending = { kind: "new"; bot: Bot; prompt: string } | { kind: "edit" } | { kind: "remove" };
+  const [botForm, setBotForm] = useState<{ mode: "new" } | { mode: "edit"; id: string } | null>(null);
+  const [botFormError, setBotFormError] = useState<string | null>(null);
+  // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
+  const [botPending, setBotPending] = useState<Pending | null>(null);
+  const formOpener = useRef<HTMLElement | null>(null);
+  const openBotForm = (next: { mode: "new" } | { mode: "edit"; id: string }) => {
+    const active = document.activeElement;
+    formOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    setBotFormError(null);
+    setBotForm(next);
+  };
+  const closeBotForm = () => { setBotForm(null); setBotPending(null); setBotFormError(null); };
+  // The dialog has unmounted and removed inert from what was behind it: focus goes back to what opened it.
+  useEffect(() => {
+    if (botForm !== null) return;
+    const opener = formOpener.current;
+    formOpener.current = null;
+    if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) opener.focus();
+  }, [botForm]);
+  useEffect(() => {
+    if (botForm?.mode === "edit" && bots !== null && !bots.some((bot) => bot.id === botForm.id)) setBotForm(null);
+  }, [bots, botForm]);
+  useEffect(() => {
+    const pending = botPending;
+    if (pending === null || savingBots) return;
+    const fail = () => { if (pending.kind === "remove") setHomeError("bots.save_failed"); else setBotFormError("bots.save_failed"); };
+    if (pending.kind === "new") {
+      if (bots?.some((bot) => bot.id === pending.bot.id)) {
+        setBotPending(null);
+        const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: pending.bot.name }) }, targetOf(pending.bot));
+        setBotForm(null);
+        // The bot is saved but the task could not start now (two tasks open, offline): Home says so.
+        if (!started) setHomeError("home.not_started");
+      } else if (botsOutcome !== null && botsOutcome !== "accepted") {
+        setBotPending(null);
+        fail();
+      }
+      return;
+    }
+    if (botsOutcome === null) return;
+    setBotPending(null);
+    if (botsOutcome !== "accepted") fail();
+    else if (pending.kind === "edit") setBotForm(null);
+  }, [botPending, bots, botsOutcome, savingBots]); // eslint-disable-line react-hooks/exhaustive-deps
+  const writeBots = (next: Bot[], pending: Pending, onFail: (key: string) => void) => {
+    const sent = saveBots?.(next);
+    if (sent !== "sent") { onFail("bots.save_failed"); return; }
+    setBotPending(pending);
+  };
+  const submitBot = (draft: BotDraft) => {
+    if (bots === null) return;
+    setBotFormError(null);
+    if (botForm?.mode === "edit") {
+      const id = botForm.id;
+      writeBots(bots.map((bot) => (bot.id === id ? { ...bot, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model } : bot)),
+        { kind: "edit" }, setBotFormError);
+      return;
+    }
+    const bot: Bot = { id: newBotId(), name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
+    const prompt = buildBotSetupPrompt({ name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language });
+    writeBots([...bots, bot], { kind: "new", bot, prompt }, setBotFormError);
+  };
+  const removeBot = (id: string) => {
+    if (bots === null) return;
+    setHomeError(null);
+    writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove" }, setHomeError);
+  };
+  const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
+  const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving ? "tabs.reason.busy"
+    : botForm?.mode !== "new" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
-  function startFromHome(text: string, shown?: PromptDisplay) {
-    if (text === "" || homeFolder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return;
+  // `target` (a bot's task, #356) brings its own folder, Safety and model; it never touches the session's choices.
+  function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget): boolean {
+    const folder = target?.folder ?? homeFolder;
+    if (text === "" || folder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return false;
+    // A bot's task needs the Safety choice (workspace-write); without it a bot cannot start one.
+    if (target && safetyMode !== "choose") return false;
     setHomeError(null);
     acceptedAt.current = null;
     homeRequest.current = null;
     follow.current = tasks.map((task) => task.task);
     sending.current = text;
     sendingShown.current = shown;
+    sendingBot.current = target?.botId ?? null;
     setHomeSending(true);
-    if (!startIn(homeFolder)) {
+    if (!startIn(folder, target?.sandbox, target)) {
       follow.current = null;
       sending.current = null;
       setHomeSending(false);
       setHomeError("tabs.manager.not_sent");
+      return false;
     }
+    return true;
   }
-  const sendHome = () => startFromHome(draft.trim());
+  const sendHome = () => { startFromHome(draft.trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined); };
   // "Continue in chela" on an imported chat: a new task like Home's, whose first prompt is the chat as context + the request.
   function sendContinue(row: ClosedTask, typed: string) {
     const request = typed.trim();
@@ -759,17 +875,24 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         <Home closedTasks={closedList} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
             id: task.task, number: tasks.indexOf(task) + 1, folder: reports[task.task]?.folder ?? null,
             ...labels[task.task],
+            bot: bots?.find((bot) => bot.id === botByTask[task.task]) ?? null,
             state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
           }))}
           hiddenCount={tasks.filter((task) => labels[task.task]?.hidden).length}
           onHideTask={() => document.getElementById("home-tasks-title")?.focus()}
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
-          draft={draft} onDraft={(text) => { setDraft(text); }} folder={homeFolder} recent={recent}
+          draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
+          bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
+          onNewBot={() => openBotForm({ mode: "new" })} onEditBot={(id) => openBotForm({ mode: "edit", id })} onRemoveBot={removeBot}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}
           modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
+      )}
+      {bots !== null && (botForm?.mode === "new" || editing) && (
+        <BotForm key={botForm?.mode === "edit" ? botForm.id : "new"} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
+          saving={botPending !== null} error={botFormError} onSubmit={submitBot} onCancel={closeBotForm} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
       <Welcome folderStart={welcomeStart} />

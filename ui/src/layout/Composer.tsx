@@ -56,10 +56,30 @@ type Props = {
   /** Another composer reusing this one (Continue in chela): its own message-box id and placeholder. */
   inputId?: string;
   placeholder?: string;
+  /** A bot the next task is bound to (#356): its chip (with a clear button) replaces the folder and model chips. */
+  bot?: { emoji: string; name: string; onClear: () => void };
 };
 
+/** "🧾 name ×": the bot the next task starts with. The × goes back to the folder and model chips. */
+function BotChip({ emoji, name, onClear, disabled }: { emoji: string; name: string; onClear: () => void; disabled: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <span data-chip="bot" className="inline-flex min-h-[30px] max-w-full items-center rounded-[9px] border border-accent/45 bg-accent/[.08]">
+      <span className="flex min-w-0 items-center gap-1.5 ps-2.5 text-12.5 font-semibold text-fg">
+        <span aria-hidden="true">{emoji}</span>
+        <bdi dir="auto" className="block min-w-0 max-w-[200px] truncate">{name}</bdi>
+        <span className="sr-only">{t("bots.selected", { name })}</span>
+      </span>
+      <button type="button" data-bot-clear aria-label={t("bots.unselect")} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onClear(); }}
+        className="grid size-7 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+        <span aria-hidden="true">×</span>
+      </button>
+    </span>
+  );
+}
+
 /** Home's composer (v6 `05-home`): the message box, then folder + Safety, Skills, the model picker and Send. */
-export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0, modelOpen = false, onModelOpened, inputId = "home-input", placeholder }: Props) {
+export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0, modelOpen = false, onModelOpened, inputId = "home-input", placeholder, bot }: Props) {
   const { t } = useTranslation();
   const field = useRef<HTMLTextAreaElement>(null);
   const picking = useRef(modelOpen);
@@ -92,9 +112,9 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
         className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40`} />
       <div className="flex items-end gap-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={busy} describedBy={folderErrorId} />
+          {bot ? <BotChip {...bot} disabled={busy} /> : <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={busy} describedBy={folderErrorId} />}
           <SkillsChip />
-          <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />
+          {!bot && <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />}
         </div>
         <TipButton type="submit" reason={reason} side="below-end" data-task-action="send"
           className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-accent p-0 text-accent-fg hover:opacity-90 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"

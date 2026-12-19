@@ -1,0 +1,85 @@
+import { expect, test } from "@playwright/test";
+import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+
+// #356: Home lists the saved bots; choosing one starts the next task in its folder with Safety "Edit inside the work
+// folder"; New bot saves the profile, then starts a setup task whose prompt is hidden (the bubble shows a fixed note).
+// Every wait is on a frame the bridge received or on what the page shows.
+
+const BOT = { id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null };
+const OPTIONS: Parameters<typeof installFakeBridge>[1] = { savedBots: [BOT], savedPreferences: true };
+
+test("EN: Home lists the bot by name and folder name only, and a chosen bot starts the task in its folder", async ({ page }) => {
+  const bridge = await installFakeBridge(page, OPTIONS);
+  await page.goto(MANAGED_ROUTE);
+  const section = page.locator("[data-home-bots]");
+  await expect(section.getByRole("heading", { name: "Bots" })).toBeVisible();
+  await expect(section).toContainText("Accounting bot");
+  await expect(section).toContainText("Accounts-2026");
+  await expect(section).not.toContainText("/Users/somchai");
+
+  await section.getByRole("button", { name: /Accounting bot/ }).first().click();
+  await expect(page.locator('[data-chip="bot"]')).toContainText("Accounting bot");
+  await page.getByRole("textbox", { name: "Message to chela" }).fill("Sort the receipts");
+  await page.getByRole("button", { name: "Send" }).click();
+
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "create").length).toBe(1);
+  const create = bridge.managed.find((c) => c.type === "create")!;
+  expect(create).toMatchObject({ folder: BOT.folder, sandbox: "workspace-write" });
+  expect(bridge.managed.filter((c) => c.type === "preferences")).toHaveLength(0);
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
+  expect(String(bridge.sent.find((f) => f.type === "managed_prompt")!.text)).toBe("Sort the receipts");
+});
+
+test("EN: New bot saves the profile, then starts a setup task whose prompt stays hidden", async ({ page }) => {
+  const bridge = await installFakeBridge(page, { savedBots: [], savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator("[data-home-bots] [data-bot-new]").click();
+  const form = page.getByRole("dialog", { name: "New bot" });
+  await form.getByRole("textbox", { name: /^Name/ }).fill("Accounting bot");
+  await form.getByRole("textbox", { name: /^What it helps with/ }).fill("Sort receipts");
+  await form.getByRole("textbox", { name: /^Rules/ }).fill("Always ask before deleting");
+  await form.getByRole("textbox", { name: "Work folder" }).fill("~/Accounts-2026");
+  await form.getByRole("button", { name: "Create and start first task" }).click();
+
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "bots").length).toBe(1);
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "create").length).toBe(1);
+  expect(bridge.managed.find((c) => c.type === "create")).toMatchObject({ folder: "~/Accounts-2026", sandbox: "workspace-write" });
+
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  await expect(page.getByText("Setting up Accounting bot…")).toBeVisible();
+  await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
+  const prompt = String(bridge.sent.find((f) => f.type === "managed_prompt")!.text);
+  expect(prompt).toContain("<<<BOT ANSWERS START>>>");
+  expect(prompt).toContain("Always ask before deleting");
+  expect(prompt).toContain("Whenever you finish a piece of work, update memory/latest-handoff.md");
+  await expect(page.getByText("Always ask before deleting")).toHaveCount(0);
+  await expect(page.getByText("BOT ANSWERS")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("TH: the Bots section reads in Thai", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("lang", "th"));
+  await installFakeBridge(page, OPTIONS);
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.locator("[data-home-bots]").getByRole("heading", { name: "บอท" })).toBeVisible();
+});
+
+test("EN: Remove asks first and sends the list without the bot", async ({ page }) => {
+  const bridge = await installFakeBridge(page, OPTIONS);
+  await page.goto(MANAGED_ROUTE);
+  await page.locator("[data-bot-menu]").click();
+  await page.getByRole("menuitem", { name: "Remove…" }).click();
+  await expect(page.getByText("Its folder and files stay.")).toBeVisible();
+  await page.getByRole("button", { name: "Remove bot" }).click();
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "bots").length).toBe(1);
+  expect(bridge.managed.find((c) => c.type === "bots")).toMatchObject({ bots: [] });
+  await expect(page.locator("[data-bot]")).toHaveCount(0);
+});
+
+test("EN: a host without a bot store shows no Bots section", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.getByRole("heading", { name: "Open tasks" })).toBeVisible();
+  await expect(page.locator("[data-home-bots]")).toHaveCount(0);
+});
