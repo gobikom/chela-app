@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { preferencesNotice, restorePreferences, type PrefsNotice, type RestoreResult } from "../bridge/desktop";
+import { dismissPreferencesNotice, preferencesNotice, restorePreferences, type PrefsNotice, type RestoreResult } from "../bridge/desktop";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { usePreferences } from "./preferences";
@@ -16,6 +16,8 @@ export function PrefsResetNotice() {
   const [notice, setNotice] = useState<PrefsNotice>("none");
   const [result, setResult] = useState<RestoreResult | null>(null);
   const [busy, setBusy] = useState(false);
+  // The host could not end the notice (its write or cleanup failed): it stays, with both actions, and says so.
+  const [dismissFailed, setDismissFailed] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -29,30 +31,33 @@ export function PrefsResetNotice() {
   const doneKey = result === "restored_not_saved" ? "prefs_reset.restored_not_saved" : "prefs_reset.restored";
   const announce = done ? t(doneKey)
     : result === "restore_failed" ? `${t("prefs_reset.text")} ${t("prefs_reset.restore_failed")}`
-    : shown ? t(notice === "not_saved" ? "prefs_reset.not_saved" : "prefs_reset.text") : "";
+    : shown ? `${t(notice === "not_saved" ? "prefs_reset.not_saved" : "prefs_reset.text")}${dismissFailed ? ` ${t("prefs_reset.dismiss_failed")}` : ""}` : "";
 
   const restore = () => {
     setBusy(true);
+    setDismissFailed(false);
+    // Saves wait until the host has answered and its restored snapshot is applied.
+    preferences?.beginRestore();
     void restorePreferences().then((outcome) => {
       setBusy(false);
       setResult(outcome);
-      if (outcome !== "restore_failed") {
-        setNotice("none");
-        // Only now: the host has replaced its settings, so local choices are forgotten and the restored snapshot applies as it is.
-        // A failed restore changed nothing, so edits made meanwhile stay.
-        preferences?.adopt();
-      } else {
-        // A failed restore may have lost the copy: ask again so Restore is only offered while it can work.
-        void preferencesNotice("get").then((answer) => { if (answer) setNotice(answer); });
-      }
+      const restored = outcome !== "restore_failed";
+      if (restored) setNotice("none");
+      // A failed restore changed nothing, so edits made meanwhile stay and are sent now.
+      preferences?.endRestore(restored);
+      // A failed restore may have lost the copy: ask again so Restore is only offered while it can work.
+      if (!restored) void preferencesNotice("get").then((answer) => { if (answer) setNotice(answer); });
     });
   };
   const dismiss = () => {
-    const resolved = done;
-    setNotice("none");
-    setResult(null);
     // A finished Restore has nothing left to tell the host.
-    if (!resolved) void preferencesNotice("dismiss");
+    if (done) { setResult(null); return; }
+    setBusy(true);
+    setDismissFailed(false);
+    void dismissPreferencesNotice().then((outcome) => {
+      setBusy(false);
+      if (outcome === "dismissed") { setNotice("none"); setResult(null); } else setDismissFailed(true);
+    });
   };
 
   return (<>
@@ -65,6 +70,7 @@ export function PrefsResetNotice() {
             {t(notice === "not_saved" ? "prefs_reset.not_saved" : "prefs_reset.text")}
             {notice === "no_copy" && <> {t("prefs_reset.no_copy")}</>}
             {result === "restore_failed" && <> {t("prefs_reset.restore_failed")}</>}
+            {dismissFailed && <> {t("prefs_reset.dismiss_failed")}</>}
           </>}
         </span>
         <span className="flex gap-2">

@@ -263,8 +263,8 @@ it("#366: with the native picker, Create without a folder opens the dialog and a
   await user.click(send());
   await waitFor(() => expect(sent("bots")).toHaveLength(1));
   expect(invoke.mock.calls.filter(([command]) => command === "pick_folder")).toHaveLength(1);
-  // The dialog says what it asks for, from one fixed i18n key.
-  expect(invoke).toHaveBeenCalledWith("pick_folder", { title: en["bots.choose_folder_title"] });
+  // The dialog says what it asks for through closed words only; the desktop owns the title text.
+  expect(invoke).toHaveBeenCalledWith("pick_folder", { purpose: "bot_folder", lang: "en" });
   expect(within(dialog()).queryByText(en["bots.folder_required"])).toBeNull();
   const list = sent("bots")[0]!.bots as { folder: string }[];
   expect(list[0]!.folder).toBe("/Users/a/Accounts");

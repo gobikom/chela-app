@@ -654,7 +654,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove" }, setHomeError);
   };
   const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
-  const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving ? "tabs.reason.busy"
+  // A Restore of the saved settings replaces the bot list too: no bot write is built from the old one meanwhile.
+  const restoring = usePreferences()?.restoring === true;
+  const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving || restoring ? "tabs.reason.busy"
     : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;

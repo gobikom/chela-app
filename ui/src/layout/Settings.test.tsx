@@ -276,13 +276,13 @@ it("turning notifications on sends the test notice and says only that the app ca
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
     expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" });
-    const line = await screen.findByText(en["settings.notifications_test_attempted"]);
+    const line = await screen.findByText(en["settings.notifications_test_attempted_settings"]);
     expect(line).toHaveAttribute("role", "status");
     expect(line.textContent).not.toMatch(/working|enabled|will appear/i);
     expect(screen.getByRole("button", { name: en["settings.notifications_open"] })).toBeVisible();
     // Turning it off clears the line and the button.
     await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
-    expect(screen.queryByText(en["settings.notifications_test_attempted"])).toBeNull();
+    expect(screen.queryByText(en["settings.notifications_test_attempted_settings"])).toBeNull();
     expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {
     vi.unstubAllGlobals();
@@ -295,7 +295,9 @@ it("offers the settings button only when the host says it can open them", async 
   try {
     row();
     await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
-    await screen.findByText(en["settings.notifications_test_attempted"]);
+    const line = await screen.findByText(en["settings.notifications_test_attempted"]);
+    // Platform-neutral: no macOS, no instruction to open settings.
+    expect(line.textContent).not.toMatch(/macOS|settings/i);
     expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {
     vi.unstubAllGlobals();
@@ -357,7 +359,7 @@ it("the test line goes away when the switch goes back off without a click (a fai
   notificationsHost({});
   function Reset() {
     const preferences = usePreferences();
-    return <button onClick={() => preferences?.adopt()}>reset</button>;
+    return <button onClick={() => preferences?.endRestore(true)}>reset</button>;
   }
   try {
     render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
@@ -365,10 +367,10 @@ it("the test line goes away when the switch goes back off without a click (a fai
     </PreferencesProvider>);
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
-    await screen.findByText(en["settings.notifications_test_attempted"]);
+    await screen.findByText(en["settings.notifications_test_attempted_settings"]);
     await user.click(screen.getByRole("button", { name: "reset" }));
     expect(screen.getByRole("switch", { name: en["settings.notifications"] })).not.toBeChecked();
-    expect(screen.queryByText(en["settings.notifications_test_attempted"])).toBeNull();
+    expect(screen.queryByText(en["settings.notifications_test_attempted_settings"])).toBeNull();
     expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {
     vi.unstubAllGlobals();

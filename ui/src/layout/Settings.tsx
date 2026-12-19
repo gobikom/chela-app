@@ -75,7 +75,7 @@ export function NotificationsRow() {
       </div>
       {/* Always in the accessibility tree (hidden only by sight while empty) so the result is announced when it appears. The page can only say a test was attempted: whether the system shows notices cannot be checked. */}
       <p id={lineId} role="status" className="text-13 text-muted empty:sr-only">
-        {line && t(line.kind === "attempted" ? "settings.notifications_test_attempted" : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
+        {line && t(line.kind === "attempted" ? (line.settings ? "settings.notifications_test_attempted_settings" : "settings.notifications_test_attempted") : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
       </p>
       {line?.settings && <div><Button variant="ghost" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
     </div>

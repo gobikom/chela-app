@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_TAB } from "./attention-notify";
-import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat, forgetChat, preferencesNotice, restorePreferences, notifyTest, openNotificationSettings, recheckSetup } from "./desktop";
+import { dismissPreferencesNotice, hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat, forgetChat, preferencesNotice, restorePreferences, notifyTest, openNotificationSettings, recheckSetup } from "./desktop";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetPickerWait(); });
@@ -16,6 +16,13 @@ describe("native picker bridge", () => {
   it("is absent when the IPC object has no invoke function", () => {
     w.__TAURI_INTERNALS__ = { invoke: "nope" };
     expect(hasNativePicker()).toBe(false);
+  });
+
+  it("sends only the closed purpose and language, never a title", async () => {
+    const invoke = vi.fn().mockResolvedValue("/Users/a/shop");
+    (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+    expect(await pickFolder("bot_folder", "th")).toEqual({ kind: "picked", path: "/Users/a/shop" });
+    expect(invoke).toHaveBeenCalledWith("pick_folder", { purpose: "bot_folder", lang: "th" });
   });
 
   it("invokes pick_folder and returns the path", async () => {
@@ -284,10 +291,24 @@ describe("settings notice, test notice and recheck bridge (#366)", () => {
     }
     for (const odd of ["restored", "/Users/a", 7, null, undefined]) {
       w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
-      expect(await preferencesNotice("dismiss")).toBeNull();
+      expect(await preferencesNotice("get")).toBeNull();
     }
     w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notice_failed") };
     expect(await preferencesNotice("get")).toBeNull();
+  });
+
+  it("dismiss is done only on the explicit word; anything else, or a refusal, is dismiss_failed", async () => {
+    expect(await dismissPreferencesNotice()).toBe("dismiss_failed"); // no IPC
+    const invoke = vi.fn().mockResolvedValue("dismissed");
+    w.__TAURI_INTERNALS__ = { invoke };
+    expect(await dismissPreferencesNotice()).toBe("dismissed");
+    expect(invoke).toHaveBeenCalledWith("preferences_notice", { action: "dismiss" });
+    for (const odd of ["dismiss_failed", "none", "/Users/a", 7, null]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
+      expect(await dismissPreferencesNotice()).toBe("dismiss_failed");
+    }
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notice_failed") };
+    expect(await dismissPreferencesNotice()).toBe("dismiss_failed");
   });
 
   it("restore maps closed answers and everything else to restore_failed", async () => {

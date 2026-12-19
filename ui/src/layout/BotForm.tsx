@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { hasNativePicker, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
+import { hasNativePicker, notifyLang, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
 import { BOT_EMOJI, spoofable, type Bot } from "../bridge/management";
 import { BOT_CAPS, type BotLanguage } from "../bots/setup-prompt";
 import { Icon } from "../ui/icons";
@@ -111,7 +111,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     if (waiting || picking) return;
     setPickError(null);
     setPicking(true);
-    const picked = await pickFolder(t("bots.choose_folder_title"));
+    const picked = await pickFolder("bot_folder", notifyLang(i18n.language));
     setPicking(false);
     recheckWait();
     if (picked.kind === "picked") { setFolder(picked.path); setErrors((all) => ({ ...all, folder: undefined })); }
@@ -153,7 +153,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   async function pickThenCreate() {
     setPickError(null);
     setPicking(true);
-    const picked = await pickFolder(t("bots.choose_folder_title"));
+    const picked = await pickFolder("bot_folder", notifyLang(i18n.language));
     setPicking(false);
     recheckWait();
     if (picked.kind === "picked") {

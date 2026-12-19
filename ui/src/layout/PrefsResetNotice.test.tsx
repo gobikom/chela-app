@@ -10,11 +10,11 @@ type Api = NonNullable<ContextType<typeof PreferencesContext>>;
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 const t = (key: string) => i18n.t(key);
 
-function api(adopt: () => void): Api {
+function api(endRestore: (restored: boolean) => void = () => {}, beginRestore: () => void = () => {}): Api {
   return {
     theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true,
     notSavedSettings: false, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {},
-    replaying: false, replay: () => {}, opener: null, adopt,
+    replaying: false, replay: () => {}, opener: null, restoring: false, beginRestore, endRestore,
   };
 }
 
@@ -58,19 +58,20 @@ it("not_saved says changes will not be saved and still has no Restore", async ()
   expect(screen.queryByRole("button", { name: t("prefs_reset.restore") })).toBeNull();
 });
 
-it("Restore forgets local choices before asking the host, then announces and closes", async () => {
+it("Restore holds saves before asking the host, forgets local choices once it answers, then announces and closes", async () => {
   const order: string[] = [];
   const invoke = host({ get: "restorable", restore: "restored" });
   invoke.mockImplementation(async (_c: string, args?: { action?: string }) => {
     order.push(`invoke:${args?.action}`);
     return args?.action === "get" ? "restorable" : "restored";
   });
-  render(<PreferencesContext.Provider value={api(() => order.push("adopt"))}><PrefsResetNotice /></PreferencesContext.Provider>);
+  render(<PreferencesContext.Provider value={api(() => order.push("end"), () => order.push("begin"))}><PrefsResetNotice /></PreferencesContext.Provider>);
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
   expect((await screen.findAllByText(t("prefs_reset.restored"))).length).toBeGreaterThan(0);
-  // Local choices are forgotten only once the host's outcome is known.
-  expect(order.indexOf("adopt")).toBeGreaterThan(order.indexOf("invoke:restore"));
+  // Saves wait before the request goes out; local choices are forgotten only once the host's outcome is known.
+  expect(order.indexOf("begin")).toBeLessThan(order.indexOf("invoke:restore"));
+  expect(order.indexOf("end")).toBeGreaterThan(order.indexOf("invoke:restore"));
   // The result stays visible, not only in the screen-reader line, until it is dismissed.
   const visible = screen.getAllByText(t("prefs_reset.restored")).find((node) => !node.closest(".sr-only"));
   expect(visible).toBeVisible();
@@ -80,22 +81,23 @@ it("Restore forgets local choices before asking the host, then announces and clo
 
 it("a restore that worked in memory but could not be saved shows a visible warning", async () => {
   host({ get: "restorable", restore: "restored_not_saved" });
-  const adopt = vi.fn();
-  render(<PreferencesContext.Provider value={api(adopt)}><PrefsResetNotice /></PreferencesContext.Provider>);
+  const end = vi.fn();
+  render(<PreferencesContext.Provider value={api(end)}><PrefsResetNotice /></PreferencesContext.Provider>);
   await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
   const visible = (await screen.findAllByText(t("prefs_reset.restored_not_saved"))).find((node) => !node.closest(".sr-only"));
   expect(visible).toBeVisible();
   expect(visible!.closest("div")!.className).toContain("text-warn");
-  expect(adopt).toHaveBeenCalledTimes(1);
+  expect(end).toHaveBeenCalledWith(true);
 });
 
-it("a failed restore does not drop pending edits (adopt is not called)", async () => {
+it("a failed restore does not drop pending edits (the restore ends as not restored)", async () => {
   host({ get: ["restorable", "restorable"], restore: "restore_failed" });
   const adopt = vi.fn();
   render(<PreferencesContext.Provider value={api(adopt)}><PrefsResetNotice /></PreferencesContext.Provider>);
   await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.restore") }));
   await screen.findAllByText(new RegExp(t("prefs_reset.restore_failed")));
-  expect(adopt).not.toHaveBeenCalled();
+  expect(adopt).toHaveBeenCalledWith(false);
+  expect(adopt).not.toHaveBeenCalledWith(true);
 });
 
 it("the banner says app preferences, not settings, in every language", async () => {
@@ -119,10 +121,31 @@ it("a failed Restore keeps the notice, says so, and asks the host again", async 
 });
 
 it("Dismiss closes the banner and tells the host", async () => {
-  const invoke = host({ get: "restorable", dismiss: "none" });
+  const invoke = host({ get: "restorable", dismiss: "dismissed" });
   render(<PreferencesContext.Provider value={api(() => {})}><PrefsResetNotice /></PreferencesContext.Provider>);
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: t("prefs_reset.dismiss") }));
   expect(screen.queryByRole("button", { name: t("prefs_reset.dismiss") })).toBeNull();
   expect(invoke).toHaveBeenCalledWith("preferences_notice", { action: "dismiss" });
+});
+
+it("a Dismiss the desktop could not finish keeps the banner and its actions and says so", async () => {
+  const invoke = host({ get: "restorable", dismiss: ["dismiss_failed", "dismissed"] });
+  render(<PreferencesContext.Provider value={api(() => {})}><PrefsResetNotice /></PreferencesContext.Provider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: t("prefs_reset.dismiss") }));
+  const visible = (await screen.findAllByText(new RegExp(t("prefs_reset.dismiss_failed")))).find((node) => !node.closest(".sr-only"));
+  expect(visible).toBeVisible();
+  expect(screen.getByRole("button", { name: t("prefs_reset.restore") })).toBeEnabled();
+  // Asking again works, and then the banner closes.
+  await user.click(screen.getByRole("button", { name: t("prefs_reset.dismiss") }));
+  await vi.waitFor(() => expect(screen.queryByRole("button", { name: t("prefs_reset.dismiss") })).toBeNull());
+  expect(invoke.mock.calls.filter(([, args]) => (args as { action?: string }).action === "dismiss")).toHaveLength(2);
+});
+
+it("a rejected or unknown Dismiss answer counts as failed", async () => {
+  host({ get: "no_copy", dismiss: "none" });
+  render(<PreferencesContext.Provider value={api(() => {})}><PrefsResetNotice /></PreferencesContext.Provider>);
+  await userEvent.setup().click(await screen.findByRole("button", { name: t("prefs_reset.dismiss") }));
+  expect((await screen.findAllByText(new RegExp(t("prefs_reset.dismiss_failed")))).length).toBeGreaterThan(0);
 });

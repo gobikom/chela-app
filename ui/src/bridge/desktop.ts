@@ -41,12 +41,15 @@ export function resetPickerWait(): void {
   lastReturned = null;
 }
 
-/** Opens the native folder dialog. `title`: the text of one fixed i18n key for the dialog's window (never a value); the desktop checks it again. */
-export async function pickFolder(title?: string): Promise<PickResult> {
+/** Why the folder dialog opens. Closed: the desktop picks the fixed dialog title for it (no page text becomes a title). */
+export type PickPurpose = "bot_folder";
+
+/** Opens the native folder dialog. `purpose` and `lang` are closed words; the desktop chooses the fixed title text. */
+export async function pickFolder(purpose?: PickPurpose, lang?: NotifyLang): Promise<PickResult> {
   const tauri = internals();
   if (!tauri?.invoke) return { kind: "failed" };
   try {
-    const picked = await (title === undefined ? tauri.invoke("pick_folder") : tauri.invoke("pick_folder", { title }));
+    const picked = await (purpose === undefined ? tauri.invoke("pick_folder") : tauri.invoke("pick_folder", { purpose, lang: lang ?? "en" }));
     lastReturned = Date.now();
     if (picked === null) return { kind: "cancelled" };
     return typeof picked === "string" && picked !== "" ? { kind: "picked", path: picked } : { kind: "failed" };
@@ -224,7 +227,7 @@ export type RestoreResult = "restored" | "restored_not_saved" | "restore_failed"
 const RESTORE_RESULTS: readonly string[] = ["restored", "restored_not_saved", "restore_failed"];
 
 /** Reads or ends the one-time "settings were reset" notice. `null`: plain web, refused, or an unknown answer. */
-export async function preferencesNotice(action: "get" | "dismiss"): Promise<PrefsNotice | null> {
+export async function preferencesNotice(action: "get"): Promise<PrefsNotice | null> {
   const tauri = internals();
   if (!tauri?.invoke) return null;
   try {
@@ -232,6 +235,17 @@ export async function preferencesNotice(action: "get" | "dismiss"): Promise<Pref
     return typeof answer === "string" && PREFS_NOTICES.includes(answer) ? (answer as PrefsNotice) : null;
   } catch {
     return null;
+  }
+}
+
+/** Ends the notice for good. `dismissed`: it is gone. Anything else (the desktop's own `dismiss_failed`, a refusal, an unknown answer) is `dismiss_failed`: the notice stays. */
+export async function dismissPreferencesNotice(): Promise<"dismissed" | "dismiss_failed"> {
+  const tauri = internals();
+  if (!tauri?.invoke) return "dismiss_failed";
+  try {
+    return (await tauri.invoke("preferences_notice", { action: "dismiss" })) === "dismissed" ? "dismissed" : "dismiss_failed";
+  } catch {
+    return "dismiss_failed";
   }
 }
 

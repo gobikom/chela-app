@@ -10,7 +10,7 @@ type Api = NonNullable<ContextType<typeof PreferencesContext>>;
 const base: Api = {
   theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true,
   notSavedSettings: false, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {},
-  replaying: false, replay: () => {}, opener: null, adopt: () => {},
+  replaying: false, replay: () => {}, opener: null, restoring: false, beginRestore: () => {}, endRestore: () => {},
 };
 const NOT_SAVED = "settings.not_saved";
 let go: (section: "settings" | "tasks") => void = () => {};

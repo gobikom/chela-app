@@ -448,20 +448,103 @@ it("shows no save-failure notice when the host cannot save preferences", async (
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-it("adopt after a restore re-applies the snapshot, and an unset restored language resets the UI language and its cache", async () => {
+const UNSET = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false } satisfies Preferences;
+
+function RestoreControls() {
+  const prefs = usePreferences()!;
+  return <>
+    <button onClick={() => prefs.beginRestore()}>begin</button>
+    <button onClick={() => prefs.endRestore(true)}>restored</button>
+    <button onClick={() => prefs.endRestore(false)}>failed</button>
+    <button onClick={() => prefs.change({ theme: "light" })}>edit</button>
+  </>;
+}
+
+function mountRestore(save: () => "sent" = () => "sent") {
+  const view = (preferences: Preferences) => (
+    <PreferencesProvider preferences={preferences} inFlight={false} saving={false} outcome={null} save={save}><RestoreControls /></PreferencesProvider>
+  );
+  const utils = render(view(UNSET));
+  return { ...utils, show: (preferences: Preferences) => utils.rerender(view(preferences)) };
+}
+
+it("a restored record with no language resets the UI language and its cache, whichever of the reply and the snapshot comes first", async () => {
+  for (const snapshotFirst of [false, true]) {
+    localStorage.setItem("lang", "th");
+    await i18n.changeLanguage("th");
+    const { show, unmount } = mountRestore();
+    const user = userEvent.setup();
+    // A launch with no saved language never changes the UI by itself.
+    expect(i18n.language).toBe("th");
+    await user.click(screen.getByRole("button", { name: "begin" }));
+    if (snapshotFirst) show({ ...UNSET, theme: "light" });
+    await user.click(screen.getByRole("button", { name: "restored" }));
+    await vi.waitFor(() => expect(i18n.language).toBe("en"));
+    expect(localStorage.getItem("lang")).toBeNull();
+    // The restored snapshot arriving after the reply keeps it that way.
+    if (!snapshotFirst) show({ ...UNSET, theme: "light" });
+    await vi.waitFor(() => expect(document.documentElement.dataset.theme ?? "light").toBe("light"));
+    expect(i18n.language).toBe("en");
+    expect(localStorage.getItem("lang")).toBeNull();
+    unmount();
+  }
+});
+
+it("a restored language that arrives after the Restore's reply is applied when its snapshot arrives", async () => {
   localStorage.setItem("lang", "th");
   await i18n.changeLanguage("th");
-  const unset = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false } satisfies Preferences;
-  function Adopt() {
-    const prefs = usePreferences()!;
-    return <button onClick={() => prefs.adopt()}>adopt</button>;
-  }
-  render(<PreferencesProvider preferences={unset} inFlight={false} saving={false} outcome={null} save={() => "sent"}><Adopt /></PreferencesProvider>);
-  // A launch with no saved language never changes the UI by itself.
-  expect(i18n.language).toBe("th");
-  expect(localStorage.getItem("lang")).toBe("th");
-  // After a restore (adopt) the host's unset language wins, even though the snapshot object did not change.
-  await userEvent.setup().click(screen.getByRole("button", { name: "adopt" }));
+  const { show } = mountRestore();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "begin" }));
+  await user.click(screen.getByRole("button", { name: "restored" }));
+  // The reply came first: the old snapshot is unset, so the default language shows for now.
   await vi.waitFor(() => expect(i18n.language).toBe("en"));
-  expect(localStorage.getItem("lang")).toBeNull();
+  show({ ...UNSET, language: "ja" });
+  await vi.waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(localStorage.getItem("lang")).toBe("ja");
+});
+
+it("an edit made while a Restore runs is held, never sent after the restore, and sent when the restore fails", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const { show } = mountRestore(save);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "begin" }));
+  await user.click(screen.getByRole("button", { name: "edit" }));
+  expect(save).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "restored" }));
+  show({ ...UNSET, language: "ja", theme: "dark" });
+  // The edit was built on the state the Restore replaced: nothing goes out, and the restored theme wins.
+  expect(save).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(document.documentElement.dataset.theme ?? "dark").toBe("dark");
+});
+
+it("a failed Restore sends the edits made while it ran", async () => {
+  const save = vi.fn(() => "sent" as const);
+  mountRestore(save);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "begin" }));
+  await user.click(screen.getByRole("button", { name: "edit" }));
+  expect(save).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "failed" }));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ theme: "light" }));
+});
+
+it("a language-reset failure logs a fixed line, never the error object", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const failing = vi.spyOn(i18n, "changeLanguage").mockRejectedValue(new Error("secret /Users/a/path"));
+  try {
+    localStorage.setItem("lang", "th");
+    const { show } = mountRestore();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "begin" }));
+    await user.click(screen.getByRole("button", { name: "restored" }));
+    show({ ...UNSET, language: "ja" });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    for (const call of warn.mock.calls) expect(call).toEqual(["language change failed"]);
+  } finally {
+    failing.mockRestore();
+    warn.mockRestore();
+  }
 });
