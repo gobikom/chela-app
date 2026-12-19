@@ -248,18 +248,21 @@ export async function restorePreferences(): Promise<RestoreResult> {
 }
 
 /**
- * Sends one fixed test notice (#366). `sent`: the system accepted the request (that is all the app can know);
- * `settings` is true when the desktop can open the system's notification settings. `failed`: the system refused.
- * `null`: cooling down, refused, or not the desktop: nothing new to show.
+ * Sends one fixed test notice (#366). `attempted`: the desktop handed it to the system, which is all it can know
+ * (macOS gives no answer); `settings` is true when the desktop can open the system's notification settings.
+ * `unavailable`: the notification service refused the request itself. Only an explicit closed word counts: any other
+ * resolved value is ignored. `null`: cooling down, refused, or not the desktop: nothing new to show.
  */
-export async function notifyTest(lang: NotifyLang): Promise<{ outcome: "sent"; settings: boolean } | { outcome: "failed" } | null> {
+export async function notifyTest(lang: NotifyLang): Promise<{ outcome: "attempted"; settings: boolean } | { outcome: "unavailable" } | null> {
   const tauri = internals();
   if (!tauri?.invoke) return null;
   try {
-    const settings = await tauri.invoke("notify_test", { lang });
-    return { outcome: "sent", settings: settings === true };
-  } catch (error) {
-    return error === "notify_failed" ? { outcome: "failed" } : null;
+    const answer = await tauri.invoke("notify_test", { lang });
+    if (answer === "attempted") return { outcome: "attempted", settings: false };
+    if (answer === "attempted_settings") return { outcome: "attempted", settings: true };
+    return answer === "unavailable" ? { outcome: "unavailable" } : null;
+  } catch {
+    return null;
   }
 }
 

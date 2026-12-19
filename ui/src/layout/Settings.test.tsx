@@ -10,7 +10,7 @@ import { createTaskStore } from "../bridge/store";
 import { AppShell } from "./AppShell";
 import { SafetyModeProvider, type SafetyMode } from "./safety";
 import { NotificationsRow, Settings } from "./Settings";
-import { PreferencesProvider } from "./preferences";
+import { PreferencesProvider, usePreferences } from "./preferences";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 
@@ -257,7 +257,7 @@ it("Safety: nothing says the rest of the computer is protected or that chela nev
 
 function notificationsHost(answers: { test?: () => Promise<unknown>; open?: () => Promise<unknown> }) {
   const invoke = vi.fn((command: string) => {
-    if (command === "notify_test") return (answers.test ?? (() => Promise.resolve(true)))();
+    if (command === "notify_test") return (answers.test ?? (() => Promise.resolve("attempted_settings")))();
     if (command === "open_notification_settings") return (answers.open ?? (() => Promise.resolve(undefined)))();
     return Promise.resolve(null);
   });
@@ -276,13 +276,13 @@ it("turning notifications on sends the test notice and says only that the app ca
     const user = userEvent.setup();
     await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
     expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" });
-    const line = await screen.findByText(en["settings.notifications_test_sent"]);
+    const line = await screen.findByText(en["settings.notifications_test_attempted"]);
     expect(line).toHaveAttribute("role", "status");
     expect(line.textContent).not.toMatch(/working|enabled|will appear/i);
     expect(screen.getByRole("button", { name: en["settings.notifications_open"] })).toBeVisible();
     // Turning it off clears the line and the button.
     await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
-    expect(screen.queryByText(en["settings.notifications_test_sent"])).toBeNull();
+    expect(screen.queryByText(en["settings.notifications_test_attempted"])).toBeNull();
     expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {
     vi.unstubAllGlobals();
@@ -291,11 +291,11 @@ it("turning notifications on sends the test notice and says only that the app ca
 
 it("offers the settings button only when the host says it can open them", async () => {
   await i18n.changeLanguage("en");
-  const { row } = notificationsHost({ test: () => Promise.resolve(false) });
+  const { row } = notificationsHost({ test: () => Promise.resolve("attempted") });
   try {
     row();
     await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
-    await screen.findByText(en["settings.notifications_test_sent"]);
+    await screen.findByText(en["settings.notifications_test_attempted"]);
     expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {
     vi.unstubAllGlobals();
@@ -304,7 +304,7 @@ it("offers the settings button only when the host says it can open them", async 
 
 it("a refused test notice says notices may not appear, and a failed open says so in fixed words", async () => {
   await i18n.changeLanguage("en");
-  const refused = notificationsHost({ test: () => Promise.reject("notify_failed") });
+  const refused = notificationsHost({ test: () => Promise.resolve("unavailable") });
   try {
     refused.row();
     await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
@@ -336,5 +336,58 @@ it("a cooling-down test notice (not shown) adds no line", async () => {
     expect(document.querySelector("p[role=status]")).toBeEmptyDOMElement();
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("a resolved value that is not an explicit word shows no test line (an old host's `true` is not a success)", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({ test: () => Promise.resolve(true) });
+  try {
+    row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "en" }));
+    expect(document.querySelector("p[role=status]")).toBeEmptyDOMElement();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("the test line goes away when the switch goes back off without a click (a failed save, or adopt)", async () => {
+  await i18n.changeLanguage("en");
+  notificationsHost({});
+  function Reset() {
+    const preferences = usePreferences();
+    return <button onClick={() => preferences?.adopt()}>reset</button>;
+  }
+  try {
+    render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
+      <NotificationsRow /><Reset />
+    </PreferencesProvider>);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await screen.findByText(en["settings.notifications_test_attempted"]);
+    await user.click(screen.getByRole("button", { name: "reset" }));
+    expect(screen.getByRole("switch", { name: en["settings.notifications"] })).not.toBeChecked();
+    expect(screen.queryByText(en["settings.notifications_test_attempted"])).toBeNull();
+    expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("the notification result region is in the accessibility tree from the first render and the switch has its own line", async () => {
+  await i18n.changeLanguage("th");
+  const { row } = notificationsHost({});
+  try {
+    row();
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+    expect(status.className).not.toMatch(/\bhidden\b|empty:hidden/);
+    // Same place in every language: the switch is beside the text, never wrapped below it.
+    const sw = screen.getByRole("switch", { name: th["settings.notifications"] });
+    expect(sw.closest("label")!.parentElement!.className).not.toMatch(/wrap/);
+  } finally {
+    vi.unstubAllGlobals();
+    await i18n.changeLanguage("en");
   }
 });

@@ -303,15 +303,22 @@ describe("settings notice, test notice and recheck bridge (#366)", () => {
     expect(await restorePreferences()).toBe("restore_failed");
   });
 
-  it("notify_test: sent carries the settings flag, refusal fails, cooling is null", async () => {
-    const invoke = vi.fn().mockResolvedValue(true);
+  it("notify_test: only an explicit closed word counts; everything else shows nothing", async () => {
+    const invoke = vi.fn().mockResolvedValue("attempted_settings");
     w.__TAURI_INTERNALS__ = { invoke };
-    expect(await notifyTest("ja")).toEqual({ outcome: "sent", settings: true });
+    expect(await notifyTest("ja")).toEqual({ outcome: "attempted", settings: true });
     expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "ja" });
-    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(false) };
-    expect(await notifyTest("en")).toEqual({ outcome: "sent", settings: false });
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue("attempted") };
+    expect(await notifyTest("en")).toEqual({ outcome: "attempted", settings: false });
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue("unavailable") };
+    expect(await notifyTest("en")).toEqual({ outcome: "unavailable" });
+    // A resolved value that is not one of the words (an old host's boolean, nothing, a stray string) is not a success.
+    for (const odd of [true, false, undefined, null, "sent", "/Users/a", 1]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
+      expect(await notifyTest("en")).toBeNull();
+    }
     w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notify_failed") };
-    expect(await notifyTest("en")).toEqual({ outcome: "failed" });
+    expect(await notifyTest("en")).toBeNull();
     w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notify_not_shown") };
     expect(await notifyTest("en")).toBeNull();
   });
