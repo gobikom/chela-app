@@ -1,4 +1,5 @@
 #![cfg(unix)]
+mod support;
 use chela_bridge::wire::{self, SUPPORTED};
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, path::Path};
@@ -9,8 +10,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 // to `--cwd .` (`--sandbox P` and `--approval-channel` present exactly when the host constants
 // say so, absent otherwise), then plays `output`.
 async fn run(output: &str) -> Result<wire::Wire> {
-    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir()?;
     let child = dir.path().join("fake-chela");
     let mut tail = String::from("--model m1");
@@ -25,8 +24,7 @@ async fn run(output: &str) -> Result<wire::Wire> {
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in *'{tail}') ;; *) exit 3 ;; esac\nread -r init\nread -r probe\ncase \"$probe\" in *'\"id\":\"probe-0\"'*) ;; *) exit 2 ;; esac\ncat <<'EOT'\n{output}\nEOT\n"
     );
-    std::fs::write(&child, script)?;
-    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
+    support::write_script(&child, &script);
     let wire = wire::start(&child, dir.path(), "m1").await;
     drop(dir);
     wire
@@ -321,13 +319,10 @@ async fn start_refuses_folders_the_launch_policy_refuses() {
 /// A fake chela that plays `output` at once, before reading anything (no argv check): it closes
 /// its stdin first, so the bridge's auth line and probe may find no reader at all.
 async fn run_unread(output: &str) -> Result<wire::Wire> {
-    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = SPAWN.lock().await;
     let dir = tempfile::tempdir()?;
     let child = dir.path().join("fake-chela");
     let script = format!("#!/bin/sh\nexec 0<&-\ncat <<'EOT'\n{output}\nEOT\n");
-    std::fs::write(&child, script)?;
-    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700))?;
+    support::write_script(&child, &script);
     let wire = wire::start(&child, dir.path(), "m1").await;
     drop(dir);
     wire

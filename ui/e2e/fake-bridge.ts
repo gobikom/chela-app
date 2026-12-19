@@ -44,6 +44,9 @@ export type FakeBridge = {
   /** While true, a `preview` is not answered (the pane keeps loading) until `releasePreviews()`. */
   holdPreviews: boolean;
   releasePreviews: () => void;
+  /** While true, a `managed_prompt`'s turn is not ended (queued, started, reply text only) until `releaseTurn()`. */
+  holdTurn: boolean;
+  releaseTurn: () => void;
 };
 type BotProfile = { id: string; name: string; emoji: string; folder: string; model: string | null };
 type Options = {
@@ -81,6 +84,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     // The bridge's own preview fixtures, so the e2e replays what the bridge tests use.
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
+    holdTurn: false, releaseTurn: () => {},
   };
   const created: string[] = [];
   let language: PreferenceLanguage | null = null;
@@ -153,7 +157,9 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
         ws.send(JSON.stringify({ type: "turn_started" }));
         ws.send(JSON.stringify({ type: "text", text: reply }));
-        ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
+        const end = () => ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
+        if (bridge.holdTurn) bridge.releaseTurn = () => { bridge.holdTurn = false; end(); };
+        else end();
       }
       if (command.type === "preview") {
         const answer = () => {
