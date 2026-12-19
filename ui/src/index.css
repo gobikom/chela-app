@@ -164,6 +164,15 @@ body {
   outline-offset: -4px;
 }
 
+/* #376: after a mouse, pen or touch press the chat log and the tabs show no focus ring (WKWebView draws one on click and
+   keeps a keyboard ring on a tab the mouse has left). Any key press restores it (a11y/modality.ts). Only these two roles,
+   and never in forced-colors mode, where the ring is a system cue. (0,3,1) beats both the base rule and the utility. */
+@media not (forced-colors: active) {
+  html[data-input="pointer"] :is([role="log"], [role="tab"]):focus-visible {
+    outline: none;
+  }
+}
+
 /* Reserve the width of the bold selected label so choosing a tab never shifts its neighbours. */
 .page-tab-label::after {
   content: attr(data-label);

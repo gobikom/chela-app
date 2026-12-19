@@ -145,7 +145,7 @@ for (const size of SIZES) {
   }
 }
 
-for (const [locale, lang, title] of [["th-TH", "th", "ตั้งค่า chela-app"], ["ja-JP", "en", "Set up chela-app"]] as const) {
+for (const [locale, lang, title] of [["th-TH", "th", "ตั้งค่า chela app"], ["ja-JP", "en", "Set up chela app"]] as const) {
   test.describe(`setup page on a ${locale} system`, () => {
     test.use({ locale });
 
@@ -174,6 +174,61 @@ test("setup page: enabled control borders reach 3:1 against both sides", async (
     expect(r.inside, `${r.id} border vs its own fill`).toBeGreaterThanOrEqual(3);
   }
 });
+
+// The Save button is in a sticky footer: at the smallest window and at the default one, in English and in the taller Thai text,
+// it is fully inside the viewport without scrolling (#368), and it stays there after scrolling to the end.
+for (const lang of ["en", "th"] as const) {
+  for (const size of [{ width: 560, height: 740 }, { width: 440, height: 420 }, { width: 440, height: 600 }]) {
+    test(`setup page (${lang}) ${size.width}x${size.height}: the Save button is fully in view without scrolling`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await open(page, base, lang);
+      await expect(page.locator("#view-setup")).toBeVisible();
+      await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+      const inside = async () => {
+        const box = await page.locator("#save").boundingBox();
+        return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height;
+      };
+      await expect.poll(inside).toBe(true);
+      await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
+      await expect.poll(inside).toBe(true);
+    });
+  }
+}
+
+// WCAG 2.4.11 Focus Not Obscured: tabbing to any control never leaves it behind the sticky footer. The control is either fully
+// above the footer or inside it (Save itself). Focus moves synchronously, so each step is checked right after the key press.
+for (const lang of ["en", "th"] as const) {
+  for (const size of [{ width: 440, height: 420 }, { width: 560, height: 740 }]) {
+    test(`setup page (${lang}) ${size.width}x${size.height}: no focused control is hidden behind the sticky footer`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await open(page, base, lang);
+      await expect(page.locator("#view-setup")).toBeVisible();
+      await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      const count = await page.evaluate(() => {
+        const sel = "a[href], button, input, select, textarea, [tabindex]";
+        return Array.from(document.querySelectorAll<HTMLElement>(sel)).filter((el) => {
+          const r = el.getBoundingClientRect();
+          return el.tabIndex >= 0 && !el.hasAttribute("disabled") && r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+        }).length;
+      });
+      expect(count).toBeGreaterThan(2);
+      const seen = new Set<string>();
+      for (let i = 0; i < count; i++) {
+        await page.keyboard.press("Tab");
+        const r = await page.evaluate(() => {
+          const el = document.activeElement as HTMLElement;
+          const f = document.querySelector<HTMLElement>(".actions")!.getBoundingClientRect();
+          const b = el.getBoundingClientRect();
+          return { id: el.id || el.tagName, inFooter: !!el.closest(".actions"), top: b.top, bottom: b.bottom, footerTop: f.top };
+        });
+        seen.add(r.id);
+        expect(r.inFooter || r.bottom <= r.footerTop, `${r.id} (bottom ${r.bottom}) is hidden behind the footer (top ${r.footerTop})`).toBe(true);
+      }
+      expect(seen.size, "tab order reached distinct controls").toBeGreaterThan(2);
+    });
+  }
+}
 
 const SIGN_IN = {
   codex_command: "'/Applications/My Tools/chela' login codex",

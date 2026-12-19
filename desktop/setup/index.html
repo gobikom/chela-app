@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>chela-app</title>
+    <title>chela app</title>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="stylesheet" href="setup.css" />
     <script src="setup.js" defer></script>
@@ -16,13 +16,13 @@
         <header class="head">
           <div class="mark lg" aria-hidden="true"><svg viewBox="0 0 128 128" width="56" height="56" aria-hidden="true" focusable="false"><rect class="tile" width="128" height="128" rx="28"/><path class="ink" d="M92 36 C70 30 40 40 36 64 C40 88 70 98 92 92" fill="none" stroke-width="13" stroke-linecap="round"/><path class="ink finger" d="M58 72 C58 60 68 53 82 53" fill="none" stroke-width="9" stroke-linecap="round"/></svg></div>
           <div class="col head-text">
-            <h1 class="h1" id="title">chela-app</h1>
+            <h1 class="h1" id="title">chela app</h1>
             <p class="muted sub" id="subtitle"></p>
           </div>
         </header>
 
         <section id="view-starting" class="view" aria-live="polite">
-          <p class="vmsg center"><span class="ms" aria-hidden="true"></span><span id="starting-text">chela-app: starting…</span></p>
+          <p class="vmsg center"><span class="ms" aria-hidden="true"></span><span id="starting-text">chela app: starting…</span></p>
         </section>
 
         <!-- Shown in every view while the app's code carries +stop_unconfirmed. -->
@@ -90,8 +90,10 @@
             <p class="muted sm" id="model-honest"></p>
           </div>
 
-          <p class="vmsg bad" id="save-msg" role="alert"></p>
-          <button type="submit" class="btnp btnl wide" id="save"></button>
+          <div class="actions">
+            <p class="vmsg bad" id="save-msg" role="alert"></p>
+            <button type="submit" class="btnp btnl wide" id="save"></button>
+          </div>
         </form>
 
         <section id="view-failed" class="view stack" hidden>

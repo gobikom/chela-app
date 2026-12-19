@@ -172,7 +172,8 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
   const rows = visible.map((task) => {
     const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
     const name = task.name && !unsafeName(task.name) ? task.name : null;
-    return { ...task, folder, name, words: stateLabel(task.state), title: tabTitle(task.number, folder, name) };
+    const bot = task.bot && !unsafeName(task.bot.name) ? t("bots.task_suffix", { emoji: task.bot.emoji, name: task.bot.name }) : null;
+    return { ...task, folder, name, botText: bot, words: stateLabel(task.state), title: tabTitle(task.number, folder, name, false, bot) };
   });
   const shown = rows.filter((row) => matches(query, `${row.title} ${row.words}`));
   const showPinSlot = shown.some((row) => row.pinned);
@@ -211,17 +212,19 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                   </span>
                 )}
                 <StatusIcon state={row.state} />
-                <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium" title={tabTitle(row.number, row.folder, row.name, true)}>
-                  {/* The folder name is its own clipped box, so what is cut off never sits over the words beside it. */}
-                  {row.name !== null ? <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi></>
-                    : row.folder === null ? row.title : <><span className="shrink-0">{t("tabs.named", { number: row.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi></>}
-                  {row.bot && !unsafeName(row.bot.name) && <span className="flex min-w-0 shrink-0 max-w-[45%]" data-task-bot> · <bdi dir="auto" className="block min-w-0 truncate">{t("bots.task_suffix", { emoji: row.bot.emoji, name: row.bot.name })}</bdi></span>}
+                <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium" title={tabTitle(row.number, row.folder, row.name, true, row.botText)}>
+                  {/* Same order as the tab: number, bot, then name or folder. The name is its own clipped box, so what is cut off never sits over the words beside it. */}
+                  {row.name === null && row.folder === null && row.botText === null ? row.title : <span className="shrink-0">{t("tabs.named", { number: row.number })} · </span>}
+                  {row.botText !== null && <span className="flex min-w-0 shrink-0 max-w-[45%]" data-task-bot><bdi dir="auto" className="block min-w-0 truncate">{row.botText}</bdi></span>}
+                  {row.botText !== null && (row.name !== null || row.folder !== null) && <span className="shrink-0"> · </span>}
+                  {row.name !== null ? <bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi>
+                    : row.folder !== null ? <bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi> : null}
                 </span>
                 {row.hidden && <span className="shrink-0 rounded-full bg-ctl-h px-2 py-0.5 text-xs text-text2">{t("tasks.hidden_badge")}</span>}
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{row.words}</span>
                 <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.tasks.open")}</span>
               </button>
-              {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={tabTitle(row.number, row.folder, row.name, true)} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
+              {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={tabTitle(row.number, row.folder, row.name, true, row.botText)} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
             </li>
           ))}
         </ul>

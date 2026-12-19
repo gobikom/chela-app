@@ -6,7 +6,7 @@
   "build": { "frontendDist": "../setup" },
   "app": {
     "windows": [
-      { "label": "setup", "title": "chela-app", "url": "index.html", "width": 560, "height": 740, "minWidth": 440, "minHeight": 420 }
+      { "label": "setup", "title": "chela app", "url": "index.html", "width": 560, "height": 740, "minWidth": 440, "minHeight": 420 }
     ],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'" }
   },

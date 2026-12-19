@@ -26,9 +26,9 @@ export function ThemeSwitch({ labelledBy, describedBy }: { labelledBy: string; d
   const { current, change } = useThemeChange();
 
   return (
-    <div role="radiogroup" aria-labelledby={labelledBy} aria-describedby={describedBy} className="flex gap-0.5 rounded-md bg-seg p-0.5">
+    <div role="radiogroup" aria-labelledby={labelledBy} aria-describedby={describedBy} className="ms-auto flex shrink-0 gap-0.5 rounded-md bg-seg p-0.5">
       {THEMES.map((theme) => (
-        <label key={theme} className="theme-option cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted hover:text-fg has-[:checked]:bg-seg-pill has-[:checked]:font-semibold has-[:checked]:shadow-seg has-[:checked]:text-seg-pill-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent">
+        <label key={theme} className="theme-option cursor-pointer whitespace-nowrap rounded-md border border-transparent px-3 py-1 text-sm text-muted hover:text-fg has-[:checked]:bg-seg-pill has-[:checked]:font-semibold has-[:checked]:shadow-seg has-[:checked]:text-seg-pill-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent">
           <input type="radio" name={name} value={theme} checked={current === theme} onChange={() => change(theme)} className="sr-only" />
           <span>{t(`settings.theme_${theme}`)}</span>
         </label>

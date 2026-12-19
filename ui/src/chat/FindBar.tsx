@@ -119,7 +119,8 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
       move(event.shiftKey ? -1 : 1);
     }
   }
-  const countText = total ? t("find.count", { current: position + 1, total }) : t("find.none");
+  // Nothing typed yet is not "no matches": say nothing until there is a query (the raw one, so clearing blanks it at once).
+  const countText = query.trim() === "" ? "" : total ? t("find.count", { current: position + 1, total }) : t("find.none");
   const control = "grid h-7 min-w-7 place-items-center rounded-md text-fg hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-60";
   const bar = (
     <>
