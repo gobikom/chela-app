@@ -95,25 +95,42 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let preferencesShown = firstRun || savedPreferences;
   /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
   const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
-  /** Every snapshot carries the current bots once the host has a bot store. */
-  const frame = (value: object) => JSON.stringify(bots ? { ...value, bots } : value);
+  /** The host's opaque revision tokens (#369), one per kind; a full write built from another one is answered `stale`. */
+  let preferencesRevision = 1;
+  let botsRevision = 1;
+  const revision = (n: number) => n.toString(16).padStart(16, "0");
+  /** Every snapshot carries the current bots once the host has a bot store, and each shown value its revision. */
+  const frame = (value: object) => JSON.stringify({
+    ...value,
+    ...("preferences" in value && { preferences_revision: revision(preferencesRevision) }),
+    ...(bots && { bots, bots_revision: revision(botsRevision) }),
+  });
   const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
-      const command = JSON.parse(String(raw)) as { type: string; request?: string; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown };
+      const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown };
       bridge.managed.push(command);
+      // Like the carrier: every result frame is followed by the current snapshot frame.
       if (command.type === "preferences" && command.request) {
-        if (command.language === null) language = null;
-        else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
-        if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
-        ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
+        const stale = command.base !== revision(preferencesRevision);
+        if (!stale) {
+          if (command.language === null) language = null;
+          else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
+          if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
+          preferencesRevision += 1;
+        }
+        ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: stale ? "stale" : "accepted" }));
         preferencesShown = true;
-        ws.send(frame({ ...base, preferences: preferences(false) }));
+        ws.send(current());
       }
       if (command.type === "bots" && command.request && Array.isArray(command.bots)) {
-        bots = command.bots as BotProfile[];
-        ws.send(JSON.stringify({ type: "result", operation: "bots", id: command.request, disposition: "accepted" }));
+        const stale = command.base !== revision(botsRevision);
+        if (!stale) {
+          bots = command.bots as BotProfile[];
+          botsRevision += 1;
+        }
+        ws.send(JSON.stringify({ type: "result", operation: "bots", id: command.request, disposition: stale ? "stale" : "accepted" }));
         ws.send(current());
       }
       if (command.type === "close" && typeof command.task === "string") {

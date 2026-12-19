@@ -11,6 +11,8 @@ pub enum Disposition {
     Accepted,
     Duplicate,
     Denied,
+    /// A full write built from an older revision; nothing changed (#369).
+    Stale,
     Unknown,
 }
 

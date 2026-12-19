@@ -8,6 +8,7 @@ import { resetPickerWait } from "../bridge/desktop";
 import { plusButton } from "../test/header";
 import { BotForm } from "./BotForm";
 import { BOT, BOT_TWO, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
+import { FIXTURE_REVISION } from "../test/fixture-socket";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); resetPickerWait(); });
@@ -104,6 +105,24 @@ it("F1: a refused save shows the fixed error, keeps the form and never starts a 
   expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
   expect(sent("create")).toHaveLength(0);
   expect(field(/^Name/)).toHaveValue("Accounting bot");
+});
+
+it("#369: a stale save says it was not saved, keeps the form, and a retry goes out built from the latest list", async () => {
+  const user = userEvent.setup();
+  const { management, sent, snapshot } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  expect(sent("bots")[0]).toMatchObject({ base: FIXTURE_REVISION });
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  expect(sent("create")).toHaveLength(0);
+  expect(field(/^Name/)).toHaveValue("Accounting bot");
+  // The list changed under the form (the snapshot after the refusal); Create builds on it.
+  snapshot({ bots: [BOT_TWO] });
+  await user.click(send());
+  const retry = sent("bots")[1] as { bots: { id: string }[] };
+  expect(retry.bots.map((bot) => bot.id)).toContain(BOT_TWO.id);
+  expect(retry.bots).toHaveLength(2);
 });
 
 it("F1: with two tasks open Create is blocked and says why", async () => {

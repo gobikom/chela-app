@@ -736,6 +736,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             }
         }
         TaskCommand::Preferences {
+            base,
             language,
             sandbox,
             model,
@@ -748,6 +749,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             let before = preferences.appearance().0;
             let disposition = preferences.apply_preferences(
                 life(handle),
+                *base,
                 *language,
                 *sandbox,
                 model.as_ref(),
@@ -775,7 +777,9 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             }
             disposition
         }
-        TaskCommand::Bots { bots, .. } => managed(handle).apply_bots(life(handle), bots),
+        TaskCommand::Bots { base, bots, .. } => {
+            managed(handle).apply_bots(life(handle), *base, bots)
+        }
         TaskCommand::Close { task } => {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;

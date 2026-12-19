@@ -26,12 +26,13 @@ export function PreferenceSaveNotice() {
   }, [failed, inSettings, settingsFailed]);
   if (!preferences?.available) return null;
   const show = failed && !inSettings;
+  const message = t(preferences.notSavedStale ? "settings.stale" : "settings.not_saved");
   const text = <>
     <span className="mt-0.5"><Icon name="alert" size={16} /></span>
-    <span className="min-w-0 [overflow-wrap:anywhere]">{t("settings.not_saved")}</span>
+    <span className="min-w-0 [overflow-wrap:anywhere]">{message}</span>
   </>;
   return (<>
-    <p role="status" className="sr-only">{show && !announcedInSettings.current ? t("settings.not_saved") : ""}</p>
+    <p role="status" className="sr-only">{show && !announcedInSettings.current ? message : ""}</p>
     {show && <p className="flex shrink-0 items-start gap-2.5 border-b border-line bg-warn/[.12] px-5 py-1.5 text-13 text-warn">{text}</p>}
   </>);
 }

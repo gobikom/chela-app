@@ -23,6 +23,11 @@ type Api = {
   notSavedSettings: boolean;
   /** The last save of a model change failed. */
   notSavedModel: boolean;
+  /**
+   * The last failed save was refused by the host because the settings changed since this page last saw them
+   * (`stale`): nothing was applied, so the line says "wasn't saved", not "works until you close" (#369).
+   */
+  notSavedStale?: boolean;
   /** The saved model is no longer offered and the person has not picked one since. */
   modelGone: boolean;
   /** This is the first launch (no preferences file yet) and the Welcome overlay has not been dismissed in this session. */
@@ -77,6 +82,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
   const [localNotifications, setLocalNotifications] = useState<boolean>();
   const notifications = localNotifications ?? (preferences?.notifications === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
+  const [stale, setStale] = useState(false);
   const [modelPicked, setModelPicked] = useState(false);
   const [seen, setSeen] = useState(false);
   const [replaying, setReplaying] = useState(false);
@@ -148,6 +154,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     if (saving || !controls || outcome === null || outcome === undefined) return;
     sent.current = null;
     setFailed((all) => (outcome === "accepted" ? [] : [...new Set([...all, ...controls])]));
+    setStale(outcome === "stale");
   }, [saving, outcome]);
   // Send what waited behind a create, close or earlier save (latest wins).
   const hasPreferences = preferences !== null && preferences !== undefined;
@@ -203,12 +210,13 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     change,
     notSavedSettings: failed.some((control) => control !== "model"),
     notSavedModel: failed.includes("model"),
+    notSavedStale: stale,
     modelGone: preferences?.modelReset === true && !modelPicked,
     firstRun: (preferences?.firstRun === true && !seen) || replaying,
     markSeen,
     replaying,
     replay,
     opener,
-  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, modelPicked, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

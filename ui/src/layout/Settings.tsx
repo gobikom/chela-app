@@ -151,7 +151,7 @@ export function Settings() {
       </PageTabs>
       {preferences?.available && (
         // Always in the page once saving exists, so a screen reader announces the text when it appears.
-        <p role="status" className="text-sm text-warn">{preferences.notSavedSettings ? t("settings.not_saved") : ""}</p>
+        <p role="status" className="text-sm text-warn">{preferences.notSavedSettings ? t(preferences.notSavedStale ? "settings.stale" : "settings.not_saved") : ""}</p>
       )}
     </Page>
   );

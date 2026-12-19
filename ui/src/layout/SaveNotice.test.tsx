@@ -76,3 +76,11 @@ it("LOWS2: a new failure after the old one cleared is announced again", () => {
   update({ notSavedSettings: true });
   expect(live()).toHaveTextContent(i18n.t(NOT_SAVED));
 });
+
+it("#369: a stale refusal shows its own line, announced once outside Settings, never the disk-failure one", () => {
+  const update = mount({});
+  update({ notSavedSettings: true, notSavedStale: true });
+  expect(live()).toHaveTextContent(i18n.t("settings.stale"));
+  expect(screen.getByText(i18n.t("settings.stale"), { selector: "span" })).toBeVisible();
+  expect(banner()).toBeNull();
+});

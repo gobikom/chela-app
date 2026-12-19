@@ -13,16 +13,7 @@ import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { ManagedApp } from "../ManagedApp";
-
-class FixtureSocket {
-  readyState = 1;
-  onclose: ((event?: { code: number }) => void) | null = null;
-  onmessage: ((message: { data: string }) => void) | null = null;
-  sent: string[] = [];
-  send(value: string) { this.sent.push(value); }
-  close() { this.onclose?.(); }
-  frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
-}
+import { FIXTURE_REVISION, FixtureSocket } from "../test/fixture-socket";
 
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
@@ -120,7 +111,7 @@ it("applies the Theme radio immediately, sends the full save, and keeps the choi
   expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
   await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
   snapshot(NONE);
   answer(management, "denied");
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
@@ -167,7 +158,7 @@ it("applies the Text size radio immediately and preserves it through a stale sna
   snapshot({ ...NONE, theme: "light", text_size: "s" });
   await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
   expect(document.documentElement).toHaveAttribute("data-text-size", "l");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
   snapshot(NONE);
   answer(management, "denied");
   expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
@@ -250,7 +241,7 @@ it("saves the full set on each change, with untouched fields taken from the snap
   await tab("ความปลอดภัย");
   await userEvent.setup().click(screen.getByRole("radio", { name: /แก้ไขได้เฉพาะในโฟลเดอร์งาน/ }));
   const [save] = saves(management);
-  expect(Object.keys(save!).sort()).toEqual(["language", "model", "notifications", "request", "sandbox", "text_size", "theme", "type"]);
+  expect(Object.keys(save!).sort()).toEqual(["base", "language", "model", "notifications", "request", "sandbox", "text_size", "theme", "type"]);
   expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id, theme: "light", text_size: "l", notifications: true });
 });
 
@@ -321,6 +312,21 @@ it("shows not_saved after a denied save (polite status, no task status line) and
   await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
+it("a stale refusal says the change wasn't saved, not that it works until the app closes, and a later accepted save clears it (#369)", async () => {
+  const { management } = setup();
+  await go("Settings");
+  await tab("Safety");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  answer(management, "stale");
+  const note = screen.getByText(en["settings.stale"]);
+  expect(note).toHaveAttribute("role", "status");
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull(); // the disk-failure wording would promise it works
+  await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
+  answer(management, "accepted");
+  expect(screen.queryByText(en["settings.stale"])).toBeNull();
 });
 
 it("shows not_saved in AI services when the model was the change", async () => {

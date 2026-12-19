@@ -695,6 +695,7 @@ fn preferences_frames_match_their_contract_fixtures() {
     let command: WireCommand = serde_json::from_str(&golden("preferences_command.json")).unwrap();
     let WireCommand::Preferences {
         request,
+        base,
         language,
         sandbox,
         model,
@@ -706,6 +707,7 @@ fn preferences_frames_match_their_contract_fixtures() {
         panic!("preferences command expected")
     };
     assert_eq!(request.value(), 0x0011_2233_aabb_ccdd);
+    assert_eq!(base.value(), 3);
     assert_eq!(
         (language, sandbox, model, theme, text_size),
         (
@@ -725,6 +727,7 @@ fn preferences_frames_match_their_contract_fixtures() {
     // The snapshot object round-trips through the public closed sets, key for key.
     let snapshot: serde_json::Value =
         serde_json::from_str(&golden("snapshot_preferences.json")).unwrap();
+    assert_eq!(snapshot["preferences_revision"], json!("0000000000000003"));
     let preferences = &snapshot["preferences"];
     let language: Option<Language> =
         serde_json::from_value(preferences["language"].clone()).unwrap();

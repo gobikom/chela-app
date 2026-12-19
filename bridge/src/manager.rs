@@ -4,7 +4,7 @@
 #[cfg(test)]
 pub(crate) mod tests;
 pub use crate::manager_owner::{
-    Command, Disposition, Owner, Phase, Snapshot, Task, WireCommand, WireId,
+    Command, Disposition, Owner, Phase, Revision, Snapshot, Task, WireCommand, WireId,
 };
 use crate::{
     admission::StartupFailures,
@@ -110,6 +110,7 @@ impl Pending {
                 Disposition::Accepted => "accepted",
                 Disposition::Duplicate => "duplicate",
                 Disposition::Denied => "denied",
+                Disposition::Stale => "stale",
                 Disposition::Unknown => "unknown",
             },
         }
@@ -196,10 +197,16 @@ enum Event<'a> {
         /// Absent when the host cannot save choices, so such a host's frame is unchanged.
         #[serde(skip_serializing_if = "Option::is_none")]
         preferences: Option<PreferencesEntry<'a>>,
+        /// Opaque token of the preference fields; present exactly when `preferences` is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preferences_revision: Option<Revision>,
         /// Absent when the host cannot save bots (the UI reads absent as no bots), so such a
         /// host's frame is unchanged.
         #[serde(skip_serializing_if = "Option::is_none")]
         bots: Option<&'a [Bot]>,
+        /// Opaque token of the bot list; present exactly when `bots` is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bots_revision: Option<Revision>,
         #[serde(skip_serializing_if = "Option::is_none")]
         setup_check: Option<&'a SetupCheck>,
     },
@@ -281,6 +288,7 @@ fn check(
         WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
         WireCommand::Preferences {
             request,
+            base,
             language,
             sandbox,
             model,
@@ -289,15 +297,18 @@ fn check(
             notifications,
         } => {
             // A host that shows no preferences cannot save them.
-            if snapshot.preferences.is_none() {
+            if snapshot.preferences.is_none() || snapshot.preferences_revision.is_none() {
                 return Err("invalid");
             }
             if sandbox.is_some() && !sandbox_choice {
                 return Err("sandbox_unavailable");
             }
             let model = resolve_model(model, catalog)?;
+            // No early `stale` here: the carrier's snapshot can be older than the host's state, so
+            // the host is the single authority on `base` (#369).
             return Ok(Checked::Ready(Command::Preferences {
                 request,
+                base,
                 language,
                 sandbox,
                 model,
@@ -306,12 +317,21 @@ fn check(
                 notifications,
             }));
         }
-        WireCommand::Bots { request, bots } => {
+        WireCommand::Bots {
+            request,
+            base,
+            bots,
+        } => {
             // A host that shows no bots cannot save them; a bad entry refuses the whole list.
-            if snapshot.bots.is_none() || !bots::list_ok(&bots) {
+            if snapshot.bots.is_none() || snapshot.bots_revision.is_none() || !bots::list_ok(&bots)
+            {
                 return Err("invalid");
             }
-            return Ok(Checked::Ready(Command::Bots { request, bots }));
+            return Ok(Checked::Ready(Command::Bots {
+                request,
+                base,
+                bots,
+            }));
         }
         WireCommand::Create {
             request,
@@ -511,6 +531,9 @@ where
             // The application's send includes the transport flush, which also
             // drives any automatic Pong already queued by the read.
             pong_queued = false;
+            // A result is always followed by a snapshot frame observed after it, so the UI builds
+            // its next write from the post-write state (#369).
+            seen = None;
             // Refresh after an await before considering the snapshot.
             continue;
         }
@@ -561,6 +584,12 @@ where
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());
                 return;
             }
+            if view.snapshot.preferences.is_some() != view.snapshot.preferences_revision.is_some()
+                || view.snapshot.bots.is_some() != view.snapshot.bots_revision.is_some()
+            {
+                warn_failure("snapshot revision missing", pending.is_some());
+                return;
+            }
             let preferences = preferences.map(|p| {
                 project_preferences(
                     p,
@@ -586,7 +615,9 @@ where
                     .collect(),
                 default_model: catalog.default_model().map(ModelId::as_str),
                 preferences,
+                preferences_revision: view.snapshot.preferences_revision,
                 bots: view.snapshot.bots.as_deref(),
+                bots_revision: view.snapshot.bots_revision,
                 setup_check: view.snapshot.setup_check.as_ref(),
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {

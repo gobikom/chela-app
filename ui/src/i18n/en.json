@@ -104,6 +104,7 @@
   "settings.notifications_open": "Open notification settings",
   "settings.notifications_open_failed": "Couldn't open System Settings. Open System Settings › Notifications yourself.",
   "settings.not_saved": "Couldn't save this change. It works until you close chela app.",
+  "settings.stale": "Your settings changed before this change was saved, so it wasn't saved.",
   "prefs_reset.text": "Your app preferences couldn't be read, so defaults were loaded.",
   "prefs_reset.dismiss": "Dismiss",
   "prefs_reset.dismiss_failed": "Couldn't clear this notice. Try again.",
