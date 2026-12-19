@@ -80,6 +80,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
       saving={state.saving}
       savingBots={state.savingBots}
       outcome={state.preferenceOutcome}
+      settled={state.preferencesSettled}
       revision={state.preferencesRevision}
       save={(preferences, base) => manager?.savePreferences(preferences, base) ?? "offline"}
     >

@@ -172,6 +172,52 @@ it("F2: Edit pre-fills name, emoji, folder and model only, and saves the changed
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
+it("#369: a form opened at revision r writes only what was edited, pinned to r: a change since is answered stale and its folder is not overwritten", async () => {
+  const user = userEvent.setup();
+  const { management, sent, snapshot } = managedBots({ bots: [BOT, BOT_TWO] });
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+  // Another window moves the bot to a new folder: the list is now at revision r+1.
+  const moved = { ...BOT_TWO, folder: "/Users/somchai/Moved" };
+  const R2 = "0000000000000002";
+  act(() => management.frame({
+    type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/Downloads"], models: [], default_model: null,
+    bots: [BOT, moved], bots_revision: R2,
+  }));
+  expect(field("Work folder")).toHaveValue(BOT_TWO.folder); // the form shows the bot as it opened
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Social 2");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(1);
+  // Built from the current list, with the name only; pinned to the revision the form opened at, so the host refuses it.
+  expect(sent("bots")[0]).toMatchObject({ base: FIRST, bots: [BOT, { ...moved, name: "Social 2" }] });
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  expect(document.querySelector(`[data-bot="${BOT_TWO.id}"]`)).toHaveTextContent("Social bot"); // the list is unchanged
+  // Try again: pinned to the list as it is now, still only the name.
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(2);
+  expect(sent("bots")[1]).toMatchObject({ base: R2, bots: [BOT, { ...moved, name: "Social 2" }] });
+  snapshot({ bots: [BOT, moved] });
+});
+
+it("#369: a new bot is added to the current list but pinned to the revision its form opened at", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT] });
+  await openNew(user);
+  act(() => management.frame({
+    type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/Downloads"], models: [], default_model: null,
+    bots: [BOT, BOT_TWO], bots_revision: "0000000000000002",
+  }));
+  await user.type(field(/^Name/), "Accounting bot");
+  await user.type(field(/^What it helps with/), "Sort receipts");
+  await user.type(field("Work folder"), "~/Accounts-2026");
+  await user.click(send());
+  expect(sent("bots")).toHaveLength(1);
+  expect(sent("bots")[0]).toMatchObject({ base: FIRST });
+  expect((sent("bots")[0]!.bots as unknown[]).slice(0, 2)).toEqual([BOT, BOT_TWO]);
+});
+
 it("rejects a name that could spoof (an invisible character)", async () => {
   const user = userEvent.setup();
   const { sent } = managedBots({ bots: [] });

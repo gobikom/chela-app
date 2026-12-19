@@ -96,7 +96,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let tasks: object[] = firstRun ? (base.tasks as object[]) : [];
   let preferencesShown = firstRun || savedPreferences;
   /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
-  const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
+  const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(firstLaunch) }) });
+  /** True until the first accepted preferences write: the host's `first_run` flag follows its own state, not the launch options. */
+  let firstLaunch = firstRun;
+  let connections = 0;
   /** The host's opaque revision tokens (#369), one per kind; a full write built from another one is answered `stale`. */
   let preferencesRevision = 1;
   let botsRevision = 1;
@@ -109,7 +112,11 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   });
   const preferences = (first: boolean) => ({ language, ...saved, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
-    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
+    // The first connection starts from the launch options; a reconnect gets the host's current state (tasks, saved
+    // choices, bots, revisions), never a rebuild from the options.
+    ws.send(connections++ === 0
+      ? frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) })
+      : current());
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown;
         sandbox?: unknown; model?: unknown; theme?: unknown; text_size?: unknown };
@@ -123,6 +130,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
           if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
           saved = { sandbox: command.sandbox ?? null, model: command.model ?? null, theme: command.theme ?? null, text_size: command.text_size ?? null };
           preferencesRevision += 1;
+          firstLaunch = false;
         }
         ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: stale ? "stale" : "accepted" }));
         preferencesShown = true;

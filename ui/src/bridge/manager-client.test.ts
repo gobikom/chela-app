@@ -767,3 +767,50 @@ it("another command's result does not extend a save's snapshot watchdog", () => 
   expect(socket.closes).toBe(1); // 6 s after the first result, not 6 s after the latest one
   manager.close();
 });
+
+it("a reconnect outlives every deadline of the old socket: its timers never retire the new one, and a settled write is counted once", () => {
+  const { manager, socket, sockets, update } = fenced();
+  // Both kinds in flight on the old socket: a result still waiting for its snapshot (6 s), and a reply wait (6 s).
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
+  vi.advanceTimersByTime(2000);
+  expect(manager.saveBots([], at(101))).toBe("sent");
+  socket.close();
+  // The drop settled the preferences write with the result it had (and counted it); the bots write is unknown.
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, savingBots: false, preferenceOutcome: "accepted", botsOutcome: "unknown", preferencesSettled: 1 }));
+  vi.advanceTimersByTime(1);
+  const second = sockets[1]!;
+  second.frame(saved(7, "th"));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready", preferencesRevision: REV(7), preferencesSettled: 1 }));
+  // Well past the old socket's 6 s reply and 6 s snapshot deadlines (and the stable-open reset).
+  for (let i = 0; i < 6; i++) {
+    vi.advanceTimersByTime(2000);
+    expect(second.closes).toBe(0);
+  }
+  expect(sockets).toHaveLength(2);
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready", saving: false, savingBots: false }));
+  // The new socket is usable, and its own write settles on its own snapshot.
+  expect(manager.savePreferences(CHOICE, at(7))).toBe("sent");
+  expect(sentOf(second, 0).base).toBe(REV(7));
+  second.frame({ type: "result", operation: "preferences", id: sentOf(second, 0).request, disposition: "accepted" });
+  second.frame(saved(8, "th"));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "accepted", preferencesSettled: 2 }));
+  manager.close();
+});
+
+it("every way a preferences write ends counts as one settlement: snapshot after the result, a rejection, a drop", () => {
+  const { manager, socket, update } = fenced();
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true }));
+  expect(update.mock.lastCall![0].preferencesSettled).toBeUndefined(); // the result alone does not settle it
+  socket.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferencesSettled: 1 }));
+  expect(manager.savePreferences(CHOICE, at(2))).toBe("sent");
+  socket.frame({ type: "rejected", reason: "busy" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "busy", preferencesSettled: 2 }));
+  expect(manager.savePreferences(CHOICE, at(2))).toBe("sent");
+  socket.close();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "unknown", preferencesSettled: 3 }));
+  manager.close();
+});

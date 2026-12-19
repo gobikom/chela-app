@@ -16,6 +16,18 @@ export const resources = {
 // A registered catalogue is only offered once it is complete.
 export const OFFERED: readonly PreferenceLanguage[] = ["en", "th", "ja", "zh-Hans"];
 export const isOffered = (value: unknown): value is PreferenceLanguage => OFFERED.some((lang) => lang === value);
+/** The language a launch starts in when nothing is remembered. */
+export const DEFAULT_LANGUAGE: PreferenceLanguage = "en";
+
+/** The in-session cache read at start-up (below). Storage can be blocked: the language still applies, it just is not remembered. */
+export function rememberLanguage(code: PreferenceLanguage) {
+  if (!isOffered(code)) return;
+  try {
+    localStorage.setItem("lang", code);
+  } catch {
+    // Not remembered.
+  }
+}
 
 const saved = (() => {
   try {
@@ -27,7 +39,7 @@ const saved = (() => {
 
 void i18n.use(initReactI18next).init({
   resources,
-  lng: isOffered(saved) ? saved : "en", // English is the default
+  lng: isOffered(saved) ? saved : DEFAULT_LANGUAGE,
   fallbackLng: "en",
   returnEmptyString: false,
   interpolation: { escapeValue: false },

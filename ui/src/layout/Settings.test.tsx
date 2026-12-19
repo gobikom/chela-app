@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { applyAppearance } from "../appearance";
 import i18n from "../i18n";
+import type { Revision } from "../bridge/management";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
 import { AppShell } from "./AppShell";
@@ -64,9 +65,13 @@ it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has 
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
   try {
     const save = vi.fn(() => "sent" as const);
-    render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={save}>
-      <NotificationsRow />
-    </PreferencesProvider>);
+    const R1 = "0000000000000001" as Revision;
+    const tree = (notifications: boolean | null, settled: number, outcome: "accepted" | null) => (
+      <PreferencesProvider preferences={{ ...notificationPrefs, notifications }} revision={R1} settled={settled} inFlight={false} saving={false} outcome={outcome} save={save}>
+        <NotificationsRow />
+      </PreferencesProvider>
+    );
+    const { rerender } = render(tree(null, 0, null));
     const toggle = screen.getByRole("switch", { name: copy["settings.notifications"] });
     expect(toggle).not.toBeChecked();
     expect(toggle).toHaveAccessibleDescription(copy["settings.notifications_hint"]);
@@ -75,11 +80,14 @@ it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has 
     expect(toggle).toHaveFocus();
     await user.keyboard("[Space]");
     expect(toggle).toBeChecked();
+    // The first save settles with the snapshot that holds it; only then is the next one built.
+    rerender(tree(true, 1, "accepted"));
+    expect(toggle).toBeChecked();
     await user.click(toggle);
     expect(toggle).not.toBeChecked();
     expect(save.mock.calls).toEqual([true, false].map((notifications) => [{
       language: null, sandbox: null, model: null, theme: null, textSize: null, notifications,
-    }, undefined])); // no `revision` given to this isolated provider, so no base
+    }, R1]));
   } finally {
     vi.unstubAllGlobals();
   }
