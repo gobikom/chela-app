@@ -188,7 +188,7 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   }
   await page.getByRole("tab", { name: "Language & display" }).click();
 
-  await page.getByRole("radio", { name: "ภาษาไทย" }).check();
+  await page.getByText("ภาษาไทย", { exact: true }).click();
   await expect(page.getByRole("radiogroup", { name: "ภาษา" })).toBeVisible();
   await expect(page.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
@@ -291,7 +291,7 @@ test("tooltips: hover shows the label, the pointer can move onto it, Escape dism
 async function useThai(page: Page) {
   await page.locator('[data-rail="settings"]').click();
   await page.getByRole("tab", { name: "Language & display" }).click();
-  await page.getByRole("radio", { name: "ภาษาไทย" }).check();
+  await page.getByText("ภาษาไทย", { exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
 }
 
@@ -657,7 +657,7 @@ for (const [lang, connected, settings, display, language] of [
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Language & display" }).click();
   const endonym = lang === "ja" ? "日本語" : "简体中文";
-  await page.getByRole("radio", { name: endonym }).check();
+  await page.getByText(endonym, { exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", lang);
   await expect(page.getByRole("radiogroup", { name: language })).toBeVisible();
   await expect(page.getByRole("radio", { name: endonym })).toBeChecked();
