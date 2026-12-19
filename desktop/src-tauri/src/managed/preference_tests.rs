@@ -1173,8 +1173,8 @@ async fn an_unreadable_file_that_cannot_be_kept_gives_the_not_saved_notice() {
         )
         .unwrap();
     assert_eq!(managed.reset_notice(), Some(ResetNotice::NotSaved));
-    // No store: Dismiss ends the notice and writes nothing.
-    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Done);
-    assert_eq!(managed.reset_notice(), None);
+    // No store: nothing can be saved, so Dismiss fails and the notice stays (it would return next launch).
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Failed);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::NotSaved));
     managed.close_listener();
 }

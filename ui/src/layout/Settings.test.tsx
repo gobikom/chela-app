@@ -279,7 +279,7 @@ it("turning notifications on sends the test notice and says only that the app ca
     const line = await screen.findByText(en["settings.notifications_test_attempted_settings"]);
     expect(line).toHaveAttribute("role", "status");
     expect(line.textContent).not.toMatch(/working|enabled|will appear/i);
-    expect(line).toHaveTextContent("Test notice sent. Didn't see it? Allow notifications for chela app in System Settings.");
+    expect(line).toHaveTextContent("Tried to send a test notice. Didn't see it? Allow notifications for chela app in System Settings.");
     const open = screen.getByRole("button", { name: en["settings.notifications_open"] });
     expect(open).toBeVisible();
     // The line and the button sit in the description column, beside the hint: one place, one muted style.
@@ -307,7 +307,7 @@ it("offers the settings button only when the host says it can open them", async 
     await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
     const line = await screen.findByText(en["settings.notifications_test_attempted"]);
     // Platform-neutral: no macOS, and it says only what to do if the notice did not appear.
-    expect(line).toHaveTextContent("Test notice sent. If you didn't see it, check your system's notification settings.");
+    expect(line).toHaveTextContent("Tried to send a test notice. If you didn't see it, check your system's notification settings.");
     expect(line.textContent).not.toMatch(/macOS|chela app|shown|working/i);
     expect(screen.queryByRole("button", { name: en["settings.notifications_open"] })).toBeNull();
   } finally {

@@ -588,7 +588,7 @@ impl Managed {
 
     /// Ends the notice for good: the current preferences are written to `preferences.json`
     /// (`preferences.json.bad` stays untouched) so the notice does not return at the next launch.
-    /// `Failed` when the write did not work: the notice stays.
+    /// `Failed` when the write did not work or there is nowhere to write: the notice stays.
     pub(crate) fn dismiss_reset_notice(&self) -> Dismiss {
         let has_store = {
             let session = self.session();
@@ -597,8 +597,9 @@ impl Managed {
             };
             session.store.is_some()
         };
-        // No store (`NotSaved`): nothing can be written.
-        if has_store && !self.save() {
+        // No store (`NotSaved`): nothing can be written, so the notice cannot end for good and the
+        // banner would return at the next launch. Same answer as a failed write: the notice stays.
+        if !has_store || !self.save() {
             return Dismiss::Failed;
         }
         if let Some(session) = self.session().as_mut() {

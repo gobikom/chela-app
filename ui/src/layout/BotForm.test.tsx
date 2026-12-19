@@ -323,3 +323,33 @@ it("#366: a form that became blocked or started saving while the dialog was open
     resetPickerWait(); // the next round opens the dialog again
   }
 });
+
+it("#366: a folder dialog answering after Cancel creates nothing", async () => {
+  let resolve!: (path: string) => void;
+  const invoke = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const onSubmit = vi.fn();
+  const onCancel = vi.fn();
+  const view = render(<BotForm mode="new" preset={{ name: "Accounting bot", role: "Sort receipts" }} onSubmit={onSubmit} onCancel={onCancel} />);
+  const user = userEvent.setup();
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalled());
+  await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
+  expect(onCancel).toHaveBeenCalled();
+  await act(async () => { resolve("/Users/a/Accounts"); });
+  expect(onSubmit).not.toHaveBeenCalled();
+  view.unmount();
+});
+
+it("#366: a folder dialog answering after the form unmounted creates nothing", async () => {
+  let resolve!: (path: string) => void;
+  const invoke = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+  const onSubmit = vi.fn();
+  const view = render(<BotForm mode="new" preset={{ name: "Accounting bot", role: "Sort receipts" }} onSubmit={onSubmit} onCancel={() => {}} />);
+  await userEvent.setup().click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalled());
+  view.unmount();
+  await act(async () => { resolve("/Users/a/Accounts"); });
+  expect(onSubmit).not.toHaveBeenCalled();
+});

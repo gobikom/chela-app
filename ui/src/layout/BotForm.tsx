@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { hasNativePicker, notifyLang, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
@@ -62,6 +62,10 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   // What the form may do now, read after the folder dialog closes: the props can change while it is open.
   const live = useRef({ blocked, saving });
   live.current = { blocked, saving };
+  // Bumped when the form is cancelled or unmounted: a folder dialog answering later must not create the bot (#366).
+  const epoch = useRef(0);
+  useEffect(() => () => { epoch.current += 1; }, []);
+  const cancel = () => { epoch.current += 1; onCancel(); };
   const [name, setName] = useState(bot?.name ?? preset?.name ?? "");
   const [emoji, setEmoji] = useState(bot?.emoji ?? preset?.emoji ?? BOT_EMOJI[0]);
   const [role, setRole] = useState(preset?.role ?? "");
@@ -96,7 +100,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      onCancel();
+      cancel();
     } else if (event.key === "Tab" && dialog.current) {
       const stops = tabStops(dialog.current);
       const first = stops[0];
@@ -111,7 +115,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     if (waiting || picking) return;
     setPickError(null);
     setPicking(true);
+    const turn = epoch.current;
     const picked = await pickFolder("bot_folder", notifyLang(i18n.language));
+    if (turn !== epoch.current) return;
     setPicking(false);
     recheckWait();
     if (picked.kind === "picked") { setFolder(picked.path); setErrors((all) => ({ ...all, folder: undefined })); }
@@ -153,7 +159,10 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   async function pickThenCreate() {
     setPickError(null);
     setPicking(true);
+    const turn = epoch.current;
     const picked = await pickFolder("bot_folder", notifyLang(i18n.language));
+    // Cancelled or closed while the dialog was open: nothing is created and nothing changes.
+    if (turn !== epoch.current) return;
     setPicking(false);
     recheckWait();
     if (picked.kind === "picked") {
@@ -225,7 +234,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
         className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line2 bg-raised text-fg shadow-[0_30px_80px_rgba(0,0,0,.65)]">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t(creating ? "bots.form_title_new" : "bots.form_title_edit")}</h2>
-          <button type="button" aria-label={t("shortcuts.close")} onClick={onCancel}
+          <button type="button" aria-label={t("shortcuts.close")} onClick={cancel}
             className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
             <Icon name="x" />
           </button>
@@ -308,7 +317,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           <p role={error ? "alert" : "status"} className={error ? "text-13 text-warn" : "sr-only"}>{error ? t(error) : saving ? t("bots.saving") : ""}</p>
           <div className="flex flex-wrap justify-end gap-2">
             {onBack && <button type="button" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }} className={BUTTON}>{t("bots.back")}</button>}
-            <button type="button" onClick={onCancel} className={BUTTON}>{t("bots.cancel")}</button>
+            <button type="button" onClick={cancel} className={BUTTON}>{t("bots.cancel")}</button>
             <button type="submit" aria-disabled={blocked !== null || saving || undefined}
               className="min-h-[36px] rounded-lg bg-accent px-3.5 text-13 font-semibold text-accent-fg hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:opacity-60">
               {t(saving ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}
