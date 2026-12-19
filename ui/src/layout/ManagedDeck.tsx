@@ -11,6 +11,7 @@ import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt } from "../bots/setup-prompt";
+import { useSaveNotesClose } from "../bots/useSaveNotesClose";
 import { buildContinuePrompt } from "../chat/continue-prompt";
 import { Chat } from "../chat/Chat";
 import { Icon } from "../ui/icons";
@@ -67,7 +68,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -78,6 +79,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   open?: Open;
   selected: boolean;
   initial: boolean;
+  /** This task belongs to a bot (#356): closing it first asks the bot to save its notes. */
+  isBot: boolean;
   /** Why Close does nothing right now (null while it works), in the person's language. */
   closeReason: string | null;
   /** What Home started this task with, until the task has sent it (or given it back as a draft). */
@@ -112,6 +115,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   const [store] = useState(createTaskStore);
   useLayoutEffect(() => { onStore(task.task, store); }, [onStore, task.task, store]);
   const [client, setClient] = useState<Client | null>(null);
+  const notes = useSaveNotesClose({ client, store, isBot, closeReason, close: onClose });
   const active = useRef<Client | null>(null);
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
@@ -145,6 +149,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
     }
   }, [task.phase, ready, store, token, url, open]);
 
+  const closeLabel = isBot ? t("bots.close_save", { number }) : t("tabs.close", { number });
   return (
     <div
       id={`panel-${task.task}`}
@@ -162,15 +167,19 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
           {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name, true)} state={state} onHide={onHide}
+            onCloseNow={isBot ? notes.closeNow : undefined} closeNowReason={closeReason}
             onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
-          <TipButton data-task-action="close" aria-label={t("tabs.close", { number })} label={t("tabs.close", { number })}
-            reason={closeReason} side="below-end" onActivate={onClose}
+          <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
+            reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={notes.requestClose}
             className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${closeReason ? "text-dim" : "text-muted"}`}>
             <Icon name="x" size={14} />
           </TipButton>
           </div>
         </div>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
+        {/* Mounted for good (a live region inserted already filled is often not announced); only its text comes and goes. */}
+        <p role="status" className={notes.saving ? "shrink-0 px-5 py-1.5 text-sm text-muted" : "sr-only"}>{notes.saving ? t("bots.saving_notes") : ""}</p>
+        {notes.notSaved && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t("bots.notes_not_saved")}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
           <section className="min-h-0">
             <Chat
@@ -848,6 +857,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           open={open}
           selected={current?.task === task.task}
           initial={task.request === null}
+          isBot={botByTask[task.task] !== undefined}
           number={index + 1}
           state={reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null })}
           folder={reports[task.task]?.folder ?? null}
