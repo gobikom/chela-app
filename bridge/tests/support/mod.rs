@@ -5,8 +5,10 @@ use chela_bridge::{auth, lifecycle, protocol::UiEvent, server, wire};
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use std::{
+    io::ErrorKind,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -63,6 +65,60 @@ pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
 /// The `process_start` line every fake chela prints unless a test picks another.
 pub const PROCESS_START: &str = r#"{"type":"process_start","seq":0,"version":"1.50.0"}"#;
 
+/// First argument that makes a fake chela exit at once (an exec probe); real launches never pass it.
+const PROBE_ARG: &str = "--chela-fake-probe-7f3a9c1e";
+
+/// Writes an executable fake-chela `script` (must start with `#!/bin/sh\n`) to `path` and returns
+/// only once `execve` of it is known to work.
+///
+/// The bridge spawns the script on its owner thread, after any test-side lock is gone, while other
+/// tests may be writing their own scripts: a `fork()` made meanwhile inherits their write fd until
+/// its `exec`, and `execve` of a file open for writing anywhere fails with ETXTBSY. A locked
+/// write cannot cover those forkers. One successful probe exec proves no process holds a write fd
+/// on this inode and none can open a new one (the only writer is closed), so the later real spawn
+/// cannot be busy. The probe runs the script with the sentinel first argument `PROBE_ARG`, which makes it exit at
+/// once; an argument (unlike an env var) cannot leak in from the caller's environment, and the
+/// product never passes it.
+pub fn write_script(path: &Path, script: &str) {
+    let rest = script
+        .strip_prefix("#!/bin/sh\n")
+        .expect("a fake chela starts with #!/bin/sh");
+    let script = format!("#!/bin/sh\n[ \"$1\" != \"{PROBE_ARG}\" ] || exit 0\n{rest}");
+    std::fs::write(path, script).unwrap(); // the write fd is closed on return
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    wait_exec_ready(path);
+}
+
+/// Retries a probe exec of `path` while it is busy (ETXTBSY); hang guard 10 s.
+pub fn wait_exec_ready(path: &Path) {
+    wait_exec_ready_with(path, || std::thread::sleep(Duration::from_millis(1)));
+}
+
+/// [`wait_exec_ready`] that calls `on_busy` after each busy attempt.
+pub fn wait_exec_ready_with(path: &Path, mut on_busy: impl FnMut()) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match Command::new(path)
+            .arg(PROBE_ARG)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(_) => return, // the exit status is irrelevant: it ran
+            Err(e) if e.kind() == ErrorKind::ExecutableFileBusy => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{} still busy after 10 s",
+                    path.display()
+                );
+                on_busy();
+            }
+            Err(e) => panic!("cannot exec {}: {e}", path.display()),
+        }
+    }
+}
+
 /// Writes an executable fake chela into `dir`; `body` runs after the handshake.
 pub fn fake_chela(dir: &Path, rec: &Path, body: &str) -> PathBuf {
     fake_chela_with_start(dir, rec, PROCESS_START, body)
@@ -78,8 +134,7 @@ pub fn fake_chela_with_start(dir: &Path, rec: &Path, start: &str, body: &str) ->
         r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,
     );
     let child = dir.join("fake-chela");
-    std::fs::write(&child, script).unwrap();
-    std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_script(&child, &script);
     child
 }
 
@@ -109,8 +164,6 @@ pub async fn rig_task_between(
     sandbox: Option<wire::SandboxPreset>,
     between: impl FnOnce(&Path),
 ) -> Rig {
-    static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = SPAWN.lock().await; // avoids ETXTBSY from parallel exec of fresh scripts
     let dir = tempfile::tempdir().unwrap();
     let rec = dir.path().join("stdin.rec");
     let work = dir.path().join("work");

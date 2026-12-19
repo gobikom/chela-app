@@ -6,11 +6,7 @@ use chela_bridge::app::{self, Config, Running, Teardown};
 use std::{path::Path, time::Duration};
 use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
 
-/// `ETXTBSY` guard: parallel exec of freshly written scripts.
-static SPAWN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 async fn start_with(dir: &Path, body: &str) -> Running {
-    let _guard = SPAWN.lock().await;
     let chela = support::fake_chela(dir, &dir.join("rec"), body);
     app::start(Config {
         chela,
@@ -241,9 +237,7 @@ fn stalled_chela(dir: &Path, then: &str) -> (std::path::PathBuf, std::path::Path
     let (record, pidfile) = pid_body(dir);
     let record = record.lines().next().unwrap().to_owned();
     let script = dir.join("stalled-chela");
-    std::fs::write(&script, format!("#!/bin/sh\n{record}\n{then}\n")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_script(&script, &format!("#!/bin/sh\n{record}\n{then}\n"));
     (script, pidfile)
 }
 
@@ -284,10 +278,7 @@ async fn stop_reports_the_observed_exit() {
 async fn startup_failure_returns_after_chela_exited() {
     let dir = tempfile::tempdir().unwrap();
     let bad = r#"read -r init; read -r probe; echo '{"type":"nope"}'; exec sleep 30"#;
-    let (chela, pidfile) = {
-        let _guard = SPAWN.lock().await;
-        stalled_chela(dir.path(), bad)
-    };
+    let (chela, pidfile) = stalled_chela(dir.path(), bad);
     let err = app::start(config(chela, dir.path())).await.unwrap_err();
     assert!(err.to_string().contains("expected process_start"), "{err}");
     let pid = read_pid(&pidfile).await;
@@ -301,10 +292,7 @@ async fn startup_failure_returns_after_chela_exited() {
 #[tokio::test]
 async fn cancelled_startup_stops_chela() {
     let dir = tempfile::tempdir().unwrap();
-    let (chela, pidfile) = {
-        let _guard = SPAWN.lock().await;
-        stalled_chela(dir.path(), "exec sleep 30")
-    };
+    let (chela, pidfile) = stalled_chela(dir.path(), "exec sleep 30");
     let start = tokio::spawn(app::start(config(chela, dir.path())));
     let pid = read_pid(&pidfile).await;
     assert!(alive(&pid), "chela runs while startup is pending");
@@ -351,11 +339,8 @@ async fn stop_closes_a_held_controller_socket_and_frees_the_port() {
 /// and the desktop both take), for a fake chela whose `process_start` is `start`.
 async fn task_info_for(start: &str) -> serde_json::Value {
     let dir = tempfile::tempdir().unwrap();
-    let chela = {
-        let _guard = SPAWN.lock().await;
-        let rec = dir.path().join("rec");
-        support::fake_chela_with_start(dir.path(), &rec, start, "cat > /dev/null")
-    };
+    let rec = dir.path().join("rec");
+    let chela = support::fake_chela_with_start(dir.path(), &rec, start, "cat > /dev/null");
     let running = app::start(config(chela, dir.path())).await.unwrap();
     let (port, token) = (running.port(), token_of(&running));
     let mut request = format!("ws://127.0.0.1:{port}/ws")
@@ -426,10 +411,7 @@ async fn task_info_carries_chela_s_skill_and_connector_counts() {
 #[tokio::test]
 async fn bind_failure_spawns_no_child() {
     let dir = tempfile::tempdir().unwrap();
-    let (chela, pidfile) = {
-        let _guard = SPAWN.lock().await;
-        stalled_chela(dir.path(), "exec sleep 30")
-    };
+    let (chela, pidfile) = stalled_chela(dir.path(), "exec sleep 30");
     let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let mut config = config(chela, dir.path());
     config.port = taken.local_addr().unwrap().port();
@@ -444,10 +426,8 @@ async fn bind_failure_spawns_no_child() {
 #[test]
 fn stop_blocking_reaps_while_the_only_worker_is_pinned() {
     let dir = tempfile::tempdir().unwrap();
-    let guard = SPAWN.blocking_lock(); // ETXTBSY: write and exec under one lock
     let (chela, pidfile) = stalled_chela(dir.path(), "exec sleep 30");
     let (startup, pending) = app::prepare(config(chela, dir.path())).unwrap();
-    drop(guard);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -516,19 +496,17 @@ async fn cancelled_readiness_never_serves() {
     assert!(reaped(&pid));
 }
 
-/// `stalled_chela` plus `prepare`, written and spawned under one `SPAWN` lock.
+/// `stalled_chela` plus `prepare`.
 async fn prepare_stalled(
     dir: &Path,
     then: &str,
 ) -> (app::Startup, app::Pending, std::path::PathBuf) {
-    let _guard = SPAWN.lock().await;
     let (chela, pidfile) = stalled_chela(dir, then);
     let (startup, pending) = app::prepare(config(chela, dir)).unwrap();
     (startup, pending, pidfile)
 }
 
 async fn prepared(dir: &Path) -> (app::Startup, app::Pending) {
-    let _guard = SPAWN.lock().await;
     let chela = support::fake_chela(dir, &dir.join("rec"), "cat > /dev/null");
     app::prepare(config(chela, dir)).unwrap()
 }
@@ -603,11 +581,8 @@ fn running_stop_blocking_reaps_while_the_only_worker_is_pinned() {
         "the fake must ignore stdin EOF"
     );
     let running = rt.block_on(async {
-        let (startup, pending) = {
-            let _guard = SPAWN.lock().await;
-            let chela = support::fake_chela(dir.path(), &dir.path().join("rec"), &body);
-            app::prepare(config(chela, dir.path())).unwrap()
-        };
+        let chela = support::fake_chela(dir.path(), &dir.path().join("rec"), &body);
+        let (startup, pending) = app::prepare(config(chela, dir.path())).unwrap();
         startup.activate(pending.ready().await.unwrap()).unwrap()
     });
     let port = running.port();

@@ -323,8 +323,7 @@ fn pid_recording_chela(dir: &Path, fake: &Path, pidfile: &Path) -> std::path::Pa
         pidfile.display(),
         fake.display()
     );
-    std::fs::write(&wrapper, script).unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_script(&wrapper, &script);
     wrapper
 }
 
@@ -444,8 +443,7 @@ fn a_launch_readiness_timeout_stops_the_bridge_and_fake() {
     // Never answer the startup handshake. The PID record is our readiness event,
     // and the fake ignores stdin so closing the bridge's pipe cannot stop it.
     let fake = dir.path().join("stall");
-    std::fs::write(&fake, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_script(&fake, "#!/bin/sh\nexec sleep 30\n");
     let pidfile = dir.path().join("chela.pid");
     let chela = pid_recording_chela(dir.path(), &fake, &pidfile);
     let url_file = dir.path().join("launch.url");
@@ -713,8 +711,7 @@ fn marker_chela(dir: &Path, start: &str, body: &str) -> std::path::PathBuf {
         "#!/bin/sh\nprintf '%s\\n' 'ac21_marker before the handshake' >&2\nread -r init\nread -r probe\nprintf '%s\\n' '{start}' '{}'\nprintf '%s\\n' 'ac21_marker after the handshake' >&2\n{body}\n",
         r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,
     );
-    std::fs::write(&chela, script).unwrap();
-    std::fs::set_permissions(&chela, std::fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_script(&chela, &script);
     chela
 }
 
