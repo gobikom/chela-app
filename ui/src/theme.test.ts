@@ -94,6 +94,26 @@ describe.each([["dark", dark], ["light", light]])("%s theme contrast", (_name, p
     expect(ratio("control-border", "bg")).toBeGreaterThanOrEqual(3);
     expect(contrast(color("control-border"), over("warn", 0.12, "bg"))).toBeGreaterThanOrEqual(3);
   });
+  /** An `H S% L% / a` or `H S% L%` token composited over a solid colour. */
+  const tinted = (name: string, base: Rgb): Rgb => {
+    const m = palette.match(new RegExp(`--${name}:\\s*([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%(?:\\s*/\\s*([\\d.]+))?`));
+    if (!m) throw new Error(`token --${name} missing`);
+    const alpha = m[4] === undefined ? 1 : Number(m[4]);
+    const f = rgb([Number(m[1]), Number(m[2]) / 100, Number(m[3]) / 100]);
+    return [0, 1, 2].map((i) => f[i]! * alpha + base[i]! * (1 - alpha)) as Rgb;
+  };
+  it("keeps the off switch track at 3:1 against the card, with the white thumb readable on it (#368)", () => {
+    const track = tinted("switch-off", color("card"));
+    expect(contrast(track, color("card"))).toBeGreaterThanOrEqual(3);
+    expect(contrast([1, 1, 1], track)).toBeGreaterThanOrEqual(3);
+  });
+  it("keeps selected and unselected segment text readable and the pill distinct from its track (#368)", () => {
+    const track = tinted("seg-track", color("card"));
+    const pill = tinted("seg-pill", track);
+    expect(contrast(color("fg"), pill)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color("muted"), track)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(pill, track)).toBeGreaterThan(1.1);
+  });
   it("meets WCAG text contrast for body text on every surface", () => {
     for (const surface of ["bg", "panel", "raised"]) expect(ratio("fg", surface)).toBeGreaterThanOrEqual(4.5);
     expect(ratio("muted", "raised")).toBeGreaterThanOrEqual(4.5);

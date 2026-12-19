@@ -18,6 +18,12 @@
   --line: 0 0% 100% / 0.08; /* decorative borders only (v6 --line) */
   --line2: 0 0% 100% / 0.14; /* v6 --line2: control outlines that also carry a text label */
   --control-border: 0 0% 43.92%; /* #707070 boundary of a bare control, 3:1 */
+  --line-card: 0 0% 100% / 0.05; /* card hairline (#368): near-invisible edge, the surface carries the card */
+  --line-row: 0 0% 100% / 0.06; /* divider between rows inside a card */
+  --seg-track: 0 0% 100% / 0.07; /* segmented control track */
+  --seg-pill: 0 0% 100% / 0.16; /* selected segment */
+  --seg-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+  --switch-off: 0 0% 100% / 0.35; /* off switch track: 3.2:1 against --card */
   --accent: 187.94 85.71% 53.33%; /* #22d3ee chela cyan */
   --accent-fg: 190.5 86.96% 9.02%; /* #03242b text on cyan */
   --accent-t: 186.99 92.41% 69.02%; /* #67e8f9 cyan text on a dark or tinted surface */
@@ -52,6 +58,12 @@
   --line: 0 0% 0% / 0.08;
   --line2: 0 0% 0% / 0.16;
   --control-border: 60 2.81% 49.5%;
+  --line-card: 0 0% 0% / 0.05;
+  --line-row: 0 0% 0% / 0.06;
+  --seg-track: 0 0% 0% / 0.06;
+  --seg-pill: 0 0% 100%;
+  --seg-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+  --switch-off: 0 0% 0% / 0.44; /* 3.2:1 against white --card */
   --accent: 192.92 82.28% 29.5%;
   --accent-fg: 0 0% 100%;
   --accent-t: 194.37 69.57% 27.06%;
@@ -77,6 +89,12 @@
     --line: 0 0% 0% / 0.08;
     --line2: 0 0% 0% / 0.16;
     --control-border: 60 2.81% 49.5%;
+    --line-card: 0 0% 0% / 0.05;
+    --line-row: 0 0% 0% / 0.06;
+    --seg-track: 0 0% 0% / 0.06;
+    --seg-pill: 0 0% 100%;
+    --seg-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+    --switch-off: 0 0% 0% / 0.44; /* 3.2:1 against white --card */
     --accent: 192.92 82.28% 29.5%;
     --accent-fg: 0 0% 100%;
     --accent-t: 194.37 69.57% 27.06%;

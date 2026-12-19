@@ -74,7 +74,7 @@ function FolderCards({ files, labelledBy }: { files: string[]; labelledBy: strin
   return (
     <ul role="list" aria-labelledby={labelledBy} className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2.5 px-2.5">
       {byFolder(files).map(({ dir, count }) => (
-        <li key={dir} className="flex min-w-0 flex-col gap-1 rounded-[14px] border border-line bg-card p-2.5">
+        <li key={dir} className="flex min-w-0 flex-col gap-1 rounded-[14px] border border-card-line bg-card p-2.5">
           <span className="flex min-w-0 items-center gap-2">
             <span aria-hidden="true" className="text-accent"><Icon name="folder" size={15} /></span>
             {dir ? <Path text={dir} className="min-w-0 flex-1 text-12.5 font-semibold" /> : <span className="min-w-0 flex-1 truncate text-12.5 font-semibold">{t("changes.folder_root")}</span>}
@@ -236,7 +236,7 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
           {shown.length === 0
             ? <p className="m-3 rounded-[14px] border border-dashed border-line2 p-[22px] text-center text-muted">{t("changes.no_tasks")}</p>
             : shown.map((group) => <Group key={group.id} group={group} view={view} showPaths={showPaths} onOpen={openFile} picked={picked?.id === group.id ? picked.path : null} />)}
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-line bg-card px-3.5 py-2.5 text-13 text-text2">
+          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-card-line bg-card px-3.5 py-2.5 text-13 text-text2">
             <span aria-hidden="true" className="mt-0.5 text-muted"><Icon name="info" /></span>
             <span>{t("changes.note")}</span>
           </div>
