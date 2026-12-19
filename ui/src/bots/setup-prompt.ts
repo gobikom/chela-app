@@ -54,3 +54,10 @@ export function buildBotSetupPrompt(answers: BotAnswers): string {
     BOT_ANSWERS_END,
   ].join("\n");
 }
+
+/**
+ * Sent (hidden) when a bot's task is closed, so the bot writes its session notes first (#356, decision C). Fixed text:
+ * no user text goes in, and the bubble shows a fixed i18n note instead of it.
+ */
+export const SAVE_NOTES_PROMPT =
+  "Before this task closes, save notes now: write a short summary of this session (what was done, decisions, what is next) to memory/YYYY-MM/YYYY-MM-DD-session.md using today's date, and overwrite memory/latest-handoff.md with the same summary, following AGENTS.md. Only write inside memory/. Then reply with one short line.";

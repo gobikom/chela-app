@@ -11,7 +11,13 @@ import type { TabState } from "./TaskStatus";
 const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
 
 /** `onSaveChat` is given only where the task's chat is at hand (its own panel); the item shows only when that chat has messages. */
-export function TaskMenu({ id, title, state, onHide, onSaveChat }: { id: TaskId; title: string; state: TabState; onHide: () => void; onSaveChat?: () => void }) {
+export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, closeNowReason = null }: {
+  id: TaskId; title: string; state: TabState; onHide: () => void; onSaveChat?: () => void;
+  /** Given for a bot's task (#356): closes at once without asking the bot to save notes. */
+  onCloseNow?: () => void;
+  /** Why closing is not possible right now; the item is then disabled. */
+  closeNowReason?: string | null;
+}) {
   const { t } = useTranslation();
   const hasChat = useHasChat(useContext(OwnerContext));
   const { labels, update } = useTaskLabels();
@@ -71,6 +77,11 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat }: { id: TaskId;
           {item(t("tasks.menu.rename"), () => setPanel("rename"))}
           {item(label?.pinned ? t("tasks.menu.unpin") : t("tasks.menu.pin"), () => { update(id, { pinned: !label?.pinned }); close(); })}
           {onSaveChat && hasChat && item(t("tasks.menu.save_chat"), () => { close(); onSaveChat(); })}
+          {onCloseNow && (
+            <button type="button" role="menuitem" tabIndex={-1} aria-disabled={closeNowReason !== null} title={closeNowReason ?? undefined}
+              className={`${control} px-3 py-2 text-start ${closeNowReason !== null ? "text-dim" : ""}`}
+              onClick={() => { if (closeNowReason !== null) return; close(); onCloseNow(); }}>{t("bots.close_without_notes")}</button>
+          )}
           {label?.hidden ? item(t("tasks.menu.show"), () => { update(id, { hidden: false }); close(); })
             : hideable(state) && item(t("tasks.menu.hide"), () => { update(id, { hidden: true }); close(); onHide(); })}
         </div>

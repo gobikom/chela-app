@@ -102,3 +102,25 @@ test("EN: a host without a bot store shows no Bots section", async ({ page }) =>
   await expect(page.getByRole("heading", { name: "Open tasks" })).toBeVisible();
   await expect(page.locator("[data-home-bots]")).toHaveCount(0);
 });
+
+test("EN: closing a bot task asks it to save notes first, then closes it after the turn", async ({ page }) => {
+  const bridge = await installFakeBridge(page, OPTIONS);
+  await page.goto(MANAGED_ROUTE);
+  await page.locator("[data-home-bots]").getByRole("button", { name: /Accounting bot/ }).first().click();
+  await page.getByRole("textbox", { name: "Message to chela" }).fill("Sort the receipts");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
+  // The first message was answered; the bot task's Close now asks for notes.
+  const close = page.locator('[data-task-action="close"]');
+  await expect(close).toHaveAttribute("aria-label", "Save notes and close Task 1");
+  await close.click();
+  await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(2);
+  const prompt = String(bridge.sent.filter((f) => f.type === "managed_prompt")[1]!.text);
+  expect(prompt).toContain("memory/latest-handoff.md");
+  // The bubble shows the fixed note, never the request itself.
+  await expect(page.getByText("Saving notes before closing…").first()).toBeVisible();
+  await expect(page.getByText("Only write inside memory/")).toHaveCount(0);
+  await expect.poll(() => bridge.managed.filter((c) => c.type === "close").length).toBe(1);
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toHaveCount(0);
+});
