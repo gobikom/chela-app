@@ -512,21 +512,24 @@ test.describe("Text size at 960x640", () => {
     await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
     await page.locator('[data-task-action="new"]').first().click();
     const chip = page.locator('button[data-chip="model"]');
-    await expect.soft(page.locator('[data-brand] [aria-hidden="true"]')).toHaveCSS("font-size", "13px");
+    const brand = await page.locator("[data-brand] [data-chela-mark]").boundingBox();
+    expect.soft([brand?.width, brand?.height]).toEqual([22, 22]);
     const markSize = await chip.locator("[data-letter]").evaluate((el) => getComputedStyle(el, "::after").fontSize);
     expect.soft(markSize).toBe("10px");
     await expect(chip.getByText("▾", { exact: true })).toHaveCSS("font-size", "10px");
   });
 
-  test("keeps the welcome chevron fixed at Large", async ({ page }) => {
+  test("keeps the welcome mark fixed at Large", async ({ page }) => {
     await installFakeBridge(page, { firstRun: true, models: MODELS });
     await page.goto(MANAGED_ROUTE);
-    const chevron = page.getByRole("dialog").getByText("❯", { exact: true });
-    await expect(chevron).toBeVisible();
+    const mark = page.getByRole("dialog").locator("[data-chela-mark]");
+    await expect(mark).toBeVisible();
     // The first-run snapshot uses Medium. Set the root scale after Welcome has mounted
     // to exercise its icon without changing the fake host's preference behavior.
     await page.locator("html").evaluate((html) => html.setAttribute("data-text-size", "l"));
-    await expect(chevron).toHaveCSS("font-size", "30px");
+    await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
+    const box = await mark.boundingBox();
+    expect([box?.width, box?.height]).toEqual([56, 56]);
   });
 
   // Strings come from the shipped catalogues (src/i18n/*.json); ja and zh-Hans are detect-only here.

@@ -6,6 +6,7 @@ import { usePickerWait } from "./usePickerWait";
 import { spoofable, type PreferenceLanguage } from "../bridge/management";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
+import { ChelaMark } from "../ui/ChelaMark";
 import { Icon } from "../ui/icons";
 import { ServiceRow, serviceProviders } from "./AiServices";
 import { basename, tabStops } from "./folder";
@@ -236,7 +237,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
         className="mx-auto flex w-full max-w-[520px] flex-col gap-[22px] px-4 pb-[72px] pt-10"
       >
         <div className="flex flex-col items-center gap-3.5 text-center">
-          <span aria-hidden="true" className="grid h-14 w-14 place-items-center rounded-[17px] bg-accent font-mono text-icon-30 font-extrabold text-accent-fg shadow-[0_0_48px_-6px_hsl(var(--accent)/.45)]">❯</span>
+          <ChelaMark size={56} className="rounded-[12px] shadow-[0_0_48px_-6px_hsl(var(--accent)/.45)]" />
           <p id={labelId} className="sr-only">{t("welcome.label")}</p>
           <p id={stepId} className="sr-only">{t("welcome.step", { n: step + 1 })}</p>
           <div className="flex flex-col gap-1">

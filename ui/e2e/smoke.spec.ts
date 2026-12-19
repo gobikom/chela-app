@@ -12,7 +12,7 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
  */
 const CONTRAST_INCOMPLETE_ALLOWED: { target: string; reason: string }[] = [];
 
-/** axe says "only non-text characters" for glyph icons (❯, ✓) and for arrow keycaps (↑ ↓ ⏎): WCAG 1.4.3 does not apply. Allowed only when aria-hidden, or a <kbd> keycap whose meaning is spelled out in the words beside it. */
+/** axe says "only non-text characters" for glyph icons (✓) and for arrow keycaps (↑ ↓ ⏎): WCAG 1.4.3 does not apply. Allowed only when aria-hidden, or a <kbd> keycap whose meaning is spelled out in the words beside it. */
 const NON_TEXT = /only non-text characters/;
 
 async function expectAxeClean(page: Page, step: string) {
