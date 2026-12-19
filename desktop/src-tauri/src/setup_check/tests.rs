@@ -177,11 +177,18 @@ fn classifies_missing_read_only_refused_and_shared_folders() {
 async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
     let (started, started_rx) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel::<()>();
-    let check = tokio::spawn(bounded_folder(move || {
-        started.send(()).unwrap();
-        let _ = wait.recv();
-        FolderCode::Ok
-    }));
+    static SLOT: Slot = Slot::new();
+    let check = tokio::spawn(bounded(
+        &SLOT,
+        move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+            FolderCode::Ok
+        },
+        FolderCode::Unknown,
+        folder::CHECK_TIMEOUT,
+        "folder",
+    ));
     started_rx.await.unwrap();
     tokio::time::advance(folder::CHECK_TIMEOUT).await;
     assert_eq!(check.await.unwrap(), FolderCode::Unknown);
@@ -192,11 +199,18 @@ async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
 async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
     let (started, started_rx) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel::<()>();
-    let check = tokio::spawn(bounded_config(move || {
-        started.send(()).unwrap();
-        let _ = wait.recv();
-        ConfigNow::Complete
-    }));
+    static SLOT: Slot = Slot::new();
+    let check = tokio::spawn(bounded(
+        &SLOT,
+        move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+            ConfigNow::Complete
+        },
+        ConfigNow::Unknown,
+        CONFIG_CHECK_TIMEOUT,
+        "config",
+    ));
     started_rx.await.unwrap();
     tokio::time::advance(CONFIG_CHECK_TIMEOUT).await;
     assert_eq!(check.await.unwrap(), ConfigNow::Unknown);
@@ -204,9 +218,62 @@ async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
 }
 
 #[tokio::test]
-async fn a_failed_config_worker_is_unknown() {
-    let now = bounded_config(|| panic!("fixture worker failure")).await;
+async fn a_failed_config_worker_is_unknown_and_frees_its_slot() {
+    static SLOT: Slot = Slot::new();
+    let now = bounded(
+        &SLOT,
+        || -> ConfigNow { panic!("fixture worker failure") },
+        ConfigNow::Unknown,
+        CONFIG_CHECK_TIMEOUT,
+        "config",
+    )
+    .await;
     assert_eq!(now, ConfigNow::Unknown);
+    while SLOT.occupied() {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_after_the_deadline_starts_no_second_worker_until_the_first_exits() {
+    use std::sync::atomic::AtomicUsize;
+    static SLOT: Slot = Slot::new();
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let run = |wait: Option<std::sync::mpsc::Receiver<()>>,
+               started: Option<tokio::sync::oneshot::Sender<()>>| {
+        bounded(
+            &SLOT,
+            move || {
+                STARTED.fetch_add(1, Ordering::AcqRel);
+                if let Some(started) = started {
+                    started.send(()).unwrap();
+                }
+                if let Some(wait) = wait {
+                    let _ = wait.recv();
+                }
+                FolderCode::Ok
+            },
+            FolderCode::Unknown,
+            folder::CHECK_TIMEOUT,
+            "folder",
+        )
+    };
+    let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let first = tokio::spawn(run(Some(wait), Some(started)));
+    started_rx.await.unwrap();
+    tokio::time::advance(folder::CHECK_TIMEOUT).await;
+    assert_eq!(first.await.unwrap(), FolderCode::Unknown);
+    // The deadline passed but the worker is still stuck: "Check again" starts nothing new.
+    assert_eq!(run(None, None).await, FolderCode::Unknown);
+    assert_eq!(STARTED.load(Ordering::Acquire), 1);
+    // Once the worker has exited, a retry runs normally.
+    release.send(()).unwrap();
+    while SLOT.occupied() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(run(None, None).await, FolderCode::Ok);
+    assert_eq!(STARTED.load(Ordering::Acquire), 2);
 }
 
 // ---- #366: "Check again" ----

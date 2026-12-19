@@ -102,15 +102,60 @@ fn folder_access(_: &Path) -> FolderNow {
 /// check today) so tuning `folder::CHECK_TIMEOUT` does not silently change this deadline.
 const CONFIG_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Runs one read-only check off the async runtime; a timeout or a failed worker yields `unknown`.
+/// One blocking worker per check, kept occupied until the worker has really exited. A deadline
+/// frees the page, not the worker (a blocking call cannot be cancelled), so a stalled folder must
+/// never gather more stuck workers through repeated "Check again" (#366).
+pub(crate) struct Slot(AtomicBool);
+
+impl Slot {
+    pub(crate) const fn new() -> Self {
+        Slot(AtomicBool::new(false))
+    }
+
+    fn take(&'static self) -> Option<SlotHeld> {
+        self.0
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| SlotHeld(self))
+    }
+
+    #[cfg(test)]
+    fn occupied(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Moves into the worker closure: dropped when the worker returns or unwinds.
+struct SlotHeld(&'static Slot);
+
+impl Drop for SlotHeld {
+    fn drop(&mut self) {
+        self.0.0.store(false, Ordering::Release);
+    }
+}
+
+static FOLDER_SLOT: Slot = Slot::new();
+static CONFIG_SLOT: Slot = Slot::new();
+
+/// Runs one read-only check off the async runtime; a timeout, a failed worker or a worker of the
+/// same check that has not exited yet yields `unknown` (no second worker starts).
 /// `tag` is a fixed literal naming the check in the log line.
 async fn bounded<T: Send + 'static>(
+    slot: &'static Slot,
     check: impl FnOnce() -> T + Send + 'static,
     unknown: T,
     timeout: std::time::Duration,
     tag: &'static str,
 ) -> T {
-    match tokio::time::timeout(timeout, tauri::async_runtime::spawn_blocking(check)).await {
+    let Some(held) = slot.take() else {
+        warn_gather_failed(tag);
+        return unknown;
+    };
+    let worker = tauri::async_runtime::spawn_blocking(move || {
+        let _held = held;
+        check()
+    });
+    match tokio::time::timeout(timeout, worker).await {
         Ok(Ok(now)) => now,
         Err(_) | Ok(Err(_)) => {
             warn_gather_failed(tag);
@@ -120,11 +165,25 @@ async fn bounded<T: Send + 'static>(
 }
 
 async fn bounded_folder(check: impl FnOnce() -> FolderNow + Send + 'static) -> FolderNow {
-    bounded(check, FolderCode::Unknown, folder::CHECK_TIMEOUT, "folder").await
+    bounded(
+        &FOLDER_SLOT,
+        check,
+        FolderCode::Unknown,
+        folder::CHECK_TIMEOUT,
+        "folder",
+    )
+    .await
 }
 
 async fn bounded_config(check: impl FnOnce() -> ConfigNow + Send + 'static) -> ConfigNow {
-    bounded(check, ConfigNow::Unknown, CONFIG_CHECK_TIMEOUT, "config").await
+    bounded(
+        &CONFIG_SLOT,
+        check,
+        ConfigNow::Unknown,
+        CONFIG_CHECK_TIMEOUT,
+        "config",
+    )
+    .await
 }
 
 pub(crate) async fn gather(
