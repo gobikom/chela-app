@@ -110,9 +110,14 @@ describe.each([["dark", dark], ["light", light]])("%s theme contrast", (_name, p
   it("keeps selected and unselected segment text readable and the pill distinct from its track (#368)", () => {
     const track = tinted("seg-track", color("card"));
     const pill = tinted("seg-pill", track);
-    expect(contrast(color("fg"), pill)).toBeGreaterThanOrEqual(4.5);
+    // Selected label on the accent pill (1.4.3) and the pill against the unselected track (1.4.11).
+    expect(contrast(color("seg-pill-fg"), pill)).toBeGreaterThanOrEqual(4.5);
     expect(contrast(color("muted"), track)).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(pill, track)).toBeGreaterThan(1.1);
+    expect(contrast(pill, track)).toBeGreaterThanOrEqual(3);
+    for (const surface of [...SURFACES, "ctl"]) {
+      const onSurface = tinted("seg-track", color(surface));
+      expect(contrast(tinted("seg-pill", onSurface), onSurface), `pill vs track on ${surface}`).toBeGreaterThanOrEqual(3);
+    }
   });
   it("meets WCAG text contrast for body text on every surface", () => {
     for (const surface of ["bg", "panel", "raised"]) expect(ratio("fg", surface)).toBeGreaterThanOrEqual(4.5);

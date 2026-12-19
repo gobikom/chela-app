@@ -46,7 +46,7 @@ export function LanguageSwitch({ variant = "segmented", persist = true }: { vari
           <label
             key={l.code}
             lang={l.code}
-            className="flex min-h-[62px] cursor-pointer items-center gap-3 rounded-[14px] border border-line bg-card px-3.5 py-3 text-sm motion-safe:transition-[border-color,box-shadow] hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_hsl(var(--accent)/.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+            className="flex min-h-[62px] cursor-pointer items-center gap-3 rounded-[14px] border border-card-line bg-card px-3.5 py-3 text-sm motion-safe:transition-[border-color,box-shadow] hover:border-line2 has-[:checked]:border-accent has-[:checked]:shadow-[0_0_22px_-8px_hsl(var(--accent)/.35)] has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
           >
             <input type="radio" name="lang" value={l.code} checked={current === l.code} onChange={() => change(l.code)} className="peer sr-only" />
             <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
@@ -62,7 +62,7 @@ export function LanguageSwitch({ variant = "segmented", persist = true }: { vari
   return (
     <div role="radiogroup" aria-label={t("lang.label")} className="flex flex-wrap gap-0.5 rounded-md bg-seg p-0.5">
       {LANGS.map((code) => (
-        <label key={code} lang={code} className="theme-option cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted motion-safe:transition-colors hover:text-fg has-[:checked]:bg-seg-pill has-[:checked]:font-semibold has-[:checked]:shadow-seg has-[:checked]:text-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent forced-colors:has-[:checked]:border-[Highlight]">
+        <label key={code} lang={code} className="theme-option cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted hover:text-fg has-[:checked]:bg-seg-pill has-[:checked]:font-semibold has-[:checked]:shadow-seg has-[:checked]:text-seg-pill-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent forced-colors:has-[:checked]:border-[Highlight]">
           <input type="radio" name={name} value={code} checked={current === code} onChange={() => change(code)} className="sr-only" />
           <span>{ENDONYM[code]}</span>
         </label>

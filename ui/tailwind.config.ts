@@ -54,6 +54,7 @@ export default {
         "row-line": "hsl(var(--line-row))",
         seg: "hsl(var(--seg-track))",
         "seg-pill": "hsl(var(--seg-pill))",
+        "seg-pill-fg": "hsl(var(--seg-pill-fg))",
         "switch-off": "hsl(var(--switch-off))",
         accent: "hsl(var(--accent))",
         "accent-fg": "hsl(var(--accent-fg))",

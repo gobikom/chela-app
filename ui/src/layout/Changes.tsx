@@ -211,11 +211,11 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
               <h1 ref={heading} tabIndex={-1} className="h1 outline-none">{t("changes.title")}</h1>
               <span className="text-13 text-muted max-[1100px]:hidden">{t("changes.intro")}</span>
             </div>
-            <div role="group" aria-label={t("changes.view")} className="inline-flex flex-wrap rounded-[9px] bg-bg p-[3px]">
+            <div role="group" aria-label={t("changes.view")} className="inline-flex flex-wrap gap-0.5 rounded-md bg-seg p-0.5">
               {views.map(({ id, label }, index) => (
                 <button key={id} ref={(el) => { segs.current[index] = el; }} type="button" aria-pressed={view === id} onClick={() => setView(id)}
                   onKeyDown={(event) => onSegKey(event, index)}
-                  className={`min-h-[28px] whitespace-nowrap rounded-[7px] px-3 text-12.5 font-medium hover:text-fg ${view === id ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}>
+                  className={`min-h-[28px] whitespace-nowrap rounded-md px-3 text-12.5 font-medium ${view === id ? "bg-seg-pill font-semibold text-seg-pill-fg shadow-seg" : "text-muted hover:text-fg"}`}>
                   {label}
                 </button>
               ))}

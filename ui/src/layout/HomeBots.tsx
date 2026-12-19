@@ -91,7 +91,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
     <li ref={root} data-bot={bot.id} className="relative flex">
       <button type="button" data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
         aria-describedby={usable ? undefined : "home-bots-unavailable"} onClick={() => { if (usable && !busy) onSelect(); }}
-        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-2xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg motion-safe:transition-colors hover:border-accent/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${selected ? "border-accent bg-accent/[.08]" : "border-line"}`}>
+        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-2xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg motion-safe:transition-colors hover:border-accent/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${selected ? "border-accent bg-accent/[.08]" : "border-card-line"}`}>
         <span className="flex min-w-0 items-center gap-2 text-14 font-semibold">
           <span aria-hidden="true">{bot.emoji}</span>
           <bdi dir="auto" className="block min-w-0 truncate" data-bot-name>{name}</bdi>
