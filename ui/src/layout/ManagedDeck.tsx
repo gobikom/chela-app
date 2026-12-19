@@ -5,7 +5,7 @@ import { useAttentionNotify, taskForNotification } from "../bridge/attention-not
 import { connect, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { BotsOutcome, CreateOptions, Outcome, SaveResult } from "../bridge/manager-client";
-import { type Bot, BOT_LIMIT, type ManagedTask, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
+import { type Bot, BOT_LIMIT, type ManagedTask, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
@@ -23,7 +23,7 @@ import { BotPresetPicker } from "./BotPresetPicker";
 import { FolderBar } from "./FolderBar";
 import { SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
-import { MODEL_ERROR, createErrorKey } from "./folder";
+import { MODEL_ERROR, basename, createErrorKey } from "./folder";
 import { ClosedTaskView } from "./ClosedTaskView";
 import { Home } from "./Home";
 import { TaskModelLabel } from "./ModelChip";
@@ -35,6 +35,7 @@ import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { unsafeName } from "./drawable";
+import { useTaskNumbers } from "./taskNumbers";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { ImportChatNotice, useImportChat } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
@@ -170,7 +171,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
-          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || botName, true)} state={state} onHide={onHide}
+          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || null, true, botName)} state={state} onHide={onHide}
             onCloseNow={isBot ? notes.closeNow : undefined} closeNowReason={closeReason}
             onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
@@ -271,6 +272,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // The bot that message was started for (#356), so the new task can show it.
   const sendingBot = useRef<string | null>(null);
   const [botByTask, setBotByTask] = useState<Record<TaskId, string>>({});
+  // The folder (its name only) each create was started in, by the create's request id (Welcome and Home alike), so two
+  // overlapping starts can never take each other's. A task row that carries the request takes it into `folderByTask` (#368).
+  const startFolders = useRef(new Map<string, string>());
+  const [folderByTask, setFolderByTask] = useState<Record<TaskId, string>>({});
+  // A task keeps its number while the app runs (#368); the tab order is a separate matter.
+  const numberOf = useTaskNumbers(tasks);
   // Held per task, owned by that task id and nothing else: a later create, or any draft, can never overwrite it.
   // `sent`: the task's socket took it (written, not yet receipted). `failed`: no receipt will come: shown as a card, as
   // "not sent" when it was never written, or as "may not have been received" when it was. A held copy never blocks Home.
@@ -307,24 +314,30 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.data === next.data && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
+      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
   }, [setReports]);
   const attentionOf = (id: TaskId) => reports[id]?.attention ?? null;
+  // Until the task's own info arrives (no report, or one without it) the tab shows the folder it was started in; from then on
+  // the report is the only word, and a folder it suppressed stays hidden (never the provisional alias).
+  const folderOf = useCallback((id: TaskId): string | null => {
+    const report = reports[id];
+    return report?.known ? report.folder : folderByTask[id] ?? null;
+  }, [reports, folderByTask]);
   // A task started from a bot is named by the bot in its tab, like Home; a name the person gave it wins (#366).
-  const botNameOf = (id: TaskId): string | null => {
+  const botNameOf = useCallback((id: TaskId): string | null => {
     const bot = bots?.find((candidate) => candidate.id === botByTask[id]);
     return bot && !unsafeName(bot.name) ? t("bots.task_suffix", { emoji: bot.emoji, name: bot.name }) : null;
-  };
+  }, [bots, botByTask, t]);
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { headerSlot } = useSection();
   // Each open task's changed files, in tab order: the rail badge and the Changes screen read this one registry.
-  useChangesRegistry(useMemo(() => tasks.map((task, index) => {
+  useChangesRegistry(useMemo(() => tasks.map((task) => {
     const report = reports[task.task];
-    return { id: task.task, number: index + 1, folder: report?.folder ?? null, name: labels[task.task]?.name ?? null, state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
-  }), [tasks, reports, labels]));
+    return { id: task.task, number: numberOf(task.task), folder: folderOf(task.task), name: labels[task.task]?.name ?? null, bot: botNameOf(task.task), state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
+  }), [tasks, reports, labels, folderOf, botNameOf, numberOf]));
   const [requested, setRequested] = useState<TaskId | null>(null);
   const current = tasks.find((task) => task.task === requested && (section === "tasks" || !labels[task.task]?.hidden))
     ?? tasks.find((task) => !labels[task.task]?.hidden);
@@ -350,7 +363,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const stores = useRef(new Map<TaskId, TaskStore>());
   const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); }, []);
   const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null }>());
-  tasks.forEach((task, index) => { meta.current.set(task.task, { number: index + 1, name: labels[task.task]?.name ?? null, folder: reports[task.task]?.folder ?? null }); });
+  tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task) }); });
   const [viewing, setViewing] = useState<TaskId | null>(null);
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
@@ -481,12 +494,18 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
 
   // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
   // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
-  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }): boolean {
+  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false): boolean {
     const model = bot
       ? (bot.model !== null && bot.model !== modelChoice.defaultModel && modelChoice.models.some((m) => m.id === bot.model) ? bot.model : null)
       : modelChoice.sendId;
     const sent = create({
-      onRequest: (request) => { homeRequest.current = request; },
+      onRequest: (request) => {
+        // A create that is refused never gets a row: keep only the latest few, so none can pile up.
+        if (startFolders.current.size >= 8) startFolders.current.delete(startFolders.current.keys().next().value as string);
+        startFolders.current.set(request, folder);
+        follow.current = { request, known: tasksRef.current.map((task) => task.task) };
+        if (home) homeRequest.current = request;
+      },
       folder,
       ...(safetyMode === "choose" && { sandbox: sandbox ?? preset }),
       ...(model !== null && { model }),
@@ -494,32 +513,51 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (sent) createSent.current = true;
     return sent;
   }
-  // The task the Welcome starts (Get started with a picked folder) is shown once it appears.
-  const follow = useRef<TaskId[] | null>(null);
+  // The create to show once its task appears (the latest start, from the Welcome or from Home), by its request id.
+  // `known`: the tasks listed when it was sent; a create the bridge already had (duplicate) shows the next task not in it.
+  const follow = useRef<{ request: string; known: TaskId[] } | null>(null);
+  // Each started task keeps the folder it was started in until its own report brings the real one. Matched by request id
+  // alone, so it never depends on which start is being followed.
   useEffect(() => {
-    const known = follow.current;
-    if (known === null) return;
-    // Home's create is matched by its request id; the Welcome's (no message to hand over) by the next new task.
+    if (startFolders.current.size === 0) return;
+    const taken: Record<TaskId, string> = {};
+    for (const task of tasks) {
+      const started = task.request === null ? undefined : startFolders.current.get(task.request);
+      if (started === undefined) continue;
+      startFolders.current.delete(task.request as string);
+      // Never an unsafe one.
+      if (!spoofable(started)) taken[task.task] = basename(started);
+    }
+    if (Object.keys(taken).length > 0) setFolderByTask((all) => ({ ...all, ...taken }));
+  }, [tasks]);
+  useEffect(() => {
+    const followed = follow.current;
+    // Home's create is matched by its request id; so is the Welcome's (it has no message to hand over).
     const mine = sending.current !== null ? homeRequest.current : null;
-    const added = mine !== null ? tasks.find((task) => task.request === mine) : tasks.find((task) => !known.includes(task.task));
+    if (followed === null && mine === null) return;
+    const added = mine !== null ? tasks.find((task) => task.request === mine) : undefined;
+    const followedRow = followed === null ? undefined
+      : tasks.find((task) => task.request === followed.request) ?? (mine === null ? tasks.find((task) => !followed.known.includes(task.task)) : undefined);
     if (added) {
+      // A task started from Home: hand it the message Home was holding.
+      const text = sending.current!;
+      const shown = sendingShown.current;
+      sending.current = null;
+      setHomeSending(false);
+      const botId = sendingBot.current;
+      sendingBot.current = null;
+      if (botId !== null) setBotByTask((all) => ({ ...all, [added.task]: botId }));
+      // Continue in chela (shown set) leaves Home's own draft alone.
+      if (!shown) setDraft("");
+      setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
+    }
+    if (followedRow) {
       follow.current = null;
-      setRequested(added.task);
-      // A task started from Home: show it, and hand it the message Home was holding.
-      const text = sending.current;
-      if (text !== null) {
-        const shown = sendingShown.current;
-        sending.current = null;
-        setHomeSending(false);
-        const botId = sendingBot.current;
-        sendingBot.current = null;
-        if (botId !== null) setBotByTask((all) => ({ ...all, [added.task]: botId }));
-        // Continue in chela (shown set) leaves Home's own draft alone.
-        if (!shown) setDraft("");
-        setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
-      }
+      setRequested(followedRow.task);
       // Followed to the new task, wherever it was started from.
       if (sectionRef.current === "home") show("tasks");
+    } else if (added) {
+      // Home's task appeared, but a later start is the one being followed.
     } else if (!inFlight && outcome !== null && outcome !== "accepted" && outcome !== "duplicate") {
       follow.current = null;
     } else if (acceptedAt.current !== null && tasks !== acceptedAt.current && sending.current !== null) {
@@ -536,7 +574,6 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const welcomeStart = {
     available: connected && tasks.length < 2,
     start: (folder: string, sandbox: SafetyChoice | undefined) => {
-      follow.current = tasks.map((task) => task.task);
       const sent = startIn(folder, sandbox);
       if (!sent) follow.current = null;
       return sent;
@@ -564,13 +601,24 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   useEffect(() => {
     if (selectedBotId !== null && bots !== null && !bots.some((bot) => bot.id === selectedBotId)) setSelectedBotId(null);
   }, [bots, selectedBotId]);
-  // A task row names its bot only while the task is open.
+  // A task row names its bot, and keeps its started-in folder, only while the task is open.
   useEffect(() => {
+    setFolderByTask((all) => {
+      const kept = Object.entries(all).filter(([id]) => tasks.some((task) => task.task === id));
+      return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
+    });
     setBotByTask((all) => {
       const kept = Object.entries(all).filter(([id]) => tasks.some((task) => task.task === id));
       return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
     });
   }, [tasks]);
+  // Once a task's own info has arrived its report is authoritative: the provisional folder is dropped, so it can never come back.
+  useEffect(() => {
+    setFolderByTask((all) => {
+      const kept = Object.entries(all).filter(([id]) => !reports[id as TaskId]?.known);
+      return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
+    });
+  }, [reports]);
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string };
   type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit" } | { kind: "remove" };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
@@ -669,12 +717,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setHomeError(null);
     acceptedAt.current = null;
     homeRequest.current = null;
-    follow.current = tasks.map((task) => task.task);
+    follow.current = null;
     sending.current = text;
     sendingShown.current = shown;
     sendingBot.current = target?.botId ?? null;
     setHomeSending(true);
-    if (!startIn(folder, target?.sandbox, target)) {
+    if (!startIn(folder, target?.sandbox, target, true)) {
       follow.current = null;
       sending.current = null;
       sendingBot.current = null;
@@ -719,17 +767,18 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const saveChat = useSaveChat();
   const importChat = useImportChat(closedTasks, setViewing);
   const visibleHasChat = useHasChat(visible);
-  usePaletteTasks(tasks.map((task, index) => {
+  usePaletteTasks(tasks.map((task) => {
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
-    const folder = reports[task.task]?.folder ?? null;
-    const name = labels[task.task]?.name || botNameOf(task.task);
+    const folder = folderOf(task.task);
+    const name = labels[task.task]?.name || null;
+    const bot = botNameOf(task.task);
     return {
       id: task.task,
-      title: tabTitle(index + 1, folder, name, true),
-      titleDetail: taskTitleDetail(folder, name),
+      title: tabTitle(numberOf(task.task), folder, name, true, bot),
+      titleDetail: taskTitleDetail(folder, name) ?? bot,
       state: stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
-      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, index + 1, labels[task.task]?.name ?? null) : null,
+      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, numberOf(task.task), labels[task.task]?.name ?? null) : null,
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
     };
   }));
@@ -758,7 +807,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           const selected = current?.task === task.task;
           const report = reports[task.task];
           const state = report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
-          const title = tabTitle(tasks.indexOf(task) + 1, report?.folder ?? null, labels[task.task]?.name || botNameOf(task.task), true);
+          const title = tabTitle(numberOf(task.task), folderOf(task.task), labels[task.task]?.name || null, true, botNameOf(task.task));
           const words = stateLabel(state);
           const on = selected && section === "tasks";
           return (
@@ -823,16 +872,16 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       <SaveChatNotice notice={saveChat.notice} />
       <ImportChatNotice notice={importChat.notice} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
-        {tasks.map((task, index) => (
+        {tasks.map((task) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
-            {t("tabs.task_status", { number: index + 1, status: t(`tabs.phase.${task.phase}`) })}
+            {t("tabs.task_status", { number: numberOf(task.task), status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}
         {/* Only for a task the user is not looking at; the visible one announces through Chat. Keyed by kind: a change re-announces, no change does not. */}
-        {tasks.map((task, index) => {
+        {tasks.map((task) => {
           const kind = attentionOf(task.task);
           return kind && !(section === "tasks" && current?.task === task.task)
-            ? <p key={`attention-${task.task}-${kind}`} className="sr-only">{t(`attention.announce.${kind}`, { number: index + 1 })}</p>
+            ? <p key={`attention-${task.task}-${kind}`} className="sr-only">{t(`attention.announce.${kind}`, { number: numberOf(task.task) })}</p>
             : null;
         })}
         {exitUnconfirmed && (
@@ -860,7 +909,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         tabIndex={-1} className="sr-only">
         {connected && tasks.length === 0 && t("tabs.empty")}
       </div>
-      {tasks.map((task, index) => (
+      {tasks.map((task) => (
         <Panel
           key={task.task}
           task={task}
@@ -870,9 +919,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           initial={task.request === null}
           isBot={botByTask[task.task] !== undefined}
           botName={botNameOf(task.task)}
-          number={index + 1}
+          number={numberOf(task.task)}
           state={reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null })}
-          folder={reports[task.task]?.folder ?? null}
+          folder={folderOf(task.task)}
           onHide={moveHomeAfterHide}
           closeReason={!connected ? t("tabs.reason.offline") : busy ? t("tabs.reason.busy") : task.phase === "closing" ? t("tabs.reason.closing") : task.phase !== "ready" && task.phase !== "starting" && task.phase !== "stopped" ? t("tabs.reason.close_unavailable") : null}
           firstPrompt={held[task.task]?.text ?? null}
@@ -917,7 +966,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       )}
       {homeOn && !viewedClosed && (
         <Home closedTasks={closedList} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
-            id: task.task, number: tasks.indexOf(task) + 1, folder: reports[task.task]?.folder ?? null,
+            id: task.task, number: numberOf(task.task), folder: folderOf(task.task),
             ...labels[task.task],
             bot: bots?.find((bot) => bot.id === botByTask[task.task]) ?? null,
             state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),

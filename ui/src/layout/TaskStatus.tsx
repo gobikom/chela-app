@@ -19,6 +19,8 @@ export type TaskReport = {
   data: ChangedFiles | null; readOnly: boolean;
   /** The task's file preview and the way to ask for one (#214). */
   preview: PreviewState | null; openPreview: (path: string) => void;
+  /** The task's own info has arrived: `folder` is then final (null = none or suppressed), and a provisional folder no longer counts. */
+  known: boolean;
 };
 
 // Glyphs and tints follow v6 `stMeta` / `.tsi`. `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
@@ -82,6 +84,7 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const stoppedByYou = useOwner((s) => s.stoppedByYou);
   const denied = useOwner((s) => s.denied);
   const folder = useOwner((s) => s.taskInfo?.folder ?? null);
+  const known = useOwner((s) => s.taskInfo !== null);
   const data = useOwner((s) => s.changes);
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
   const preview = useOwner((s) => s.preview);
@@ -97,6 +100,7 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
     openPreview,
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
     folder: folder === null || spoofable(folder) ? null : basename(folder),
+    known,
   };
 }
 
@@ -106,8 +110,8 @@ export function TaskReporter({ id, visible, interactive, phase, client, onReport
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const report = useTaskReport(visible, interactive, phase, client);
-  const { attention, state, changes, folder, data, readOnly, preview, openPreview } = report;
-  useEffect(() => { onReport(id, { attention, state, changes, folder, data, readOnly, preview, openPreview }); }, [id, attention, state, changes, folder, data, readOnly, preview, openPreview, onReport]);
+  const { attention, state, changes, folder, known, data, readOnly, preview, openPreview } = report;
+  useEffect(() => { onReport(id, { attention, state, changes, folder, known, data, readOnly, preview, openPreview }); }, [id, attention, state, changes, folder, known, data, readOnly, preview, openPreview, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }
@@ -137,11 +141,17 @@ export function taskTitleDetail(folder: string | null, name?: string | null, iso
   return name && !unsafeName(name) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
 }
 
-/** "Task 2 · Shop", or "Task 2" when the folder is unknown or not safe to draw. */
+/**
+ * The one name of a task, everywhere it is written as plain text (tab, palette, menus, Changes, Home): "Task 2 · 🧾 Bot · Shop"
+ * is number, then the bot when the task came from one, then the name the person gave it or else its folder. A part that is
+ * unknown or not safe to draw is left out ("Task 2" when none is left). Strings only; nothing here is ever logged.
+ */
 export function useTabTitle() {
   const { t } = useTranslation();
-  return (number: number, folder: string | null, name: string | null = null, isolateName = false) => {
+  return (number: number, folder: string | null, name: string | null = null, isolateName = false, bot: string | null = null) => {
     const display = taskTitleDetail(folder, name, isolateName);
-    return display ? t("tabs.titled", { number, folder: display }) : t("tabs.named", { number });
+    if (display && bot) return t("tabs.titled_bot", { number, bot, folder: display });
+    if (display || bot) return t("tabs.titled", { number, folder: display ?? bot });
+    return t("tabs.named", { number });
   };
 }

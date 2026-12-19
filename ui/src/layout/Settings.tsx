@@ -19,7 +19,8 @@ export type SettingsTab = "ai" | "safety" | "display" | "setup" | "about";
 function Row({ label, hint, labelId, hintId, children }: { label: string; hint?: string; labelId?: string; hintId?: string; children: ReactNode }) {
   return (
     <div data-row className="flex min-h-[58px] flex-wrap items-center gap-3 px-4 py-3 text-sm">
-      <div className="flex min-w-0 grow flex-col">
+      {/* basis-0: the label column asks for 10rem, not for the width of its hint, so a long hint (Japanese) never pushes the control onto its own line. */}
+      <div className="flex min-w-[10rem] grow basis-0 flex-col">
         <span id={labelId}>{label}</span>
         {hint && <span id={hintId} className="text-13 text-muted">{hint}</span>}
       </div>

@@ -69,7 +69,7 @@ describe("Chat", () => {
     fireEvent.change(composer, { target: { value: draft } });
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(socket.send.mock.calls.length).toBe(0);
-    expect(screen.getByText("This prompt exceeds the Bridge limit of 64 KiB.")).toHaveAttribute("role", "status");
+    expect(screen.getByText("This message is too long. The limit is 64 KiB.")).toHaveAttribute("role", "status");
     await waitFor(() => expect((composer as HTMLTextAreaElement).value.length).toBe(draft.length));
     expect(useStore.getState().messages).toHaveLength(0);
     managed.close();
@@ -1086,7 +1086,8 @@ describe("find and copy", () => {
       render(<Chat client={client} />, { wrapper });
       expect(openFind(key)).toBe(false);
       expect(findField()).toHaveFocus();
-      expect(announced("No matches")).toBeInTheDocument();
+      // Nothing typed yet: no "No matches", seen or announced (#368).
+      expect(screen.queryByText(en["find.none"])).toBeNull();
       search("sample");
       screen.getByRole("textbox").focus();
       openFind();
@@ -1095,6 +1096,24 @@ describe("find and copy", () => {
       expect(findField().selectionEnd).toBe("sample".length);
     },
   );
+
+  it("says nothing before a query, then 'No matches' for a miss, and goes quiet again when cleared", () => {
+    render(<Chat client={client} />, { wrapper });
+    feed("some reply");
+    openFind();
+    const live = () => document.querySelector<HTMLElement>('[aria-live="polite"]')!;
+    expect(screen.queryByText(en["find.none"])).toBeNull();
+    expect(live()).toHaveTextContent("");
+    search("zzz");
+    expect(announced(en["find.none"])).toBeInTheDocument();
+    search("   ");
+    expect(screen.queryByText(en["find.none"])).toBeNull();
+    expect(live()).toHaveTextContent("");
+    search("zzz");
+    search("");
+    expect(screen.queryByText(en["find.none"])).toBeNull();
+    expect(live()).toHaveTextContent("");
+  });
 
   it("leaves Ctrl+F to the focused composer on macOS", () => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");

@@ -960,7 +960,7 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
     #[cfg(target_os = "macos")]
     let builder = builder.title_bar_style(CHAT_TITLE_BAR);
     let built = builder
-        .title("chela-app")
+        .title("chela app")
         .theme(native)
         .background_color(background)
         .inner_size(CHAT_SIZE.0, CHAT_SIZE.1)

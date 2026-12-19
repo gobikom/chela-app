@@ -190,7 +190,7 @@ describe("setup page: missing settings", () => {
     await flush();
     expect(visible("view-setup")).toBe(true);
     for (const v of ["view-starting", "view-error", "view-failed", "view-saved"]) expect(visible(v)).toBe(false);
-    expect(text("title")).toBe("Set up chela-app");
+    expect(text("title")).toBe("Set up chela app");
     expect(text("chela-path")).toBe("/home/u/.local/bin/chela");
     expect(text("chela-msg")).toMatch(/Found it, and it works/);
     expect(text("folder-name")).toBe("No folder chosen yet");
@@ -252,7 +252,7 @@ describe("setup page: missing settings", () => {
       setup_pick_folder: () => "/home/u/w",
     });
     await flush();
-    expect(text("chela-msg")).toMatch(/doesn’t work with chela-app/);
+    expect(text("chela-msg")).toMatch(/doesn’t work with chela app/);
     expect(byId("chela-msg").className).toContain("bad");
     await click("folder-pick");
     await submit();
@@ -547,7 +547,7 @@ describe("setup page: chela did not start", () => {
     expect(text("save")).toBe("Save");
     await submit();
     expect(visible("view-saved")).toBe(true);
-    expect(text("saved-text")).toMatch(/open chela-app again/);
+    expect(text("saved-text")).toMatch(/open chela app again/);
   });
 
   it("keeps the unconfirmed-stop warning in the failed, settings and saved views", async () => {
@@ -658,7 +658,7 @@ describe("setup page: chela did not start", () => {
     mount(setupStatus({ mode: "failed", need: null, failure: "sandbox", editable: true }));
     await flush();
     expect(text("failed-text")).toBe(
-      "This chela is too old to keep its work inside your work folder, so chela-app didn’t start it. Update chela, or check the settings to choose a newer one.",
+      "This chela is too old to keep its work inside your work folder, so chela app didn’t start it. Update chela, or check the settings to choose a newer one.",
     );
     expect(visible("failed-change")).toBe(true);
     await click("lang");
@@ -666,7 +666,7 @@ describe("setup page: chela did not start", () => {
     // The app sends approval as not editable: the settings cannot change the computer.
     mount(setupStatus({ mode: "failed", need: null, failure: "approval", editable: false }));
     await flush();
-    expect(text("failed-text")).toMatch(/^chela can’t ask for your approval on this computer, so chela-app didn’t start it\./);
+    expect(text("failed-text")).toMatch(/^chela can’t ask for your approval on this computer, so chela app didn’t start it\./);
     expect(text("failed-text")).not.toMatch(/check the settings|Check settings/i);
     expect(visible("failed-change")).toBe(false);
     await click("lang");
@@ -757,7 +757,7 @@ describe("setup page: chela could not sign in", () => {
     expect(text("signin-key")).toBe("Check the key set up for chela, or check the settings to choose another model.");
     expect(text("signin-copy-codex")).toBe("Copy");
     expect(byId("signin-copy-codex").getAttribute("aria-describedby")).toBe("signin-label-codex signin-cmd-codex");
-    expect(steps()[1]?.textContent?.trim()).toBe("When you’ve signed in, close this window and open chela-app again.");
+    expect(steps()[1]?.textContent?.trim()).toBe("When you’ve signed in, close this window and open chela app again.");
     expect(visible("failed-change")).toBe(true);
     expect(text("failed-change")).toBe("Check settings");
     expectNoServiceClaimed();
@@ -775,7 +775,7 @@ describe("setup page: chela could not sign in", () => {
     expect(text("signin-key")).toBe("ตรวจคีย์ที่ตั้งไว้ให้ chela หรือตรวจการตั้งค่าเพื่อเลือกโมเดลอื่น");
     expect(text("signin-cmd-codex")).toBe(`${CHELA} login codex`);
     expect(text("signin-copy-grok")).toBe("คัดลอก");
-    expect(text("signin-reopen")).toBe("เมื่อเข้าสู่ระบบเสร็จแล้ว ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง");
+    expect(text("signin-reopen")).toBe("เมื่อเข้าสู่ระบบเสร็จแล้ว ปิดหน้าต่างนี้แล้วเปิด chela app อีกครั้ง");
     expect(text("failed-change")).toBe("ตรวจการตั้งค่า");
     expectNoServiceClaimed();
     await click("failed-change");
@@ -789,13 +789,13 @@ describe("setup page: chela could not sign in", () => {
     expect(visible("signin-card-grok")).toBe(false);
     expect(text("signin-cmd-grok")).toBe("");
     expect(text("signin-grok-unconfirmed")).toBe(
-      "chela-app couldn’t confirm that this version of chela supports signing in to Grok. Update chela, then sign in.",
+      "chela app couldn’t confirm that this version of chela supports signing in to Grok. Update chela, then sign in.",
     );
     expect(text("signin")).not.toMatch(/can’t sign in|cannot sign in/);
     expect(visible("signin-card-codex")).toBe(true);
     await click("lang");
     expect(text("signin-grok-unconfirmed")).toBe(
-      "chela-app ยืนยันไม่ได้ว่า chela รุ่นนี้รองรับการเข้าสู่ระบบ Grok กรุณาอัปเดต chela แล้วเข้าสู่ระบบ",
+      "chela app ยืนยันไม่ได้ว่า chela รุ่นนี้รองรับการเข้าสู่ระบบ Grok กรุณาอัปเดต chela แล้วเข้าสู่ระบบ",
     );
   });
 
@@ -810,12 +810,12 @@ describe("setup page: chela could not sign in", () => {
       expect(document.body.textContent, what).not.toContain("login codex");
       expect(text("signin-label-nopath")).toBe("If you use ChatGPT or Grok:");
       expect(text("signin-nopath")).toBe(
-        "chela-app can show the sign-in command only when chela is set by its full path. Check the settings to choose chela, then sign in.",
+        "chela app can show the sign-in command only when chela is set by its full path. Check the settings to choose chela, then sign in.",
       );
       expect(visible("failed-change"), what).toBe(true);
     }
     await click("lang");
-    expect(text("signin-nopath")).toMatch(/^chela-app แสดงคำสั่งเข้าสู่ระบบได้เฉพาะเมื่อตั้ง chela ด้วยที่อยู่เต็ม/);
+    expect(text("signin-nopath")).toMatch(/^chela app แสดงคำสั่งเข้าสู่ระบบได้เฉพาะเมื่อตั้ง chela ด้วยที่อยู่เต็ม/);
   });
 
   it("an odd command is not shown", async () => {
@@ -865,7 +865,7 @@ describe("setup page: chela could not sign in", () => {
     expect(text("title")).toBe("Sign in to your AI service");
     expect(text("subtitle")).toBe("");
     expect(text("error-text")).toBe(
-      "chela couldn’t sign in to your AI service, so it didn’t start. Sign in again or check its API key, then open chela-app again.",
+      "chela couldn’t sign in to your AI service, so it didn’t start. Sign in again or check its API key, then open chela app again.",
     );
     expect(visible("stop-note")).toBe(true);
     await click("lang");
@@ -906,8 +906,8 @@ describe("setup page: starting and other errors", () => {
       await flush();
       expect(text("announce")).toBe(
         th
-          ? "เปิด chela-app ไม่ได้: ส่วนหนึ่งของ chela-app หายไป กรุณาติดตั้งแอปใหม่ แล้วเปิดอีกครั้ง"
-          : "chela-app can’t start: Part of chela-app is missing. Please install the app again, then open it.",
+          ? "เปิด chela app ไม่ได้: ส่วนหนึ่งของ chela app หายไป กรุณาติดตั้งแอปใหม่ แล้วเปิดอีกครั้ง"
+          : "chela app can’t start: Part of chela app is missing. Please install the app again, then open it.",
       );
       expect(document.activeElement?.id).toBe("title");
       expect(byId("title").getAttribute("tabindex")).toBe("-1");
@@ -919,8 +919,8 @@ describe("setup page: starting and other errors", () => {
       await flush();
       expect(text("announce")).toBe(
         th
-          ? "chela เริ่มทำงานไม่ได้: chela ไม่พร้อมทำงานภายในเวลาที่กำหนด ปิดหน้าต่างนี้แล้วเปิด chela-app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า"
-          : "chela didn’t start: chela didn’t get ready in time. Close this window and open chela-app again. If it happens again, check the settings.",
+          ? "chela เริ่มทำงานไม่ได้: chela ไม่พร้อมทำงานภายในเวลาที่กำหนด ปิดหน้าต่างนี้แล้วเปิด chela app อีกครั้ง ถ้ายังเป็นอยู่ ให้ตรวจการตั้งค่า"
+          : "chela didn’t start: chela didn’t get ready in time. Close this window and open chela app again. If it happens again, check the settings.",
       );
       expect(document.activeElement?.id).toBe("title");
       // The same failure again (its code arriving) is not announced twice; nor is a language switch.
@@ -947,7 +947,7 @@ describe("setup page: starting and other errors", () => {
     await window.chelaSetupRefresh?.();
     await flush();
     expect(visible("view-setup")).toBe(true);
-    expect(text("announce")).toBe("Set up chela-app: Your saved settings don’t work any more. Please check them below.");
+    expect(text("announce")).toBe("Set up chela app: Your saved settings don’t work any more. Please check them below.");
     expect(document.activeElement?.id).toBe("title");
   });
 
@@ -959,8 +959,8 @@ describe("setup page: starting and other errors", () => {
     deliver("failed:ui_missing");
     await flush();
     expect(visible("view-error")).toBe(true);
-    expect(text("title")).toBe("chela-app can’t start");
-    expect(text("error-text")).toBe("Part of chela-app is missing. Please install the app again, then open it.");
+    expect(text("title")).toBe("chela app can’t start");
+    expect(text("error-text")).toBe("Part of chela app is missing. Please install the app again, then open it.");
     expectNoRaw();
   });
 
@@ -969,7 +969,7 @@ describe("setup page: starting and other errors", () => {
     await flush();
     deliver("failed:chat_failed+stop_unconfirmed");
     await flush();
-    expect(text("error-text")).toBe("chela-app couldn’t open its main window. Close this window and open it again.");
+    expect(text("error-text")).toBe("chela app couldn’t open its main window. Close this window and open it again.");
     expect(visible("stop-note")).toBe(true);
     expect(text("stop-note")).toBe("chela may still be running. If your computer seems slow, restart it.");
     deliver("failed:some_new_reason");
@@ -1101,16 +1101,36 @@ describe("setup page: starting and other errors", () => {
 });
 
 describe("setup page: language", () => {
+  it("names the app 'chela app' before any state arrives, and both pick buttons use the same word in each language", async () => {
+    expect(html).toMatch(/<title>chela app<\/title>/);
+    expect(html).toMatch(/id="title">chela app<\/h1>/);
+    expect(html).not.toMatch(/chela-app/);
+    for (const language of ["en", "th"] as const) {
+      mount(setupStatus({ language }));
+      await flush();
+      expect(text("chela-pick"), language).toBe(text("folder-pick"));
+      // The two buttons are told apart by the row each one belongs to.
+      expect(byId("chela-pick").getAttribute("aria-label"), language).not.toBe(byId("folder-pick").getAttribute("aria-label"));
+    }
+  });
+
+  it("Thai: the chela hint points at the button's own word", async () => {
+    mount(setupStatus({ language: "th" }));
+    await flush();
+    expect(text("chela-pick")).toBe("เลือก…");
+    expect(text("chela-msg")).toContain("กด “เลือก…”");
+  });
+
   it("uses the saved language and switches live", async () => {
     mount(setupStatus({ language: "th" }));
     await flush();
     expect(document.documentElement.lang).toBe("th");
-    expect(text("title")).toBe("ตั้งค่า chela-app");
+    expect(text("title")).toBe("ตั้งค่า chela app");
     expect(text("save")).toBe("บันทึกและเริ่มใช้งาน");
     expect((byId("model") as HTMLSelectElement).options[0]?.textContent).toBe("สมาชิก ChatGPT · chatgpt-codex/gpt-6.2-sol");
     await click("lang");
     expect(document.documentElement.lang).toBe("en");
-    expect(text("title")).toBe("Set up chela-app");
+    expect(text("title")).toBe("Set up chela app");
     expect(text("lang")).toBe("ไทย");
   });
 
@@ -1227,7 +1247,7 @@ describe("setup page: one ordering, the backend version", () => {
     deliver("failed:ui_missing", 32);
     await flush();
     expect(visible("view-error")).toBe(true);
-    expect(text("error-text")).toBe("Part of chela-app is missing. Please install the app again, then open it.");
+    expect(text("error-text")).toBe("Part of chela app is missing. Please install the app again, then open it.");
     saving.release({ next: "starting", status: setupStatus({ mode: "starting", need: null, version: 31, code: null }) });
     await flush();
     expect(visible("view-error")).toBe(true);
