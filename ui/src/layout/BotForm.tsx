@@ -18,6 +18,7 @@ export type BotDraft = {
 /** Answers a preset (PR-2) can pre-fill; nothing passes one yet. */
 export type BotPresetDraft = Partial<Pick<BotDraft, "name" | "emoji" | "role" | "personality" | "rules" | "callMe">>;
 
+/** The bridge counts a folder in UTF-8 bytes (a Thai path is 3 bytes a character). */
 const FOLDER_LIMIT = 1024;
 const FIELD = "min-h-[36px] w-full rounded-lg border border-control bg-ctl px-2.5 py-1.5 text-14 text-fg placeholder:text-dim";
 const LABEL = "text-13 font-semibold text-fg";
@@ -128,7 +129,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     }
     const path = folder.trim();
     if (path === "") found.folder = "bots.folder_required";
-    else if (path.length > FOLDER_LIMIT || spoofable(path)) found.folder = "bots.folder_unsafe";
+    else if (new TextEncoder().encode(path).length > FOLDER_LIMIT) found.folder = "bots.folder_too_long";
+    else if (spoofable(path)) found.folder = "bots.folder_unsafe";
     return found;
   }
 
@@ -243,7 +245,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           </div>
           {creating && (
             <div className="flex flex-col gap-1">
-              <span className={LABEL}>{t("safety.short.workspace-write")}</span>
+              <span className={LABEL}>{t("settings.safety")}</span>
               <p className="m-0 flex flex-wrap items-center gap-2 text-13">
                 <span>{t("bots.safety_required")}</span>
                 <span className="rounded-full bg-ctl-h px-2 py-0.5 text-xs text-text2">{t("bots.safety_required_chip")}</span>
@@ -267,7 +269,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" onClick={onCancel} className={BUTTON}>{t("bots.cancel")}</button>
             <button type="submit" aria-disabled={blocked !== null || saving || undefined}
-              className={`${BUTTON} border-transparent bg-accent text-accent-fg hover:opacity-90`}>
+              className="min-h-[36px] rounded-lg bg-accent px-3.5 text-13 font-semibold text-accent-fg hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:opacity-60">
               {t(saving ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}
             </button>
           </div>

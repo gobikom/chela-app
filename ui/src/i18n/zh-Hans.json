@@ -682,5 +682,7 @@
   "bots.folder_unsafe": "无法使用这个文件夹。",
   "bots.unavailable": "机器人需要“仅在工作文件夹内编辑”级别，这台电脑暂时无法选择。",
   "bots.task_suffix": "{{emoji}} {{name}}",
-  "bots.limit": "最多可保存 6 个机器人。请先移除一个，再添加新的。"
+  "bots.limit": "最多可保存 6 个机器人。请先移除一个，再添加新的。",
+  "bots.folder_too_long": "文件夹路径太长，请选择路径更短的文件夹。",
+  "bots.saved_later": "机器人已保存，可在主页的卡片上开始使用。"
 }

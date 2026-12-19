@@ -157,3 +157,46 @@ it("rejects a name that could spoof (an invisible character)", async () => {
   expect(within(dialog()).getByText(en["bots.name_unsafe"])).toBeVisible();
   expect(sent("bots")).toHaveLength(0);
 });
+
+it("a folder path over 1024 UTF-8 bytes (a long Thai path) gets its own message, not a save error", async () => {
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  await user.click(newBot());
+  await user.type(field(/^Name/), "x");
+  await user.type(field(/^What it helps with/), "y");
+  await user.click(field("Work folder"));
+  await user.paste(`~/${"ก".repeat(400)}`);
+  await user.click(send());
+  expect(within(dialog()).getByText(en["bots.folder_too_long"])).toBeVisible();
+  expect(within(dialog()).queryByText(en["bots.save_failed"])).toBeNull();
+  expect(sent("bots")).toHaveLength(0);
+});
+
+it("saved but the setup task cannot start (two tasks opened meanwhile): Home says it did not start", async () => {
+  const user = userEvent.setup();
+  const { snapshot, sent, accept } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  const saved = sent("bots")[0]!;
+  accept("bots", saved.request);
+  const tasks = [{ task: FIRST, request: null, phase: "ready" }, { task: "0000000000000002", request: "001122aabbccddee", phase: "ready" }];
+  snapshot({ bots: saved.bots as never, tasks });
+  await user.click(plusButton());
+  expect(await screen.findByText(en["home.not_started"])).toBeVisible();
+  expect(sent("create")).toHaveLength(0);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("closing the form while a new bot is saving starts no task and says the bot can be started from its card", async () => {
+  const user = userEvent.setup();
+  const { snapshot, sent, accept } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  const saved = sent("bots")[0]!;
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  accept("bots", saved.request);
+  snapshot({ bots: saved.bots as never });
+  expect(await screen.findByText(en["bots.saved_later"])).toBeVisible();
+  expect(sent("create")).toHaveLength(0);
+});

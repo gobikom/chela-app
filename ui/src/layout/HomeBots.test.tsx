@@ -161,3 +161,49 @@ it("Thai: the Bots section uses บอท", async () => {
   expect(within(section()!).getByRole("heading", { level: 2, name: th["bots.title"] })).toBeVisible();
   expect(th["bots.title"]).toBe("บอท");
 });
+
+it("at 6 bots the New buttons are hidden and the limit is said", () => {
+  const bots = Array.from({ length: 6 }, (_, i) => ({ ...BOT, id: `b0000000-0000-4000-8000-00000000000${i + 1}`, name: `Bot ${i + 1}` }));
+  managedBots({ bots });
+  expect(document.querySelector("[data-bot-new]")).toBeNull();
+  expect(document.querySelector("[data-bot-new-card]")).toBeNull();
+  expect(screen.getByText(en["bots.limit"])).toBeVisible();
+});
+
+it("the ⋯ menu moves with the arrow keys, Home and End, and Escape returns focus to its button", async () => {
+  const user = userEvent.setup();
+  managedBots();
+  const menu = card(BOT.id).querySelector<HTMLElement>("[data-bot-menu]")!;
+  await user.click(menu);
+  const edit = screen.getByRole("menuitem", { name: "Edit…" });
+  const remove = screen.getByRole("menuitem", { name: "Remove…" });
+  expect(edit).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  expect(remove).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  expect(edit).toHaveFocus();
+  await user.keyboard("{ArrowUp}");
+  expect(remove).toHaveFocus();
+  await user.keyboard("{Home}");
+  expect(edit).toHaveFocus();
+  await user.keyboard("{End}");
+  expect(remove).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(menu).toHaveFocus();
+});
+
+it("the bot stays selected after a send", async () => {
+  const user = userEvent.setup();
+  const { snapshot, task, sent, accept } = managedBots();
+  await user.click(select(BOT.id));
+  await user.type(box(), "Sort{Enter}");
+  await waitFor(() => expect(sent("create")).toHaveLength(1));
+  const request = sent("create")[0]!.request;
+  accept("create", request);
+  snapshot({ tasks: [{ task: FIRST, request, phase: "ready" }] });
+  act(() => task(FIRST).onopen?.());
+  await user.click(plusButton());
+  expect(chip()).toHaveTextContent("Accounting bot");
+  expect(select(BOT.id)).toHaveAttribute("aria-pressed", "true");
+});

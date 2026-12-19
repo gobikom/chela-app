@@ -357,6 +357,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       if (key !== null) {
         if (sending.current !== null) {
           sending.current = null;
+          sendingBot.current = null;
           setHomeSending(false);
           setHomeError(key);
         }
@@ -369,6 +370,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       } else if (outcome === "duplicate" && sending.current !== null) {
         // The bridge already had this create: nothing new will start, so stop waiting and keep the draft.
         sending.current = null;
+        sendingBot.current = null;
         setHomeSending(false);
       }
       createSent.current = false;
@@ -504,6 +506,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       acceptedAt.current = null;
       follow.current = null;
       sending.current = null;
+      sendingBot.current = null;
       setHomeSending(false);
       setHomeError("home.not_started");
     }
@@ -547,7 +550,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
     });
   }, [tasks]);
-  type Pending = { kind: "new"; bot: Bot; prompt: string } | { kind: "edit" } | { kind: "remove" };
+  type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit" } | { kind: "remove" };
   const [botForm, setBotForm] = useState<{ mode: "new" } | { mode: "edit"; id: string } | null>(null);
   const [botFormError, setBotFormError] = useState<string | null>(null);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
@@ -559,7 +562,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setBotFormError(null);
     setBotForm(next);
   };
-  const closeBotForm = () => { setBotForm(null); setBotPending(null); setBotFormError(null); };
+  // Closing while a new bot is still being saved: the save carries on, but no task starts; Home says so once it is saved.
+  const closeBotForm = () => { setBotForm(null); setBotPending((now) => (now?.kind === "new" ? { ...now, detached: true } : null)); setBotFormError(null); };
   // The dialog has unmounted and removed inert from what was behind it: focus goes back to what opened it.
   useEffect(() => {
     if (botForm !== null) return;
@@ -575,7 +579,10 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (pending === null || savingBots) return;
     const fail = () => { if (pending.kind === "remove") setHomeError("bots.save_failed"); else setBotFormError("bots.save_failed"); };
     if (pending.kind === "new") {
-      if (bots?.some((bot) => bot.id === pending.bot.id)) {
+      if (pending.detached) {
+        if (bots?.some((bot) => bot.id === pending.bot.id)) { setBotPending(null); setHomeError("bots.saved_later"); }
+        else if (botsOutcome !== null && botsOutcome !== "accepted") setBotPending(null);
+      } else if (bots?.some((bot) => bot.id === pending.bot.id)) {
         setBotPending(null);
         const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: pending.bot.name }) }, targetOf(pending.bot));
         setBotForm(null);
@@ -638,6 +645,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (!startIn(folder, target?.sandbox, target)) {
       follow.current = null;
       sending.current = null;
+      sendingBot.current = null;
       setHomeSending(false);
       setHomeError("tabs.manager.not_sent");
       return false;
@@ -892,7 +900,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       )}
       {bots !== null && (botForm?.mode === "new" || editing) && (
         <BotForm key={botForm?.mode === "edit" ? botForm.id : "new"} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
-          saving={botPending !== null} error={botFormError} onSubmit={submitBot} onCancel={closeBotForm} />
+          saving={botPending !== null && !(botPending.kind === "new" && botPending.detached)} error={botFormError} onSubmit={submitBot} onCancel={closeBotForm} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
       <Welcome folderStart={welcomeStart} />

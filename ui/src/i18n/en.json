@@ -682,5 +682,7 @@
   "bots.folder_unsafe": "That folder can't be used.",
   "bots.unavailable": "Bots need the 'Edit inside the work folder' level, which can't be chosen on this computer yet.",
   "bots.task_suffix": "{{emoji}} {{name}}",
-  "bots.limit": "You can keep up to 6 bots. Remove one to add another."
+  "bots.limit": "You can keep up to 6 bots. Remove one to add another.",
+  "bots.folder_too_long": "That folder's path is too long. Choose a shorter one.",
+  "bots.saved_later": "The bot was saved. Start it from its card on Home."
 }
