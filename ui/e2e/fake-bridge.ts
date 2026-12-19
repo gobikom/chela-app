@@ -87,7 +87,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let notifications: boolean | null = null;
   let bots: BotProfile[] | undefined = savedBots;
   /** The tasks the last create/close left, so a bots snapshot does not drop them. */
-  let tasks: object[] = [];
+  let tasks: object[] = firstRun ? (base.tasks as object[]) : [];
+  let preferencesShown = firstRun || savedPreferences;
+  /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
+  const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
   /** Every snapshot carries the current bots once the host has a bot store. */
   const frame = (value: object) => JSON.stringify(bots ? { ...value, bots } : value);
   const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
@@ -101,18 +104,19 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
         if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
         ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
+        preferencesShown = true;
         ws.send(frame({ ...base, preferences: preferences(false) }));
       }
       if (command.type === "bots" && command.request && Array.isArray(command.bots)) {
         bots = command.bots as BotProfile[];
         ws.send(JSON.stringify({ type: "result", operation: "bots", id: command.request, disposition: "accepted" }));
-        ws.send(frame({ ...base, tasks }));
+        ws.send(current());
       }
       if (command.type === "close" && typeof command.task === "string") {
         // Closing the only task: accepted, then a list without it.
         ws.send(JSON.stringify({ type: "result", operation: "close", id: command.task, disposition: "accepted" }));
         tasks = [];
-        ws.send(frame({ ...base, tasks }));
+        ws.send(current());
       }
       if (command.type === "create" && command.request) {
         // The first create makes TASK; a later one makes TASK2 next to it (a distinct id: the deck keys tasks by it).
@@ -123,7 +127,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
           tasks = second
             ? [{ task: TASK, request: created[0], phase: "ready" }, { task: TASK2, request: command.request, phase: "ready" }]
             : [{ task: TASK, request: command.request, phase: "ready" }];
-          ws.send(frame({ ...base, tasks }));
+          ws.send(current());
         };
         if (bridge.hold) bridge.release = () => { bridge.hold = false; answer(); };
         else answer();

@@ -1313,6 +1313,29 @@ async fn a_snapshot_over_the_recent_folder_budget_is_never_written() {
     client.closed().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_with_an_invalid_bots_list_is_never_written() {
+    let good: crate::bots::Bot = serde_json::from_value(bot_json("ok")).unwrap();
+    let mut bad = good.clone();
+    bad.id = "Bad Id".into();
+    let seven: Vec<_> = (0..=crate::bots::MAX_BOTS)
+        .map(|i| crate::bots::Bot {
+            id: format!("b{i}"),
+            ..good.clone()
+        })
+        .collect();
+    for bots in [
+        vec![good.clone(), bad],
+        vec![good.clone(), good.clone()],
+        seven,
+    ] {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let client = Client::start(&transport, false);
+        assert!(owner.publish(with_bots(bots)));
+        client.closed().await;
+    }
+}
+
 fn fixture(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../contract/fixtures")

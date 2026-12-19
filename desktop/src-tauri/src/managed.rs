@@ -352,7 +352,7 @@ impl Managed {
                 return Save::Refused;
             };
             if !bots::list_ok(list) {
-                crate::stop_log::warning("chela-app: bots refused\n".into());
+                crate::stop_log::warning(preferences::BOTS_REFUSED.into());
                 return Save::Refused;
             }
             session.bots = list.to_vec();

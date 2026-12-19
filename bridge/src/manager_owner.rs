@@ -163,8 +163,8 @@ pub struct Snapshot {
     /// does not support it yet), the key is left out of the frame and a `preferences` command is
     /// `invalid`. A `Some` model must be one of `models`.
     pub preferences: Option<Preferences>,
-    /// The stored bot profiles (#356). `None`: the host cannot save them; the frame carries
-    /// `"bots": null` and a `bots` command is `invalid`.
+    /// The stored bot profiles (#356). `None`: the host cannot save them; the `bots` key is
+    /// left out of the frame (the UI reads absent as no bots) and a `bots` command is `invalid`.
     pub bots: Option<Vec<Bot>>,
     /// Read-only desktop launch diagnostics. Absent on hosts that do not gather them.
     pub setup_check: Option<SetupCheck>,

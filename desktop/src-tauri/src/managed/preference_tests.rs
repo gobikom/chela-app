@@ -976,6 +976,25 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
         managed.session().as_ref().unwrap().bots,
         [sample_bot("one")]
     );
+    // `apply_bots` on a failed write: Denied, yet memory and the snapshot carry the list.
+    let life = life();
+    assert_eq!(
+        managed.apply_bots(&life, &[sample_bot("one"), sample_bot("two")]),
+        Disposition::Denied
+    );
+    let mut socket = manage(&managed).await;
+    managed.publish(&life);
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["bots"].as_array().is_some_and(|b| b.len() == 2)
+    })
+    .await;
+    assert_eq!(snapshot["bots"][1]["id"], "two");
+    // A refused list is Denied and changes nothing.
+    assert_eq!(
+        managed.apply_bots(&life, &[sample_bot("x"), sample_bot("x")]),
+        Disposition::Denied
+    );
+    assert_eq!(managed.session().as_ref().unwrap().bots.len(), 2);
     managed.close_listener();
 
     // No store: refused, and the snapshot carries no bots.

@@ -399,6 +399,8 @@ fn log_lines_are_fixed_text() {
         assert!(line.ends_with('\n'));
         assert!(!line.contains('{') && !line.contains('/'));
     }
+    assert_eq!(BOTS_REFUSED, "chela-app: bots refused\n");
+    assert!(!BOTS_REFUSED.contains(['{', '/']));
 }
 
 fn bot(id: &str, name: &str) -> Bot {

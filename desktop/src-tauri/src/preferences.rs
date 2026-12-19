@@ -36,6 +36,9 @@ pub(crate) fn read_failed(error: LoadError) -> &'static str {
     }
 }
 
+/// The fixed log line for a refused bots list: never a name, folder or id (#21).
+pub(crate) const BOTS_REFUSED: &str = "chela-app: bots refused\n";
+
 /// One fixed log line per save failure: the step only, never a path or OS text (#21).
 pub(crate) fn save_failed(error: SaveError) -> &'static str {
     match error {
