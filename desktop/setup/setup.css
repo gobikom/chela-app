@@ -17,7 +17,9 @@
 * { box-sizing: border-box }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text) }
 /* The window can be shorter than the form (440x420 minimum, tall Thai text): the page itself must scroll so Save is always reachable. */
-html { overflow-y: auto }
+html { overflow-y: auto; scroll-padding-bottom: 112px }
+/* The sticky Save footer (.actions, about 72px tall, a little more when its message wraps) covers the bottom of the viewport, so a
+   keyboard-focused control must scroll clear of it, with room for its focus ring (WCAG 2.4.11 Focus Not Obscured). */
 body { font-family: var(--font); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased }
 html[lang=th] body { font-family: var(--font-th); line-height: 1.6 }
 button, select { font-family: inherit; color: inherit; font-size: inherit; line-height: inherit }
