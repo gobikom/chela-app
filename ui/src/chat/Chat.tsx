@@ -23,6 +23,7 @@ import { useOnline } from "../layout/online";
 import { answerable, type Message, type PromptDisplay } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button } from "../ui/Button";
+import { ChelaMark } from "../ui/ChelaMark";
 import { TipButton } from "../ui/Tooltip";
 import { ApprovalCard } from "./ApprovalCard";
 import { COPY_FEEDBACK_MS, CopyButton, type CopyResult } from "./CopyButton";
@@ -138,7 +139,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
     <MessagePrimitive.Root className={user ? "mb-4 flex flex-col items-end" : "mb-4"}>
       {user ? <p className="sr-only">{t(who)}</p> : (
         <div className="mb-1 flex items-center gap-1.5 text-xs text-muted">
-          <p className="flex items-center gap-1.5"><span aria-hidden="true" className="font-mono text-accent">❯</span>{t(who)}</p>
+          <p className="flex items-center gap-1.5"><ChelaMark size={14} />{t(who)}</p>
           {!empty && <CopyButton icon label={t("copy.reply_label")} beginCopy={beginCopy}
             getText={() => textOf(aui.message().getState())} />}
         </div>

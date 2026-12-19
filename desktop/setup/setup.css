@@ -10,6 +10,7 @@
   --warn: #ffb020; --warn-s: rgba(255, 176, 32, .12); --bad: #ff7a7f; --bad-s: rgba(255, 92, 98, .14); --ok: #7ee08a; --ok-s: rgba(126, 224, 138, .12);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", system-ui, sans-serif;
   --font-th: "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --mark-tile: #0e1a22; --mark-ink: #5cc8e6; --mark-finger: .55;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: dark;
 }
@@ -36,8 +37,12 @@ p { margin: 0 }
 html[lang=th] .h1 { letter-spacing: 0; line-height: 1.45 }
 .lbl { display: block; margin: 0; font-size: 11.5px; font-weight: 650; color: var(--muted); letter-spacing: .06em; text-transform: uppercase }
 html[lang=th] .lbl { letter-spacing: .01em; font-size: 12.5px; text-transform: none }
-.mark { width: 22px; height: 22px; border-radius: 7px; background: var(--chela); display: flex; align-items: center; justify-content: center; color: var(--chela-ink); font-weight: 800; font-size: 13px; font-family: var(--mono); flex-shrink: 0 }
-.mark.lg { width: 56px; height: 56px; border-radius: 17px; font-size: 30px; box-shadow: 0 0 48px -6px var(--chela-g) }
+.mark { width: 22px; height: 22px; flex-shrink: 0 }
+.mark.lg { width: 56px; height: 56px; border-radius: 12px; box-shadow: 0 0 48px -6px var(--chela-g) }
+.mark svg { display: block; width: 100%; height: 100% }
+.mark .tile { fill: var(--mark-tile) }
+.mark .ink { stroke: var(--mark-ink) }
+.mark .finger { stroke-opacity: var(--mark-finger) }
 .ms { display: inline-block; width: 10px; height: 10px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: sp .9s linear infinite; vertical-align: -1px; flex-shrink: 0 }
 @keyframes sp { to { transform: rotate(360deg) } }
 @media (prefers-reduced-motion: reduce) { .ms { animation: none } }

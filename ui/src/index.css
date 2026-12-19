@@ -32,6 +32,9 @@
   --bad: 357.74 100% 73.92%; /* #ff7a7f */
   --ok: 127.35 61.25% 68.63%; /* #7ee08a */
   --signal-border-opacity: 0.4;
+  --mark-tile: 204 41.67% 9.41%; /* #0e1a22 */
+  --mark-ink: 193.04 73.4% 63.14%; /* #5cc8e6 */
+  --mark-finger: 0.55; /* inner finger opacity, 3.66:1 on the tile */
   --radius: 10px;
   --text-scale: 1;
 }
@@ -73,6 +76,9 @@
   --bad: 357.1 67.44% 37.5%;
   --ok: 138.46 62.90% 24.31%;
   --signal-border-opacity: 0.6;
+  --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
+  --mark-ink: 191.5 81.08% 29.02%; /* #0e6f86 */
+  --mark-finger: 0.75; /* 3.27:1 on the tile (.6 is only 2.51:1) */
 }
 
 @media (prefers-color-scheme: light) {
@@ -105,7 +111,15 @@
     --bad: 357.1 67.44% 37.5%;
     --ok: 138.46 62.90% 24.31%;
     --signal-border-opacity: 0.6;
+    --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
+    --mark-ink: 191.5 81.08% 29.02%; /* #0e6f86 */
+    --mark-finger: 0.75; /* 3.27:1 on the tile (.6 is only 2.51:1) */
   }
+}
+
+/* Inner finger of the brand mark: quieter than the claw, tokenised per theme. */
+.chela-mark-finger {
+  stroke-opacity: var(--mark-finger);
 }
 
 html,

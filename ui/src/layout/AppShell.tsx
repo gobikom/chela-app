@@ -10,6 +10,7 @@ import { ShortcutsSheet, ShortcutsSheetProvider } from "./ShortcutsSheet";
 import { glyphs, matchKey, shortcut } from "./shortcuts";
 import { Settings, type SettingsTab } from "./Settings";
 import { SafetyProvider } from "./safety";
+import { ChelaMark } from "../ui/ChelaMark";
 import { Icon, type IconName } from "../ui/icons";
 import { useOnline } from "./online";
 import { TipButton } from "../ui/Tooltip";
@@ -218,7 +219,7 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
       {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
       <button type="button" data-brand onClick={() => show("tasks")}
         className="flex min-h-[30px] items-center gap-2 rounded-lg pe-2.5 font-bold tracking-[-0.02em] hover:text-fg">
-        <span aria-hidden="true" className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-[7px] bg-accent font-mono text-icon-13 font-extrabold text-accent-fg">❯</span>
+        <ChelaMark size={22} />
         <span>{t("app.title")}</span>
         <span className="sr-only">{`, ${t("rail.tasks")}`}</span>
       </button>

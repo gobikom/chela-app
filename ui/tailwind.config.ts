@@ -32,8 +32,6 @@ export default {
       30: scaled(30),
       // Decorative glyphs are icons, not text labels (the fixed-size exception to U8).
       "icon-10": "10px",
-      "icon-13": "13px",
-      "icon-30": "30px",
     },
     extend: {
       colors: {
@@ -62,6 +60,8 @@ export default {
         warn: "hsl(var(--warn))",
         bad: "hsl(var(--bad))",
         ok: "hsl(var(--ok))",
+        "mark-tile": "hsl(var(--mark-tile))",
+        "mark-ink": "hsl(var(--mark-ink))",
       },
       // Deliberately overrides `rounded-md` everywhere to the theme radius (10px), so no per-file churn.
       boxShadow: { seg: "var(--seg-shadow)" },
