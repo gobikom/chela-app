@@ -233,6 +233,29 @@ body:lang(zh-Hans) {
   .seg-option[aria-pressed="true"] {
     border-color: Highlight;
   }
+  [role="tab"].page-tab {
+    border-bottom-color: Canvas;
+  }
+  [role="tab"].page-tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
+  }
+  /* Notification switch: authored fills are dropped, so track and thumb take system colours. Off = ButtonFace track with a
+     ButtonText outline and thumb; on = Highlight track with a HighlightText thumb (the thumb also moves). */
+  .switch-track {
+    forced-color-adjust: none;
+    background-color: ButtonFace !important;
+    border-color: ButtonText !important;
+  }
+  .switch-track::after {
+    background-color: ButtonText !important;
+  }
+  input:checked + .switch-track {
+    background-color: Highlight !important;
+    border-color: Highlight !important;
+  }
+  input:checked + .switch-track::after {
+    background-color: HighlightText !important;
+  }
   [role="tab"].task-tab {
     border-bottom-color: transparent;
   }
