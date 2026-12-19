@@ -41,6 +41,8 @@
       'chela.none': 'chela not chosen yet',
       'chela.name': 'chela',
       'chela.choose': 'Choose…',
+      'chela.hidden_hint_mac': 'chela is often in a hidden folder (its name starts with a dot). In the file window, press ⌘⇧. (Command-Shift-Period) to show hidden folders.',
+      'chela.hidden_hint_linux': 'chela is often in a hidden folder (its name starts with a dot). In the file window, press Ctrl+H to show hidden folders.',
       'chela.ok': 'Found it, and it works. Is this the right one? If not, choose another.',
       'chela.not_found': 'We couldn’t find chela. Please choose it yourself. It is often in a folder named “bin”.',
       'chela.unsupported': 'This version of chela doesn’t work with chela-app. Update chela, then choose it again.',
@@ -142,6 +144,8 @@
       'chela.none': 'ยังไม่ได้เลือก chela',
       'chela.name': 'chela',
       'chela.choose': 'เลือกเอง…',
+      'chela.hidden_hint_mac': 'chela มักอยู่ในโฟลเดอร์ที่ซ่อนอยู่ (ชื่อขึ้นต้นด้วยจุด) ในหน้าต่างเลือกไฟล์ กด ⌘⇧. (Command-Shift-จุด) เพื่อแสดงโฟลเดอร์ที่ซ่อนอยู่',
+      'chela.hidden_hint_linux': 'chela มักอยู่ในโฟลเดอร์ที่ซ่อนอยู่ (ชื่อขึ้นต้นด้วยจุด) ในหน้าต่างเลือกไฟล์ กด Ctrl+H เพื่อแสดงโฟลเดอร์ที่ซ่อนอยู่',
       'chela.ok': 'พบแล้วและใช้งานได้ ใช่ตัวนี้ไหม ถ้าไม่ใช่ กด “เลือกเอง”',
       'chela.not_found': 'หา chela ไม่พบ กรุณาเลือกเอง มักอยู่ในโฟลเดอร์ชื่อ “bin”',
       'chela.unsupported': 'chela รุ่นนี้ใช้กับ chela-app ไม่ได้ กรุณาอัปเดต chela แล้วเลือกใหม่',
@@ -773,8 +777,16 @@
     var el = $(which + '-wait');
     el.hidden = !wait;
     setText(which + '-wait', wait ? t('picker.wait') : '');
-    if (wait) $(which + '-pick').setAttribute('aria-describedby', which + '-wait');
+    // The chela button is also described by the show-hidden-folders hint (#366).
+    var hint = which === 'chela' ? ' chela-hidden-hint' : '';
+    if (wait) $(which + '-pick').setAttribute('aria-describedby', which + '-wait' + hint);
+    else if (hint) $(which + '-pick').setAttribute('aria-describedby', 'chela-hidden-hint');
     else $(which + '-pick').removeAttribute('aria-describedby');
+  }
+
+  /** The platform's shortcut for showing hidden folders in the file window: chela often sits in one (#366). */
+  function hiddenHintKey() {
+    return /Mac/i.test(navigator.platform || '') ? 'chela.hidden_hint_mac' : 'chela.hidden_hint_linux';
   }
 
   function renderForm() {
@@ -797,6 +809,7 @@
       else setMsg('chela-msg', '');
     }
     setText('chela-pick', t('chela.choose'));
+    setText('chela-hidden-hint', t(hiddenHintKey()));
     // The name starts with the visible text (WCAG 2.5.3), then says what is chosen.
     $('chela-pick').setAttribute('aria-label', t('chela.choose') + ' ' + t('chela.label'));
     renderWait('chela');
