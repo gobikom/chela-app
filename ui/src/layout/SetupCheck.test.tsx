@@ -251,6 +251,15 @@ it("Check again runs the host recheck, announces the result and ignores a second
   expect(panel().getByRole("button", { name: "Check again" })).not.toHaveAttribute("aria-disabled", "true");
 });
 
+it("the Check again result region exists, empty and not display:none, before any result (so it is announced)", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
+  const view = await settings(withChecks);
+  await view.user.click(screen.getByRole("tab", { name: "Setup check" }));
+  const regions = panel().getAllByRole("status").filter((region) => region.textContent === "" && region.closest("div")?.querySelector("button"));
+  expect(regions.length).toBeGreaterThan(0);
+  for (const region of regions) expect(region.className).not.toMatch(/(^|\s)(empty:)?hidden(\s|$)/);
+});
+
 it("a failed Check again says so in fixed words and can be retried", async () => {
   const invoke = vi.fn((command: string) => command === "recheck_setup" ? Promise.reject("failed") : Promise.resolve(null));
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });

@@ -59,6 +59,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  // What the form may do now, read after the folder dialog closes: the props can change while it is open.
+  const live = useRef({ blocked, saving });
+  live.current = { blocked, saving };
   const [name, setName] = useState(bot?.name ?? preset?.name ?? "");
   const [emoji, setEmoji] = useState(bot?.emoji ?? preset?.emoji ?? BOT_EMOJI[0]);
   const [role, setRole] = useState(preset?.role ?? "");
@@ -108,7 +111,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     if (waiting || picking) return;
     setPickError(null);
     setPicking(true);
-    const picked = await pickFolder();
+    const picked = await pickFolder(t("bots.choose_folder_title"));
     setPicking(false);
     recheckWait();
     if (picked.kind === "picked") { setFolder(picked.path); setErrors((all) => ({ ...all, folder: undefined })); }
@@ -150,7 +153,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   async function pickThenCreate() {
     setPickError(null);
     setPicking(true);
-    const picked = await pickFolder();
+    const picked = await pickFolder(t("bots.choose_folder_title"));
     setPicking(false);
     recheckWait();
     if (picked.kind === "picked") {
@@ -159,7 +162,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
       setErrors(found);
       const first = FIELDS.find((field) => found[field]);
       if (first) dialog.current?.querySelector<HTMLElement>(`[data-field="${first}"]`)?.focus();
-      else finish(picked.path);
+      // The form may have been blocked or started saving while the dialog was open: nothing is created then.
+      else if (live.current.blocked === null && !live.current.saving) finish(picked.path);
       return;
     }
     if (picked.kind === "failed") setPickError(PICKER_FAILED);

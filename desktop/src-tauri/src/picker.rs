@@ -203,18 +203,39 @@ fn absolute_utf8(path: tauri_plugin_dialog::FilePath) -> Option<String> {
 /// `Err(FAILED)`: refused or the picker failed; logged with fixed text only, so the page can tell
 /// the person instead of looking like a cancel.
 #[tauri::command]
-pub async fn pick_folder(window: WebviewWindow) -> Result<Option<String>, &'static str> {
+pub async fn pick_folder(
+    window: WebviewWindow,
+    title: Option<String>,
+) -> Result<Option<String>, &'static str> {
     let url = window.url().ok();
     if let Err(why) = authorize(window.label(), url.as_ref(), granted()) {
         crate::stop_log::warning(format!("chela-app: folder picker refused ({why:?})\n"));
         return Err(FAILED);
     }
-    open(window, Picker::ChatFolder, Dialog::Folder).await
+    // The page sends the text of one fixed i18n key, never a value: still bounded and checked here.
+    let title = match title {
+        None => None,
+        Some(title) if title_ok(&title) => Some(title),
+        Some(_) => {
+            crate::stop_log::warning("chela-app: folder picker refused (title)\n".into());
+            return Err(FAILED);
+        }
+    };
+    open(window, Picker::ChatFolder, Dialog::Folder(title)).await
+}
+
+/// The longest dialog title the chat page may ask for, in bytes.
+pub(crate) const MAX_TITLE: usize = 120;
+
+/// A dialog title the page may set: not empty, short, one line, no control or format characters.
+pub(crate) fn title_ok(title: &str) -> bool {
+    !title.trim().is_empty() && title.len() <= MAX_TITLE && !chela_bridge::folder::spoofable(title)
 }
 
 /// What [`open`] asks the system for.
 pub(crate) enum Dialog {
-    Folder,
+    /// A folder, with the window's title when it has one.
+    Folder(Option<String>),
     /// One file, starting in this folder when it is given.
     File(Option<std::path::PathBuf>),
 }
@@ -236,7 +257,8 @@ pub(crate) async fn open(
         let _guard = guard; // released when the dialog returns
         let dialog = app.dialog().file().set_parent(&window);
         match what {
-            Dialog::Folder => dialog.blocking_pick_folder(),
+            Dialog::Folder(None) => dialog.blocking_pick_folder(),
+            Dialog::Folder(Some(title)) => dialog.set_title(title).blocking_pick_folder(),
             Dialog::File(start) => match start {
                 Some(dir) => dialog.set_directory(dir).blocking_pick_file(),
                 None => dialog.blocking_pick_file(),
@@ -419,6 +441,17 @@ mod tests {
             );
         }
         assert_eq!(COOLDOWN, Duration::from_millis(750));
+    }
+
+    #[test]
+    fn a_dialog_title_is_short_one_line_text_only() {
+        assert!(title_ok("Choose the folder this bot works in"));
+        assert!(title_ok("เลือกโฟลเดอร์ที่บอทนี้ทำงาน"));
+        for bad in ["", "  ", "two\nlines", "rtl\u{202E}x", "zero\u{200B}w"] {
+            assert!(!title_ok(bad), "{bad:?}");
+        }
+        assert!(!title_ok(&"a".repeat(MAX_TITLE + 1)));
+        assert!(title_ok(&"a".repeat(MAX_TITLE)));
     }
 
     #[test]

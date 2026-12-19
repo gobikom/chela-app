@@ -41,12 +41,12 @@ export function resetPickerWait(): void {
   lastReturned = null;
 }
 
-/** Opens the native folder dialog. */
-export async function pickFolder(): Promise<PickResult> {
+/** Opens the native folder dialog. `title`: the text of one fixed i18n key for the dialog's window (never a value); the desktop checks it again. */
+export async function pickFolder(title?: string): Promise<PickResult> {
   const tauri = internals();
   if (!tauri?.invoke) return { kind: "failed" };
   try {
-    const picked = await tauri.invoke("pick_folder");
+    const picked = await (title === undefined ? tauri.invoke("pick_folder") : tauri.invoke("pick_folder", { title }));
     lastReturned = Date.now();
     if (picked === null) return { kind: "cancelled" };
     return typeof picked === "string" && picked !== "" ? { kind: "picked", path: picked } : { kind: "failed" };

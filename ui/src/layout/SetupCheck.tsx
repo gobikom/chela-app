@@ -73,7 +73,8 @@ export function SetupCheck({ check, status, pending, onOpenAi }: {
           <Button variant="ghost" aria-disabled={again === "busy"} onClick={checkAgain}>
             {t(again === "busy" ? "setup_check.checking_again" : "setup_check.check_again")}
           </Button>
-          <p role="status" className="text-13 text-muted empty:hidden">
+          {/* In the accessibility tree from the first render (hidden by sight only while empty), so the result is announced. */}
+          <p role="status" className="text-13 text-muted empty:sr-only">
             {again === "done" ? t("setup_check.checked_again") : again === "failed" ? t("setup_check.check_again_failed") : ""}
           </p>
         </div>

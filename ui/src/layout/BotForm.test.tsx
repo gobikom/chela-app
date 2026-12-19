@@ -1,11 +1,12 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { resetPickerWait } from "../bridge/desktop";
 import { plusButton } from "../test/header";
+import { BotForm } from "./BotForm";
 import { BOT, BOT_TWO, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
@@ -262,6 +263,8 @@ it("#366: with the native picker, Create without a folder opens the dialog and a
   await user.click(send());
   await waitFor(() => expect(sent("bots")).toHaveLength(1));
   expect(invoke.mock.calls.filter(([command]) => command === "pick_folder")).toHaveLength(1);
+  // The dialog says what it asks for, from one fixed i18n key.
+  expect(invoke).toHaveBeenCalledWith("pick_folder", { title: en["bots.choose_folder_title"] });
   expect(within(dialog()).queryByText(en["bots.folder_required"])).toBeNull();
   const list = sent("bots")[0]!.bots as { folder: string }[];
   expect(list[0]!.folder).toBe("/Users/a/Accounts");
@@ -299,4 +302,24 @@ it("#366: a failed folder dialog shows the fixed picker text and creates nothing
   await user.click(send());
   expect(await within(dialog()).findByText(en["newtask.picker_failed"])).toBeVisible();
   expect(sent("bots")).toHaveLength(0);
+});
+
+it("#366: a form that became blocked or started saving while the dialog was open creates nothing", async () => {
+  for (const change of [{ blocked: "home.full" }, { saving: true }]) {
+    let resolve!: (path: string) => void;
+    const invoke = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    const onSubmit = vi.fn();
+    const props = { mode: "new" as const, preset: { name: "Accounting bot", role: "Sort receipts" }, onSubmit, onCancel: () => {} };
+    const view = render(<BotForm {...props} />);
+    await userEvent.setup().click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalled());
+    view.rerender(<BotForm {...props} {...change} />);
+    await act(async () => { resolve("/Users/a/Accounts"); });
+    await waitFor(() => expect(document.querySelector("[data-bot-folder]")).toHaveTextContent("Accounts"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    cleanup();
+    vi.unstubAllGlobals();
+    resetPickerWait(); // the next round opens the dialog again
+  }
 });
