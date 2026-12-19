@@ -72,7 +72,7 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
           <button type="button" data-error-action="new-task" aria-disabled={startingReason !== null || undefined}
             aria-describedby={startingReason !== null ? `${id}-starting` : undefined}
             onClick={() => { if (startingReason === null) onNewTask?.(); }}
-            className="min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
+            className="min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
             {t("err.new_task")}
           </button>
           {startingReason !== null && <span id={`${id}-starting`} className="text-xs text-muted">{startingReason}</span>}

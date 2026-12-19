@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
 
 export const COPY_FEEDBACK_MS = 2000;
@@ -38,11 +39,10 @@ export function CopyButton({ label, getText, beginCopy, icon }: {
   }
 
   return (
-    <button type="button" aria-label={copied ? t("copy.copied") : label} onClick={() => void copy()}
-      className={icon ? "inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-line bg-ctl px-2 py-1 text-xs font-semibold text-fg hover:bg-card"
-        : "rounded-md border border-control bg-raised px-2 py-1 text-xs font-semibold text-fg motion-safe:transition-colors hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"}>
+    <Button variant="ghost" size="sm" aria-label={copied ? t("copy.copied") : label} onClick={() => void copy()}
+      className={icon ? "shrink-0 gap-1.5" : undefined}>
       {icon && <Icon name="copy" size={14} />}
       {copied ? t("copy.copied") : label}
-    </button>
+    </Button>
   );
 }

@@ -91,7 +91,7 @@ describe("LanguageSwitch", () => {
     const labels = within(screen.getByRole("radiogroup", { name: "Language / ภาษา" })).getAllByRole<HTMLInputElement>("radio").map((radio) => radio.closest("label")!);
     expect(labels).toHaveLength(4);
     for (const label of labels) {
-      expect(label.className.split(/\s+/)).toContain("motion-safe:transition-[border-color,box-shadow]");
+      expect(label.className.split(/\s+/)).toContain("motion-safe:transition-[border-color]");
       expect(label.className).not.toMatch(/transition-(all|colors)|transition-\[[^\]]*background/);
     }
   });

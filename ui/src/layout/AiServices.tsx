@@ -7,6 +7,7 @@ import { LOGIN_COMMAND } from "./login-command";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { usePreferences } from "./preferences";
 import { CARD } from "./screen";
+import { Select } from "../ui/Select";
 
 
 /** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
@@ -171,7 +172,7 @@ function ModelDefault() {
             <span id={hint} className="text-13 text-muted">{t(choice.canChoose ? "ai.new_tasks_hint" : "ai.model_single")}</span>
           </div>
           {choice.canChoose ? (
-            <select
+            <Select
               id={id}
               aria-describedby={hint}
               value={choice.selected?.id ?? ""}
@@ -179,10 +180,9 @@ function ModelDefault() {
                 choice.select(event.target.value);
                 preferences?.change({ model: event.target.value });
               }}
-              className="min-h-[36px] w-auto min-w-[300px] max-w-full appearance-none rounded-[10px] border border-control bg-ctl bg-[linear-gradient(45deg,transparent_50%,hsl(var(--muted))_50%),linear-gradient(135deg,hsl(var(--muted))_50%,transparent_50%)] bg-[length:5px_5px] bg-[position:calc(100%-16px)_50%,calc(100%-11px)_50%] bg-no-repeat py-2 pl-3 pr-[30px] text-sm text-fg hover:bg-ctl-h"
-            >
+              wrapperClassName="min-w-[300px]">
               {choice.models.map((m) => <option key={m.id} value={m.id} title={m.id}>{label(m)}</option>)}
-            </select>
+            </Select>
           ) : (
             <span id={id} className="min-w-0 font-semibold [overflow-wrap:anywhere]">{choice.models[0] !== undefined && label(choice.models[0])}</span>
           )}

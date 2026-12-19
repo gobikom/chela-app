@@ -69,7 +69,7 @@ export function NotificationsRow() {
         <p id={lineId} role="status" className="m-0 text-13 text-muted empty:sr-only">
           {line && t(line.kind === "attempted" ? (line.settings ? "settings.notifications_test_attempted_settings" : "settings.notifications_test_attempted") : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
         </p>
-        {line?.settings && <div className="mt-1.5"><Button variant="ghost" className="!px-3 !py-1 !text-13 !font-medium" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
+        {line?.settings && <div className="mt-1.5"><Button variant="ghost" size="sm" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
       </div>
       <label className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
         <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}

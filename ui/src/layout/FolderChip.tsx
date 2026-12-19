@@ -11,9 +11,9 @@ import { usePickerWait } from "./usePickerWait";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
-export const CHIP_GROUP = "inline-flex min-h-[30px] max-w-full items-center rounded-[9px] border border-line2 bg-bg";
+export const CHIP_GROUP = "inline-flex min-h-[30px] max-w-full items-center rounded-md border border-line2 bg-bg";
 const CHIP_BUTTON = "inline-flex min-h-[28px] max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-lg px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
-const OPTION = "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";
+const OPTION = "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-13 text-fg hover:bg-ctl-h focus-visible:-outline-offset-2";
 const NOTE = "px-2.5 py-1 text-xs text-muted";
 const HEADING = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";
 const KEY_SAFETY: Record<SafetyChoice, { title: string; desc: string }> = {
@@ -189,9 +189,9 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                     event.preventDefault();
                     applyTyped();
                   }}
-                  className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-control bg-bg px-2.5 text-13 text-fg placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" />
+                  className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-control bg-bg px-2.5 text-13 text-fg placeholder:text-muted" />
                 <button type="button" onClick={applyTyped}
-                  className="min-h-[32px] shrink-0 rounded-lg border border-control bg-ctl px-2.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
+                  className="min-h-[32px] shrink-0 rounded-lg border border-control bg-ctl px-2.5 text-13 font-semibold text-fg hover:bg-ctl-h">
                   {t("ctx.use_path")}
                 </button>
               </div>

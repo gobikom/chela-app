@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { useChangesRegistry, useSection } from "./AppShell";
 import { Icon } from "../ui/icons";
+import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
 import { usePaletteTasks } from "./Palette";
 import { StatusIcon, useStateLabel, useTabTitle, useTaskReport } from "./TaskStatus";
@@ -29,12 +30,12 @@ export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
   usePaletteTasks([{ id: "cli", title, titleDetail: folder, state: words, select: () => { show("tasks"); setTimeout(() => document.getElementById(CLI_TAB)?.focus(), 0); } }]);
   const content = (
     <>
-      <div role="tablist" aria-label={t("tabs.label")} className="flex min-w-0 gap-1">
+      <div role="tablist" aria-label={t("tabs.label")} className={`flex min-w-0 gap-1 ${TASK_TAB_LIST}`}>
         <button role="tab" type="button" id={CLI_TAB} aria-controls={CLI_PANEL}
           aria-selected={visible} title={`${title} — ${words}`} onClick={() => show("tasks")}
-          className={`flex min-h-[34px] max-w-[230px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[9px] px-3 text-13 font-medium hover:bg-ctl hover:text-fg ${visible ? "bg-ctl-h text-fg shadow-[inset_0_-2px_0_hsl(var(--accent))]" : "text-muted"}`}>
+          className={taskTabClass(visible)}>
           <StatusIcon state={report.state} />
-          <span className="min-w-0 truncate">{title}</span>
+          <span className="page-tab-label min-w-0 truncate" data-label={title}>{title}</span>
           {report.state === "starting" && <span aria-hidden="true" className="shrink-0 text-11 text-muted">{words}</span>}
           <span className="sr-only">{`, ${words}`}</span>
         </button>

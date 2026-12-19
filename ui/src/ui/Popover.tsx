@@ -68,7 +68,7 @@ export function Popover({ anchor, label, onClose, width = 340, escapeScope = "do
   if (!anchor) return null;
   return createPortal(
     <div ref={box} role="dialog" aria-label={label} style={{ ...style, width }}
-      className="fixed z-50 flex flex-col gap-px overflow-auto rounded-[14px] border border-line2 bg-raised p-1.5 shadow-[0_16px_40px_rgba(0,0,0,.6)]">
+      className="fixed z-50 flex flex-col gap-px overflow-auto rounded-xl border border-line2 bg-raised p-1.5 shadow-[0_16px_40px_rgba(0,0,0,.6)]">
       {children}
     </div>,
     document.body,
