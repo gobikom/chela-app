@@ -33,6 +33,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         }],
         default_model: Some("glm-5.2"),
         preferences: None,
+        bots: None,
         setup_check: None,
     })
     .unwrap();
@@ -61,6 +62,7 @@ fn setup_check_absent_preserves_snapshot_bytes() {
         models: vec![],
         default_model: None,
         preferences: None,
+        bots: None,
         setup_check: None,
     };
     assert_eq!(
@@ -1078,6 +1080,10 @@ async fn dispatched_command(owner: &Owner) -> Command {
             text_size: *text_size,
             notifications: *notifications,
         },
+        Command::Bots { request, bots } => Command::Bots {
+            request: request.clone(),
+            bots: bots.clone(),
+        },
     };
     assert!(work.complete(Disposition::Accepted));
     command
@@ -1307,6 +1313,29 @@ async fn a_snapshot_over_the_recent_folder_budget_is_never_written() {
     client.closed().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_with_an_invalid_bots_list_is_never_written() {
+    let good: crate::bots::Bot = serde_json::from_value(bot_json("ok")).unwrap();
+    let mut bad = good.clone();
+    bad.id = "Bad Id".into();
+    let seven: Vec<_> = (0..=crate::bots::MAX_BOTS)
+        .map(|i| crate::bots::Bot {
+            id: format!("b{i}"),
+            ..good.clone()
+        })
+        .collect();
+    for bots in [
+        vec![good.clone(), bad],
+        vec![good.clone(), good.clone()],
+        seven,
+    ] {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let client = Client::start(&transport, false);
+        assert!(owner.publish(with_bots(bots)));
+        client.closed().await;
+    }
+}
+
 fn fixture(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../contract/fixtures")
@@ -1388,6 +1417,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         models: entries,
         default_model: catalog.default_model().map(ModelId::as_str),
         preferences: None,
+        bots: None,
         setup_check: None,
     };
     assert_eq!(
@@ -1407,6 +1437,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         models: Vec::new(),
         default_model: None,
         preferences: None,
+        bots: None,
         setup_check: None,
     };
     assert_eq!(
@@ -1480,6 +1511,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         models: entries,
         default_model: catalog.default_model().map(ModelId::as_str),
         preferences: Some(PreferencesEntry::from(&preferences)),
+        bots: None,
         setup_check: None,
     };
     assert_eq!(
@@ -2019,4 +2051,126 @@ async fn the_snapshot_hides_a_saved_sandbox_the_carrier_would_refuse() {
     assert_eq!(client.next().await, expected);
     owner.close();
     client.closed().await;
+}
+
+fn bot_json(id: &str) -> Value {
+    json!({"id":id,"name":"Accounting bot","emoji":"🧾","folder":"~/Accounts","model":null})
+}
+
+fn with_bots(bots: Vec<crate::bots::Bot>) -> Snapshot {
+    Snapshot {
+        bots: Some(bots),
+        ..Snapshot::default()
+    }
+}
+
+/// B3: a valid list reaches the owner as a typed command with its own result, and a snapshot
+/// carrying bots echoes them (frame key `bots`).
+#[tokio::test]
+async fn a_bots_command_reaches_the_owner_and_gets_its_own_result() {
+    let stored: crate::bots::Bot = serde_json::from_value(bot_json("old")).unwrap();
+    let (owner, transport) = manager_owner::channel(with_bots(vec![stored]));
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    let mut frame = empty();
+    frame["bots"] = json!([bot_json("old")]);
+    assert_eq!(client.next().await, frame);
+    let command = json!({"type":"bots","request":ID,"bots":[bot_json("one"),bot_json("two")]});
+    client
+        .input
+        .send(Message::text(command.to_string()))
+        .unwrap();
+    let Command::Bots { request, bots } = dispatched_command(&owner).await else {
+        panic!("bots expected")
+    };
+    assert_eq!(request, WireId::from(7));
+    assert_eq!(bots.len(), 2);
+    assert_eq!(
+        client.next().await,
+        json!({"type":"result","operation":"bots","id":ID,"disposition":"accepted"})
+    );
+    owner.close();
+}
+
+/// B1 + B2: one bad entry refuses the whole command; no store (`bots: None`) refuses every
+/// command; neither reaches the owner and the reason is the fixed `invalid`.
+#[tokio::test]
+async fn a_bots_command_with_a_bad_entry_or_no_store_is_refused_whole() {
+    let mut bad_emoji = bot_json("bad");
+    bad_emoji["emoji"] = json!("😀");
+    let mut spoof = bot_json("spoof");
+    spoof["name"] = json!("a\u{202e}b");
+    let mut extra = bot_json("extra");
+    extra["role"] = json!("x");
+    let mut no_model = bot_json("nomodel");
+    no_model.as_object_mut().unwrap().remove("model");
+    let seven: Vec<Value> = (0..7).map(|i| bot_json(&format!("b{i}"))).collect();
+    let cases = [
+        (true, vec![bot_json("ok"), bad_emoji]),
+        (true, vec![bot_json("ok"), spoof]),
+        (true, vec![bot_json("ok"), extra]),
+        (true, vec![bot_json("ok"), no_model]),
+        (true, vec![bot_json("dup"), bot_json("dup")]),
+        (true, seven),
+        (false, vec![bot_json("ok")]),
+        (false, vec![]),
+    ];
+    for (store, bots) in cases {
+        let snapshot = if store {
+            with_bots(vec![])
+        } else {
+            Snapshot::default()
+        };
+        let (owner, transport) = manager_owner::channel(snapshot);
+        let mut client = Client::start_checked(&transport, host(true), |_| {});
+        client.next().await;
+        let frame = json!({"type":"bots","request":ID,"bots":bots});
+        assert_eq!(
+            create_reply(&mut client, &frame).await,
+            json!({"type":"rejected","reason":"invalid"}),
+            "store={store}"
+        );
+        assert!(owner.try_dispatch().is_none());
+        owner.close();
+    }
+}
+
+/// A host without a bot store keeps its frame unchanged: the `bots` key is left out.
+#[test]
+fn bots_snapshot_key_is_absent_without_a_store() {
+    let snapshot = Event::Snapshot {
+        tasks: &[],
+        failed: None,
+        recent_folders: &[],
+        sandbox_choice: false,
+        models: vec![],
+        default_model: None,
+        preferences: None,
+        bots: None,
+        setup_check: None,
+    };
+    assert!(!serde_json::to_string(&snapshot).unwrap().contains("bots"));
+}
+
+/// The worst `bots` command (six bots with a maximal, fully escaped folder, widest name and model)
+/// fits `MAX_MESSAGE`, and passes the carrier's own check.
+#[test]
+fn the_worst_bots_command_fits_the_message_limit() {
+    let bots: Vec<Value> = (0..crate::bots::MAX_BOTS)
+        .map(|i| {
+            json!({
+                "id": format!("{i}{}", "a".repeat(crate::bots::MAX_BOT_ID_BYTES - 1)),
+                "name": "𝒜".repeat(crate::bots::MAX_BOT_NAME_CHARS),
+                "emoji": "🗂️",
+                "folder": "\\\"".repeat(512),
+                "model": "m".repeat(crate::models::MAX_MODEL_BYTES),
+            })
+        })
+        .collect();
+    let text = json!({"type":"bots","request":ID,"bots":bots}).to_string();
+    assert!(text.len() <= MAX_MESSAGE, "{}", text.len());
+    let wire: WireCommand = serde_json::from_str(&text).unwrap();
+    assert!(matches!(
+        check(wire, true, &with_bots(vec![])),
+        Ok(Checked::Ready(Command::Bots { .. }))
+    ));
 }

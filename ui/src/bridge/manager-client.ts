@@ -1,7 +1,7 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
 import {
-  managementEvent, managementSocket, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
+  managementEvent, managementSocket, type Bot, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
   type SetupCheck, type TaskId,
 } from "./management";
 
@@ -23,6 +23,8 @@ export type SavedPreferences = Omit<Preferences, "modelReset" | "firstRun">;
  * (no `preferences` in the snapshot). "offline": no ready socket, or the socket failed while sending.
  */
 export type SaveResult = "sent" | "busy" | "unsupported" | "offline";
+/** How the last bots save ended; kept apart from `outcome` and `preferenceOutcome` like a preferences save. */
+export type BotsOutcome = PreferenceOutcome;
 export type ManagementState = {
   tasks: ManagedTask[];
   status: "connecting" | "ready" | "closed" | "failed";
@@ -30,6 +32,8 @@ export type ManagementState = {
   inFlight: boolean;
   /** A preferences save is waiting for its result. Kept apart from `inFlight`, so a save never reads as a create result. */
   saving: boolean;
+  /** A bots save is waiting for its result. */
+  savingBots?: boolean;
   outcome: Outcome | null;
   /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable`. For debugging only; never shown. */
   code?: RejectedReason;
@@ -45,22 +49,27 @@ export type ManagementState = {
   defaultModel: string | null;
   /** The host's remembered choices; null or absent when the host cannot save them. */
   preferences?: Preferences | null;
+  /** The stored bot profiles; null or absent when the host cannot save them (then no bots UI). */
+  bots?: Bot[] | null;
   /** The latest published launch diagnostics; undefined until the session's first snapshot. */
   setupCheck?: SetupCheck | null;
   /** The management socket is open but has not received its first snapshot. */
   firstSnapshotPending: boolean;
   /** The last preferences save's outcome; null while one is in flight or before any. */
   preferenceOutcome?: PreferenceOutcome | null;
+  /** The last bots save's outcome; null while one is in flight or before any. */
+  botsOutcome?: BotsOutcome | null;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
-type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "preferenceOutcome">;
+type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "preferenceOutcome" | "botsOutcome">;
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
 /** `onRequest` is called with the create's request id just before it is sent, so the caller can match the task row that carries it (`ManagedTask.request`). */
 export type CreateOptions = { folder: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void };
 type Command =
   | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string }
   | { type: "close"; task: TaskId }
+  | { type: "bots"; request: string; bots: Bot[] }
   | ({ type: "preferences"; request: string; text_size: SavedPreferences["textSize"] } & Omit<SavedPreferences, "textSize">);
 type Options = {
   token: string;
@@ -118,10 +127,15 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     clearTimeout(stable);
     clearTimeout(response);
     const saving = pending?.type === "preferences";
-    const outcome = pending && !saving ? "unknown" : state.outcome;
+    const savingBots = pending?.type === "bots";
+    const outcome = pending && !saving && !savingBots ? "unknown" : state.outcome;
     const preferenceOutcome = saving ? "unknown" : state.preferenceOutcome;
+    const botsOutcome = savingBots ? "unknown" : state.botsOutcome;
     pending = null;
-    const closed = { firstSnapshotPending: false, inFlight: false, saving: false, pendingClose: undefined, outcome, preferenceOutcome, ...failure };
+    const closed = {
+      firstSnapshotPending: false, inFlight: false, saving: false, savingBots: false, pendingClose: undefined, outcome,
+      preferenceOutcome, botsOutcome, ...failure,
+    };
     if (attempts >= MAX_ATTEMPTS) {
       publish({ status: "failed", ...closed });
       return;
@@ -184,7 +198,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
-          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences,
+          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, bots: event.bots,
           // Launch facts belong to the managed session, not to an individual socket.
           setupCheck: event.setupCheck ?? state.setupCheck ?? null, firstSnapshotPending: false,
         });
@@ -194,6 +208,13 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           saving: false,
           preferenceOutcome: event.type === "result" ? event.disposition : preferenceOutcomeOf(event.reason),
+        });
+      } else if (pending?.type === "bots" && (event.type === "rejected" || matches(pending, event))) {
+        clearTimeout(response);
+        pending = null;
+        publish({
+          savingBots: false,
+          botsOutcome: event.type === "result" ? event.disposition : preferenceOutcomeOf(event.reason),
         });
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);
@@ -216,19 +237,24 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     if (ended || state.status !== "ready" || !socket) return "offline";
     if (pending) return "busy";
     const saving = command.type === "preferences";
+    const savingBots = command.type === "bots";
+    const failed = (outcome: "not_sent" | "unknown"): LinkFailure =>
+      saving ? { preferenceOutcome: outcome } : savingBots ? { botsOutcome: outcome } : { outcome };
     if (socket.readyState !== WebSocket.OPEN) {
-      retire(socket, saving ? { preferenceOutcome: "not_sent" } : { outcome: "not_sent" });
+      retire(socket, failed("not_sent"));
       return "offline";
     }
     try {
       socket.send(JSON.stringify(command));
     } catch {
-      retire(socket, saving ? { preferenceOutcome: "unknown" } : { outcome: "unknown" });
+      retire(socket, failed("unknown"));
       return "offline";
     }
     pending = command;
     awaitResponse(socket);
-    if (saving) {
+    if (savingBots) {
+      publish({ savingBots: true, botsOutcome: null });
+    } else if (saving) {
       publish({ saving: true, preferenceOutcome: null });
     } else {
       publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
@@ -251,6 +277,20 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     return transmit({ type: "preferences", request: newRequest(), language, sandbox, model, theme, text_size: textSize, notifications });
   }
 
+  /** The same shape as `savePreferences`, for the full bot list (replace, not merge). */
+  function saveBots(bots: Bot[]): SaveResult {
+    if (ended) return "offline";
+    if (state.status !== "ready" || !ws) {
+      publish({ botsOutcome: "not_sent" });
+      return "offline";
+    }
+    if (!state.bots) {
+      publish({ botsOutcome: "not_sent" });
+      return "unsupported";
+    }
+    return transmit({ type: "bots", request: newRequest(), bots });
+  }
+
   dial();
   return {
     create: (options?: CreateOptions) => {
@@ -268,6 +308,8 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     closeTask: (task: TaskId) => send({ type: "close", task }),
     /** Sends the full set. Anything but "sent" means nothing went out; see {@link SaveResult}. */
     savePreferences,
+    /** Sends the full bot list. Anything but "sent" means nothing went out; see {@link SaveResult}. */
+    saveBots,
     retry: () => {
       if (ended || state.status !== "failed") return;
       attempts = 0;

@@ -9,6 +9,7 @@ pub use crate::manager_owner::{
 use crate::{
     admission::StartupFailures,
     auth::Guard,
+    bots::{self, Bot},
     folder::{self, FolderError, TaskStart, WorkFolder},
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
     models::{self, Catalog, MAX_MODELS, ModelId, Provider},
@@ -36,13 +37,14 @@ use std::{
 use tokio::time::{self, MissedTickBehavior};
 
 // A create carries a folder of up to `folder::MAX_FOLDER` bytes, which JSON escaping can
-// double; everything else in a command is short and fixed.
-const MAX_MESSAGE: usize = 4096;
+// double; a `bots` command carries up to `bots::MAX_BOTS` of them (~2.5 KiB each); everything else
+// in a command is short and fixed.
+const MAX_MESSAGE: usize = 20480;
 // Tungstenite refuses a frame larger than this, so the snapshot budget below must fit it.
 // Worst case: 32 tasks, 5 recent folders of `folder::MAX_FOLDER` bytes (escaping can double
 // them), `MAX_MODELS` ids of `models::MAX_MODEL_BYTES` (their charset needs no escaping) and the
-// preferences object with one more such id.
-const MAX_WRITE_BUFFER: usize = 16384;
+// preferences object with one more such id, and `bots::MAX_BOTS` bots with a maximal folder.
+const MAX_WRITE_BUFFER: usize = 32768;
 // Each task has two fixed-width IDs and a fixed phase. The native admission
 // limit is smaller; this is the carrier's independent encoding budget.
 const MAX_SNAPSHOT_TASKS: usize = 32;
@@ -76,6 +78,7 @@ enum Operation {
     Create,
     Close,
     Preferences,
+    Bots,
 }
 
 struct Pending {
@@ -90,6 +93,7 @@ impl Pending {
             Command::Create { request, .. } => (Operation::Create, request),
             Command::Close { task } => (Operation::Close, task),
             Command::Preferences { request, .. } => (Operation::Preferences, request),
+            Command::Bots { request, .. } => (Operation::Bots, request),
         };
         Self {
             operation,
@@ -192,6 +196,10 @@ enum Event<'a> {
         /// Absent when the host cannot save choices, so such a host's frame is unchanged.
         #[serde(skip_serializing_if = "Option::is_none")]
         preferences: Option<PreferencesEntry<'a>>,
+        /// Absent when the host cannot save bots (the UI reads absent as no bots), so such a
+        /// host's frame is unchanged.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bots: Option<&'a [Bot]>,
         #[serde(skip_serializing_if = "Option::is_none")]
         setup_check: Option<&'a SetupCheck>,
     },
@@ -297,6 +305,13 @@ fn check(
                 text_size,
                 notifications,
             }));
+        }
+        WireCommand::Bots { request, bots } => {
+            // A host that shows no bots cannot save them; a bad entry refuses the whole list.
+            if snapshot.bots.is_none() || !bots::list_ok(&bots) {
+                return Err("invalid");
+            }
+            return Ok(Checked::Ready(Command::Bots { request, bots }));
         }
         WireCommand::Create {
             request,
@@ -537,6 +552,11 @@ where
                     .iter()
                     .any(|f| f.len() > folder::MAX_FOLDER || folder::spoofable(f))
                 || catalog.len() > MAX_MODELS
+                || view
+                    .snapshot
+                    .bots
+                    .as_deref()
+                    .is_some_and(|b| !bots::list_ok(b))
             {
                 warn_failure("snapshot exceeds the encoding budget", pending.is_some());
                 return;
@@ -566,6 +586,7 @@ where
                     .collect(),
                 default_model: catalog.default_model().map(ModelId::as_str),
                 preferences,
+                bots: view.snapshot.bots.as_deref(),
                 setup_check: view.snapshot.setup_check.as_ref(),
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {

@@ -45,6 +45,7 @@ export type FakeBridge = {
   holdPreviews: boolean;
   releasePreviews: () => void;
 };
+type BotProfile = { id: string; name: string; emoji: string; folder: string; model: string | null };
 type Options = {
   reply?: string;
   /** Desktop first launch: the snapshot carries `preferences.first_run: true` and the launch task is already open. */
@@ -55,6 +56,8 @@ type Options = {
   catalog?: boolean;
   /** An explicit model catalog for the snapshot (the first one is the default); wins over `catalog`. */
   models?: { id: string; provider: string }[];
+  /** The host can save bots (#356): the snapshot carries these bot profiles, and a `bots` command replaces them. */
+  savedBots?: BotProfile[];
   /** Answers each `approval_reply` with its `approval_resolved` at once, the way the bridge does after chela's ack. */
   resolveApprovals?: boolean;
 };
@@ -71,7 +74,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, models, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
   const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, managed: [], hold: false, release: () => {},
@@ -82,23 +85,38 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const created: string[] = [];
   let language: PreferenceLanguage | null = null;
   let notifications: boolean | null = null;
+  let bots: BotProfile[] | undefined = savedBots;
+  /** The tasks the last create/close left, so a bots snapshot does not drop them. */
+  let tasks: object[] = firstRun ? (base.tasks as object[]) : [];
+  let preferencesShown = firstRun || savedPreferences;
+  /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
+  const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
+  /** Every snapshot carries the current bots once the host has a bot store. */
+  const frame = (value: object) => JSON.stringify(bots ? { ...value, bots } : value);
   const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
-    ws.send(JSON.stringify(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
+    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
-      const command = JSON.parse(String(raw)) as { type: string; request?: string; task?: unknown; language?: unknown; notifications?: unknown };
+      const command = JSON.parse(String(raw)) as { type: string; request?: string; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown };
       bridge.managed.push(command);
       if (command.type === "preferences" && command.request) {
         if (command.language === null) language = null;
         else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
         if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
         ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
-        ws.send(JSON.stringify({ ...base, preferences: preferences(false) }));
+        preferencesShown = true;
+        ws.send(frame({ ...base, preferences: preferences(false) }));
+      }
+      if (command.type === "bots" && command.request && Array.isArray(command.bots)) {
+        bots = command.bots as BotProfile[];
+        ws.send(JSON.stringify({ type: "result", operation: "bots", id: command.request, disposition: "accepted" }));
+        ws.send(current());
       }
       if (command.type === "close" && typeof command.task === "string") {
         // Closing the only task: accepted, then a list without it.
         ws.send(JSON.stringify({ type: "result", operation: "close", id: command.task, disposition: "accepted" }));
-        ws.send(JSON.stringify({ ...base, tasks: [] }));
+        tasks = [];
+        ws.send(current());
       }
       if (command.type === "create" && command.request) {
         // The first create makes TASK; a later one makes TASK2 next to it (a distinct id: the deck keys tasks by it).
@@ -106,9 +124,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         created.push(command.request);
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
-          ws.send(JSON.stringify({ ...base, tasks: second
+          tasks = second
             ? [{ task: TASK, request: created[0], phase: "ready" }, { task: TASK2, request: command.request, phase: "ready" }]
-            : [{ task: TASK, request: command.request, phase: "ready" }] }));
+            : [{ task: TASK, request: command.request, phase: "ready" }];
+          ws.send(current());
         };
         if (bridge.hold) bridge.release = () => { bridge.hold = false; answer(); };
         else answer();
