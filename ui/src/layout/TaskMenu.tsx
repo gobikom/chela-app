@@ -63,6 +63,7 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
         aria-label={actionLabel} className={`${control} grid h-8 w-8 place-items-center text-muted`}
         onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></button>
       {panel === "menu" && (
+        <>
         <div ref={menu} id={menuId} role="menu" aria-label={actionLabel} style={position}
           className="fixed z-40 flex w-max min-w-36 flex-col overflow-auto rounded-xl border border-line2 bg-raised p-1 text-sm shadow-lg"
           onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPanel(null); }}
@@ -79,17 +80,16 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
           {item(label?.pinned ? t("tasks.menu.unpin") : t("tasks.menu.pin"), () => { update(id, { pinned: !label?.pinned }); close(); })}
           {onSaveChat && hasChat && item(t("tasks.menu.save_chat"), () => { close(); onSaveChat(); })}
           {onCloseNow && (
-            <>
-              <button type="button" role="menuitem" tabIndex={-1} aria-disabled={closeNowReason !== null} title={closeNowReason ?? undefined}
+            <button type="button" role="menuitem" tabIndex={-1} aria-disabled={closeNowReason !== null} title={closeNowReason ?? undefined}
                 aria-describedby={closeNowReason !== null ? reasonId : undefined}
                 className={`${control} px-3 py-2 text-start ${closeNowReason !== null ? "cursor-not-allowed text-dim opacity-60" : ""}`}
                 onClick={() => { if (closeNowReason !== null) return; close(); onCloseNow(); }}>{t("bots.close_without_notes")}</button>
-              {closeNowReason !== null && <span id={reasonId} className="sr-only">{closeNowReason}</span>}
-            </>
           )}
           {label?.hidden ? item(t("tasks.menu.show"), () => { update(id, { hidden: false }); close(); })
             : hideable(state) && item(t("tasks.menu.hide"), () => { update(id, { hidden: true }); close(); onHide(); })}
         </div>
+        {onCloseNow && closeNowReason !== null && <span id={reasonId} className="sr-only">{closeNowReason}</span>}
+        </>
       )}
       {panel === "rename" && <RenameDialog anchor={button.current} title={title} name={label?.name ?? ""} onClose={() => setPanel(null)}
         onSave={(name) => { update(id, { name }); close(); }} />}

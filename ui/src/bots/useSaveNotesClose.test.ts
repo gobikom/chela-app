@@ -201,7 +201,7 @@ it("I1: a clean end while the gate is shut, then the user sends a prompt: the ga
   act(() => { store.getState().addUser("one more thing", "pending"); });
   expect(view.result.current.saving).toBe(false);
   view.rerender({ closeReason: null });
-  await Promise.resolve();
+  await act(async () => {});
   expect(close).not.toHaveBeenCalled();
 });
 
@@ -214,7 +214,7 @@ it("I1: a turn running when the gate opens does not close", async () => {
   apply({ type: "turn_ended", stop_reason: "done" });
   apply({ type: "turn_started" });
   view.rerender({ closeReason: null });
-  await Promise.resolve();
+  await act(async () => {});
   expect(close).not.toHaveBeenCalled();
   expect(view.result.current.saving).toBe(false);
 });
