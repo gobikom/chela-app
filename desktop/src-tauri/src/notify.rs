@@ -21,7 +21,7 @@
 //! explicit user action, and it is rate-limited ([`TEST_COOLDOWN`]). `open_notification_settings`
 //! opens the macOS Notifications pane through a compile-time URL. Neither can tell whether the
 //! system really shows notices: `notify-rust` on macOS has no authorization query, so the page
-//! only ever says the request was sent (never that notices work).
+//! only ever says a test notice was attempted (never that notices work).
 use serde::Deserialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -95,15 +95,28 @@ pub(crate) const TEST_COOLDOWN: Duration = Duration::from_secs(3);
 /// When the last test notice was requested.
 static LAST_TEST: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// The decision for a test notice: `Ok(settings_link)` it was handed to the OS, and the page may
-/// offer the settings button (macOS only); `Err(NOT_SHOWN)` still cooling; `Err(FAILED)` the OS
-/// refused (fixed log line).
+/// How a test notice ended: a closed set of fixed words, so the page can require one (#366).
+/// `notify-rust` on macOS submits the notice when its handle is dropped and discards the error, so
+/// the best the app can say is that it tried; it can never say the system showed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestOutcome {
+    /// Handed over; the page may not claim more.
+    Attempted,
+    /// Handed over, and the page may offer the system notification settings (macOS).
+    AttemptedSettings,
+    /// The notification service refused the request itself.
+    Unavailable,
+}
+
+/// The decision for a test notice: `Ok(Attempted | AttemptedSettings)` it was handed to the OS,
+/// `Ok(Unavailable)` the OS refused it (fixed log line); `Err(NOT_SHOWN)` still cooling.
 pub(crate) fn decide_test(
     shell: &impl Shell,
     last: &Mutex<Option<Instant>>,
     now: Instant,
     lang: Lang,
-) -> Result<bool, &'static str> {
+) -> Result<TestOutcome, &'static str> {
     {
         let mut last = last
             .lock()
@@ -115,10 +128,11 @@ pub(crate) fn decide_test(
     }
     let (title, body) = test_text(lang);
     match shell.post(title, body.to_owned(), None) {
-        Ok(()) => Ok(cfg!(target_os = "macos")),
+        Ok(()) if cfg!(target_os = "macos") => Ok(TestOutcome::AttemptedSettings),
+        Ok(()) => Ok(TestOutcome::Attempted),
         Err(()) => {
             crate::stop_log::warning("chela-app: a test notification could not be shown\n".into());
-            Err(FAILED)
+            Ok(TestOutcome::Unavailable)
         }
     }
 }
@@ -363,7 +377,10 @@ pub async fn notify_attention(
 
 /// Posts one fixed test notice for the Settings toggle; see the module docs.
 #[tauri::command]
-pub async fn notify_test(window: WebviewWindow, lang: Lang) -> Result<bool, &'static str> {
+pub async fn notify_test(
+    window: WebviewWindow,
+    lang: Lang,
+) -> Result<TestOutcome, &'static str> {
     let url = window.url().ok();
     if let Err(why) =
         crate::picker::authorize(window.label(), url.as_ref(), crate::picker::granted())

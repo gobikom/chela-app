@@ -293,7 +293,11 @@ fn the_test_notice_posts_once_and_a_cooldown_refuses_the_next() {
     let now = Instant::now();
     assert_eq!(
         decide_test(&shell, &last, now, Lang::En),
-        Ok(cfg!(target_os = "macos"))
+        Ok(if cfg!(target_os = "macos") {
+            TestOutcome::AttemptedSettings
+        } else {
+            TestOutcome::Attempted
+        })
     );
     assert_eq!(decide_test(&shell, &last, now, Lang::En), Err(NOT_SHOWN));
     assert_eq!(shell.posted.borrow().len(), 1);
@@ -306,13 +310,29 @@ fn the_test_notice_posts_once_and_a_cooldown_refuses_the_next() {
 }
 
 #[test]
-fn a_refused_test_notice_is_a_fixed_failure() {
+fn a_refused_test_notice_is_the_unavailable_word() {
     let mut shell = Fake::new(true, Ok(false));
     shell.fails = true;
     let last = Mutex::new(None);
     assert_eq!(
         decide_test(&shell, &last, Instant::now(), Lang::Ja),
-        Err(FAILED)
+        Ok(TestOutcome::Unavailable)
     );
     assert!(shell.posted.borrow().is_empty());
+}
+
+#[test]
+fn the_test_outcomes_are_fixed_words() {
+    let words: Vec<_> = [
+        TestOutcome::Attempted,
+        TestOutcome::AttemptedSettings,
+        TestOutcome::Unavailable,
+    ]
+    .iter()
+    .map(|o| serde_json::to_string(o).unwrap())
+    .collect();
+    assert_eq!(
+        words,
+        ["\"attempted\"", "\"attempted_settings\"", "\"unavailable\""]
+    );
 }
