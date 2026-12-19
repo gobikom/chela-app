@@ -337,8 +337,9 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     let dir = tempfile::tempdir().unwrap();
     let (exe, _) = fixture(dir.path());
     // The config folder's place is taken by a file: every save fails.
+    // Missing at start (a clean load); a file takes its place after, so every save fails (#358:
+    // a file that fails to load is never saved over, so the block must come after the start).
     let blocked = dir.path().join("blocked");
-    fs::write(&blocked, b"x").unwrap();
     let managed = Managed::default();
     managed
         .start(
@@ -347,6 +348,7 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
             Some(PreferencesStore::in_dir(&blocked)),
         )
         .unwrap();
+    fs::write(&blocked, b"x").unwrap();
     let life = life();
     let catalog = catalog();
     let other = catalog.get(OTHER).unwrap();
@@ -631,12 +633,85 @@ async fn first_run_only_when_the_file_is_missing() {
         // Left as it was: only a real save replaces it.
         assert_eq!(fs::read(prefs.join(FILE_NAME)).unwrap(), bytes, "{name}");
     }
-    // A folder where the file should be is unreadable, but present: not a first run.
+}
+
+/// #358: a folder where the file should be is unreadable and cannot be backed up, so the session
+/// has no store: nothing is written, the folder stays, and the snapshot has no `preferences` and no
+/// `bots` (no capability is faked). That is not a first run either (the app never nags).
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_file_that_cannot_be_kept_means_no_store_and_no_write() {
+    let dir = tempfile::tempdir().unwrap();
     let taken = dir.path().join("taken");
     fs::create_dir_all(taken.join(FILE_NAME)).unwrap();
-    let (managed, _, shown) = first_preferences(dir.path(), &taken).await;
-    assert_eq!(shown["first_run"], false);
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&taken)),
+        )
+        .unwrap();
+    let mut socket = manage(&managed).await;
+    managed.publish(&life());
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["default_model"].is_string()
+    })
+    .await;
+    assert!(snapshot.get("preferences").is_none(), "{snapshot}");
+    assert!(snapshot.get("bots").is_none(), "{snapshot}");
+    assert_eq!(
+        managed.set_preferences(Some(Language::Th), None, None, None, None, None),
+        Save::Refused
+    );
+    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Refused);
+    assert!(taken.join(FILE_NAME).is_dir());
+    assert!(!taken.join(crate::preferences::BAD_FILE_NAME).exists());
     managed.close_listener();
+}
+
+/// #358 K3/K5 invariant: after an unreadable file, a save replaces `preferences.json` only with a
+/// byte-identical copy kept at `preferences.json.bad`.
+#[tokio::test(flavor = "current_thread")]
+async fn a_save_after_an_unreadable_file_keeps_the_old_bytes_in_the_backup() {
+    let oversized = vec![b' '; crate::preferences::MAX_BYTES + 1];
+    let cases: [(&str, &[u8]); 3] = [
+        ("corrupt", b"not json"),
+        ("array", b"[]"),
+        ("large", &oversized),
+    ];
+    for (name, original) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join(name);
+        fs::create_dir_all(&prefs).unwrap();
+        fs::write(prefs.join(FILE_NAME), original).unwrap();
+        let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
+        assert_eq!(shown["first_run"], false, "{name}");
+        // The copy exists before any save.
+        let bad = prefs.join(crate::preferences::BAD_FILE_NAME);
+        assert_eq!(fs::read(&bad).unwrap(), original, "{name}");
+        assert_eq!(
+            managed.set_preferences(Some(Language::Th), None, None, None, None, None),
+            Save::Written,
+            "{name}"
+        );
+        assert_eq!(
+            managed.set_bots(&[sample_bot("one")]),
+            Save::Written,
+            "{name}"
+        );
+        managed.publish(&life());
+        let snapshot = receive(&mut socket, |v| {
+            v["type"] == "snapshot" && v.get("bots").is_some()
+        })
+        .await;
+        assert_eq!(snapshot["bots"].as_array().map(Vec::len), Some(1), "{name}");
+        assert_eq!(fs::read(&bad).unwrap(), original, "{name}");
+        let now = saved(&prefs);
+        assert_eq!(now["language"], "th", "{name}");
+        assert_eq!(now["bots"].as_array().map(Vec::len), Some(1), "{name}");
+        managed.close_listener();
+    }
 }
 
 /// Item 7 AC3/T5: "Get started" / "Skip" send the current values. A save with unchanged values
@@ -961,8 +1036,9 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
     assert_eq!(saved(&prefs)["bots"].as_array().unwrap().len(), 1);
     managed.close_listener();
 
+    // Missing at start (a clean load); a file takes its place after, so every save fails (#358:
+    // a file that fails to load is never saved over, so the block must come after the start).
     let blocked = dir.path().join("blocked");
-    fs::write(&blocked, b"x").unwrap();
     let managed = Managed::default();
     managed
         .start(
@@ -971,6 +1047,7 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
             Some(PreferencesStore::in_dir(&blocked)),
         )
         .unwrap();
+    fs::write(&blocked, b"x").unwrap();
     assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::MemoryOnly);
     assert_eq!(
         managed.session().as_ref().unwrap().bots,
