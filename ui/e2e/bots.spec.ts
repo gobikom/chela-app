@@ -111,7 +111,9 @@ test("EN: closing a bot task asks it to save notes first, then closes it after t
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
   await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
-  // The first message was answered; the bot task's Close now asks for notes.
+  // Wait for the browser to process the first turn_ended: the prompt count only proves the fake got it.
+  await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   const close = page.locator('[data-task-action="close"]');
   await expect(close).toHaveAttribute("aria-label", "Save notes and close Task 1");
   bridge.holdTurn = true; // keep the notes turn open: the saving state is stable while it is asserted
@@ -119,6 +121,8 @@ test("EN: closing a bot task asks it to save notes first, then closes it after t
   await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(2);
   const prompt = String(bridge.sent.filter((f) => f.type === "managed_prompt")[1]!.text);
   expect(prompt).toContain("memory/latest-handoff.md");
+  // The notes turn is running in the browser (Stop shown) before the not-closed assertion.
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   // The bubble shows the fixed note, never the request itself.
   await expect(page.getByText("Saving notes before closing…").first()).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Saving notes… the task will close when done" })).toBeVisible();

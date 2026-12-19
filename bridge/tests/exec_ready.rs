@@ -28,21 +28,35 @@ fn busy_script_becomes_ready_once_the_writer_closes() {
     Command::new(&path).status().unwrap();
 }
 
+/// Sets the flag on drop, so a panic anywhere (even while spawning threads) still stops forkers.
+struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Writers next to threads that keep forking: no spawn after `write_script` may be busy.
 /// Only discriminating on Linux; elsewhere it passes without the race.
 #[test]
 fn writers_never_hit_etxtbsy_next_to_forkers() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let stop = AtomicBool::new(false);
+    let forks = AtomicUsize::new(0);
     std::thread::scope(|scope| {
+        let _stop_forkers = StopOnDrop(&stop); // unwind-safe: runs before the scope joins
         for _ in 0..4 {
             scope.spawn(|| {
                 while !stop.load(Ordering::Relaxed) {
-                    let _ = Command::new("true")
+                    // `/bin/sh -c :` exists everywhere the fakes run; a failure is a real error.
+                    Command::new("/bin/sh")
+                        .args(["-c", ":"])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
-                        .status();
+                        .status()
+                        .expect("forker must be able to spawn /bin/sh");
+                    forks.fetch_add(1, Ordering::Relaxed);
                 }
             });
         }
@@ -60,11 +74,14 @@ fn writers_never_hit_etxtbsy_next_to_forkers() {
                 })
             })
             .collect();
-        // A failing writer must still stop the forkers, or the scope never ends.
         let results: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
         stop.store(true, Ordering::Relaxed);
         for r in results {
             r.unwrap();
         }
     });
+    assert!(
+        forks.load(Ordering::Relaxed) > 0,
+        "the forkers never spawned anything"
+    );
 }

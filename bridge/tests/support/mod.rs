@@ -65,6 +65,9 @@ pub async fn rig_with(body: &str, write_timeout: Duration) -> Rig {
 /// The `process_start` line every fake chela prints unless a test picks another.
 pub const PROCESS_START: &str = r#"{"type":"process_start","seq":0,"version":"1.50.0"}"#;
 
+/// First argument that makes a fake chela exit at once (an exec probe); real launches never pass it.
+const PROBE_ARG: &str = "--chela-fake-probe-7f3a9c1e";
+
 /// Writes an executable fake-chela `script` (must start with `#!/bin/sh\n`) to `path` and returns
 /// only once `execve` of it is known to work.
 ///
@@ -73,13 +76,14 @@ pub const PROCESS_START: &str = r#"{"type":"process_start","seq":0,"version":"1.
 /// its `exec`, and `execve` of a file open for writing anywhere fails with ETXTBSY. A locked
 /// write cannot cover those forkers. One successful probe exec proves no process holds a write fd
 /// on this inode and none can open a new one (the only writer is closed), so the later real spawn
-/// cannot be busy. The probe runs the script with `CHELA_FAKE_PROBE` set, which makes it exit at
-/// once; the product never sets that variable.
+/// cannot be busy. The probe runs the script with the sentinel first argument `PROBE_ARG`, which makes it exit at
+/// once; an argument (unlike an env var) cannot leak in from the caller's environment, and the
+/// product never passes it.
 pub fn write_script(path: &Path, script: &str) {
     let rest = script
         .strip_prefix("#!/bin/sh\n")
         .expect("a fake chela starts with #!/bin/sh");
-    let script = format!("#!/bin/sh\n[ -z \"$CHELA_FAKE_PROBE\" ] || exit 0\n{rest}");
+    let script = format!("#!/bin/sh\n[ \"$1\" != \"{PROBE_ARG}\" ] || exit 0\n{rest}");
     std::fs::write(path, script).unwrap(); // the write fd is closed on return
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     wait_exec_ready(path);
@@ -95,7 +99,7 @@ pub fn wait_exec_ready_with(path: &Path, mut on_busy: impl FnMut()) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         match Command::new(path)
-            .env("CHELA_FAKE_PROBE", "1")
+            .arg(PROBE_ARG)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
