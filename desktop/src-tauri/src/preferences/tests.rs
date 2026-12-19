@@ -399,6 +399,11 @@ fn log_lines_are_fixed_text() {
         assert!(line.ends_with('\n'));
         assert!(!line.contains('{') && !line.contains('/'));
     }
+    for line in [PREFERENCES_KEPT, PREFERENCES_NOT_KEPT] {
+        assert!(line.starts_with("chela-app: unreadable preferences "));
+        assert!(line.ends_with('\n'));
+        assert!(!line.contains(['{', '/']));
+    }
     assert_eq!(BOTS_REFUSED, "chela-app: bots refused\n");
     assert!(!BOTS_REFUSED.contains(['{', '/']));
 }
@@ -505,4 +510,68 @@ fn an_older_file_has_no_bots_and_the_emoji_list_is_pinned() {
             "🧾", "📄", "🌐", "🗂️", "✍️", "📣", "📊", "🛒", "🧮", "📅", "💬", "🤖"
         ]
     );
+}
+
+/// #358 K1/K5: the copy is byte-identical (corrupt and oversized), owner-only, the original stays.
+#[test]
+fn keep_bad_copies_the_exact_bytes_and_leaves_the_original() {
+    let oversized = vec![b' '; MAX_BYTES + 1];
+    for bytes in [&b"{not json"[..], &b""[..], &oversized[..]] {
+        let (dir, store) = store();
+        let path = dir.path().join(FILE_NAME);
+        fs::write(&path, bytes).unwrap();
+        assert!(store.load().is_err());
+        assert_eq!(store.keep_bad(), Ok(()));
+        let bad = dir.path().join(BAD_FILE_NAME);
+        assert_eq!(fs::read(&bad).unwrap(), bytes);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&bad).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+}
+
+/// An older `.bad` is replaced by the newest damaged copy.
+#[test]
+fn keep_bad_replaces_an_older_copy() {
+    let (dir, store) = store();
+    fs::write(dir.path().join(BAD_FILE_NAME), b"older").unwrap();
+    fs::write(dir.path().join(FILE_NAME), b"newer").unwrap();
+    assert_eq!(store.keep_bad(), Ok(()));
+    assert_eq!(fs::read(dir.path().join(BAD_FILE_NAME)).unwrap(), b"newer");
+}
+
+/// #358 K2: a failed backup is reported and leaves no `.bad`.
+#[test]
+fn keep_bad_fails_when_the_file_is_not_a_regular_file() {
+    let (dir, folder) = store();
+    fs::create_dir(dir.path().join(FILE_NAME)).unwrap();
+    assert_eq!(folder.keep_bad(), Err(()));
+    assert!(!dir.path().join(BAD_FILE_NAME).exists());
+    // A missing file is also an error (the caller never asks for it).
+    let (dir, missing) = store();
+    assert_eq!(missing.keep_bad(), Err(()));
+    assert!(!dir.path().join(BAD_FILE_NAME).exists());
+}
+
+/// A failed copy keeps an older `.bad` byte-identical and leaves no staged file behind.
+#[test]
+fn a_failed_keep_bad_leaves_an_older_copy_intact_and_no_stage_behind() {
+    let (dir, store) = store();
+    let bad = dir.path().join(BAD_FILE_NAME);
+    fs::write(&bad, b"older copy").unwrap();
+    fs::create_dir(dir.path().join(FILE_NAME)).unwrap();
+    assert_eq!(store.keep_bad(), Err(()));
+    assert_eq!(fs::read(&bad).unwrap(), b"older copy");
+    let mut names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, [FILE_NAME, BAD_FILE_NAME]);
 }

@@ -199,11 +199,13 @@ impl Managed {
     /// The listener binds before the application schedules its first child. `models` are the
     /// extra model ids of `config.json` (none from the environment). `store` is the app-owned
     /// `preferences.json`; a missing or unusable file gives the defaults and never fails the start.
+    /// An unusable file is first copied to `preferences.json.bad`; if that copy fails the session
+    /// has no store, so nothing is written over it (#358).
     pub(crate) fn start(
         &self,
         config: Config,
         models: &[String],
-        store: Option<PreferencesStore>,
+        mut store: Option<PreferencesStore>,
     ) -> chela_bridge::Result<()> {
         let catalog = catalog(&config, models, |line| {
             crate::stop_log::warning(line.into())
@@ -225,6 +227,14 @@ impl Managed {
             Some(Ok(Some(record))) => record,
             Some(Err(error)) => {
                 crate::stop_log::warning(preferences::read_failed(error).into());
+                // Keep the old bytes before any save can replace them; no copy, no store (#358).
+                let kept = store.as_ref().is_some_and(|s| s.keep_bad().is_ok());
+                if kept {
+                    crate::stop_log::warning(preferences::PREFERENCES_KEPT.into());
+                } else {
+                    crate::stop_log::warning(preferences::PREFERENCES_NOT_KEPT.into());
+                    store = None;
+                }
                 Record::default()
             }
         };

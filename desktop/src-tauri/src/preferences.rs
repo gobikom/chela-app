@@ -2,7 +2,9 @@
 //! recent work folders and bot profiles (#356). It sits next to `config.json`, which is never written.
 //!
 //! Loading fails softly: a bad field is dropped on its own, and an unreadable, oversized or
-//! non-object file gives the defaults. Saving stages a complete record in the same folder and
+//! non-object file gives the defaults. Before any save can replace such a file, the caller keeps a
+//! copy of it as `preferences.json.bad` ([`PreferencesStore::keep_bad`]); if that copy fails, the
+//! session saves nothing (#358). Saving stages a complete record in the same folder and
 //! renames it over the old one, so a failed save leaves the old file whole. No error keeps the
 //! record, a path or an OS message (#21).
 
@@ -24,7 +26,13 @@ use tempfile::NamedTempFile;
 pub(crate) const FILE_NAME: &str = "preferences.json";
 /// Inclusive size limit shared by load and save.
 pub(crate) const MAX_BYTES: usize = 32 * 1024;
+/// The copy of an unreadable `preferences.json`, kept next to it (#358). A newer one replaces an older.
+pub(crate) const BAD_FILE_NAME: &str = "preferences.json.bad";
 const VERSION: u32 = 1;
+
+/// Fixed log lines for the backup of an unreadable file: never a path or OS text (#21).
+pub(crate) const PREFERENCES_KEPT: &str = "chela-app: unreadable preferences kept as a backup\n";
+pub(crate) const PREFERENCES_NOT_KEPT: &str = "chela-app: unreadable preferences could not be backed up; settings will not be saved this session\n";
 
 /// Fixed log lines: never a path, a value or OS error text.
 /// One fixed log line per load failure: the kind only, never a path or OS text (#21).
@@ -210,6 +218,24 @@ impl PreferencesStore {
             return Err(LoadError::TooLarge);
         }
         decode(&bytes).map(Some)
+    }
+
+    /// Copies the existing file to `preferences.json.bad` in the same folder (owner-only on Unix),
+    /// replacing an older copy. `Err(())`: no copy was made (the path is not a regular file, the
+    /// copy failed, ...); the caller must then not save. Never carries a path or OS text (#21).
+    pub(crate) fn keep_bad(&self) -> Result<(), ()> {
+        let dir = self.0.parent().ok_or(())?;
+        let bad = dir.join(BAD_FILE_NAME);
+        // Stage in the same folder (`0600` on Unix, by `tempfile`), then rename over the old copy:
+        // a failed copy drops the staged file and leaves an older `.bad` intact.
+        let mut staged = NamedTempFile::new_in(dir).map_err(|_| ())?;
+        // The staged file is removed on drop, so a failed copy leaves nothing behind.
+        File::open(&self.0)
+            .and_then(|mut source| io::copy(&mut source, staged.as_file_mut()))
+            .map_err(|_| ())?;
+        // Best effort: a failed sync only weakens crash durability.
+        let _ = staged.as_file().sync_all();
+        staged.persist(&bad).map(drop).map_err(|_| ())
     }
 
     /// Creates the folder if missing (owner-only on Unix), stages and syncs a complete record in
