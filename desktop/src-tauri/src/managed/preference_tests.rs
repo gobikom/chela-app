@@ -1237,3 +1237,126 @@ async fn an_unreadable_file_that_cannot_be_kept_gives_the_not_saved_notice() {
     assert_eq!(managed.restore_last_good(), Restore::Failed);
     managed.close_listener();
 }
+
+// ---- #366 fix round: recovery survives a restart, Dismiss resolves, Restore vs setters ----
+
+const RECOVERY: &str = crate::preferences::RECOVERY_FILE_NAME;
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_clean_launch_after_a_reset_still_restores_the_pre_reset_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert!(prefs.join(RECOVERY).is_file());
+    let before = fs::read(prefs.join(LAST_GOOD)).unwrap();
+    // The person changes a setting in the reset session, then quits.
+    assert_eq!(
+        managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    managed.close_listener();
+    // A relaunch reads a clean file, yet the notice is still pending and the copy is untouched.
+    let (again, _, shown) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(shown["language"], "ja");
+    assert_eq!(again.reset_notice(), Some(ResetNotice::Restorable));
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    assert_eq!(
+        again.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    assert_eq!(again.restore_last_good(), Restore::Done);
+    assert_eq!(saved(&prefs)["language"], "th");
+    assert!(!prefs.join(RECOVERY).exists());
+    again.close_listener();
+    // Resolved: the next launch has no notice.
+    let (third, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(third.reset_notice(), None);
+    third.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dismiss_saves_the_defaults_and_clears_the_marker_so_the_notice_stays_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    managed.dismiss_reset_notice();
+    assert_eq!(managed.reset_notice(), None);
+    assert!(!prefs.join(RECOVERY).exists());
+    assert_eq!(saved(&prefs)["language"], Value::Null);
+    assert_eq!(
+        fs::read(prefs.join(crate::preferences::BAD_FILE_NAME)).unwrap(),
+        b"not json"
+    );
+    managed.close_listener();
+    let (again, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(again.reset_notice(), None);
+    again.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_restore_that_cannot_write_keeps_the_copy_protected_until_a_save_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let before = fs::read(prefs.join(LAST_GOOD)).unwrap();
+    // No staging file can be created: the write fails, memory still takes the restored values.
+    fs::set_permissions(&prefs, fs::Permissions::from_mode(0o500)).unwrap();
+    let outcome = managed.restore_last_good();
+    fs::set_permissions(&prefs, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(outcome, Restore::MemoryOnly);
+    assert_eq!(managed.reset_notice(), None);
+    assert!(prefs.join(RECOVERY).is_file());
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    // The next successful save puts the restored record on disk and resolves the recovery.
+    assert_eq!(
+        managed.set_preferences(Some(Language::Th), None, None, None, None, None),
+        Save::Written
+    );
+    assert!(!prefs.join(RECOVERY).exists());
+    assert_eq!(saved(&prefs)["language"], "th");
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_setter_waits_for_a_restore_and_lands_on_top_of_it() {
+    use std::sync::{Arc, mpsc};
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let managed = Arc::new(managed);
+    let (paused_tx, paused_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    *managed.restore_pause.lock().unwrap() = Some(Box::new(move || {
+        paused_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+    }));
+    let restoring = {
+        let managed = managed.clone();
+        std::thread::spawn(move || managed.restore_last_good())
+    };
+    // Restore has read the copy and holds the lock; nothing changed in memory yet.
+    paused_rx.recv().unwrap();
+    assert!(managed.saving.try_lock().is_err());
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let setting = {
+        let managed = managed.clone();
+        std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            managed.set_preferences(Some(Language::Ja), None, None, None, None, None)
+        })
+    };
+    started_rx.recv().unwrap();
+    go_tx.send(()).unwrap();
+    assert_eq!(restoring.join().unwrap(), Restore::Done);
+    assert_eq!(setting.join().unwrap(), Save::Written);
+    // The setter ran after the restore: its value is on top of the restored record.
+    let now = saved(&prefs);
+    assert_eq!(now["language"], "ja");
+    assert_eq!(now["bots"].as_array().map(Vec::len), Some(1));
+    managed.close_listener();
+}

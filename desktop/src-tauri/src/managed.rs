@@ -75,6 +75,9 @@ struct Session {
     reset_notice: Option<ResetNotice>,
     /// While set, saves leave `preferences.last-good.json` alone so a Restore can still use it.
     last_good_frozen: bool,
+    /// The next successful save of `preferences.json` resolves the recovery: it clears the marker
+    /// and lets the last-good copy follow saves again. Set by Restore and Dismiss (#366).
+    thaw_on_save: bool,
 }
 
 impl Session {
@@ -208,9 +211,14 @@ pub(crate) enum Save {
 #[derive(Default)]
 pub(crate) struct Managed {
     session: Mutex<Option<Session>>,
-    /// Held from taking a record to its rename, so the file always ends with the latest memory.
-    /// Taken before (never while holding) the session lock; disk I/O never holds the session lock.
+    /// Held from changing the saved values in memory to the rename, so the file always ends with
+    /// the latest memory and Restore cannot interleave with a setter. Taken before (never while
+    /// holding) the session lock; disk I/O never holds the session lock.
     saving: Mutex<()>,
+    /// Test-only: runs once inside Restore, after the last-good copy was read and before the
+    /// session changes, so a test can interleave a setter at that exact point.
+    #[cfg(test)]
+    restore_pause: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Managed {
@@ -222,7 +230,13 @@ impl Managed {
     /// fixed log line) or there is no session or store.
     fn save(&self) -> bool {
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((store, record, frozen)) = self.session().as_ref().and_then(|session| {
+        self.save_locked()
+    }
+
+    /// [`Self::save`] for a caller that already holds `saving`. Every mutation of the session's
+    /// saved values happens under that lock too, so memory and disk cannot interleave (#366).
+    fn save_locked(&self) -> bool {
+        let Some((store, record, mut frozen)) = self.session().as_ref().and_then(|session| {
             Some((
                 session.store.clone()?,
                 session.record(),
@@ -233,6 +247,17 @@ impl Managed {
         };
         match store.save(&record) {
             Ok(()) => {
+                if frozen
+                    && self.session().as_mut().is_some_and(|session| {
+                        std::mem::take(&mut session.thaw_on_save)
+                            && std::mem::take(&mut session.last_good_frozen)
+                    })
+                {
+                    frozen = false;
+                    if !store.clear_recovery_pending() {
+                        crate::stop_log::warning(preferences::RECOVERY_NOT_MARKED.into());
+                    }
+                }
                 if !frozen {
                     mirror_last_good(&store, &record);
                 }
@@ -273,10 +298,26 @@ impl Managed {
         let first_run = matches!(loaded, Some(Ok(None)));
         let mut reset_notice = None;
         let mut mirror = None;
+        // A marker from an earlier reset: its last-good copy is still the only good record, so a
+        // clean launch must neither overwrite it nor hide the notice (#366).
+        let pending_copy = loaded.as_ref().is_some_and(|result| result.is_ok())
+            && store.as_ref().is_some_and(|s| {
+                s.recovery_pending()
+                    && (matches!(s.load_last_good(), Ok(Some(_))) || {
+                        // Nothing left to protect.
+                        s.clear_recovery_pending();
+                        false
+                    })
+            });
+        if pending_copy {
+            reset_notice = Some(ResetNotice::Restorable);
+        }
         let record = match loaded {
             None | Some(Ok(None)) => Record::default(),
             Some(Ok(Some(record))) => {
-                mirror = Some(record.clone());
+                if !pending_copy {
+                    mirror = Some(record.clone());
+                }
                 record
             }
             Some(Err(error)) => {
@@ -286,16 +327,23 @@ impl Managed {
                 if kept {
                     crate::stop_log::warning(preferences::PREFERENCES_KEPT.into());
                     // Before the session lock: this reads the disk.
-                    reset_notice = Some(
-                        if matches!(
-                            store.as_ref().map(PreferencesStore::load_last_good),
-                            Some(Ok(Some(_)))
-                        ) {
-                            ResetNotice::Restorable
-                        } else {
-                            ResetNotice::NoCopy
-                        },
+                    let restorable = matches!(
+                        store.as_ref().map(PreferencesStore::load_last_good),
+                        Some(Ok(Some(_)))
                     );
+                    if let Some(s) = store.as_ref() {
+                        // Remembered across restarts, so a clean launch cannot overwrite the copy.
+                        if restorable && s.set_recovery_pending().is_err() {
+                            crate::stop_log::warning(preferences::RECOVERY_NOT_MARKED.into());
+                        } else if !restorable {
+                            s.clear_recovery_pending();
+                        }
+                    }
+                    reset_notice = Some(if restorable {
+                        ResetNotice::Restorable
+                    } else {
+                        ResetNotice::NoCopy
+                    });
                 } else {
                     crate::stop_log::warning(preferences::PREFERENCES_NOT_KEPT.into());
                     store = None;
@@ -331,6 +379,7 @@ impl Managed {
             setup_check: None,
             setup_inputs: None,
             last_good_frozen: reset_notice == Some(ResetNotice::Restorable),
+            thaw_on_save: false,
             reset_notice,
         });
         drop(session);
@@ -384,6 +433,7 @@ impl Managed {
         text_size: Option<TextSize>,
         notifications: Option<bool>,
     ) -> Save {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut session = self.session();
             let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
@@ -417,7 +467,7 @@ impl Managed {
                 first_run: false,
             };
         }
-        if self.save() {
+        if self.save_locked() {
             Save::Written
         } else {
             Save::MemoryOnly
@@ -429,6 +479,7 @@ impl Managed {
     /// list and changes nothing. Preferences are never touched, and `set_preferences` never
     /// touches bots, so a theme flush cannot clobber a bot edit. The log line is fixed text (#21).
     pub(crate) fn set_bots(&self, list: &[Bot]) -> Save {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let mut session = self.session();
             let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
@@ -440,7 +491,7 @@ impl Managed {
             }
             session.bots = list.to_vec();
         }
-        if self.save() {
+        if self.save_locked() {
             Save::Written
         } else {
             Save::MemoryOnly
@@ -523,6 +574,7 @@ impl Managed {
     /// the file now exists, so the next launch would not be a first run either, and the snapshot
     /// says the same now. A failed write leaves it, since the file is still missing.
     pub(crate) fn note_accepted(&self, folder: &WorkFolder) {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let changed = self.session().as_mut().is_some_and(|session| {
             let before = session.recent.clone();
             remember(&mut session.recent, folder.display());
@@ -531,7 +583,7 @@ impl Managed {
         // Best effort on purpose: a recent folder is a convenience, so a failed save is only
         // logged (one fixed line). It stays in memory for this session.
         if changed
-            && self.save()
+            && self.save_locked()
             && let Some(session) = self.session().as_mut()
         {
             session.preferences.first_run = false;
@@ -625,12 +677,21 @@ impl Managed {
         self.session().as_ref().and_then(|s| s.reset_notice)
     }
 
-    /// Ends the notice and lets saves refresh the last-good copy again.
+    /// Ends the notice for good: the current (default) preferences are written to
+    /// `preferences.json` (`preferences.json.bad` stays untouched), so the notice does not return
+    /// at the next launch, and the last-good copy follows saves again. If that write fails the
+    /// marker stays, and the next successful save resolves it.
     pub(crate) fn dismiss_reset_notice(&self) {
-        if let Some(session) = self.session().as_mut() {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut session = self.session();
+            let Some(session) = session.as_mut().filter(|s| s.reset_notice.is_some()) else {
+                return;
+            };
             session.reset_notice = None;
-            session.last_good_frozen = false;
+            session.thaw_on_save = session.last_good_frozen;
         }
+        self.save_locked();
     }
 
     /// Loads the last-good copy over the defaults, then writes `preferences.json`. Only while the
@@ -646,16 +707,28 @@ impl Managed {
             return Restore::Failed;
         };
         // Disk I/O before the session lock.
-        let Ok(Some(record)) = store.load_last_good() else {
+        let loaded = store.load_last_good();
+        #[cfg(test)]
+        if let Some(pause) = self
+            .restore_pause
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            pause();
+        }
+        let Ok(Some(record)) = loaded else {
             crate::stop_log::warning(preferences::LAST_GOOD_UNUSABLE.into());
             if let Some(session) = self.session().as_mut() {
                 session.reset_notice = Some(ResetNotice::NoCopy);
                 session.last_good_frozen = false;
             }
+            // The copy is gone: there is nothing left to protect.
+            store.clear_recovery_pending();
             return Restore::Failed;
         };
         let bots = record.bots.clone();
-        let saved = {
+        {
             let mut session = self.session();
             let Some(session) = session.as_mut() else {
                 return Restore::Failed;
@@ -673,19 +746,14 @@ impl Managed {
             session.preferences = preferences;
             session.bots = bots;
             session.reset_notice = None;
-            session.last_good_frozen = false;
-            session.record()
-        };
-        match store.save(&saved) {
-            Ok(()) => {
-                mirror_last_good(&store, &saved);
-                crate::stop_log::warning(preferences::PREFERENCES_RESTORED.into());
-                Restore::Done
-            }
-            Err(error) => {
-                crate::stop_log::warning(preferences::save_failed(error).into());
-                Restore::MemoryOnly
-            }
+            // The copy stays protected until the restored record is on disk.
+            session.thaw_on_save = true;
+        }
+        if self.save_locked() {
+            crate::stop_log::warning(preferences::PREFERENCES_RESTORED.into());
+            Restore::Done
+        } else {
+            Restore::MemoryOnly
         }
     }
 

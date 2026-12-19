@@ -32,6 +32,10 @@ pub(crate) const BAD_FILE_NAME: &str = "preferences.json.bad";
 /// The last record that loaded or saved cleanly, kept next to `preferences.json` so a reset can be
 /// undone (#366). Same format, size limit and owner-only mode; it holds no secret.
 pub(crate) const LAST_GOOD_FILE_NAME: &str = "preferences.last-good.json";
+/// A marker next to `preferences.json`: a reset left a restorable last-good copy that neither Restore
+/// nor Dismiss has resolved. While it exists no launch or save may overwrite that copy (#366). It
+/// holds a fixed word, never a path or a value.
+pub(crate) const RECOVERY_FILE_NAME: &str = "preferences.recovery-pending";
 const VERSION: u32 = 1;
 
 /// Fixed log lines for the backup of an unreadable file: never a path or OS text (#21).
@@ -43,6 +47,8 @@ pub(crate) const LAST_GOOD_NOT_SAVED: &str =
     "chela-app: preferences last-good copy could not be saved\n";
 pub(crate) const LAST_GOOD_UNUSABLE: &str =
     "chela-app: preferences last-good copy could not be used\n";
+pub(crate) const RECOVERY_NOT_MARKED: &str =
+    "chela-app: preferences recovery marker could not be saved\n";
 pub(crate) const PREFERENCES_RESTORED: &str =
     "chela-app: preferences restored from the last-good copy\n";
 
@@ -228,6 +234,39 @@ impl PreferencesStore {
         self.0.with_file_name(LAST_GOOD_FILE_NAME)
     }
 
+    fn recovery_path(&self) -> PathBuf {
+        self.0.with_file_name(RECOVERY_FILE_NAME)
+    }
+
+    /// The recovery marker exists: an earlier launch reset the preferences and left a copy to restore.
+    pub(crate) fn recovery_pending(&self) -> bool {
+        fs::metadata(self.recovery_path()).is_ok_and(|m| m.is_file())
+    }
+
+    /// Writes the recovery marker with the same staged, atomic, owner-only write as a save.
+    pub(crate) fn set_recovery_pending(&self) -> Result<(), SaveError> {
+        self.stage_and_replace(
+            &self.recovery_path(),
+            b"pending\n",
+            File::write_all,
+            File::sync_all,
+            |staged, path| {
+                staged
+                    .persist(path)
+                    .map(drop)
+                    .map_err(|failure| failure.file)
+            },
+        )
+    }
+
+    /// Removes the marker. `false`: it is still there.
+    pub(crate) fn clear_recovery_pending(&self) -> bool {
+        match fs::remove_file(self.recovery_path()) {
+            Ok(()) => true,
+            Err(err) => err.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
     /// Copies the existing file to `preferences.json.bad` in the same folder (owner-only on Unix),
     /// replacing an older copy. `Err(())`: no copy was made (the path is not a regular file, the
     /// copy failed, ...); the caller must then not save. Never carries a path or OS text (#21).
@@ -294,10 +333,21 @@ impl PreferencesStore {
         persist: impl FnOnce(NamedTempFile, &Path) -> Result<(), NamedTempFile>,
     ) -> Result<(), SaveError> {
         let bytes = encode(record)?;
+        self.stage_and_replace(dest, &bytes, write, sync, persist)
+    }
+
+    fn stage_and_replace(
+        &self,
+        dest: &Path,
+        bytes: &[u8],
+        write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+        sync: impl FnOnce(&File) -> io::Result<()>,
+        persist: impl FnOnce(NamedTempFile, &Path) -> Result<(), NamedTempFile>,
+    ) -> Result<(), SaveError> {
         let dir = dest.parent().ok_or(SaveError::Folder)?;
         create_folder(dir).map_err(|_| SaveError::Folder)?;
         let mut staged = NamedTempFile::new_in(dir).map_err(|_| SaveError::Stage)?;
-        if write(staged.as_file_mut(), &bytes).is_err() {
+        if write(staged.as_file_mut(), bytes).is_err() {
             return Err(discard(staged, SaveError::Write));
         }
         if sync(staged.as_file()).is_err() {
