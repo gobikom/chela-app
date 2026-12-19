@@ -312,7 +312,8 @@ it("does not give a closure announcement the surviving task's new name", async (
   act(() => management.frame({ type: "snapshot", tasks: [{ ...initial, phase: "closing" }, other] }));
   expect(updates).not.toHaveTextContent("A task closed");
   act(() => management.frame({ type: "snapshot", tasks: [other] }));
-  expect(screen.getByRole("tab", { name: /^Task 1/ })).toBe(survivor);
+  // The survivor keeps the number it had (#368): closing Task 1 never renames Task 2.
+  expect(screen.getByRole("tab", { name: /^Task 2/ })).toBe(survivor);
   expect(survivor).toHaveFocus();
   expect(updates).toHaveTextContent("A task closed");
   expect(updates).not.toHaveTextContent("Task 1 closed");
@@ -332,7 +333,7 @@ it("announces a reported startup failure without calling it a confirmed close", 
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   expect.soft(within(updates).queryByText("Task could not start")).toBeVisible();
   act(() => management.frame({ type: "snapshot", tasks: [{ ...other, phase: "failed" }] }));
-  expect(within(updates).getByText("Task 1: Task could not start")).toBeVisible();
+  expect(within(updates).getByText("Task 2: Task could not start")).toBeVisible();
   act(() => management.frame({ type: "snapshot", tasks: [] }));
   const notice = within(updates).getByText("2 tasks could not start");
   expect.soft(notice).toBeVisible();
@@ -673,7 +674,7 @@ it("attributes failure in a snapshot that already admits a replacement", () => {
   const replacement = { task: "0000000000000003", request: "001122aabbccddef", phase: "starting" };
   act(() => management.frame({ type: "snapshot", tasks: [initial, replacement], failed: second }));
   expect(within(updates).getByText("Task could not start")).toBeVisible();
-  expect(within(updates).getByText("Task 2: Starting task…")).toBeVisible();
+  expect(within(updates).getByText("Task 3: Starting task…")).toBeVisible();
   expect(within(updates).queryByText(/closed|no longer listed/)).toBeNull();
 });
 
@@ -1022,7 +1023,8 @@ it("renames across Home, tabs, palette and Changes, and drops the name on Close"
   await u.click(closeBtn(1));
   act(() => management().frame({ type: "snapshot", tasks: [] }));
   act(() => management().frame({ type: "snapshot", tasks: [other] }));
-  expect(screen.getByRole("tab", { name: "Task 1, Ready" })).toBeVisible();
+  // A task that appears after Task 1 closed is a new task: it never takes the old number.
+  expect(screen.getByRole("tab", { name: "Task 2, Ready" })).toBeVisible();
 });
 
 it("pins in both lists, hides only eligible tasks, and reveals hidden tasks needing an OK without a command", async () => {

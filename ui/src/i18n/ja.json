@@ -23,6 +23,7 @@
   "copy.copied": "コピーしました",
   "copy.failed": "コピーできませんでした。テキストを選んでコピーしてください。",
   "tabs.titled": "タスク {{number}} · {{folder}}",
+  "tabs.titled_bot": "タスク {{number}} · {{bot}} · {{folder}}",
   "tabs.state.need": "許可待ち",
   "tabs.state.run": "作業中",
   "tabs.state.done": "完了",

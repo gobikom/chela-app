@@ -145,7 +145,7 @@ for (const size of SIZES) {
   }
 }
 
-for (const [locale, lang, title] of [["th-TH", "th", "ตั้งค่า chela-app"], ["ja-JP", "en", "Set up chela-app"]] as const) {
+for (const [locale, lang, title] of [["th-TH", "th", "ตั้งค่า chela app"], ["ja-JP", "en", "Set up chela app"]] as const) {
   test.describe(`setup page on a ${locale} system`, () => {
     test.use({ locale });
 
@@ -174,6 +174,27 @@ test("setup page: enabled control borders reach 3:1 against both sides", async (
     expect(r.inside, `${r.id} border vs its own fill`).toBeGreaterThanOrEqual(3);
   }
 });
+
+// The Save button must be reachable at the smallest window and at the default one, in English and in the taller Thai text:
+// scrolled to the bottom it sits fully inside the window with room below it. (The report of a cut-off button could not be
+// reproduced in Chromium; the page is made explicitly scrollable with a bottom margin and this keeps it that way.)
+for (const lang of ["en", "th"] as const) {
+  for (const size of [{ width: 560, height: 740 }, { width: 440, height: 420 }, { width: 440, height: 600 }]) {
+    test(`setup page (${lang}) ${size.width}x${size.height}: the Save button can be scrolled fully into view`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await open(page, base, lang);
+      await expect(page.locator("#view-setup")).toBeVisible();
+      await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+      await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight));
+      await expect.poll(async () => {
+        const box = await page.locator("#save").boundingBox();
+        return box ? size.height - (box.y + box.height) : -1;
+      }).toBeGreaterThanOrEqual(16);
+      const box = (await page.locator("#save").boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+    });
+  }
+}
 
 const SIGN_IN = {
   codex_command: "'/Applications/My Tools/chela' login codex",

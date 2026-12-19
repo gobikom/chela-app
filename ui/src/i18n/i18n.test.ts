@@ -51,6 +51,12 @@ describe("i18n", () => {
       if (lang !== "en") expect(value, key).not.toMatch(/Bridge|chela-app/);
     }
   });
+  it("never shows the word Bridge to a user, in any language (the prompt limit says it in plain words)", () => {
+    for (const [lang, { translation }] of Object.entries(resources)) {
+      for (const [key, value] of Object.entries(translation)) expect(value, `${lang} ${key}`).not.toMatch(/bridge/i);
+    }
+    for (const { translation } of Object.values(resources)) expect(translation["error.prompt_too_long"]).toMatch(/64 KiB/);
+  });
   it("describes an API key documentation address in Simplified Chinese without asking users to open a link", () => {
     expect(resources["zh-Hans"].translation["ai.signin.api_key_copy"]).toBe("以下地址提供设置 API 密钥的说明：");
   });

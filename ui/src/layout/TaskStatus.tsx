@@ -137,11 +137,17 @@ export function taskTitleDetail(folder: string | null, name?: string | null, iso
   return name && !unsafeName(name) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
 }
 
-/** "Task 2 · Shop", or "Task 2" when the folder is unknown or not safe to draw. */
+/**
+ * The one name of a task, everywhere it is written as plain text (tab, palette, menus, Changes, Home): "Task 2 · 🧾 Bot · Shop"
+ * is number, then the bot when the task came from one, then the name the person gave it or else its folder. A part that is
+ * unknown or not safe to draw is left out ("Task 2" when none is left). Strings only; nothing here is ever logged.
+ */
 export function useTabTitle() {
   const { t } = useTranslation();
-  return (number: number, folder: string | null, name: string | null = null, isolateName = false) => {
+  return (number: number, folder: string | null, name: string | null = null, isolateName = false, bot: string | null = null) => {
     const display = taskTitleDetail(folder, name, isolateName);
-    return display ? t("tabs.titled", { number, folder: display }) : t("tabs.named", { number });
+    if (display && bot) return t("tabs.titled_bot", { number, bot, folder: display });
+    if (display || bot) return t("tabs.titled", { number, folder: display ?? bot });
+    return t("tabs.named", { number });
   };
 }

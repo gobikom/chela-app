@@ -147,12 +147,12 @@ it("an open task row names its bot, and the name goes when the task closes", asy
   accept("create", request);
   snapshot({ tasks: [{ task: FIRST, request, phase: "ready" }] });
   act(() => task(FIRST).onopen?.());
-  // #366: the tab names the bot, not the folder.
-  const botTab = screen.getByRole("tab", { name: /^Task 1 · .*🧾 Accounting bot/ });
+  // #368: one name everywhere, bot first so a clipped tab still shows which bot it is: Task N · bot · folder.
+  const botTab = screen.getByRole("tab", { name: /^Task 1 · 🧾 Accounting bot · Accounts-2026/ });
   expect(botTab).not.toHaveTextContent(BOT.folder);
   await user.click(plusButton());
   const row = document.querySelector<HTMLElement>(`[data-open-task="${FIRST}"]`)!;
-  expect(row).toHaveTextContent("🧾 Accounting bot");
+  expect(row).toHaveTextContent("Task 1 · 🧾 Accounting bot · Accounts-2026");
   expect(row.querySelector("[data-task-bot]")).not.toBeNull();
   snapshot({ tasks: [] });
   expect(document.querySelector(`[data-open-task="${FIRST}"]`)).toBeNull();
