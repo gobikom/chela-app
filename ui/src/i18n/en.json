@@ -98,7 +98,7 @@
   "settings.notifications": "Notifications in the background",
   "settings.notifications_hint": "Shows a notice when a task needs you while the app is in the background.",
   "settings.notifications_test_attempted": "Tried to send a test notice. If you didn't see it, check your system's notification settings.",
-  "settings.notifications_test_attempted_settings": "Tried to send a test notice. Didn't see it? Allow notifications for chela app in System Settings.",
+  "settings.notifications_test_attempted_settings": "Tried to send a test notice. Notices pop up only while chela app is in the background, so look for it in Notification Center. Not there? Allow notifications for chela app in System Settings.",
   "settings.notifications_test_failed": "Your system didn't accept the test notice, so notices may not appear.",
   "settings.notifications_open": "Open notification settings",
   "settings.notifications_open_failed": "Couldn't open System Settings. Open System Settings › Notifications yourself.",

@@ -279,7 +279,7 @@ it("turning notifications on sends the test notice and says only that the app ca
     const line = await screen.findByText(en["settings.notifications_test_attempted_settings"]);
     expect(line).toHaveAttribute("role", "status");
     expect(line.textContent).not.toMatch(/working|enabled|will appear/i);
-    expect(line).toHaveTextContent("Tried to send a test notice. Didn't see it? Allow notifications for chela app in System Settings.");
+    expect(line).toHaveTextContent("Tried to send a test notice. Notices pop up only while chela app is in the background, so look for it in Notification Center. Not there? Allow notifications for chela app in System Settings.");
     const open = screen.getByRole("button", { name: en["settings.notifications_open"] });
     expect(open).toBeVisible();
     // The line and the button sit in the description column, beside the hint: one place, one muted style.

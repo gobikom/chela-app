@@ -98,7 +98,7 @@
   "settings.notifications": "แจ้งเตือนเมื่ออยู่เบื้องหลัง",
   "settings.notifications_hint": "แจ้งเตือนเมื่องานต้องการคุณขณะที่แอปอยู่เบื้องหลัง",
   "settings.notifications_test_attempted": "พยายามส่งการแจ้งเตือนทดสอบแล้ว ถ้าไม่เห็น ให้ตรวจการตั้งค่าการแจ้งเตือนของระบบ",
-  "settings.notifications_test_attempted_settings": "พยายามส่งการแจ้งเตือนทดสอบแล้ว ไม่เห็นใช่ไหม ให้อนุญาตการแจ้งเตือนของ chela app ในการตั้งค่าระบบ",
+  "settings.notifications_test_attempted_settings": "พยายามส่งการแจ้งเตือนทดสอบแล้ว การแจ้งเตือนจะเด้งเฉพาะตอนที่ chela app อยู่เบื้องหลัง ลองดูในศูนย์การแจ้งเตือนก่อน ถ้าไม่พบ ให้อนุญาตการแจ้งเตือนของ chela app ในการตั้งค่าระบบ",
   "settings.notifications_test_failed": "ระบบไม่รับการแจ้งเตือนทดสอบ การแจ้งเตือนอาจไม่แสดง",
   "settings.notifications_open": "เปิดการตั้งค่าการแจ้งเตือน",
   "settings.notifications_open_failed": "เปิดการตั้งค่าระบบไม่ได้ ให้เปิดการตั้งค่าระบบ › การแจ้งเตือนด้วยตัวเอง",
