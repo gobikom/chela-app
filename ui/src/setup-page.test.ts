@@ -1028,7 +1028,7 @@ describe("setup page: starting and other errors", () => {
       expect(byId(`${which}-pick`).getAttribute("aria-disabled"), which).toBe("true");
       expect(visible(`${which}-wait`), which).toBe(true);
       expect(text(`${which}-wait`), which).toBe("Please wait a moment, then choose again.");
-      expect(byId(`${which}-pick`).getAttribute("aria-describedby"), which).toBe(which === "chela" ? "chela-wait chela-hidden-hint" : `${which}-wait`);
+      expect(byId(`${which}-pick`).getAttribute("aria-describedby"), which).toBe(which === "chela" ? "chela-wait chela-label chela-hidden-hint" : `${which}-wait ${which}-label`);
     }
     // A click while it waits is not sent.
     await click("chela-pick");
@@ -1041,8 +1041,8 @@ describe("setup page: starting and other errors", () => {
       expect(byId(`${which}-pick`).getAttribute("aria-disabled"), which).toBeNull();
       expect(visible(`${which}-wait`), which).toBe(false);
       // The chela button keeps the hidden-folder hint (#366); the folder button has nothing to describe.
-      if (which === "chela") expect(byId("chela-pick").getAttribute("aria-describedby")).toBe("chela-hidden-hint");
-      else expect(byId(`${which}-pick`).hasAttribute("aria-describedby"), which).toBe(false);
+      // The label stays as the description (and the chela button keeps the hint too); only the wait text goes.
+      expect(byId(`${which}-pick`).getAttribute("aria-describedby"), which).toBe(which === "chela" ? "chela-label chela-hidden-hint" : `${which}-label`);
     }
     await click("chela-pick");
     expect(calls("setup_pick_chela")).toBe(2);
@@ -1297,7 +1297,7 @@ describe("setup page: hidden-folder hint for the chela picker (#366 item 13)", (
     await flush();
     expect(text("chela-hidden-hint")).toMatch(/hidden folder/);
     expect(text("chela-hidden-hint")).toContain("⌘⇧.");
-    expect(byId("chela-pick").getAttribute("aria-describedby")).toBe("chela-hidden-hint");
+    expect(byId("chela-pick").getAttribute("aria-describedby")).toBe("chela-label chela-hidden-hint");
   });
 
   it("names Ctrl+H outside macOS and translates the hint to Thai", async () => {

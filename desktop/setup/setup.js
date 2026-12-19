@@ -771,17 +771,15 @@
     return typeof st.suggested_folder === 'string' && st.suggested_folder ? st.suggested_folder : null;
   }
 
-  /** A picker's cooldown reason (#242): shown and describing its button only while it waits. */
+  /** A picker's cooldown reason (#242): shown, and part of its button's description, only while it waits. */
   function renderWait(which) {
     var wait = cooling(which);
     var el = $(which + '-wait');
     el.hidden = !wait;
     setText(which + '-wait', wait ? t('picker.wait') : '');
-    // The chela button is also described by the show-hidden-folders hint (#366).
-    var hint = which === 'chela' ? ' chela-hidden-hint' : '';
-    if (wait) $(which + '-pick').setAttribute('aria-describedby', which + '-wait' + hint);
-    else if (hint) $(which + '-pick').setAttribute('aria-describedby', 'chela-hidden-hint');
-    else $(which + '-pick').removeAttribute('aria-describedby');
+    // The button keeps its own label as its description, and the chela button also the show-hidden-folders hint (#366).
+    var base = which + '-label' + (which === 'chela' ? ' chela-hidden-hint' : '');
+    $(which + '-pick').setAttribute('aria-describedby', wait ? which + '-wait ' + base : base);
   }
 
   /** The platform's shortcut for showing hidden folders in the file window: chela often sits in one (#366). */
