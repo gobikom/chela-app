@@ -124,9 +124,12 @@ pub fn init() -> Result<(), String> {
 
 /// The status line stays pending until the ready Setup window accepts its submission.
 pub struct NoticeEntry {
+    /// The raw notice text. Kept only for the debug smoke check and tests: release builds never
+    /// read it, so they do not hold it.
+    #[cfg(any(debug_assertions, test))]
     pub text: String,
     /// The fixed reason code for the setup page (`run::reason_code` of the raw reason, before
-    /// any teardown warning was added to `text`).
+    /// any teardown warning was added to the text).
     pub reason: &'static str,
     /// When it happened (`setup_cmd::stamp`): every attempt, retries included, sends this.
     pub stamp: crate::setup_cmd::Stamp,
@@ -149,12 +152,16 @@ impl Notice {
         stamp: crate::setup_cmd::Stamp,
         outcome: Option<Teardown>,
     ) {
+        // Release builds never read the raw text, so drop it here instead of storing it.
+        #[cfg(not(any(debug_assertions, test)))]
+        let _ = text;
         if !self
             .pending
             .as_ref()
             .is_some_and(|entry| entry.outcome.is_some())
         {
             self.pending = Some(Arc::new(NoticeEntry {
+                #[cfg(any(debug_assertions, test))]
                 text,
                 reason,
                 stamp,
