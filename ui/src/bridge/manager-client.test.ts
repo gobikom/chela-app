@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { connectManager } from "./manager-client";
-import { REJECTED_REASONS, type TaskId } from "./management";
+import { REJECTED_REASONS, type Revision, type TaskId } from "./management";
 
 class Socket {
   readyState = 1;
@@ -18,6 +18,9 @@ class Socket {
 }
 
 afterEach(() => vi.useRealTimers());
+
+/** The `base` a save carries is the revision of the snapshot its values were built from; the caller passes it. */
+const at = (n: number) => n.toString(16).padStart(16, "0") as Revision;
 
 it("waits for a valid snapshot, matches a receipt, and reconnects without replay", () => {
   vi.useFakeTimers();
@@ -141,7 +144,7 @@ it.each(["update", "initial"])("accepts setup diagnostics in the %s snapshot wit
       status: "ready", fault: null, setupCheck: { ...rows, signIn: sign_in },
     }));
     expect(socket.closes).toBe(0);
-    expect(manager.savePreferences({ language: "th", sandbox: null, model: null, theme: null, textSize: null, notifications: null })).toBe("sent");
+    expect(manager.savePreferences({ language: "th", sandbox: null, model: null, theme: null, textSize: null, notifications: null }, at(1))).toBe("sent");
   } finally {
     manager.close();
   }
@@ -345,11 +348,11 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
     readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
   const choice = { language: "th", sandbox: "read-only", model: null, theme: "light", textSize: "l", notifications: true } as const;
   // Before any snapshot (offline), and on a host without preferences (unsupported), nothing is sent.
-  expect(manager.savePreferences(choice)).toBe("offline");
+  expect(manager.savePreferences(choice, at(1))).toBe("offline");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "connecting", preferenceOutcome: "not_sent" }));
   socket.frame({ type: "snapshot", tasks: [] });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: null }));
-  expect(manager.savePreferences(choice)).toBe("unsupported");
+  expect(manager.savePreferences(choice, at(1))).toBe("unsupported");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferences: null, preferenceOutcome: "not_sent" }));
   expect(socket.sent).toEqual([]);
   socket.frame(JSON.parse(golden("snapshot_preferences")) as object);
@@ -357,7 +360,7 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
     status: "ready", fault: null,
     preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, modelReset: false, firstRun: false },
   }));
-  expect(manager.savePreferences(choice)).toBe("sent");
+  expect(manager.savePreferences(choice, at(3))).toBe("sent");
   const sent = socket.sent[0]!;
   const request = (JSON.parse(sent) as { request: string }).request;
   expect(request).toMatch(/^[0-9a-f]{16}$/);
@@ -367,7 +370,7 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
   // The save is `saving`, never `inFlight`, so it cannot read as a create result.
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, saving: true, preferenceOutcome: null }));
   const calls = update.mock.calls.length;
-  expect(manager.savePreferences(choice)).toBe("busy");
+  expect(manager.savePreferences(choice, at(1))).toBe("busy");
   // Busy publishes nothing: the caller queues the latest save (D7).
   expect(update).toHaveBeenCalledTimes(calls);
   expect(manager.create()).toBe(false);
@@ -409,7 +412,7 @@ it("keeps preference outcomes apart from the task outcome", () => {
   expect(manager.create()).toBe(true);
   first.frame({ type: "rejected", reason: "busy" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "busy" }));
-  expect(manager.savePreferences(choice)).toBe("sent");
+  expect(manager.savePreferences(choice, at(1))).toBe("sent");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, inFlight: false, outcome: "busy", preferenceOutcome: null }));
   const request = (JSON.parse(first.sent.at(-1)!) as { request: string }).request;
   // A create receipt with the same id does not answer a save.
@@ -425,13 +428,13 @@ it("keeps preference outcomes apart from the task outcome", () => {
     confirm_required: "invalid", folder_missing: "invalid",
   };
   for (const [reason, preferenceOutcome] of Object.entries(expected)) {
-    expect(manager.savePreferences(choice)).toBe("sent");
+    expect(manager.savePreferences(choice, at(1))).toBe("sent");
     first.frame({ type: "rejected", reason });
     expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, outcome: "busy", preferenceOutcome }));
     expect(update.mock.lastCall?.[0].code).toBeUndefined();
   }
   // A save cut off by a disconnect is unknown; the task outcome is untouched and nothing is replayed.
-  expect(manager.savePreferences(choice)).toBe("sent");
+  expect(manager.savePreferences(choice, at(1))).toBe("sent");
   first.close();
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, outcome: "busy", preferenceOutcome: "unknown" }));
   vi.advanceTimersByTime(5);
@@ -471,7 +474,7 @@ const CHOICE = { language: "en", sandbox: null, model: null, theme: null, textSi
 it("sends the exact Japanese language tag when saving preferences", () => {
   const { manager, sockets } = savingFixture();
   try {
-    expect(manager.savePreferences({ ...CHOICE, language: "ja" })).toBe("sent");
+    expect(manager.savePreferences({ ...CHOICE, language: "ja" }, at(1))).toBe("sent");
     expect(JSON.parse(sockets[0]!.sent[0]!)).toMatchObject({ type: "preferences", language: "ja" });
   } finally {
     manager.close();
@@ -482,19 +485,19 @@ it("reports an offline save as not_sent, after a disconnect and on a closing soc
   const { manager, sockets, update } = savingFixture();
   const first = sockets[0]!;
   first.close();
-  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("offline");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, preferenceOutcome: "not_sent" }));
   vi.advanceTimersByTime(1);
   const second = sockets[1]!;
   second.frame(SAVING_SNAPSHOT);
   second.readyState = WebSocket.CLOSING;
-  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("offline");
   expect(second.sent).toEqual([]);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, outcome: null, preferenceOutcome: "not_sent" }));
   manager.close();
   // After close nothing is published at all.
   const calls = update.mock.calls.length;
-  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("offline");
   expect(update).toHaveBeenCalledTimes(calls);
 });
 
@@ -502,7 +505,7 @@ it("reports a save the socket throws on as unknown, and leaves the task outcome 
   const { manager, sockets, update } = savingFixture();
   const first = sockets[0]!;
   first.send = () => { throw new Error("send failed"); };
-  expect(manager.savePreferences(CHOICE)).toBe("offline");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("offline");
   expect(first.closes).toBe(1);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
     status: "closed", inFlight: false, saving: false, outcome: null, preferenceOutcome: "unknown",
@@ -516,7 +519,7 @@ it("reports a save with no response as unknown, and leaves the task outcome alon
   expect(manager.create()).toBe(true);
   first.frame({ type: "rejected", reason: "model_not_offered" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "model_not_offered" }));
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   vi.advanceTimersByTime(5999);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true }));
   vi.advanceTimersByTime(1);
@@ -542,30 +545,30 @@ it("saves bots only on a host with a bot store, one command at a time, and repor
   const socket = sockets[0]!;
   const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
   // Offline, then a host without a store (no `bots` key): nothing goes out (U2).
-  expect(manager.saveBots([bot])).toBe("offline");
+  expect(manager.saveBots([bot], at(2))).toBe("offline");
   socket.frame({ type: "snapshot", tasks: [] });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ bots: null }));
-  expect(manager.saveBots([bot])).toBe("unsupported");
+  expect(manager.saveBots([bot], at(2))).toBe("unsupported");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ botsOutcome: "not_sent" }));
   expect(socket.sent).toEqual([]);
   socket.frame({ type: "snapshot", tasks: [], bots: [], bots_revision: "0000000000000002" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ bots: [], botsRevision: "0000000000000002" }));
-  expect(manager.saveBots([bot])).toBe("sent");
+  expect(manager.saveBots([bot], at(2))).toBe("sent");
   const command = JSON.parse(socket.sent[0]!) as { type: string; request: string; bots: unknown[] };
   expect(command).toEqual({ type: "bots", request: expect.stringMatching(/^[0-9a-f]{16}$/), base: "0000000000000002", bots: [bot] });
   // A bots save is its own state: never a create's `inFlight`, never a preferences `saving`.
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, saving: false, savingBots: true, botsOutcome: null }));
-  expect(manager.saveBots([])).toBe("busy");
+  expect(manager.saveBots([], at(2))).toBe("busy");
   expect(manager.create()).toBe(false);
   socket.frame({ type: "result", operation: "bots", id: command.request, disposition: "accepted" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: true, botsOutcome: null }));
   socket.frame({ type: "snapshot", tasks: [], bots: [bot], bots_revision: "0000000000000003" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: false, botsOutcome: "accepted", outcome: null }));
   // The refusal reads as `invalid`, and a link drop while saving is `unknown`.
-  expect(manager.saveBots([bot])).toBe("sent");
+  expect(manager.saveBots([bot], at(2))).toBe("sent");
   socket.frame({ type: "rejected", reason: "invalid" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: false, botsOutcome: "invalid" }));
-  expect(manager.saveBots([bot])).toBe("sent");
+  expect(manager.saveBots([bot], at(2))).toBe("sent");
   socket.close();
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: false, botsOutcome: "unknown", outcome: null }));
   manager.close();
@@ -596,53 +599,53 @@ function fenced() {
 
 it("T-U1: after a save's result the next save waits for the snapshot and carries its revision (reply before snapshot)", () => {
   const { manager, socket, update } = fenced();
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   expect(sentOf(socket, 0).base).toBe(REV(1));
   socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
   // The result is in, the snapshot after it is not: the save is not settled and a second write would be built from
   // the revision before the write (and refused as stale).
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, preferenceOutcome: null }));
-  expect(manager.savePreferences({ ...CHOICE, language: "th" })).toBe("busy");
+  expect(manager.savePreferences({ ...CHOICE, language: "th" }, at(1))).toBe("busy");
   expect(socket.sent).toHaveLength(1);
   socket.frame(saved(2, "en"));
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "accepted", preferencesRevision: REV(2) }));
-  expect(manager.savePreferences({ ...CHOICE, language: "th" })).toBe("sent");
+  expect(manager.savePreferences({ ...CHOICE, language: "th" }, at(2))).toBe("sent");
   expect(sentOf(socket, 1).base).toBe(REV(2));
   manager.close();
 });
 
 it("T-U2: a snapshot that arrived before the result does not release; the resent one does", () => {
   const { manager, socket, update } = fenced();
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   socket.frame(saved(2, "en")); // the host's publish, ahead of the result
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, preferencesRevision: REV(2) }));
   socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true }));
-  expect(manager.savePreferences(CHOICE)).toBe("busy");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("busy");
   socket.frame(saved(2, "en")); // the carrier resends after every result
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "accepted" }));
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(2))).toBe("sent");
   expect(sentOf(socket, 1).base).toBe(REV(2));
   manager.close();
 });
 
 it("a stale result is its own outcome, reaches the caller with the snapshot, and the next write carries the new base", () => {
   const { manager, socket, update } = fenced();
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "stale" });
   socket.frame(saved(5, "ja"));
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "stale", preferencesRevision: REV(5) }));
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(5))).toBe("sent");
   expect(sentOf(socket, 1).base).toBe(REV(5));
   manager.close();
 });
 
 it("the two kinds are independent: a bots write waits only for bots, and carries the bots revision", () => {
   const { manager, socket, update } = fenced();
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
   // Preferences still wait for their snapshot; a bots write is a different kind and goes out with its own base.
-  expect(manager.saveBots([])).toBe("sent");
+  expect(manager.saveBots([], at(101))).toBe("sent");
   expect(sentOf(socket, 1)).toMatchObject({ type: "bots", base: REV(101) });
   socket.frame(saved(2, "en")); // releases preferences; the bots write is still pending
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, savingBots: true }));
@@ -654,7 +657,7 @@ it("the two kinds are independent: a bots write waits only for bots, and carries
 
 it("a rejection releases at once (no snapshot follows it), and a create result does not wait", () => {
   const { manager, socket, update } = fenced();
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   socket.frame({ type: "rejected", reason: "busy" });
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "busy" }));
   expect(manager.create()).toBe(true);
@@ -665,14 +668,14 @@ it("a rejection releases at once (no snapshot follows it), and a create result d
 
 it("a link drop after the result keeps the result; a missing snapshot retires the socket", () => {
   const { manager, socket, update } = fenced();
-  expect(manager.savePreferences(CHOICE)).toBe("sent");
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "stale" });
   socket.close();
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "closed", saving: false, preferenceOutcome: "stale" }));
   manager.close();
 
   const next = fenced();
-  expect(next.manager.savePreferences(CHOICE)).toBe("sent");
+  expect(next.manager.savePreferences(CHOICE, at(1))).toBe("sent");
   next.socket.frame({ type: "result", operation: "preferences", id: sentOf(next.socket, 0).request, disposition: "accepted" });
   vi.advanceTimersByTime(5999);
   expect(next.socket.closes).toBe(0);
@@ -680,4 +683,87 @@ it("a link drop after the result keeps the result; a missing snapshot retires th
   expect(next.socket.closes).toBe(1);
   expect(next.update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "accepted" }));
   next.manager.close();
+});
+
+it("T-U3: a save carries the revision of the snapshot it was built from, even when a newer one has arrived", () => {
+  const { manager, socket, update } = fenced();
+  // Revision 2 reaches the client, but the UI has not committed it: its handler still holds revision 1.
+  socket.frame(saved(2, "en"));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferencesRevision: REV(2), botsRevision: REV(102) }));
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  expect(sentOf(socket, 0).base).toBe(REV(1)); // never REV(2): the host answers stale instead of overwriting
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "stale" });
+  socket.frame(saved(2, "en"));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, preferenceOutcome: "stale" }));
+  expect(manager.saveBots([], at(101))).toBe("sent");
+  expect(sentOf(socket, 1)).toMatchObject({ type: "bots", base: REV(101) }); // never REV(102)
+  manager.close();
+});
+
+it("a save built before a reconnect keeps its own base on the new socket", () => {
+  const { manager, socket, sockets, update } = fenced();
+  socket.close();
+  vi.advanceTimersByTime(1);
+  const second = sockets[1]!;
+  second.frame(saved(7, "th"));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready", preferencesRevision: REV(7), botsRevision: REV(107) }));
+  // The payloads were rendered from the revision-1 snapshot of the dropped socket.
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  expect(sentOf(second, 0).base).toBe(REV(1));
+  second.frame({ type: "result", operation: "preferences", id: sentOf(second, 0).request, disposition: "stale" });
+  second.frame(saved(7, "th"));
+  expect(manager.saveBots([], at(101))).toBe("sent");
+  expect(sentOf(second, 1)).toMatchObject({ type: "bots", base: REV(101) });
+  manager.close();
+});
+
+it("two results before their snapshot are tracked apart: both outcomes survive and both writes release", () => {
+  const { manager, socket, update } = fenced();
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
+  expect(manager.saveBots([], at(101))).toBe("sent");
+  socket.frame({ type: "result", operation: "bots", id: sentOf(socket, 1).request, disposition: "denied" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, savingBots: true }));
+  socket.frame(saved(2, "en"));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+    saving: false, savingBots: false, preferenceOutcome: "accepted", botsOutcome: "denied",
+  }));
+  manager.close();
+});
+
+it("two results before their snapshot, then a drop: neither result is lost", () => {
+  const { manager, socket, update } = fenced();
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "stale" });
+  expect(manager.saveBots([], at(101))).toBe("sent");
+  socket.frame({ type: "result", operation: "bots", id: sentOf(socket, 1).request, disposition: "accepted" });
+  socket.close();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: false, savingBots: false, preferenceOutcome: "stale", botsOutcome: "accepted" }));
+  manager.close();
+});
+
+it("another command's rejection does not disarm a save's snapshot watchdog", () => {
+  const { manager, socket } = fenced();
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
+  vi.advanceTimersByTime(3000);
+  expect(manager.saveBots([], at(101))).toBe("sent");
+  socket.frame({ type: "rejected", reason: "busy" }); // the second command is refused; it must not clear the first deadline
+  vi.advanceTimersByTime(2999);
+  expect(socket.closes).toBe(0);
+  vi.advanceTimersByTime(1);
+  expect(socket.closes).toBe(1); // the first save's snapshot never came: 6 s after its own result
+  manager.close();
+});
+
+it("another command's result does not extend a save's snapshot watchdog", () => {
+  const { manager, socket } = fenced();
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
+  vi.advanceTimersByTime(3000);
+  expect(manager.saveBots([], at(101))).toBe("sent");
+  socket.frame({ type: "result", operation: "bots", id: sentOf(socket, 1).request, disposition: "accepted" });
+  vi.advanceTimersByTime(3000);
+  expect(socket.closes).toBe(1); // 6 s after the first result, not 6 s after the latest one
+  manager.close();
 });

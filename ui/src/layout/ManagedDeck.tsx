@@ -5,7 +5,7 @@ import { useAttentionNotify, taskForNotification } from "../bridge/attention-not
 import { connect, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { BotsOutcome, CreateOptions, Outcome, SaveResult } from "../bridge/manager-client";
-import { type Bot, BOT_LIMIT, type ManagedTask, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
+import { type Bot, BOT_LIMIT, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
@@ -235,11 +235,13 @@ type Props = {
   recentFolders?: string[];
   /** The stored bots (#356); null or absent when the host cannot keep them (no bots UI then). */
   bots?: Bot[] | null;
+  /** The revision of the snapshot `bots` came from: the `base` of a write built from `bots` (#369). */
+  botsRevision?: Revision | null;
   /** A bots save is waiting for its result; like a preferences save it never counts as a create result. */
   savingBots?: boolean;
   botsOutcome?: BotsOutcome | null;
   /** Sends the full bot list (replace). Anything but "sent" means nothing went out. */
-  saveBots?: (bots: Bot[]) => SaveResult;
+  saveBots?: (bots: Bot[], base: Revision | null | undefined) => SaveResult;
   close: (task: TaskId) => void;
   /** Rendered right after the strip (the management status line). */
   notice?: ReactNode;
@@ -251,7 +253,7 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
@@ -680,7 +682,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     else if (pending.kind === "edit") setBotForm(null);
   }, [botPending, bots, botsOutcome, savingBots]); // eslint-disable-line react-hooks/exhaustive-deps
   const writeBots = (next: Bot[], pending: Pending, onFail: (key: string) => void) => {
-    const sent = saveBots?.(next);
+    // `next` was built from `bots`; its base is the revision that came with that same `bots`, never a newer one.
+    const sent = saveBots?.(next, botsRevision);
     if (sent !== "sent") { onFail("bots.save_failed"); return; }
     setBotPending(pending);
   };

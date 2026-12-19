@@ -2,7 +2,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Preferences } from "../bridge/management";
+import type { Preferences, Revision } from "../bridge/management";
 import type { PreferenceOutcome } from "../bridge/manager-client";
 import { applyAppearance, type Theme, type TextSize } from "../appearance";
 import { PreferencesProvider, usePreferences } from "./preferences";
@@ -15,6 +15,7 @@ import th from "../i18n/th.json";
 import { ManagedApp } from "../ManagedApp";
 import { FIXTURE_REVISION, FixtureSocket } from "../test/fixture-socket";
 
+const R1 = "0000000000000001" as Revision;
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
@@ -78,7 +79,7 @@ it("applies local appearance immediately, saves it, and keeps touched fields aft
   const tree = (preferences = host, outcome: PreferenceOutcome | null = null) => (
     <SafetyModeProvider mode="choose">
       <ModelCatalogProvider models={[{ ...GPT, provider: "chatgpt" }]} defaultModel={GPT.id}>
-        <PreferencesProvider preferences={preferences} saving={false} inFlight={false} outcome={outcome} save={save}>
+        <PreferencesProvider preferences={preferences} revision={R1} saving={false} inFlight={false} outcome={outcome} save={save}>
           <Controls />
         </PreferencesProvider>
       </ModelCatalogProvider>
@@ -88,15 +89,16 @@ it("applies local appearance immediately, saves it, and keeps touched fields aft
   const html = document.documentElement;
   await go("Theme fixture");
   expect(html).toHaveAttribute("data-theme", "light");
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null });
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null }, R1);
   rerender(tree({ ...host, textSize: "l" }, "denied"));
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "l");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
   await go("Size fixture");
   expect(html).toHaveAttribute("data-text-size", "s");
-  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s", notifications: null });
-  rerender(tree(host, "accepted"));
+  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s", notifications: null }, R1);
+  // An accepted save arrives with the snapshot that holds what it saved.
+  rerender(tree({ ...host, theme: "light", textSize: "s" }, "accepted"));
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "s");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
@@ -130,7 +132,7 @@ it("queues the latest notifications choice and keeps it after a stale snapshot a
   const host: Preferences = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false };
   const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
   const tree = (notifications: boolean | null, inFlight = false, outcome: PreferenceOutcome | null = null) => (
-    <PreferencesProvider preferences={{ ...host, notifications }} saving={false} inFlight={inFlight} outcome={outcome} save={save}>
+    <PreferencesProvider preferences={{ ...host, notifications }} revision={R1} saving={false} inFlight={inFlight} outcome={outcome} save={save}>
       <Control />
     </PreferencesProvider>
   );
@@ -142,7 +144,7 @@ it("queues the latest notifications choice and keeps it after a stale snapshot a
   await go("On");
   save.mockClear().mockReturnValue("sent");
   rerender(tree(true));
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false });
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false }, R1);
   rerender(tree(true, false, "denied"));
   expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
@@ -324,9 +326,95 @@ it("a stale refusal says the change wasn't saved, not that it works until the ap
   const note = screen.getByText(en["settings.stale"]);
   expect(note).toHaveAttribute("role", "status");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull(); // the disk-failure wording would promise it works
-  await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
+  // The refused change is discarded, not left pending: the page shows what the host holds again.
+  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
+  await u.click(screen.getByRole("radio", { name: /Read only/ })); // the person applies it again
+  expect(saves(management)).toHaveLength(2);
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.stale"])).toBeNull();
+});
+
+const hostFrame = (management: FixtureSocket, revision: string, prefs: Prefs) => act(() => management.frame({
+  type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
+  models: [CLAUDE, GPT], default_model: CLAUDE.id, preferences: wire(prefs), preferences_revision: revision,
+}));
+
+it("#369: a change the host refused as stale is dropped, never resent under a later base with another change", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await go("Settings");
+  await tab("Language & display");
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  expect(saves(management)).toHaveLength(1);
+  // Another window changed the settings first: the theme write is refused, and the new snapshot carries revision 5.
+  hostFrame(management, "0000000000000005", { ...NONE, theme: "system" });
+  answer(management, "stale");
+  expect(screen.getByText(en["settings.stale"])).toBeVisible();
+  // The refused theme is gone from the pending edits: the page shows what the host holds.
+  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
+  await tab("Safety");
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  const [, later] = saves(management);
+  expect(later).toMatchObject({ base: "0000000000000005", sandbox: "read-only", theme: "system" }); // not "light"
+});
+
+it("#369: an accepted write clears what it saved, so a later change carries the host's values, not the old local ones", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await go("Settings");
+  await tab("Language & display");
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  hostFrame(management, "0000000000000002", { ...NONE, theme: "light" });
+  answer(management, "accepted");
+  // The host then changes the theme itself (another window); nothing local is left to override it.
+  hostFrame(management, "0000000000000003", { ...NONE, theme: "dark" });
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+  await tab("Safety");
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  const [, later] = saves(management);
+  expect(later).toMatchObject({ base: "0000000000000003", sandbox: "read-only", theme: "dark" });
+});
+
+it("#369: an edit queued behind a bots write goes out when the bots write settles, with that snapshot's revision", () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>;
+  }
+  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
+  const R2 = "0000000000000002" as Revision;
+  const tree = (savingBots: boolean, preferences: Preferences, revision: Revision) => (
+    <PreferencesProvider preferences={preferences} revision={revision} saving={false} savingBots={savingBots} inFlight={false} outcome={null} save={save}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(true, host, R1));
+  act(() => screen.getByRole("button", { name: "Light fixture" }).click());
+  expect(save).toHaveBeenCalledTimes(1); // refused as busy: the bots write is in flight
+  save.mockClear().mockReturnValue("sent");
+  // Only `savingBots` changes (the bots snapshot also carries revision 2): the queued edit is tried again.
+  rerender(tree(false, { ...host, notifications: true }, R2));
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ theme: "light", notifications: true }), R2);
+});
+
+it("#369: the values and the base of a save come from the same render", () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>;
+  }
+  const host: Preferences = { language: "en", sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
+  const tree = (preferences: Preferences, revision: Revision, inFlight: boolean) => (
+    <PreferencesProvider preferences={preferences} revision={revision} saving={false} inFlight={inFlight} outcome={null} save={save}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(host, R1, true));
+  act(() => screen.getByRole("button", { name: "Light fixture" }).click());
+  const R2 = "0000000000000002" as Revision;
+  save.mockClear().mockReturnValue("sent");
+  rerender(tree({ ...host, language: "th" }, R2, false));
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ language: "th", theme: "light" }), R2);
 });
 
 it("shows not_saved in AI services when the model was the change", async () => {

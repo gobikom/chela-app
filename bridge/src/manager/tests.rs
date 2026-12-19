@@ -2227,34 +2227,88 @@ fn the_worst_bots_command_fits_the_message_limit() {
 
 /// T-B1 (A8): a `result` frame is always followed by a `snapshot` frame observed after it, equal
 /// to the one the UI already holds, so the UI builds its next write from the post-write state.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_snapshot_frame_follows_every_result_frame() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(true), |_| {});
     assert_eq!(client.next().await, preferences_frame());
     let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"language":"th","sandbox":null,"model":null});
+    // FIFO input plus the busy reply proves the save was admitted: no polling for it.
     client.input.send(Message::text(save.to_string())).unwrap();
-    dispatched_command(&owner).await;
+    client.input.send(Message::text(save.to_string())).unwrap();
+    assert_eq!(
+        client.next().await,
+        json!({"type":"rejected","reason":"busy"})
+    );
+    assert!(
+        owner
+            .try_dispatch()
+            .unwrap()
+            .complete(Disposition::Accepted)
+    );
     assert_eq!(client.next().await["type"], "result");
     assert_eq!(client.next().await, preferences_frame());
-    // The same holds for a refusal of the owner (`stale`) and for a create.
+    // The same holds for a refusal of the owner (`stale`).
     client.input.send(Message::text(save.to_string())).unwrap();
-    let work = time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(work) = owner.try_dispatch() {
-                return work;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(work.complete(Disposition::Stale));
+    client.input.send(Message::text(save.to_string())).unwrap();
+    assert_eq!(
+        client.next().await,
+        json!({"type":"rejected","reason":"busy"})
+    );
+    assert!(owner.try_dispatch().unwrap().complete(Disposition::Stale));
     assert_eq!(
         client.next().await,
         json!({"type":"result","operation":"preferences","id":ID,"disposition":"stale"})
     );
     assert_eq!(client.next().await, preferences_frame());
+    owner.close();
+}
+
+/// #369: the snapshot for result N is written before command N+1 is read. A command already
+/// waiting on the socket when the result is written is answered only after that snapshot, so its
+/// own result can never reach the UI first.
+#[tokio::test(start_paused = true)]
+async fn a_result_snapshot_is_written_before_the_next_command_is_read() {
+    let (owner, transport) = manager_owner::channel(with_preferences());
+    let (release, gate) = oneshot::channel();
+    let (started, flush_started) = oneshot::channel();
+    // Frame 0 is the snapshot, frame 1 the busy reply the barrier reads, frame 2 the held snapshot.
+    let mut client = Client::start_checked(&transport, host(true), |socket| {
+        socket.gate_at_frame = Some((2, gate, started));
+    });
+    assert_eq!(client.next().await, preferences_frame());
+    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"language":"th","sandbox":null,"model":null});
+    client.input.send(Message::text(save.to_string())).unwrap();
+    client.input.send(Message::text(save.to_string())).unwrap();
+    assert_eq!(
+        client.next().await,
+        json!({"type":"rejected","reason":"busy"})
+    );
+    let work = owner.try_dispatch().unwrap();
+    // A new snapshot is written next, and its flush is held open.
+    assert!(owner.publish(Snapshot {
+        preferences_revision: Some(Revision::from(2)),
+        ..with_preferences()
+    }));
+    time::advance(OBSERVE_EVERY).await;
+    assert_eq!(client.next().await["type"], "snapshot");
+    time::timeout(WAIT, flush_started)
+        .await
+        .expect("the gated snapshot flush was never polled")
+        .expect("carrier dropped the gated socket");
+    // While that write is in flight the result is earned and a second command is waiting.
+    assert!(work.complete(Disposition::Accepted));
+    client.input.send(Message::text("not json")).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        client.next().await,
+        json!({"type":"result","operation":"preferences","id":ID,"disposition":"accepted"})
+    );
+    assert_eq!(client.next().await["type"], "snapshot");
+    assert_eq!(
+        client.next().await,
+        json!({"type":"rejected","reason":"invalid"})
+    );
     owner.close();
 }
 

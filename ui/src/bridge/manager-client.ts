@@ -53,9 +53,13 @@ export type ManagementState = {
   preferences?: Preferences | null;
   /** The stored bot profiles; null or absent when the host cannot save them (then no bots UI). */
   bots?: Bot[] | null;
-  /** The token of `preferences` in the latest snapshot; the `base` of the next full preferences write. */
+  /**
+   * The token of `preferences` in the latest snapshot. A write never reads it from here: the caller passes the
+   * revision of the exact snapshot its values came from (`savePreferences(values, base)`), so a snapshot that
+   * arrives between a render and a save cannot stamp old values with a new token (#369).
+   */
   preferencesRevision?: Revision | null;
-  /** The token of `bots` in the latest snapshot; the `base` of the next full bots write. */
+  /** The token of `bots` in the latest snapshot; passed along with the bots it belongs to, like `preferencesRevision`. */
   botsRevision?: Revision | null;
   /** Counts the snapshot frames of this client (never reset by a reconnect). */
   snapshotSeq?: number;
@@ -122,11 +126,21 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   };
   let pending: Command | null = null;
   /**
-   * A preferences or bots write whose result arrived: its `saving` flag is released by the next snapshot frame of
+   * Preferences and bots writes whose result arrived: each `saving` flag is released by the next snapshot frame of
    * this socket, which the carrier always sends after a result, so the next write of that kind is built from the
-   * post-write state and carries its revision (#369). A rejection or a create/close result never waits.
+   * post-write state and carries its revision (#369). Tracked per kind, each with its own deadline, so one
+   * command's result or rejection never replaces or disarms another's. A rejection or a create/close result never waits.
    */
-  let awaiting: { kind: "preferences" | "bots"; outcome: PreferenceOutcome } | null = null;
+  type Kind = "preferences" | "bots";
+  const awaiting: Partial<Record<Kind, PreferenceOutcome>> = {};
+  const settling: Partial<Record<Kind, ReturnType<typeof setTimeout>>> = {};
+  const unsettle = () => {
+    for (const kind of ["preferences", "bots"] as const) {
+      clearTimeout(settling[kind]);
+      delete settling[kind];
+      delete awaiting[kind];
+    }
+  };
   let ws: WebSocket | null = null;
   let attempts = 0;
   let ended = false;
@@ -148,10 +162,10 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     const savingBots = pending?.type === "bots";
     const outcome = pending && !saving && !savingBots ? "unknown" : state.outcome;
     // A result that was already received stands: only an unanswered write is unknown.
-    const preferenceOutcome = saving ? "unknown" : awaiting?.kind === "preferences" ? awaiting.outcome : state.preferenceOutcome;
-    const botsOutcome = savingBots ? "unknown" : awaiting?.kind === "bots" ? awaiting.outcome : state.botsOutcome;
+    const preferenceOutcome = saving ? "unknown" : awaiting.preferences ?? state.preferenceOutcome;
+    const botsOutcome = savingBots ? "unknown" : awaiting.bots ?? state.botsOutcome;
     pending = null;
-    awaiting = null;
+    unsettle();
     const closed = {
       firstSnapshotPending: false, inFlight: false, saving: false, savingBots: false, pendingClose: undefined, outcome,
       preferenceOutcome, botsOutcome, ...failure,
@@ -173,6 +187,16 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   function awaitResponse(socket: WebSocket) {
     clearTimeout(response);
     response = setTimeout(() => {
+      if (ended || ws !== socket) return;
+      retire(socket);
+    }, RESPONSE_WAIT_MS);
+  }
+
+  /** A write's result arrived; its snapshot must follow within the wait, or the link is dead. */
+  function awaitSnapshot(socket: WebSocket, kind: Kind, outcome: PreferenceOutcome) {
+    awaiting[kind] = outcome;
+    clearTimeout(settling[kind]);
+    settling[kind] = setTimeout(() => {
       if (ended || ws !== socket) return;
       retire(socket);
     }, RESPONSE_WAIT_MS);
@@ -218,11 +242,11 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         }
         // The snapshot after a write's result releases that write, in the same publish, so a queued
         // write is built from this snapshot's revision and never from the one before the write.
-        const released: Partial<ManagementState> = !awaiting ? {}
-          : awaiting.kind === "preferences" ? { saving: false, preferenceOutcome: awaiting.outcome }
-          : { savingBots: false, botsOutcome: awaiting.outcome };
-        if (awaiting && !pending) clearTimeout(response); // a create or close in flight keeps its own timer
-        awaiting = null;
+        const released: Partial<ManagementState> = {
+          ...(awaiting.preferences !== undefined && { saving: false, preferenceOutcome: awaiting.preferences }),
+          ...(awaiting.bots !== undefined && { savingBots: false, botsOutcome: awaiting.bots }),
+        };
+        unsettle(); // `response` belongs to the command in flight, if any, and keeps running
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
@@ -241,8 +265,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         const outcome = event.type === "result" ? event.disposition : preferenceOutcomeOf(event.reason);
         if (event.type === "result") {
           // Hold `saving` until the snapshot that follows this result; a missing snapshot is a dead link.
-          awaiting = { kind, outcome };
-          awaitResponse(socket);
+          awaitSnapshot(socket, kind, outcome);
         } else {
           // A rejection changed nothing on the host, and no snapshot follows it.
           publish(kind === "preferences" ? { saving: false, preferenceOutcome: outcome } : { savingBots: false, botsOutcome: outcome });
@@ -268,7 +291,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     if (ended || state.status !== "ready" || !socket) return "offline";
     if (pending) return "busy";
     // The previous write of this kind is not settled until its snapshot arrives.
-    if (awaiting && awaiting.kind === command.type) return "busy";
+    if (awaiting[command.type as Kind] !== undefined) return "busy";
     const saving = command.type === "preferences";
     const savingBots = command.type === "bots";
     const failed = (outcome: "not_sent" | "unknown"): LinkFailure =>
@@ -297,13 +320,13 @@ export function connectManager({ token, update, open = (url, protocols) => new W
 
   const send = (command: Command) => transmit(command) === "sent";
 
-  function savePreferences({ language, sandbox, model, theme, textSize, notifications }: SavedPreferences): SaveResult {
+  /** `base` is the revision of the snapshot `preferences` was built from, never the client's latest. */
+  function savePreferences({ language, sandbox, model, theme, textSize, notifications }: SavedPreferences, base: Revision | null | undefined): SaveResult {
     if (ended) return "offline";
     if (state.status !== "ready" || !ws) {
       publish({ preferenceOutcome: "not_sent" });
       return "offline";
     }
-    const base = state.preferencesRevision;
     if (!state.preferences || !base) {
       publish({ preferenceOutcome: "not_sent" });
       return "unsupported";
@@ -312,13 +335,12 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   }
 
   /** The same shape as `savePreferences`, for the full bot list (replace, not merge). */
-  function saveBots(bots: Bot[]): SaveResult {
+  function saveBots(bots: Bot[], base: Revision | null | undefined): SaveResult {
     if (ended) return "offline";
     if (state.status !== "ready" || !ws) {
       publish({ botsOutcome: "not_sent" });
       return "offline";
     }
-    const base = state.botsRevision;
     if (!state.bots || !base) {
       publish({ botsOutcome: "not_sent" });
       return "unsupported";
@@ -355,10 +377,11 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       clearTimeout(redial);
       clearTimeout(stable);
       clearTimeout(response);
+      unsettle();
       ws?.close();
       ws = null;
       pending = null;
-      awaiting = null;
+      unsettle();
     },
   };
 }

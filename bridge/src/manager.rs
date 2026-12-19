@@ -534,6 +534,10 @@ where
             // A result is always followed by a snapshot frame observed after it, so the UI builds
             // its next write from the post-write state (#369).
             seen = None;
+            // The peer's read turn belongs to the snapshot written before this result. Taking it
+            // now would read (and dispatch or reject) the next command ahead of this result's
+            // snapshot, so the next result could overtake it (#369).
+            peer_turn = false;
             // Refresh after an await before considering the snapshot.
             continue;
         }

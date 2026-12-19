@@ -78,8 +78,10 @@ function ManagedSession({ token, open }: Props & { token: string }) {
       preferences={state.preferences}
       inFlight={state.inFlight}
       saving={state.saving}
+      savingBots={state.savingBots}
       outcome={state.preferenceOutcome}
-      save={(preferences) => manager?.savePreferences(preferences) ?? "offline"}
+      revision={state.preferencesRevision}
+      save={(preferences, base) => manager?.savePreferences(preferences, base) ?? "offline"}
     >
     <ManagedDeck
         tasks={state.tasks}
@@ -94,9 +96,10 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         outcome={state.outcome}
         recentFolders={state.recentFolders}
         bots={state.bots ?? null}
+        botsRevision={state.botsRevision}
         savingBots={state.savingBots}
         botsOutcome={state.botsOutcome}
-        saveBots={(bots) => manager?.saveBots(bots) ?? "offline"}
+        saveBots={(bots, base) => manager?.saveBots(bots, base) ?? "offline"}
         create={(options) => manager?.create(options) ?? false}
         close={(task) => { manager?.closeTask(task); }}
         notice={notice}

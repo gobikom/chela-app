@@ -89,6 +89,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const created: string[] = [];
   let language: PreferenceLanguage | null = null;
   let notifications: boolean | null = null;
+  /** The other remembered choices: a write that is accepted shows up in the next snapshot, like the real host's file. */
+  let saved: { sandbox: unknown; model: unknown; theme: unknown; text_size: unknown } = { sandbox: null, model: null, theme: null, text_size: null };
   let bots: BotProfile[] | undefined = savedBots;
   /** The tasks the last create/close left, so a bots snapshot does not drop them. */
   let tasks: object[] = firstRun ? (base.tasks as object[]) : [];
@@ -105,11 +107,12 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     ...("preferences" in value && { preferences_revision: revision(preferencesRevision) }),
     ...(bots && { bots, bots_revision: revision(botsRevision) }),
   });
-  const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
+  const preferences = (first: boolean) => ({ language, ...saved, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
-      const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown };
+      const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown;
+        sandbox?: unknown; model?: unknown; theme?: unknown; text_size?: unknown };
       bridge.managed.push(command);
       // Like the carrier: every result frame is followed by the current snapshot frame.
       if (command.type === "preferences" && command.request) {
@@ -118,6 +121,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
           if (command.language === null) language = null;
           else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
           if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
+          saved = { sandbox: command.sandbox ?? null, model: command.model ?? null, theme: command.theme ?? null, text_size: command.text_size ?? null };
           preferencesRevision += 1;
         }
         ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: stale ? "stale" : "accepted" }));
