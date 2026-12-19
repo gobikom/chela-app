@@ -558,3 +558,20 @@ fn keep_bad_fails_when_the_file_is_not_a_regular_file() {
     assert_eq!(missing.keep_bad(), Err(()));
     assert!(!dir.path().join(BAD_FILE_NAME).exists());
 }
+
+/// A failed copy keeps an older `.bad` byte-identical and leaves no staged file behind.
+#[test]
+fn a_failed_keep_bad_leaves_an_older_copy_intact_and_no_stage_behind() {
+    let (dir, store) = store();
+    let bad = dir.path().join(BAD_FILE_NAME);
+    fs::write(&bad, b"older copy").unwrap();
+    fs::create_dir(dir.path().join(FILE_NAME)).unwrap();
+    assert_eq!(store.keep_bad(), Err(()));
+    assert_eq!(fs::read(&bad).unwrap(), b"older copy");
+    let mut names: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, [BAD_FILE_NAME, FILE_NAME]);
+}

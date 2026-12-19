@@ -224,16 +224,18 @@ impl PreferencesStore {
     /// replacing an older copy. `Err(())`: no copy was made (the path is not a regular file, the
     /// copy failed, ...); the caller must then not save. Never carries a path or OS text (#21).
     pub(crate) fn keep_bad(&self) -> Result<(), ()> {
-        let bad = self.0.parent().ok_or(())?.join(BAD_FILE_NAME);
-        fs::copy(&self.0, &bad).map_err(|_| ())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&bad, fs::Permissions::from_mode(0o600)).map_err(|_| ())?;
-        }
-        // Best effort: the copy exists already, a failed sync only weakens crash durability.
-        let _ = File::open(&bad).and_then(|file| file.sync_all());
-        Ok(())
+        let dir = self.0.parent().ok_or(())?;
+        let bad = dir.join(BAD_FILE_NAME);
+        // Stage in the same folder (`0600` on Unix, by `tempfile`), then rename over the old copy:
+        // a failed copy drops the staged file and leaves an older `.bad` intact.
+        let mut staged = NamedTempFile::new_in(dir).map_err(|_| ())?;
+        // The staged file is removed on drop, so a failed copy leaves nothing behind.
+        File::open(&self.0)
+            .and_then(|mut source| io::copy(&mut source, staged.as_file_mut()))
+            .map_err(|_| ())?;
+        // Best effort: a failed sync only weakens crash durability.
+        let _ = staged.as_file().sync_all();
+        staged.persist(&bad).map(drop).map_err(|_| ())
     }
 
     /// Creates the folder if missing (owner-only on Unix), stages and syncs a complete record in

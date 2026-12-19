@@ -637,7 +637,7 @@ async fn first_run_only_when_the_file_is_missing() {
 
 /// #358: a folder where the file should be is unreadable and cannot be backed up, so the session
 /// has no store: nothing is written, the folder stays, and the snapshot has no `preferences` and no
-/// `bots` (no capability is faked). That is not a first run either (the app never nags).
+/// `bots` (no capability is faked).
 #[tokio::test(flavor = "current_thread")]
 async fn an_unreadable_file_that_cannot_be_kept_means_no_store_and_no_write() {
     let dir = tempfile::tempdir().unwrap();
