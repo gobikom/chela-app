@@ -141,7 +141,10 @@ fn open(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
 /// handle, then a capped read and UTF-8. With a `recorded` identity (a re-read) the path is opened
 /// without following a symlink and the opened file must be the one that was picked. Returns the text
 /// and the opened file's identity.
-pub(crate) fn read_file(path: &Path, recorded: Identity) -> Result<(String, Identity), ReadError> {
+pub(crate) fn read_file(
+    path: &Path,
+    recorded: Identity,
+) -> Result<(String, Identity), ReadError> {
     let before = std::fs::metadata(path).map_err(|_| ReadError::Failed)?;
     check_meta(before.is_file(), before.len())?;
     let file = open(path, recorded.is_none()).map_err(|_| ReadError::Failed)?;
@@ -246,7 +249,10 @@ pub async fn import_chat(window: WebviewWindow) -> Result<Imported, &'static str
         let Ok(path) = std::fs::canonicalize(&path) else {
             return Some(Err(ReadError::Failed));
         };
-        Some(read_file(&path, None).map(|(text, identity)| (kept().remember(path, identity), text)))
+        Some(
+            read_file(&path, None)
+                .map(|(text, identity)| (kept().remember(path, identity), text)),
+        )
     })
     .await;
     match done {
@@ -462,10 +468,7 @@ mod tests {
         assert_eq!(kept.get(ids[0]), None);
         assert_eq!(kept.get(ids[1]), None);
         assert_eq!(kept.get(ids[2]), Some((PathBuf::from("/x/2"), None)));
-        assert_eq!(
-            kept.get(ids[MAX_KEPT + 1]),
-            Some((PathBuf::from("/x/11"), None))
-        );
+        assert_eq!(kept.get(ids[MAX_KEPT + 1]), Some((PathBuf::from("/x/11"), None)));
         assert_eq!(kept.get(0), None);
     }
 
