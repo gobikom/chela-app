@@ -739,7 +739,7 @@ test("an unfinished language pick in step 0 does not survive a reload", async ({
 
 /**
  * Non-text contrast (3:1) measured in the real page. `edge` is the colour whose contrast is wanted: an element's border, or
- * the inset bar of the selected tab. It is compared with the element's own fill ("own") or with everything behind the element,
+ * the bottom bar (2px bottom border) of the selected tab. It is compared with the element's own fill ("own") or with everything behind the element,
  * the translucent surfaces above the page composited in order ("behind"). The outer edge of a bordered control is judged
  * against "behind" (a tinted warning box, for example), not only against its own fill.
  */
@@ -761,7 +761,7 @@ async function edgeContrast(locator: import("@playwright/test").Locator, edge: "
     };
     const style = getComputedStyle(el);
     const base = mode === "own" ? flatten(el) : flatten(el.parentElement);
-    const colour = edgeKind === "border" ? parse(style.borderTopColor) : parse((style.boxShadow.match(/rgba?\([^)]*\)/g) ?? []).filter((c) => (parse(c)[3] ?? 1) > 0).pop() ?? "");
+    const colour = parse(edgeKind === "border" ? style.borderTopColor : style.borderBottomColor);
     if (colour.length < 3) throw new Error(`no ${edgeKind} colour on ${el.tagName}`);
     const [hi, lo] = [lum(over(colour, base)), lum(base)].sort((x, y) => y - x);
     return (hi! + 0.05) / (lo! + 0.05);
@@ -781,7 +781,7 @@ for (const lang of ["en", "th"] as const) {
       if (lang === "th") await useThai(page);
       // A folder name too long for the row: cut with an ellipsis, never wrapped, never scrolled.
       bridge.push({ type: "task_info", folder: LONG_FOLDER, sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt", skills: 3, connectors: 0 });
-      // The selected task tab's cue (the inset accent bar) against the tab's own fill. Measured while the task page is on.
+      // The selected task tab's cue (its 2px accent bottom border) against the tab's own fill. Measured while the task page is on.
       const tab = page.getByRole("tab", { name: lang === "en" ? /^Task 1/ : /^งาน 1/ });
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");

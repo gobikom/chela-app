@@ -21,8 +21,8 @@
   --line-card: 0 0% 100% / 0.05; /* card hairline (#368): near-invisible edge, the surface carries the card */
   --line-row: 0 0% 100% / 0.06; /* divider between rows inside a card */
   --seg-track: 0 0% 100% / 0.07; /* segmented control track */
-  --seg-pill: 187.94 85.71% 40%; /* selected segment: accent-tinted pill, 5:1 against the track (WCAG 1.4.11) */
-  --seg-pill-fg: 190.5 86.96% 9.02%; /* selected segment label, 5.6:1 on the pill */
+  --seg-pill: 187.94 50% 43%; /* selected segment: the accent hue, quieter (50% saturation); 3.8:1 against the track (WCAG 1.4.11) */
+  --seg-pill-fg: 190.5 86.96% 9.02%; /* selected segment label (= --accent-fg), 4.7:1 on the pill */
   --seg-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
   --switch-off: 0 0% 100% / 0.35; /* off switch track: 3.2:1 against --card */
   --accent: 187.94 85.71% 53.33%; /* #22d3ee chela cyan */
@@ -144,6 +144,12 @@ body {
   outline-offset: 1px;
 }
 
+/* Task tabs (header): the 2px underline is the tab's own bottom border, flush with the header line. The ring sits just
+   above it, inside the tab box (a scroll strip would clip an outside ring), so the two cues stay separate. */
+[role="tab"].task-tab:focus-visible {
+  outline-offset: -4px;
+}
+
 /* Reserve the width of the bold selected label so choosing a tab never shifts its neighbours. */
 .page-tab-label::after {
   content: attr(data-label);
@@ -221,6 +227,17 @@ body:lang(zh-Hans) {
 @media (forced-colors: active) {
   .theme-option:has(input:checked) {
     border-color: Highlight;
+  }
+  /* The pill fill is dropped in forced colors, so the selected segment (Changes view) keeps a border and the selected
+     task tab a real bottom border instead of its accent colour. */
+  .seg-option[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+  [role="tab"].task-tab {
+    border-bottom-color: transparent;
+  }
+  [role="tab"].task-tab[aria-selected="true"] {
+    border-bottom-color: Highlight;
   }
 }
 

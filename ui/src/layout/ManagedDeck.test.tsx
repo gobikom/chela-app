@@ -917,7 +917,7 @@ it("marks the selected tab with weight and an accent bar, not only a background 
   act(() => { for (const s of sockets.values()) s.onopen?.(); });
   const [one, two] = screen.getAllByRole("tab");
   expect(one).toHaveAttribute("aria-selected", "true");
-  expect(one).toHaveClass("font-semibold", "shadow-[inset_0_-2px_0_hsl(var(--accent))]");
+  expect(one).toHaveClass("font-semibold", "border-b-2", "border-accent");
   expect(one).not.toHaveClass("bg-ctl-h");
   expect(two).not.toHaveClass("font-semibold");
   expect(two!.className).not.toContain("shadow-");

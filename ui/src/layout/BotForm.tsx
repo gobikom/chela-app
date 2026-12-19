@@ -7,6 +7,7 @@ import { BOT_CAPS, type BotLanguage } from "../bots/setup-prompt";
 import { Icon } from "../ui/icons";
 import { basename, tabStops } from "./folder";
 import { modelLabel, useModelChoice } from "./model-choice";
+import { Select } from "../ui/Select";
 import { isTypingIme } from "./shortcuts";
 import { usePickerWait } from "./usePickerWait";
 
@@ -262,9 +263,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
               {text("callMe", callMe, setCallMe, t("bots.call_me"), true)}
               <div className="flex flex-col gap-1">
                 <label htmlFor={`${id}-language`} className={LABEL}>{t("bots.language")}</label>
-                <select id={`${id}-language`} value={language} onChange={(event) => setLanguage(event.target.value as BotLanguage)} className={FIELD}>
+                <Select id={`${id}-language`} value={language} onChange={(event) => setLanguage(event.target.value as BotLanguage)} wrapperClassName="w-full">
                   {LANGUAGES.map(({ value, key }) => <option key={value} value={value}>{t(key)}</option>)}
-                </select>
+                </Select>
               </div>
             </>
           )}
@@ -306,11 +307,11 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           {models.length > 0 && (
             <div className="flex flex-col gap-1">
               <label htmlFor={`${id}-model`} className={LABEL}>{t("bots.model")}</label>
-              <select id={`${id}-model`} value={model} onChange={(event) => setModel(event.target.value)} className={FIELD}>
+              <Select id={`${id}-model`} value={model} onChange={(event) => setModel(event.target.value)} wrapperClassName="w-full">
                 <option value="">{t("bots.model_default")}{defaultModel ? ` (${modelLabel(defaultModel)})` : ""}</option>
                 {stale !== null && <option value={stale}>{modelLabel(stale)}</option>}
                 {models.map((m) => <option key={m.id} value={m.id}>{modelLabel(m.id)}</option>)}
-              </select>
+              </Select>
             </div>
           )}
           {!creating && <p className="text-xs text-muted">{t("bots.identity_in_folder")}</p>}

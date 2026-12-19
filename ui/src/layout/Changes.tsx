@@ -216,8 +216,8 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
               {views.map(({ id, label }, index) => (
                 <button key={id} ref={(el) => { segs.current[index] = el; }} type="button" aria-pressed={view === id} onClick={() => setView(id)}
                   onKeyDown={(event) => onSegKey(event, index)}
-                  className={`min-h-[28px] whitespace-nowrap rounded-md px-3 text-12.5 font-medium ${view === id ? "bg-seg-pill font-semibold text-seg-pill-fg shadow-seg" : "text-muted hover:text-fg"}`}>
-                  {label}
+                  className={`seg-option min-h-[32px] whitespace-nowrap rounded-md border border-transparent px-3 text-12.5 font-medium ${view === id ? "bg-seg-pill font-semibold text-seg-pill-fg shadow-seg" : "text-muted hover:text-fg"}`}>
+                  <span className="page-tab-label block" data-label={label}>{label}</span>
                 </button>
               ))}
             </div>

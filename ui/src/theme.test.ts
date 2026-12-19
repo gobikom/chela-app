@@ -46,6 +46,11 @@ it("gives the checked Theme option a system-color border in forced colors withou
   expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.theme-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
 });
 
+it("keeps the selected segment and task tab visible in forced colors with system-color borders", () => {
+  expect(css).toMatch(/\.seg-option\[aria-pressed="true"\]\s*{\s*border-color: Highlight;/);
+  expect(css).toMatch(/\.task-tab\[aria-selected="true"\]\s*{\s*border-bottom-color: Highlight;/);
+});
+
 it("uses scale-aware font sizes for text (decorative glyphs use named text-icon-* sizes)", () => {
   const src = resolve(process.cwd(), "src");
   const offenders = readdirSync(src, { recursive: true, encoding: "utf8" })
