@@ -691,7 +691,7 @@
   "bots.preset_group": "Ready-made bots",
   "bots.saving_notes_bubble": "Saving notes before closing…",
   "bots.saving_notes": "Saving notes… the task will close when done",
-  "bots.notes_not_saved": "Notes were not saved. Close again to retry, or use \"Close without saving notes\" in the ⋯ menu.",
+  "bots.notes_not_saved": "Notes were not saved. Close again to retry, or choose \"Close without saving notes\" in the More actions menu.",
   "bots.close_without_notes": "Close without saving notes",
   "bots.close_save": "Save notes and close Task {{number}}",
   "bots.preset.blank.title": "Start blank",

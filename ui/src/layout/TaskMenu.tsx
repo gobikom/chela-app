@@ -26,6 +26,7 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const reasonId = useId();
   const [panel, setPanel] = useState<"menu" | "rename" | null>(null);
   const close = () => { setPanel(null); button.current?.focus(); };
   const [position, setPosition] = useState<CSSProperties>({});
@@ -78,9 +79,13 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
           {item(label?.pinned ? t("tasks.menu.unpin") : t("tasks.menu.pin"), () => { update(id, { pinned: !label?.pinned }); close(); })}
           {onSaveChat && hasChat && item(t("tasks.menu.save_chat"), () => { close(); onSaveChat(); })}
           {onCloseNow && (
-            <button type="button" role="menuitem" tabIndex={-1} aria-disabled={closeNowReason !== null} title={closeNowReason ?? undefined}
-              className={`${control} px-3 py-2 text-start ${closeNowReason !== null ? "text-dim" : ""}`}
-              onClick={() => { if (closeNowReason !== null) return; close(); onCloseNow(); }}>{t("bots.close_without_notes")}</button>
+            <>
+              <button type="button" role="menuitem" tabIndex={-1} aria-disabled={closeNowReason !== null} title={closeNowReason ?? undefined}
+                aria-describedby={closeNowReason !== null ? reasonId : undefined}
+                className={`${control} px-3 py-2 text-start ${closeNowReason !== null ? "cursor-not-allowed text-dim opacity-60" : ""}`}
+                onClick={() => { if (closeNowReason !== null) return; close(); onCloseNow(); }}>{t("bots.close_without_notes")}</button>
+              {closeNowReason !== null && <span id={reasonId} className="sr-only">{closeNowReason}</span>}
+            </>
           )}
           {label?.hidden ? item(t("tasks.menu.show"), () => { update(id, { hidden: false }); close(); })
             : hideable(state) && item(t("tasks.menu.hide"), () => { update(id, { hidden: true }); close(); onHide(); })}

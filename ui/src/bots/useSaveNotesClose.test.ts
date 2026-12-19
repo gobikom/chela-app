@@ -28,7 +28,12 @@ function setup({ store = answered(), isBot = true, sent = true as boolean | "too
   const view = renderHook((props: { closeReason: string | null }) =>
     useSaveNotesClose({ client: { sendPrompt }, store, isBot, closeReason: props.closeReason, close }), { initialProps: { closeReason } });
   const apply = (event: Parameters<ReturnType<TaskStore["getState"]>["apply"]>[0]) => act(() => store.getState().apply(event));
-  return { store, sendPrompt, close, view, apply };
+  /** The server's receipt for the save prompt (its own message, the last user message). */
+  const ack = () => act(() => {
+    const id = store.getState().messages.filter((m) => m.role === "user").at(-1)!.id;
+    store.getState().settlePrompt(id, "queued");
+  });
+  return { store, sendPrompt, close, view, apply, ack };
 }
 
 it("N1: Close on a bot task sends the hidden prompt, the bubble shows the fixed text, and nothing closes yet", () => {
@@ -44,14 +49,15 @@ it("N1: Close on a bot task sends the hidden prompt, the bubble shows the fixed 
   expect(close).not.toHaveBeenCalled();
 });
 
-it("N2: the turn starting and ending clean closes the task once", () => {
-  const { close, view, apply } = setup();
+it("N2: the turn starting and ending clean closes the task once", async () => {
+  const { close, view, apply , ack } = setup();
   act(() => view.result.current.requestClose());
+  ack();
   apply({ type: "turn_started" });
   expect(close).not.toHaveBeenCalled();
   apply({ type: "text", text: "Saved." });
   apply({ type: "turn_ended", stop_reason: "done" });
-  expect(close).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
   expect(view.result.current.saving).toBe(false);
   expect(view.result.current.notSaved).toBe(false);
 });
@@ -60,8 +66,9 @@ it.each([
   ["failed", [{ type: "turn_failed", reason: "unknown" }, { type: "turn_ended", stop_reason: "done" }]],
   ["interrupted", [{ type: "turn_ended", stop_reason: "interrupted" }]],
 ] as const)("N3: a %s save turn keeps the task open with the alert, and Close again sends again", (_name, ending) => {
-  const { sendPrompt, close, view, apply, store } = setup();
+  const { sendPrompt, close, view, apply, store , ack } = setup();
   act(() => view.result.current.requestClose());
+  ack();
   apply({ type: "turn_started" });
   for (const event of ending) apply(event as never);
   expect(store.getState().lastEnd).not.toBe("clean");
@@ -75,8 +82,9 @@ it.each([
 });
 
 it("N3: a socket drop during the save turn counts as not saved", () => {
-  const { close, view, apply, store } = setup();
+  const { close, view, apply, store , ack } = setup();
   act(() => view.result.current.requestClose());
+  ack();
   apply({ type: "turn_started" });
   act(() => store.getState().drop("test"));
   expect(close).not.toHaveBeenCalled();
@@ -92,8 +100,9 @@ it("N3: a prompt lost before any turn started counts as not saved", () => {
 });
 
 it("N3: the alert goes away when the user sends something else", () => {
-  const { view, apply, store } = setup();
+  const { view, apply, store , ack } = setup();
   act(() => view.result.current.requestClose());
+  ack();
   apply({ type: "turn_started" });
   apply({ type: "turn_failed", reason: "unknown" });
   apply({ type: "turn_ended", stop_reason: "done" });
@@ -147,8 +156,9 @@ it("a prompt that is too long closes at once", () => {
 });
 
 it("N7: closeNow closes at once, also while saving, and drops the save", () => {
-  const { close, view, apply } = setup();
+  const { close, view, apply, ack } = setup();
   act(() => view.result.current.requestClose());
+  ack();
   expect(view.result.current.saving).toBe(true);
   act(() => view.result.current.closeNow());
   expect(close).toHaveBeenCalledTimes(1);
@@ -167,8 +177,9 @@ it("N8: a task that is not a bot's closes as before, with no prompt", () => {
 });
 
 it("waits for the deck's close gate after a clean end, then closes once it opens", async () => {
-  const { close, view, apply } = setup();
+  const { close, view, apply, ack } = setup();
   act(() => view.result.current.requestClose());
+  ack();
   view.rerender({ closeReason: "busy" });
   apply({ type: "turn_started" });
   apply({ type: "turn_ended", stop_reason: "done" });
@@ -177,4 +188,54 @@ it("waits for the deck's close gate after a clean end, then closes once it opens
   view.rerender({ closeReason: null });
   await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
   expect(view.result.current.saving).toBe(false);
+});
+
+it("I1: a clean end while the gate is shut, then the user sends a prompt: the gate opening does not close", async () => {
+  const { close, view, apply, store, ack } = setup();
+  act(() => view.result.current.requestClose());
+  ack();
+  view.rerender({ closeReason: "busy" });
+  apply({ type: "turn_started" });
+  apply({ type: "turn_ended", stop_reason: "done" });
+  expect(view.result.current.saving).toBe(true);
+  act(() => { store.getState().addUser("one more thing", "pending"); });
+  expect(view.result.current.saving).toBe(false);
+  view.rerender({ closeReason: null });
+  await Promise.resolve();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("I1: a turn running when the gate opens does not close", async () => {
+  const { close, view, apply, ack } = setup();
+  act(() => view.result.current.requestClose());
+  ack();
+  view.rerender({ closeReason: "busy" });
+  apply({ type: "turn_started" });
+  apply({ type: "turn_ended", stop_reason: "done" });
+  apply({ type: "turn_started" });
+  view.rerender({ closeReason: null });
+  await Promise.resolve();
+  expect(close).not.toHaveBeenCalled();
+  expect(view.result.current.saving).toBe(false);
+});
+
+it("I2: a turn running before the save prompt was received is not taken for the save turn", async () => {
+  const { close, view, apply, ack } = setup();
+  act(() => view.result.current.requestClose());
+  apply({ type: "turn_started" }); // unrelated turn: no receipt for our prompt yet
+  apply({ type: "turn_ended", stop_reason: "done" });
+  expect(close).not.toHaveBeenCalled();
+  expect(view.result.current.saving).toBe(true);
+  ack();
+  apply({ type: "turn_started" });
+  apply({ type: "turn_ended", stop_reason: "done" });
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+});
+
+it("S1: Close again while saving sends nothing more", () => {
+  const { sendPrompt, close, view } = setup();
+  act(() => { view.result.current.requestClose(); view.result.current.requestClose(); });
+  act(() => view.result.current.requestClose());
+  expect(sendPrompt).toHaveBeenCalledTimes(1);
+  expect(close).not.toHaveBeenCalled();
 });

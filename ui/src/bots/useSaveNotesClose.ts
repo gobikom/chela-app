@@ -9,7 +9,8 @@ import { SAVE_NOTES_PROMPT } from "./setup-prompt";
  *   idle -> sent (prompt out, wait for the turn to start) -> started (wait for it to end)
  *        -> clean: closing (close as soon as the deck allows) | failed/interrupted: idle + `notSaved`.
  * Everything is driven by store changes and prop changes; there is no timer. A stale `lastEnd` from an earlier turn is
- * never read: the end only counts after this save's turn was seen running. If the user types a prompt that starts a
+ * never read: the turn only counts once this save's own message was received (`queued`) and a turn is running, and the
+ * end only counts after that. While waiting to close, a new turn or a new user message abandons the close. If the user types a prompt that starts a
  * turn before ours ends, the first turn end decides (acceptable). The hidden prompt and any text never go to logs.
  */
 type Phase = "idle" | "sent" | "started" | "closing";
@@ -35,7 +36,12 @@ export function useSaveNotesClose({ client, store, isBot, closeReason, close }: 
   close: () => void;
 }): SaveNotesClose {
   const { t } = useTranslation();
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhaseState] = useState<Phase>("idle");
+  // Mirrors `phase` synchronously, so a second Close in the same tick is a no-op.
+  const phaseRef = useRef<Phase>("idle");
+  const setPhase = useCallback((next: Phase) => { phaseRef.current = next; setPhaseState(next); }, []);
+  // The user-message count right after the save prompt went out: any change means the user said something else.
+  const baseCount = useRef(0);
   const [notSaved, setNotSaved] = useState(false);
   // The user message this save sent, so a lost prompt can be told from a quiet bot.
   const [sentId, setSentId] = useState<string | null>(null);
@@ -44,18 +50,19 @@ export function useSaveNotesClose({ client, store, isBot, closeReason, close }: 
   const latest = useRef({ closeReason, close });
   useEffect(() => { latest.current = { closeReason, close }; });
 
-  const fail = useCallback(() => { setPhase("idle"); setSentId(null); setNotSaved(true); }, []);
+  const fail = useCallback(() => { setPhase("idle"); setSentId(null); setNotSaved(true); }, [setPhase]);
 
   useEffect(() => {
     if (phase !== "sent" && phase !== "started") return;
     // Returns true once it has moved the state on, so the subscription can stop looking.
     let done = false;
-    const look = (inEffect: boolean) => {
+    const look = () => {
       if (done) return true;
       const s = store.getState();
       if (phase === "sent") {
         const mine = s.messages.find((m) => m.id === sentId);
-        if (s.running) { done = true; setPhase("started"); return true; }
+        // Only a turn running after this save's own prompt was received is the save turn.
+        if (s.running && mine?.promptStatus === "queued") { done = true; setPhase("started"); return true; }
         // The prompt was lost before any turn started (not received, socket gone, agent ended).
         if (mine?.promptStatus === "unknown" || s.connection !== "open" || s.stopped !== null) { done = true; fail(); return true; }
         return false;
@@ -64,14 +71,24 @@ export function useSaveNotesClose({ client, store, isBot, closeReason, close }: 
       done = true;
       if (s.lastEnd !== "clean") { fail(); return true; }
       setSentId(null);
-      // Closing runs the deck's close path (it flushes a render), so it never runs inside an effect: from an effect
+      // Closing runs the deck's close path (it flushes a render), so it never runs inside a subscriber or an effect:
       // the "closing" phase hands it to the microtask below.
-      if (!inEffect && latest.current.closeReason === null) { setPhase("idle"); latest.current.close(); } else setPhase("closing");
+      setPhase("closing");
       return true;
     };
-    if (look(true)) return;
-    return store.subscribe(() => { look(false); });
-  }, [phase, store, sentId, fail]);
+    if (look()) return;
+    return store.subscribe(() => { look(); });
+  }, [phase, store, sentId, fail, setPhase]);
+
+  const userCount = useCallback(() => store.getState().messages.filter((m) => m.role === "user").length, [store]);
+  const moved = useCallback(() => store.getState().running || userCount() !== baseCount.current, [store, userCount]);
+
+  // Waiting to close: if the user starts something meanwhile, the close is off.
+  useEffect(() => {
+    if (phase !== "closing") return;
+    if (moved()) { setPhase("idle"); return; }
+    return store.subscribe(() => { if (moved()) setPhase("idle"); });
+  }, [phase, store, moved, setPhase]);
 
   // Clean end: close as soon as the deck allows it (a prop change, not a timer).
   useEffect(() => {
@@ -79,11 +96,13 @@ export function useSaveNotesClose({ client, store, isBot, closeReason, close }: 
     let live = true;
     queueMicrotask(() => {
       if (!live) return;
+      if (moved()) { setPhase("idle"); return; }
+      if (latest.current.closeReason !== null) return; // the gate shut again: this effect re-runs when it opens
       setPhase("idle");
       latest.current.close();
     });
     return () => { live = false; };
-  }, [phase, closeReason]);
+  }, [phase, closeReason, moved, setPhase]);
 
   // The alert goes away when the user sends something else.
   useEffect(() => {
@@ -94,6 +113,7 @@ export function useSaveNotesClose({ client, store, isBot, closeReason, close }: 
   }, [notSaved, store]);
 
   const requestClose = useCallback(() => {
+    if (phaseRef.current !== "idle") return;
     setNotSaved(false);
     if (!isBot) { close(); return; }
     const s = store.getState();
@@ -105,15 +125,16 @@ export function useSaveNotesClose({ client, store, isBot, closeReason, close }: 
     if (sent === "too_long") { close(); return; }
     if (sent === false) { setNotSaved(true); return; }
     setSentId(store.getState().messages.at(-1)?.id ?? null);
+    baseCount.current = userCount();
     setPhase("sent");
-  }, [client, store, isBot, close, t]);
+  }, [client, store, isBot, close, t, setPhase, userCount]);
 
   const closeNow = useCallback(() => {
     setPhase("idle");
     setSentId(null);
     setNotSaved(false);
     close();
-  }, [close]);
+  }, [close, setPhase]);
 
   return { saving: phase !== "idle", notSaved, requestClose, closeNow };
 }

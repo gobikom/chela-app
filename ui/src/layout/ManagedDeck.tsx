@@ -177,7 +177,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
           </div>
         </div>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
-        {notes.saving && <p role="status" className="shrink-0 px-5 py-1.5 text-sm text-muted">{t("bots.saving_notes")}</p>}
+        {/* Mounted for good (a live region inserted already filled is often not announced); only its text comes and goes. */}
+        <p role="status" className={notes.saving ? "shrink-0 px-5 py-1.5 text-sm text-muted" : "sr-only"}>{notes.saving ? t("bots.saving_notes") : ""}</p>
         {notes.notSaved && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t("bots.notes_not_saved")}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
           <section className="min-h-0">
