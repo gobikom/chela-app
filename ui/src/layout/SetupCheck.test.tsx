@@ -60,18 +60,18 @@ it("ends Checking on a native host whose snapshots omit setup check, but accepts
   expect(panel().getByText("Checking…")).toBeVisible();
   act(() => manager.onopen?.());
   expect(panel().getByText("Checking…")).toBeVisible();
-  expect(panel().queryByText(/Checked when chela app started/)).toBeNull();
+  expect(panel().queryByText(/These checks ran when chela app started/)).toBeNull();
 
   act(() => manager.frame(snapshot));
   expect(panel().queryByText("Checking…")).toBeNull();
   expect(panel().getByText("Setup check results aren't available.")).toBeVisible();
-  expect(panel().queryByText(/Checked when chela app started/)).toBeNull();
+  expect(panel().queryByText(/These checks ran when chela app started/)).toBeNull();
   expect(panel().getByText("chela app is connected.")).toBeVisible();
 
   act(() => manager.frame(withChecks));
   expect(panel().getAllByRole("listitem")).toHaveLength(5);
-  expect(panel().getByText(/Checked when chela app started/)).toBeVisible();
-  expect(invoke).not.toHaveBeenCalled();
+  expect(panel().getByText(/These checks ran when chela app started/)).toBeVisible();
+  expect(invoke.mock.calls.filter(([command]) => command !== "preferences_notice")).toHaveLength(0);
 });
 
 it("shows Checking, not unavailable, before the first snapshot, then the real state", async () => {

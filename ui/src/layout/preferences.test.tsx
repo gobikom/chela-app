@@ -215,8 +215,9 @@ it("does not apply an unoffered host locale but still round-trips it on unrelate
     expect(localStorage.getItem("lang")).toBe("th");
     await go(th["rail.settings"]);
     await tab(th["settings.tab.display"]);
-    expect(screen.getByRole("combobox", { name: th["lang.label"] })).toHaveValue("th");
-    expect(screen.queryByRole("option", { name: th["settings.lang_zh_hans"] })).not.toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: th["lang.label"] })).toBeVisible();
+    expect(screen.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "简体中文" })).not.toBeInTheDocument();
     await tab(th["settings.tab.safety"]);
     await userEvent.setup().click(screen.getByRole("radio", { name: /ดูได้อย่างเดียว/ }));
     expect(saves(management)).toMatchObject([{ language: "zh-Hans", sandbox: "read-only" }]);
@@ -270,8 +271,8 @@ it("queues changes behind one in flight and sends only the latest", async () => 
   await go("Settings");
   const u = userEvent.setup();
   await tab("Language & display");
-  await u.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
-  await u.selectOptions(screen.getByRole("combobox", { name: "ภาษา" }), "en");
+  await u.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  await u.click(screen.getByRole("radio", { name: "English" }));
   await tab("Safety");
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   expect(saves(management)).toHaveLength(1);
@@ -286,7 +287,7 @@ it("ignores Safety when the host does not let a task choose it", async () => {
   await tab("Safety");
   expect(screen.queryByRole("radio", { name: /Read only/ })).toBeNull();
   await tab("Language & display");
-  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
   expect(saves(management)[0]).toMatchObject({ language: "th", sandbox: null });
 });
 
@@ -296,7 +297,7 @@ it("shows settings.remembered only when the host can save, and never sends witho
   await tab("Safety");
   expect(screen.queryByText(en["settings.remembered"])).toBeNull();
   await tab("Language & display");
-  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
   expect(saves(management)).toHaveLength(0);
 });
 
@@ -387,7 +388,7 @@ it("does not send a model the catalog dropped with a later language save", async
   }));
   snapshot(NONE);
   await tab("Language & display");
-  await u.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+  await u.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
   expect(saves(management).at(-1)).toMatchObject({ language: "th", model: null });
 });
 
@@ -395,7 +396,7 @@ it("keeps a language chosen before the first preferences arrive and sends one sa
   const { management, snapshot } = setup(null);
   await go("Settings");
   await tab("Language & display");
-  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
   expect(i18n.language).toBe("th");
   expect(saves(management)).toHaveLength(0);
   snapshot({ language: "en", sandbox: null, model: null, model_reset: false });

@@ -502,6 +502,8 @@ it("a running task with no known preset does not claim a confinement either", as
 
 // #242: the picker's cooldown is never a silent drop: Choose folder… is disabled with a fixed EN/TH reason until it
 // ends, a click meanwhile reaches nothing, and the desktop's "not now" codes show that reason, not an error.
+const asked = (invoke: { mock: { calls: unknown[][] } }) => invoke.mock.calls.filter(([command]) => command !== "preferences_notice");
+
 it("#242: during the picker's cooldown Choose folder… is disabled with the fixed EN and TH reason, never silently", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
@@ -514,7 +516,7 @@ it("#242: during the picker's cooldown Choose folder… is disabled with the fix
       await u.click(folderChip());
       const choose = () => within(screen.getByRole("dialog")).getByRole("button", { name: en["ctx.choose"] });
       await u.click(choose());
-      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(asked(invoke)).toHaveLength(1);
       expect(choose(), code).toBeDisabled();
       expect(choose(), code).toHaveAccessibleDescription(en["newtask.picker_wait"]);
       expect(within(screen.getByRole("dialog")).queryByRole("alert"), code).toBeNull();
@@ -522,7 +524,7 @@ it("#242: during the picker's cooldown Choose folder… is disabled with the fix
       expect(within(screen.getByRole("dialog")).getByText(th["newtask.picker_wait"])).toBeVisible();
       // A click while it waits reaches nothing.
       within(screen.getByRole("dialog")).getByRole("button", { name: th["ctx.choose"] }).click();
-      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(asked(invoke)).toHaveLength(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(PICKER_COOLDOWN_MS + 50); });
       expect(within(screen.getByRole("dialog")).getByRole("button", { name: th["ctx.choose"] })).toBeEnabled();
       expect(within(screen.getByRole("dialog")).queryByText(th["newtask.picker_wait"])).toBeNull();

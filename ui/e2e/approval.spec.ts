@@ -100,7 +100,7 @@ async function startTask(page: Page) {
 async function useThai(page: Page) {
   await page.locator('[data-rail="settings"]').click();
   await page.getByRole("tab", { name: "Language & display" }).click();
-  await page.getByRole("combobox", { name: "Language" }).selectOption("th");
+  await page.getByRole("radio", { name: "ภาษาไทย" }).check();
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
   await page.getByRole("tab", { name: /^งาน 1/ }).click();
 }

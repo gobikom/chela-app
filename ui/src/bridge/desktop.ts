@@ -216,3 +216,73 @@ export async function rereadChat(id: number): Promise<ImportFileResult> {
 export function canRereadChat(): boolean {
   return internals() !== undefined;
 }
+
+/** What the desktop says about a launch whose settings could not be read (#366). Closed list. */
+export type PrefsNotice = "none" | "restorable" | "no_copy" | "not_saved";
+const PREFS_NOTICES: readonly string[] = ["none", "restorable", "no_copy", "not_saved"];
+export type RestoreResult = "restored" | "restored_not_saved" | "restore_failed";
+const RESTORE_RESULTS: readonly string[] = ["restored", "restored_not_saved", "restore_failed"];
+
+/** Reads or ends the one-time "settings were reset" notice. `null`: plain web, refused, or an unknown answer. */
+export async function preferencesNotice(action: "get" | "dismiss"): Promise<PrefsNotice | null> {
+  const tauri = internals();
+  if (!tauri?.invoke) return null;
+  try {
+    const answer = await tauri.invoke("preferences_notice", { action });
+    return typeof answer === "string" && PREFS_NOTICES.includes(answer) ? (answer as PrefsNotice) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the desktop to load the last good settings copy. Never throws; anything unexpected is `restore_failed`. */
+export async function restorePreferences(): Promise<RestoreResult> {
+  const tauri = internals();
+  if (!tauri?.invoke) return "restore_failed";
+  try {
+    const answer = await tauri.invoke("preferences_notice", { action: "restore" });
+    return typeof answer === "string" && RESTORE_RESULTS.includes(answer) ? (answer as RestoreResult) : "restore_failed";
+  } catch {
+    return "restore_failed";
+  }
+}
+
+/**
+ * Sends one fixed test notice (#366). `sent`: the system accepted the request (that is all the app can know);
+ * `settings` is true when the desktop can open the system's notification settings. `failed`: the system refused.
+ * `null`: cooling down, refused, or not the desktop: nothing new to show.
+ */
+export async function notifyTest(lang: NotifyLang): Promise<{ outcome: "sent"; settings: boolean } | { outcome: "failed" } | null> {
+  const tauri = internals();
+  if (!tauri?.invoke) return null;
+  try {
+    const settings = await tauri.invoke("notify_test", { lang });
+    return { outcome: "sent", settings: settings === true };
+  } catch (error) {
+    return error === "notify_failed" ? { outcome: "failed" } : null;
+  }
+}
+
+/** Opens the system's notification settings (macOS). `false`: it could not be opened. */
+export async function openNotificationSettings(): Promise<boolean> {
+  const tauri = internals();
+  if (!tauri?.invoke) return false;
+  try {
+    await tauri.invoke("open_notification_settings");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Runs the setup checks again (config and folder only). `busy`: one is already running. */
+export async function recheckSetup(): Promise<"ok" | "busy" | "failed"> {
+  const tauri = internals();
+  if (!tauri?.invoke) return "failed";
+  try {
+    await tauri.invoke("recheck_setup");
+    return "ok";
+  } catch (error) {
+    return error === "busy" ? "busy" : "failed";
+  }
+}

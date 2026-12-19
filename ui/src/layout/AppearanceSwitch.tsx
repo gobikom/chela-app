@@ -62,7 +62,7 @@ export function TextSizeSwitch({ labelledBy, describedBy }: { labelledBy: string
           </label>
         ))}
       </div>
-      <span aria-hidden="true" className="w-14 whitespace-nowrap text-13 text-muted">{t("settings.text_preview")}</span>
+      <span aria-hidden="true" className="min-w-14 whitespace-nowrap text-13 text-muted">{t("settings.text_preview")}</span>
     </div>
   );
 }

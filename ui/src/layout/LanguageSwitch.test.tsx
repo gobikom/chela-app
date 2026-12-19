@@ -28,37 +28,37 @@ afterEach(() => vi.restoreAllMocks());
 describe("LanguageSwitch", () => {
   it("offers four native options named in their own language", () => {
     render(<LanguageSwitch />);
-    const select = screen.getByRole("combobox", { name: "Language" });
-    expect(select.tagName).toBe("SELECT");
-    expect(select).toHaveValue("en");
-    expect(within(select).getAllByRole("option").map((option) => [option.textContent, (option as HTMLOptionElement).value])).toEqual([
-      ["English", "en"], ["ไทย", "th"], ["日本語", "ja"], ["简体中文", "zh-Hans"],
+    const group = screen.getByRole("radiogroup", { name: "Language" });
+    const radios = within(group).getAllByRole<HTMLInputElement>("radio");
+    expect(radios.map((radio) => [radio.closest("label")?.textContent, radio.value, radio.closest("label")?.lang])).toEqual([
+      ["English", "en", "en"], ["ภาษาไทย", "th", "th"], ["日本語", "ja", "ja"], ["简体中文", "zh-Hans", "zh-Hans"],
     ]);
+    expect(radios[0]).toBeChecked();
   });
 
   it("switches both ways at once: language, <html lang>, accessible name and the saved choice", async () => {
     render(<LanguageSwitch />);
     const user = userEvent.setup();
-    await user.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    await user.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
     expect(i18n.language).toBe("th");
     expect(document.documentElement.lang).toBe("th");
     expect(localStorage.getItem("lang")).toBe("th");
-    const thai = screen.getByRole("combobox", { name: "ภาษา" });
-    expect(thai).toHaveValue("th");
-    await user.selectOptions(thai, "en");
+    expect(screen.getByRole("radiogroup", { name: "ภาษา" })).toBeVisible();
+    expect(screen.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
+    await user.click(screen.getByRole("radio", { name: "English" }));
     expect(i18n.language).toBe("en");
     expect(document.documentElement.lang).toBe("en");
     expect(localStorage.getItem("lang")).toBe("en");
-    expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
+    expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
   });
 
   it.each([["ja", "言語"], ["zh-Hans", "语言"]] as const)("switches to %s with a localized accessible name and remembers the choice", async (lang, name) => {
     render(<LanguageSwitch />);
-    await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), lang);
+    await userEvent.setup().click(screen.getByRole("radio", { name: lang === "ja" ? "日本語" : "简体中文" }));
     expect(i18n.language).toBe(lang);
     expect(document.documentElement).toHaveAttribute("lang", lang);
     expect(localStorage.getItem("lang")).toBe(lang);
-    expect(screen.getByRole("combobox", { name })).toHaveValue(lang);
+    expect(screen.getByRole("radiogroup", { name })).toBeVisible();
   });
 
   it("does not remember an unoffered language", () => {
@@ -72,9 +72,9 @@ describe("LanguageSwitch", () => {
       throw new DOMException("denied", "SecurityError");
     });
     render(<LanguageSwitch />);
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    await userEvent.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
     expect(i18n.language).toBe("th");
-    expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
+    expect(screen.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
   });
 
   it("keeps the onboarding card transition off backgrounds so axe never reads a mid-fade contrast (#322)", () => {
@@ -123,7 +123,7 @@ describe("LanguageSwitch", () => {
     const user = userEvent.setup();
     render(<App store={useStore} token="tok" open={open as unknown as (u: string, p: string[]) => WebSocket} />);
     act(() => sockets[0]!.onopen?.());
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Language" })).toBeNull();
     const composer = screen.getByRole("textbox", { name: "Message to chela" });
     await user.type(composer, "half-written draft");
     expect(composer).toHaveValue("half-written draft");
@@ -133,8 +133,8 @@ describe("LanguageSwitch", () => {
     expect(screen.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
     expect(screen.getByText("kept message")).not.toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Language & display" }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
-    await user.selectOptions(screen.getByRole("combobox", { name: "ภาษา" }), "en");
+    await user.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+    await user.click(screen.getByRole("radio", { name: "English" }));
     await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.close).not.toHaveBeenCalled();
@@ -159,12 +159,12 @@ describe("LanguageSwitch", () => {
 
   it("marks each option with its own language so a screen reader uses the right voice (F3)", async () => {
     render(<LanguageSwitch />);
-    expect(screen.getByText("English")).toHaveAttribute("lang", "en");
-    expect(screen.getByText("ไทย")).toHaveAttribute("lang", "th");
-    expect(screen.getByText("日本語")).toHaveAttribute("lang", "ja");
-    expect(screen.getByText("简体中文")).toHaveAttribute("lang", "zh-Hans");
+    expect(screen.getByText("English").closest("[lang]")).toHaveAttribute("lang", "en");
+    expect(screen.getByText("ภาษาไทย").closest("[lang]")).toHaveAttribute("lang", "th");
+    expect(screen.getByText("日本語").closest("[lang]")).toHaveAttribute("lang", "ja");
+    expect(screen.getByText("简体中文").closest("[lang]")).toHaveAttribute("lang", "zh-Hans");
     expect(document.documentElement).toHaveAttribute("lang", "en");
-    await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Language" }), "th");
+    await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
     expect(document.documentElement).toHaveAttribute("lang", "th");
   });
 });

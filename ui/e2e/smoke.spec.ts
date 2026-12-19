@@ -188,8 +188,9 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   }
   await page.getByRole("tab", { name: "Language & display" }).click();
 
-  await page.getByRole("combobox", { name: "Language" }).selectOption("th");
-  await expect(page.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
+  await page.getByRole("radio", { name: "ภาษาไทย" }).check();
+  await expect(page.getByRole("radiogroup", { name: "ภาษา" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
   await expect(page.getByRole("heading", { name: "ตั้งค่า", level: 1 })).toBeVisible();
   await expectAxeClean(page, `${label}: settings TH`);
@@ -290,7 +291,7 @@ test("tooltips: hover shows the label, the pointer can move onto it, Escape dism
 async function useThai(page: Page) {
   await page.locator('[data-rail="settings"]').click();
   await page.getByRole("tab", { name: "Language & display" }).click();
-  await page.getByRole("combobox", { name: "Language" }).selectOption("th");
+  await page.getByRole("radio", { name: "ภาษาไทย" }).check();
   await expect(page.locator("html")).toHaveAttribute("lang", "th");
 }
 
@@ -655,9 +656,11 @@ for (const [lang, connected, settings, display, language] of [
   await expect(page.getByText("Task controls connected")).toBeVisible();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Language & display" }).click();
-  await page.getByRole("combobox", { name: "Language" }).selectOption(lang);
+  const endonym = lang === "ja" ? "日本語" : "简体中文";
+  await page.getByRole("radio", { name: endonym }).check();
   await expect(page.locator("html")).toHaveAttribute("lang", lang);
-  await expect(page.getByRole("combobox", { name: language })).toHaveValue(lang);
+  await expect(page.getByRole("radiogroup", { name: language })).toBeVisible();
+  await expect(page.getByRole("radio", { name: endonym })).toBeChecked();
   await expect.poll(() => bridge.managed.find((command) => command.type === "preferences")).toMatchObject({ language: lang });
   await page.evaluate(() => localStorage.removeItem("lang"));
   await page.goto("about:blank");
@@ -666,7 +669,7 @@ for (const [lang, connected, settings, display, language] of [
   await expect(page.locator("html")).toHaveAttribute("lang", lang);
   await page.getByRole("button", { name: settings, exact: true }).click();
   await page.getByRole("tab", { name: display }).click();
-  await expect(page.getByRole("combobox", { name: language })).toHaveValue(lang);
+  await expect(page.getByRole("radio", { name: lang === "ja" ? "日本語" : "简体中文" })).toBeChecked();
 });
 
 const WELCOME_SIZES = [{ width: 1280, height: 800 }, { width: 960, height: 640 }] as const;

@@ -35,6 +35,8 @@ type Api = {
   replay: (opener?: HTMLElement | null) => void;
   /** The element that opened the replay; focus goes back to it when the overlay closes. */
   opener: HTMLElement | null;
+  /** Forget every local choice so the next snapshot is applied as it is (used after the host restored saved settings). */
+  adopt: () => void;
 };
 
 export const PreferencesContext = createContext<Api | null>(null);
@@ -195,6 +197,16 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     flush();
   }, [flush]);
 
+  const adopt = useCallback(() => {
+    touched.current.clear();
+    values.current = {};
+    queued.current = null;
+    applied.current = null;
+    setLocalNotifications(undefined);
+    setFailed([]);
+    setModelPicked(false);
+  }, []);
+
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
     notifications,
@@ -209,6 +221,7 @@ export function PreferencesProvider({ preferences, inFlight, saving, outcome, sa
     replaying,
     replay,
     opener,
-  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener]);
+    adopt,
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, modelPicked, seen, markSeen, replaying, replay, opener, adopt]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

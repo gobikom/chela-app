@@ -80,13 +80,13 @@ describe("Chat", () => {
     const log = within(screen.getByRole("log"));
     await userEvent.type(screen.getByRole("textbox"), "keep this prompt");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(log.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    expect(log.getByText("Sending…")).toBeVisible();
     receive({ type: "turn_started" });
     receive({ type: "text", text: "Earlier reply" });
     receive({ type: "turn_ended", stop_reason: "done" });
-    expect(log.getByText("Waiting for Bridge queue confirmation.")).toBeVisible();
+    expect(log.getByText("Sending…")).toBeVisible();
     act(() => socket.onclose({ code: 4001 }));
-    expect(log.getByText("Bridge queue outcome unknown. Copy this prompt to keep it.")).toBeVisible();
+    expect(log.getByText("Not sure this message was sent. Copy it to keep it.")).toBeVisible();
     expect(screen.getByText("keep this prompt")).toBeVisible();
     expect(screen.getByText("Earlier reply")).toBeVisible();
     expect(socket.send).toHaveBeenCalledTimes(1);
@@ -129,7 +129,7 @@ describe("Chat", () => {
     fireEvent.click(screen.getByRole("button", { name: "送信" }));
     receive({ type: "managed_prompt_queued", id: 1 });
     act(() => socket.onclose({ code: 4001 }));
-    expect(within(screen.getByRole("log")).getByText("メッセージを処理キューに追加しました。")).toBeVisible();
+    expect(within(screen.getByRole("log")).getByText("送信しました。")).toBeVisible();
     managed.close();
   });
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_TAB } from "./attention-notify";
-import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat, forgetChat } from "./desktop";
+import { hasNativePicker, NOTIFICATION_CLICK, notifyAttention, notifyLang, onNotificationClick, pickerWait, PICKER_COOLDOWN_MS, pickFolder, resetPickerWait, saveChat, importChat, rereadChat, canRereadChat, forgetChat, preferencesNotice, restorePreferences, notifyTest, openNotificationSettings, recheckSetup } from "./desktop";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetPickerWait(); });
@@ -263,5 +263,70 @@ describe("forgetChat (#352)", () => {
   });
   it("does nothing on plain web", async () => {
     await expect(forgetChat(4)).resolves.toBeUndefined();
+  });
+});
+
+describe("settings notice, test notice and recheck bridge (#366)", () => {
+  it("every command is absent or a quiet failure without IPC", async () => {
+    expect(await preferencesNotice("get")).toBeNull();
+    expect(await restorePreferences()).toBe("restore_failed");
+    expect(await notifyTest("en")).toBeNull();
+    expect(await openNotificationSettings()).toBe(false);
+    expect(await recheckSetup()).toBe("failed");
+  });
+
+  it("accepts only the closed answers of preferences_notice", async () => {
+    for (const answer of ["none", "restorable", "no_copy", "not_saved"]) {
+      const invoke = vi.fn().mockResolvedValue(answer);
+      w.__TAURI_INTERNALS__ = { invoke };
+      expect(await preferencesNotice("get")).toBe(answer);
+      expect(invoke).toHaveBeenCalledWith("preferences_notice", { action: "get" });
+    }
+    for (const odd of ["restored", "/Users/a", 7, null, undefined]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(odd) };
+      expect(await preferencesNotice("dismiss")).toBeNull();
+    }
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notice_failed") };
+    expect(await preferencesNotice("get")).toBeNull();
+  });
+
+  it("restore maps closed answers and everything else to restore_failed", async () => {
+    for (const answer of ["restored", "restored_not_saved", "restore_failed"]) {
+      const invoke = vi.fn().mockResolvedValue(answer);
+      w.__TAURI_INTERNALS__ = { invoke };
+      expect(await restorePreferences()).toBe(answer);
+      expect(invoke).toHaveBeenCalledWith("preferences_notice", { action: "restore" });
+    }
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue("restorable") };
+    expect(await restorePreferences()).toBe("restore_failed");
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("x") };
+    expect(await restorePreferences()).toBe("restore_failed");
+  });
+
+  it("notify_test: sent carries the settings flag, refusal fails, cooling is null", async () => {
+    const invoke = vi.fn().mockResolvedValue(true);
+    w.__TAURI_INTERNALS__ = { invoke };
+    expect(await notifyTest("ja")).toEqual({ outcome: "sent", settings: true });
+    expect(invoke).toHaveBeenCalledWith("notify_test", { lang: "ja" });
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(false) };
+    expect(await notifyTest("en")).toEqual({ outcome: "sent", settings: false });
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notify_failed") };
+    expect(await notifyTest("en")).toEqual({ outcome: "failed" });
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notify_not_shown") };
+    expect(await notifyTest("en")).toBeNull();
+  });
+
+  it("open_notification_settings and recheck_setup report only closed results", async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    w.__TAURI_INTERNALS__ = { invoke };
+    expect(await openNotificationSettings()).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("open_notification_settings");
+    expect(await recheckSetup()).toBe("ok");
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("open_failed") };
+    expect(await openNotificationSettings()).toBe(false);
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("busy") };
+    expect(await recheckSetup()).toBe("busy");
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("failed") };
+    expect(await recheckSetup()).toBe("failed");
   });
 });

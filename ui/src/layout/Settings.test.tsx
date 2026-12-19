@@ -41,7 +41,7 @@ it("has one h1 and four page tabs; the default tab is AI services, with no fake 
 it("Language & display: a native Language dropdown and segmented Theme and Text size controls", async () => {
   render(<AppShell><Settings /></AppShell>);
   await tab("Language & display");
-  expect(screen.getByRole("combobox", { name: "Language" })).toHaveValue("en");
+  expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
   const theme = screen.getByRole("radiogroup", { name: "Theme" });
   expect(theme).toHaveAccessibleDescription("System follows your computer's appearance.");
   expect(within(theme).getAllByRole("radio")).toHaveLength(3);
@@ -177,7 +177,7 @@ it("renders fully in Thai", async () => {
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("ตั้งค่า");
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["บริการ AI", "ความปลอดภัย", "ภาษาและการแสดงผล", "เกี่ยวกับ"]);
   await tab("ภาษาและการแสดงผล");
-  expect(screen.getByRole("combobox", { name: "ภาษา" })).toHaveValue("th");
+  expect(screen.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
   expect(screen.getByRole("radiogroup", { name: "ธีม" })).toHaveAccessibleDescription(/เลือกตามเครื่อง/);
   expect(screen.getByRole("radio", { name: "ตามเครื่อง" })).toBeChecked();
   expect(screen.getByRole("radiogroup", { name: "ขนาดตัวอักษร" })).toHaveAccessibleDescription("ปรับขนาดตัวอักษรทั้งแอป");

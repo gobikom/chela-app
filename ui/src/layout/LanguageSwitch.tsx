@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreferenceLanguage } from "../bridge/management";
 import { OFFERED, isOffered } from "../i18n";
@@ -6,13 +7,6 @@ import { usePreferences } from "./preferences";
 const LANGS = OFFERED;
 const ENDONYM = { en: "English", th: "ภาษาไทย", ja: "日本語", "zh-Hans": "简体中文" };
 const CARDS = LANGS.map((code) => ({ code, big: ENDONYM[code] }));
-const LABEL_KEY = {
-  en: "settings.lang_en",
-  th: "settings.lang_th",
-  ja: "settings.lang_ja",
-  "zh-Hans": "settings.lang_zh_hans",
-} as const;
-
 /** The in-session cache read at start-up (i18n/index.ts). Storage can be blocked: the switch still works, it just is not remembered. */
 export function rememberLanguage(code: PreferenceLanguage) {
   if (!isOffered(code)) return;
@@ -38,10 +32,11 @@ export function useLanguageChange(persist = true) {
   };
 }
 
-/** Settings uses a native dropdown; the onboarding cards keep their own presentation. */
-export function LanguageSwitch({ variant = "select", persist = true }: { variant?: "select" | "cards"; persist?: boolean }) {
+/** Settings uses a segmented radio group like Theme; the onboarding cards keep their own presentation. */
+export function LanguageSwitch({ variant = "segmented", persist = true }: { variant?: "segmented" | "cards"; persist?: boolean }) {
   const { t, i18n } = useTranslation();
   const change = useLanguageChange(persist);
+  const name = useId();
   const current = LANGS.find((code) => code === i18n.language) ?? "en";
   if (variant === "cards") {
     // The first-run step 0: radios in their own languages. The group label is bilingual on purpose.
@@ -65,21 +60,13 @@ export function LanguageSwitch({ variant = "select", persist = true }: { variant
     );
   }
   return (
-    <div className="relative">
-      <select
-        aria-label={t("lang.label")}
-        value={current}
-        onChange={(event) => {
-          const code = LANGS.find((lang) => lang === event.currentTarget.value);
-          if (code) change(code);
-        }}
-        className="min-h-[34px] min-w-[120px] cursor-pointer appearance-none rounded-md border border-control bg-ctl py-1 pe-8 ps-3 text-sm text-fg hover:bg-ctl-h"
-      >
-        {LANGS.map((code) => <option key={code} lang={code} value={code}>{t(LABEL_KEY[code])}</option>)}
-      </select>
-      <svg aria-hidden="true" className="pointer-events-none absolute end-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-        <path d="m4 6 4 4 4-4" />
-      </svg>
+    <div role="radiogroup" aria-label={t("lang.label")} className="flex flex-wrap gap-0.5 rounded-md border border-control bg-bg p-0.5">
+      {LANGS.map((code) => (
+        <label key={code} lang={code} className="theme-option cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted motion-safe:transition-colors hover:text-fg has-[:checked]:border-control has-[:checked]:bg-raised has-[:checked]:font-semibold has-[:checked]:text-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent forced-colors:has-[:checked]:border-[Highlight]">
+          <input type="radio" name={name} value={code} checked={current === code} onChange={() => change(code)} className="sr-only" />
+          <span>{ENDONYM[code]}</span>
+        </label>
+      ))}
     </div>
   );
 }
