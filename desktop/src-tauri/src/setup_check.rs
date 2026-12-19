@@ -105,11 +105,20 @@ const CONFIG_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// One blocking worker per check, kept occupied until the worker has really exited. A deadline
 /// frees the page, not the worker (a blocking call cannot be cancelled), so a stalled folder must
 /// never gather more stuck workers through repeated "Check again" (#366).
-pub(crate) struct Slot(AtomicBool);
+pub(crate) struct Slot(
+    AtomicBool,
+    /// Test-only: told when the worker has exited and the slot is free again.
+    #[cfg(test)]
+    tokio::sync::Notify,
+);
 
 impl Slot {
     pub(crate) const fn new() -> Self {
-        Slot(AtomicBool::new(false))
+        Slot(
+            AtomicBool::new(false),
+            #[cfg(test)]
+            tokio::sync::Notify::const_new(),
+        )
     }
 
     fn take(&'static self) -> Option<SlotHeld> {
@@ -131,6 +140,8 @@ struct SlotHeld(&'static Slot);
 impl Drop for SlotHeld {
     fn drop(&mut self) {
         self.0.0.store(false, Ordering::Release);
+        #[cfg(test)]
+        self.0.1.notify_one();
     }
 }
 
@@ -144,7 +155,7 @@ async fn bounded<T: Send + 'static>(
     slot: &'static Slot,
     check: impl FnOnce() -> T + Send + 'static,
     unknown: T,
-    timeout: std::time::Duration,
+    deadline: impl std::future::Future<Output = ()>,
     tag: &'static str,
 ) -> T {
     let Some(held) = slot.take() else {
@@ -155,9 +166,16 @@ async fn bounded<T: Send + 'static>(
         let _held = held;
         check()
     });
-    match tokio::time::timeout(timeout, worker).await {
-        Ok(Ok(now)) => now,
-        Err(_) | Ok(Err(_)) => {
+    // The deadline is a future so a test can fire it explicitly.
+    tokio::select! {
+        done = worker => match done {
+            Ok(now) => now,
+            Err(_) => {
+                warn_gather_failed(tag);
+                unknown
+            }
+        },
+        () = deadline => {
             warn_gather_failed(tag);
             unknown
         }
@@ -169,7 +187,7 @@ async fn bounded_folder(check: impl FnOnce() -> FolderNow + Send + 'static) -> F
         &FOLDER_SLOT,
         check,
         FolderCode::Unknown,
-        folder::CHECK_TIMEOUT,
+        tokio::time::sleep(folder::CHECK_TIMEOUT),
         "folder",
     )
     .await
@@ -180,7 +198,7 @@ async fn bounded_config(check: impl FnOnce() -> ConfigNow + Send + 'static) -> C
         &CONFIG_SLOT,
         check,
         ConfigNow::Unknown,
-        CONFIG_CHECK_TIMEOUT,
+        tokio::time::sleep(CONFIG_CHECK_TIMEOUT),
         "config",
     )
     .await

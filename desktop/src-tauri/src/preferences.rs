@@ -49,6 +49,8 @@ pub(crate) const LAST_GOOD_UNUSABLE: &str =
     "chela-app: preferences last-good copy could not be used\n";
 pub(crate) const RECOVERY_NOT_MARKED: &str =
     "chela-app: preferences recovery marker could not be saved\n";
+pub(crate) const RECOVERY_NOT_CLEARED: &str =
+    "chela-app: preferences recovery marker could not be removed; will retry\n";
 pub(crate) const PREFERENCES_RESTORED: &str =
     "chela-app: preferences restored from the last-good copy\n";
 

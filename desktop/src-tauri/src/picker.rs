@@ -8,6 +8,8 @@
 //! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat`, `allow-forget-chat`, and the four settings commands of #366 (`allow-preferences-notice`, `allow-notify-test`, `allow-open-notification-settings`, `allow-recheck-setup`). Each command checks the same thing again itself (`authorize`), so a
 //! mistake in either layer alone does not widen it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
+use crate::notify::Lang;
+use serde::Deserialize;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -205,37 +207,42 @@ fn absolute_utf8(path: tauri_plugin_dialog::FilePath) -> Option<String> {
 #[tauri::command]
 pub async fn pick_folder(
     window: WebviewWindow,
-    title: Option<String>,
+    purpose: Option<Purpose>,
+    lang: Option<Lang>,
 ) -> Result<Option<String>, &'static str> {
     let url = window.url().ok();
     if let Err(why) = authorize(window.label(), url.as_ref(), granted()) {
         crate::stop_log::warning(format!("chela-app: folder picker refused ({why:?})\n"));
         return Err(FAILED);
     }
-    // The page sends the text of one fixed i18n key, never a value: still bounded and checked here.
-    let title = match title {
-        None => None,
-        Some(title) if title_ok(&title) => Some(title),
-        Some(_) => {
-            crate::stop_log::warning("chela-app: folder picker refused (title)\n".into());
-            return Err(FAILED);
-        }
-    };
+    // The page names a closed purpose and language; the title is a fixed string chosen here (rule #21).
+    let title = purpose.map(|purpose| title(purpose, lang.unwrap_or(Lang::En)));
     open(window, Picker::ChatFolder, Dialog::Folder(title)).await
 }
 
-/// The longest dialog title the chat page may ask for, in bytes.
-pub(crate) const MAX_TITLE: usize = 120;
+/// Why the chat page opens the folder dialog. Closed: anything else fails to decode. No text from
+/// the page ever becomes a dialog title.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// The bot form's work folder.
+    BotFolder,
+}
 
-/// A dialog title the page may set: not empty, short, one line, no control or format characters.
-pub(crate) fn title_ok(title: &str) -> bool {
-    !title.trim().is_empty() && title.len() <= MAX_TITLE && !chela_bridge::folder::spoofable(title)
+/// The fixed dialog title for `purpose` in `lang`.
+pub(crate) fn title(purpose: Purpose, lang: Lang) -> &'static str {
+    match (purpose, lang) {
+        (Purpose::BotFolder, Lang::En) => "Choose the folder this bot works in",
+        (Purpose::BotFolder, Lang::Th) => "เลือกโฟลเดอร์ที่บอทนี้ทำงาน",
+        (Purpose::BotFolder, Lang::Ja) => "このボットが作業するフォルダを選んでください",
+        (Purpose::BotFolder, Lang::ZhHans) => "选择这个机器人工作的文件夹",
+    }
 }
 
 /// What [`open`] asks the system for.
 pub(crate) enum Dialog {
-    /// A folder, with the window's title when it has one.
-    Folder(Option<String>),
+    /// A folder, with a fixed window title when it has one.
+    Folder(Option<&'static str>),
     /// One file, starting in this folder when it is given.
     File(Option<std::path::PathBuf>),
 }
@@ -444,14 +451,27 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_title_is_short_one_line_text_only() {
-        assert!(title_ok("Choose the folder this bot works in"));
-        assert!(title_ok("เลือกโฟลเดอร์ที่บอทนี้ทำงาน"));
-        for bad in ["", "  ", "two\nlines", "rtl\u{202E}x", "zero\u{200B}w"] {
-            assert!(!title_ok(bad), "{bad:?}");
+    fn a_dialog_title_comes_from_a_closed_purpose_and_language() {
+        use crate::notify::Lang::{En, Ja, Th, ZhHans};
+        let all = [En, Th, Ja, ZhHans].map(|lang| title(Purpose::BotFolder, lang));
+        for text in all {
+            assert!(!text.trim().is_empty() && !chela_bridge::folder::spoofable(text));
         }
-        assert!(!title_ok(&"a".repeat(MAX_TITLE + 1)));
-        assert!(title_ok(&"a".repeat(MAX_TITLE)));
+        assert_eq!(
+            all.iter().collect::<std::collections::HashSet<_>>().len(),
+            4
+        );
+        // The page cannot send text: only the closed words decode.
+        assert!(serde_json::from_str::<Purpose>("\"bot_folder\"").is_ok());
+        for bad in [
+            "\"Choose the folder\"",
+            "\"BotFolder\"",
+            "\"\"",
+            "1",
+            "null",
+        ] {
+            assert!(serde_json::from_str::<Purpose>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -1324,6 +1324,11 @@ async fn a_restore_that_cannot_write_keeps_the_copy_protected_until_a_save_lands
 #[tokio::test(flavor = "current_thread")]
 async fn a_setter_waits_for_a_restore_and_lands_on_top_of_it() {
     use std::sync::{Arc, mpsc};
+    #[derive(Debug, PartialEq)]
+    enum Step {
+        Waiting,
+        Finished,
+    }
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
     unreadable_with_last_good(&prefs);
@@ -1335,28 +1340,155 @@ async fn a_setter_waits_for_a_restore_and_lands_on_top_of_it() {
         paused_tx.send(()).unwrap();
         go_rx.recv().unwrap();
     }));
+    let (step_tx, step_rx) = mpsc::channel::<Step>();
+    let waiting = Mutex::new(step_tx.clone());
+    *managed.contended.lock().unwrap() = Some(Box::new(move || {
+        waiting.lock().unwrap().send(Step::Waiting).unwrap();
+    }));
     let restoring = {
         let managed = managed.clone();
         std::thread::spawn(move || managed.restore_last_good())
     };
     // Restore has read the copy and holds the lock; nothing changed in memory yet.
     paused_rx.recv().unwrap();
-    assert!(managed.saving.try_lock().is_err());
-    let (started_tx, started_rx) = mpsc::channel::<()>();
     let setting = {
         let managed = managed.clone();
         std::thread::spawn(move || {
-            started_tx.send(()).unwrap();
-            managed.set_preferences(Some(Language::Ja), None, None, None, None, None)
+            let saved = managed.set_preferences(Some(Language::Ja), None, None, None, None, None);
+            step_tx.send(Step::Finished).unwrap();
+            saved
         })
     };
-    started_rx.recv().unwrap();
+    // The setter itself reports that it has to wait for Restore: it did not run ahead of it.
+    assert_eq!(step_rx.recv().unwrap(), Step::Waiting);
     go_tx.send(()).unwrap();
     assert_eq!(restoring.join().unwrap(), Restore::Done);
     assert_eq!(setting.join().unwrap(), Save::Written);
+    assert_eq!(step_rx.recv().unwrap(), Step::Finished);
     // The setter ran after the restore: its value is on top of the restored record.
     let now = saved(&prefs);
     assert_eq!(now["language"], "ja");
     assert_eq!(now["bots"].as_array().map(Vec::len), Some(1));
+    managed.close_listener();
+}
+
+// ---- #366 fix round 2: primary writes while pending, durable marker, thaw and Dismiss failures ----
+
+/// Puts a directory where the marker file was: it cannot be removed as a file, nor replaced by a rename.
+fn block_marker(prefs: &Path) {
+    let _ = fs::remove_file(prefs.join(RECOVERY));
+    fs::create_dir_all(prefs.join(RECOVERY)).unwrap();
+}
+
+fn unblock_marker(prefs: &Path) {
+    fs::remove_dir(prefs.join(RECOVERY)).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn edits_while_the_notice_shows_reach_the_file_and_leave_the_copy_restorable() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let before = fs::read(prefs.join(LAST_GOOD)).unwrap();
+    assert_eq!(
+        managed.set_preferences(None, None, None, Some(Theme::Light), None, None),
+        Save::Written
+    );
+    // The primary file is valid JSON with the new choice; the pre-reset copy is untouched.
+    assert_eq!(saved(&prefs)["theme"], "light");
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Restorable));
+    assert_eq!(managed.restore_last_good(), Restore::Done);
+    assert_eq!(saved(&prefs)["language"], "th");
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn without_a_durable_marker_restore_is_not_offered_and_the_copy_is_not_promised() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    block_marker(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::NoCopy));
+    assert_eq!(managed.restore_last_good(), Restore::Failed);
+    // Not frozen: a save may refresh the copy, which is fine because nothing promised it.
+    assert_eq!(
+        managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(
+        PreferencesStore::in_dir(&prefs)
+            .load_last_good()
+            .unwrap()
+            .unwrap()
+            .language,
+        Some(Language::Ja)
+    );
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dismiss_fails_visibly_when_the_marker_cannot_be_removed_and_works_when_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let before = fs::read(prefs.join(LAST_GOOD)).unwrap();
+    block_marker(&prefs);
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Failed);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Restorable));
+    // Still frozen, and a later ordinary save does not resolve it behind the person's back.
+    assert_eq!(
+        managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Restorable));
+    unblock_marker(&prefs);
+    fs::write(prefs.join(RECOVERY), b"pending\n").unwrap();
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Done);
+    assert_eq!(managed.reset_notice(), None);
+    assert!(!prefs.join(RECOVERY).exists());
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dismiss_fails_visibly_when_the_write_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    fs::set_permissions(&prefs, fs::Permissions::from_mode(0o500)).unwrap();
+    let outcome = managed.dismiss_reset_notice();
+    fs::set_permissions(&prefs, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(outcome, Dismiss::Failed);
+    assert_eq!(managed.reset_notice(), Some(ResetNotice::Restorable));
+    assert!(prefs.join(RECOVERY).is_file());
+    assert_eq!(managed.dismiss_reset_notice(), Dismiss::Done);
+    assert!(!prefs.join(RECOVERY).exists());
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_restore_whose_marker_cannot_be_removed_stays_frozen_until_a_later_save_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    unreadable_with_last_good(&prefs);
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let before = fs::read(prefs.join(LAST_GOOD)).unwrap();
+    block_marker(&prefs);
+    assert_eq!(managed.restore_last_good(), Restore::Done);
+    assert_eq!(saved(&prefs)["language"], "th");
+    assert_eq!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
+    unblock_marker(&prefs);
+    fs::write(prefs.join(RECOVERY), b"pending\n").unwrap();
+    assert_eq!(
+        managed.set_preferences(Some(Language::Ja), None, None, None, None, None),
+        Save::Written
+    );
+    assert!(!prefs.join(RECOVERY).exists());
+    assert_ne!(fs::read(prefs.join(LAST_GOOD)).unwrap(), before);
     managed.close_listener();
 }

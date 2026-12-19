@@ -1,7 +1,7 @@
 //! The chat window's command for the "settings were reset" notice (#366). The page sends one
 //! closed action; the answer is one of a closed set of fixed words. No path, file name or value
 //! crosses this command in either direction (rule #21).
-use crate::managed::{ResetNotice, Restore};
+use crate::managed::{Dismiss, ResetNotice, Restore};
 use serde::Deserialize;
 use tauri::{Manager, WebviewWindow};
 
@@ -55,8 +55,17 @@ pub async fn preferences_notice(
     match action {
         Action::Get => Ok(word(managed.reset_notice())),
         Action::Dismiss => {
-            managed.dismiss_reset_notice();
-            Ok(word(managed.reset_notice()))
+            // Disk I/O: off the async runtime's threads.
+            let job = app.clone();
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                crate::run::managed(&job).dismiss_reset_notice()
+            })
+            .await
+            .map_err(|_| FAILED)?;
+            Ok(match result {
+                Dismiss::Done => "dismissed",
+                Dismiss::Failed => "dismiss_failed",
+            })
         }
         Action::Restore => {
             // Disk I/O: off the async runtime's threads.
@@ -92,6 +101,8 @@ mod tests {
             restored(Restore::Done),
             restored(Restore::MemoryOnly),
             restored(Restore::Failed),
+            "dismissed",
+            "dismiss_failed",
         ];
         for w in words {
             assert!(w.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{w}");

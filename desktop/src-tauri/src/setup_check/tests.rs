@@ -173,9 +173,15 @@ fn classifies_missing_read_only_refused_and_shared_folders() {
     assert_eq!(folder_now(&path), FolderCode::Shared);
 }
 
-#[tokio::test(start_paused = true)]
+/// A deadline the test fires itself, so no clock decides the outcome.
+async fn fired(rx: tokio::sync::oneshot::Receiver<()>) {
+    let _ = rx.await;
+}
+
+#[tokio::test]
 async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
     let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (fire, deadline) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel::<()>();
     static SLOT: Slot = Slot::new();
     let check = tokio::spawn(bounded(
@@ -186,18 +192,20 @@ async fn folder_deadline_returns_unknown_while_the_worker_is_blocked() {
             FolderCode::Ok
         },
         FolderCode::Unknown,
-        folder::CHECK_TIMEOUT,
+        fired(deadline),
         "folder",
     ));
     started_rx.await.unwrap();
-    tokio::time::advance(folder::CHECK_TIMEOUT).await;
+    fire.send(()).unwrap();
     assert_eq!(check.await.unwrap(), FolderCode::Unknown);
     drop(release);
+    SLOT.1.notified().await;
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
     let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (fire, deadline) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel::<()>();
     static SLOT: Slot = Slot::new();
     let check = tokio::spawn(bounded(
@@ -208,13 +216,14 @@ async fn config_deadline_returns_unknown_while_the_worker_is_blocked() {
             ConfigNow::Complete
         },
         ConfigNow::Unknown,
-        CONFIG_CHECK_TIMEOUT,
+        fired(deadline),
         "config",
     ));
     started_rx.await.unwrap();
-    tokio::time::advance(CONFIG_CHECK_TIMEOUT).await;
+    fire.send(()).unwrap();
     assert_eq!(check.await.unwrap(), ConfigNow::Unknown);
     drop(release);
+    SLOT.1.notified().await;
 }
 
 #[tokio::test]
@@ -224,23 +233,24 @@ async fn a_failed_config_worker_is_unknown_and_frees_its_slot() {
         &SLOT,
         || -> ConfigNow { panic!("fixture worker failure") },
         ConfigNow::Unknown,
-        CONFIG_CHECK_TIMEOUT,
+        std::future::pending(),
         "config",
     )
     .await;
     assert_eq!(now, ConfigNow::Unknown);
-    while SLOT.occupied() {
-        tokio::task::yield_now().await;
-    }
+    // The slot says so itself when the worker has exited.
+    SLOT.1.notified().await;
+    assert!(!SLOT.occupied());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_retry_after_the_deadline_starts_no_second_worker_until_the_first_exits() {
     use std::sync::atomic::AtomicUsize;
     static SLOT: Slot = Slot::new();
     static STARTED: AtomicUsize = AtomicUsize::new(0);
     let run = |wait: Option<std::sync::mpsc::Receiver<()>>,
-               started: Option<tokio::sync::oneshot::Sender<()>>| {
+               started: Option<tokio::sync::oneshot::Sender<()>>,
+               deadline: Option<tokio::sync::oneshot::Receiver<()>>| {
         bounded(
             &SLOT,
             move || {
@@ -254,25 +264,31 @@ async fn a_retry_after_the_deadline_starts_no_second_worker_until_the_first_exit
                 FolderCode::Ok
             },
             FolderCode::Unknown,
-            folder::CHECK_TIMEOUT,
+            async move {
+                match deadline {
+                    Some(rx) => {
+                        let _ = rx.await;
+                    }
+                    None => std::future::pending().await,
+                }
+            },
             "folder",
         )
     };
     let (started, started_rx) = tokio::sync::oneshot::channel();
+    let (fire, deadline) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel::<()>();
-    let first = tokio::spawn(run(Some(wait), Some(started)));
+    let first = tokio::spawn(run(Some(wait), Some(started), Some(deadline)));
     started_rx.await.unwrap();
-    tokio::time::advance(folder::CHECK_TIMEOUT).await;
+    fire.send(()).unwrap();
     assert_eq!(first.await.unwrap(), FolderCode::Unknown);
     // The deadline passed but the worker is still stuck: "Check again" starts nothing new.
-    assert_eq!(run(None, None).await, FolderCode::Unknown);
+    assert_eq!(run(None, None, None).await, FolderCode::Unknown);
     assert_eq!(STARTED.load(Ordering::Acquire), 1);
-    // Once the worker has exited, a retry runs normally.
+    // Once the worker has exited (the slot says so), a retry runs normally.
     release.send(()).unwrap();
-    while SLOT.occupied() {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(run(None, None).await, FolderCode::Ok);
+    SLOT.1.notified().await;
+    assert_eq!(run(None, None, None).await, FolderCode::Ok);
     assert_eq!(STARTED.load(Ordering::Acquire), 2);
 }
 
