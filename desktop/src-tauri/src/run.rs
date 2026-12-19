@@ -765,6 +765,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             }
             disposition
         }
+        TaskCommand::Bots { bots, .. } => managed(handle).apply_bots(life(handle), bots),
         TaskCommand::Close { task } => {
             let Some((id, stop)) = life(handle).close_task(task.value()) else {
                 return Disposition::Denied;

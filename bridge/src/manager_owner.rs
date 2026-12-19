@@ -2,6 +2,7 @@
 //! consumer callbacks: cross-boundary operations are synchronous state changes.
 
 use crate::admission::StartupFailures;
+use crate::bots::Bot;
 use crate::folder::TaskStart;
 pub use crate::manager_receipt::Disposition;
 use crate::models::{Catalog, ModelId};
@@ -84,6 +85,12 @@ pub enum WireCommand {
         #[serde(deserialize_with = "required")]
         notifications: Option<bool>,
     },
+    /// Replace the stored bot profiles (#356). The full list is always sent, so a retry is safe.
+    /// Every entry is validated by the carrier; one bad entry refuses the whole command.
+    Bots {
+        request: WireId,
+        bots: Vec<Bot>,
+    },
 }
 
 /// A nullable key that must still be present: serde otherwise reads a missing `Option` as `None`.
@@ -114,6 +121,12 @@ pub enum Command {
         theme: Option<Theme>,
         text_size: Option<TextSize>,
         notifications: Option<bool>,
+    },
+    /// A validated list (at most `MAX_BOTS`, unique ids). Only sent when the host shows
+    /// `Snapshot::bots`.
+    Bots {
+        request: WireId,
+        bots: Vec<Bot>,
     },
 }
 
@@ -150,6 +163,9 @@ pub struct Snapshot {
     /// does not support it yet), the key is left out of the frame and a `preferences` command is
     /// `invalid`. A `Some` model must be one of `models`.
     pub preferences: Option<Preferences>,
+    /// The stored bot profiles (#356). `None`: the host cannot save them; the frame carries
+    /// `"bots": null` and a `bots` command is `invalid`.
+    pub bots: Option<Vec<Bot>>,
     /// Read-only desktop launch diagnostics. Absent on hosts that do not gather them.
     pub setup_check: Option<SetupCheck>,
 }

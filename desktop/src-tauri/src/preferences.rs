@@ -1,5 +1,5 @@
 //! The app-owned `preferences.json` (plan item 3, D8): UI language, Safety and model for new tasks,
-//! and recent work folders. It sits next to `config.json`, which is never written.
+//! recent work folders and bot profiles (#356). It sits next to `config.json`, which is never written.
 //!
 //! Loading fails softly: a bad field is dropped on its own, and an unreadable, oversized or
 //! non-object file gives the defaults. Saving stages a complete record in the same folder and
@@ -8,6 +8,7 @@
 
 use chela_bridge::{
     app::{Language, MAX_RECENT_FOLDERS, SafetyPreference, TextSize, Theme},
+    bots::{self, Bot, MAX_BOTS},
     folder::{self, MAX_FOLDER},
     models,
 };
@@ -22,7 +23,7 @@ use tempfile::NamedTempFile;
 
 pub(crate) const FILE_NAME: &str = "preferences.json";
 /// Inclusive size limit shared by load and save.
-pub(crate) const MAX_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_BYTES: usize = 32 * 1024;
 const VERSION: u32 = 1;
 
 /// Fixed log lines: never a path, a value or OS error text.
@@ -61,6 +62,8 @@ pub(crate) struct Record {
     pub notifications: Option<bool>,
     /// Display forms, most recent first, at most [`MAX_RECENT_FOLDERS`].
     pub recent_folders: Vec<String>,
+    /// Valid bots only: at most [`MAX_BOTS`], unique ids (#356).
+    pub bots: Vec<Bot>,
 }
 
 /// The on-disk shape: exactly these keys (AC10). Nothing secret has a place here.
@@ -74,6 +77,7 @@ struct OnDisk<'a> {
     text_size: Option<TextSize>,
     notifications: Option<bool>,
     recent_folders: &'a [String],
+    bots: &'a [Bot],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +136,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         }
     }
     recent_folders.truncate(MAX_RECENT_FOLDERS);
+    // An invalid entry (or a repeated id) is dropped on its own; the rest are kept.
+    let mut bot_list: Vec<Bot> = Vec::new();
+    if let Value::Array(items) = take("bots") {
+        for item in items {
+            if let Ok(bot) = serde_json::from_value::<Bot>(item)
+                && bots::bot_ok(&bot)
+                && bot_list.iter().all(|kept| kept.id != bot.id)
+            {
+                bot_list.push(bot);
+            }
+        }
+    }
+    bot_list.truncate(MAX_BOTS);
     Ok(Record {
         language,
         sandbox,
@@ -140,6 +157,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         text_size,
         notifications,
         recent_folders,
+        bots: bot_list,
     })
 }
 
@@ -153,6 +171,7 @@ fn encode(record: &Record) -> Result<Vec<u8>, SaveError> {
         text_size: record.text_size,
         notifications: record.notifications,
         recent_folders: &record.recent_folders,
+        bots: &record.bots,
     })
     .map_err(|_| SaveError::Encode)?;
     bytes.push(b'\n');

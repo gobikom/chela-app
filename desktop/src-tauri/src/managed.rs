@@ -12,6 +12,7 @@ use chela_bridge::{
         SetupCheck, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady,
         TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
     },
+    bots::{self, Bot},
 };
 use std::{
     collections::VecDeque,
@@ -36,6 +37,8 @@ struct Session {
     /// `None`: the app config folder is unknown, so nothing can be saved and the snapshot shows
     /// no preferences (the UI then never sends the command).
     store: Option<PreferencesStore>,
+    /// The stored bot profiles (#356), always valid. Saved with the rest of the record.
+    bots: Vec<Bot>,
     setup_check: Option<SetupCheck>,
 }
 
@@ -53,6 +56,7 @@ impl Session {
             text_size: self.preferences.text_size,
             notifications: self.preferences.notifications,
             recent_folders: self.recent.iter().cloned().collect(),
+            bots: self.bots.clone(),
         }
     }
 }
@@ -224,6 +228,7 @@ impl Managed {
                 Record::default()
             }
         };
+        let bots = record.bots.clone();
         let (mut preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
         preferences.first_run = first_run;
         let mut session = self.session();
@@ -245,6 +250,7 @@ impl Managed {
             catalog,
             preferences,
             store,
+            bots,
             setup_check: None,
         });
         drop(session);
@@ -332,6 +338,46 @@ impl Managed {
             Save::Written
         } else {
             Save::MemoryOnly
+        }
+    }
+
+    /// Replaces the stored bots (#356) and saves. Every entry is re-checked (defence in depth after
+    /// the carrier): one invalid entry, a repeated id or more than `MAX_BOTS` refuses the whole
+    /// list and changes nothing. Preferences are never touched, and `set_preferences` never
+    /// touches bots, so a theme flush cannot clobber a bot edit. The log line is fixed text (#21).
+    pub(crate) fn set_bots(&self, list: &[Bot]) -> Save {
+        {
+            let mut session = self.session();
+            let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
+                return Save::Refused;
+            };
+            if !bots::list_ok(list) {
+                crate::stop_log::warning("chela-app: bots refused\n".into());
+                return Save::Refused;
+            }
+            session.bots = list.to_vec();
+        }
+        if self.save() {
+            Save::Written
+        } else {
+            Save::MemoryOnly
+        }
+    }
+
+    /// `TaskCommand::Bots` on the acting thread: apply, publish what memory now holds, and map the
+    /// outcome like [`Self::apply_preferences`] (a failed disk write is `Denied`, memory keeps it).
+    pub(crate) fn apply_bots(
+        &self,
+        life: &Life<Startup, TaskDriver, ChildObservation>,
+        list: &[Bot],
+    ) -> Disposition {
+        let saved = self.set_bots(list);
+        if saved != Save::Refused {
+            self.publish(life);
+        }
+        match saved {
+            Save::Written => Disposition::Accepted,
+            Save::MemoryOnly | Save::Refused => Disposition::Denied,
         }
     }
 
@@ -533,6 +579,7 @@ impl Managed {
                             sandbox: session.preferences.sandbox.filter(|_| SANDBOX_CHOICE),
                             ..session.preferences.clone()
                         }),
+                        bots: session.store.as_ref().map(|_| session.bots.clone()),
                         setup_check: session.setup_check,
                     });
                 }

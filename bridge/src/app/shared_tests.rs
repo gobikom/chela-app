@@ -529,6 +529,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         sandbox_choice: true,
         models: crate::models::Catalog::new("glm-5.2", &[]).unwrap(),
         preferences: None,
+        bots: None,
         setup_check: None,
     }));
     receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true,"models":[{"id":"glm-5.2","provider":"zai"}],"default_model":"glm-5.2"})).await;
@@ -1285,6 +1286,18 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             // `false` is the longer encoding.
             first_run: false,
         };
+        // `MAX_BOTS` bots: the longest id, a 40-character name of 4-byte characters, the widest
+        // emoji, a folder of JSON-escaped characters and a model of `MAX_MODEL_BYTES`.
+        let bots: Vec<crate::bots::Bot> = (0..crate::bots::MAX_BOTS)
+            .map(|i| crate::bots::Bot {
+                id: format!("{i}{}", "a".repeat(crate::bots::MAX_BOT_ID_BYTES - 1)),
+                name: "𝒜".repeat(crate::bots::MAX_BOT_NAME_CHARS),
+                emoji: "🗂️".into(),
+                folder: worst[0].clone(),
+                model: Some(model(7)),
+            })
+            .collect();
+        assert!(crate::bots::list_ok(&bots));
         let snapshot = TaskSnapshot {
             tasks,
             failed: crate::admission::StartupFailures::Two([u64::MAX.into(), 3.into()]),
@@ -1292,6 +1305,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             sandbox_choice: true,
             models,
             preferences: Some(preferences),
+            bots: Some(bots.clone()),
             // Longest wire values: maximal-width version parts and longest state/code pairs.
             setup_check: Some(SetupCheck {
                 chela: ChelaCode::NoGrokLogin,
@@ -1310,6 +1324,8 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         assert_eq!(frame["recent_folders"], json!(worst));
         assert_eq!(frame["tasks"].as_array().unwrap().len(), 32);
         assert_eq!(frame["models"].as_array().unwrap().len(), 8);
+        assert_eq!(frame["bots"].as_array().unwrap().len(), 6);
+        assert_eq!(frame["bots"][5]["folder"], json!(worst[0]));
         assert_eq!(frame["models"][7]["provider"], "claude_code");
         assert_eq!(frame["default_model"], json!(model(0)));
         // The carrier shows a saved Safety choice only where this host offers one (macOS today).
@@ -1333,24 +1349,24 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         );
         // The frame as sent (`frame` re-encodes the parsed JSON, which keeps its escaping).
         let size = frame.to_string().len();
-        assert!(size > 10_000, "the frame really is large");
-        assert!(size <= 16_384, "the frame fits MAX_WRITE_BUFFER: {size}");
-        // 4000 bytes: read and answered (the folder text is over its own limit).
-        let pad = 4000
+        assert!(size > 25_000, "the frame really is large: {size}");
+        assert!(size <= 32_768, "the frame fits MAX_WRITE_BUFFER: {size}");
+        // 20000 bytes: read and answered (the folder text is over its own limit).
+        let pad = 20_000
             - json!({"type":"create","request":MOUNT_ID,"folder":""})
                 .to_string()
                 .len();
         let near = json!({"type":"create","request":MOUNT_ID,"folder":"a".repeat(pad)}).to_string();
-        assert_eq!(near.len(), 4000);
+        assert_eq!(near.len(), 20_000);
         ws.send(Message::text(near)).await.unwrap();
         assert_eq!(
             next_frame(&mut ws).await,
             json!({"type":"rejected","reason":"folder_not_allowed"})
         );
-        // 4097 bytes: the transport refuses the frame and the session ends.
+        // 20481 bytes: the transport refuses the frame and the session ends.
         let over =
-            json!({"type":"create","request":MOUNT_ID,"folder":"a".repeat(pad + 97)}).to_string();
-        assert_eq!(over.len(), 4097);
+            json!({"type":"create","request":MOUNT_ID,"folder":"a".repeat(pad + 481)}).to_string();
+        assert_eq!(over.len(), 20_481);
         let _ = ws.send(Message::text(over)).await;
         let frames = drain_frames(&mut ws).await;
         assert!(frames.iter().all(|f| f["type"] != "rejected"), "{frames:?}");

@@ -61,6 +61,7 @@ fn record(model: Option<&str>) -> Record {
         text_size: Some(TextSize::S),
         notifications: None,
         recent_folders: vec!["~/gone".into(), "~/shop".into()],
+        bots: vec![],
     }
 }
 
@@ -144,7 +145,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,"notifications":null,
-            "recent_folders":[launch, "/no/such/folder/anywhere", "~/shop"]})
+            "recent_folders":[launch, "/no/such/folder/anywhere", "~/shop"],"bots":[]})
     );
     let life = life();
     let mut socket = manage(&managed).await;
@@ -209,6 +210,7 @@ async fn without_a_store_the_snapshot_has_no_preferences_and_nothing_is_written(
     })
     .await;
     assert!(snapshot.get("preferences").is_none(), "{snapshot}");
+    assert!(snapshot.get("bots").is_none(), "{snapshot}");
     assert_eq!(
         managed.set_preferences(Some(Language::Th), None, None, None, None, None),
         Save::Refused
@@ -319,7 +321,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,
-            "recent_folders":[launch]})
+            "recent_folders":[launch],"bots":[]})
     );
     assert!(managed.notifications_on());
     managed.close_listener();
@@ -668,7 +670,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,
-            "recent_folders":[launch]})
+            "recent_folders":[launch],"bots":[]})
     );
     managed.close_listener();
 
@@ -688,7 +690,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,
-            "recent_folders":[launch]})
+            "recent_folders":[launch],"bots":[]})
     );
     managed.close_listener();
 
@@ -810,5 +812,177 @@ async fn a_recent_folder_save_ends_the_first_run() {
         snapshot["recent_folders"],
         json!([folder.display(), launch.display()])
     );
+    managed.close_listener();
+}
+
+fn sample_bot(id: &str) -> Bot {
+    Bot {
+        id: id.into(),
+        name: "Accounting bot".into(),
+        emoji: "🧾".into(),
+        folder: "~/Accounts".into(),
+        model: None,
+    }
+}
+
+/// R1 + B3 end to end: a `bots` command reaches `apply_bots`, which saves, publishes `bots` in the
+/// snapshot and answers `operation:"bots"`; a restart restores the list.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bots_command_is_saved_published_and_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    let life = life();
+    let mut socket = manage(&managed).await;
+    managed.publish(&life);
+    let first = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v.get("preferences").is_some()
+    })
+    .await;
+    assert_eq!(first["bots"], json!([]));
+    let bot =
+        json!({"id":"one","name":"Accounting bot","emoji":"🧾","folder":"~/Accounts","model":null});
+    let command = json!({"type":"bots","request":"000000000000000b","bots":[bot]});
+    socket
+        .send(Message::text(command.to_string()))
+        .await
+        .unwrap();
+    // A busy reply proves that the earlier command reached the owner before we take it.
+    socket
+        .send(Message::text(command.to_string()))
+        .await
+        .unwrap();
+    let busy = receive(&mut socket, |v| v["type"] == "rejected").await;
+    assert_eq!(busy["reason"], "busy");
+    let dispatch = managed.take_command().unwrap();
+    let TaskCommand::Bots { bots, .. } = dispatch.command() else {
+        panic!("bots expected")
+    };
+    let disposition = managed.apply_bots(&life, bots);
+    assert_eq!(disposition, Disposition::Accepted);
+    assert!(dispatch.complete(disposition));
+    let result = receive(&mut socket, |v| v["type"] == "result").await;
+    assert_eq!(
+        result,
+        json!({"type":"result","operation":"bots","id":"000000000000000b","disposition":"accepted"})
+    );
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["bots"].as_array().is_some_and(|b| !b.is_empty())
+    })
+    .await;
+    assert_eq!(snapshot["bots"], json!([bot]));
+    assert_eq!(saved(&prefs)["bots"], json!([bot]));
+    managed.close_listener();
+    let (restarted, _, restored) = first_preferences(dir.path(), &prefs).await;
+    assert_eq!(restored["language"], Value::Null);
+    assert_eq!(
+        restarted.session().as_ref().unwrap().bots,
+        [sample_bot("one")]
+    );
+    restarted.close_listener();
+}
+
+/// R5: a preferences save keeps the bots, and a bots save keeps the preferences.
+#[tokio::test(flavor = "current_thread")]
+async fn preferences_save_keeps_bots_and_bots_save_keeps_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Written);
+    assert_eq!(
+        managed.set_preferences(
+            Some(Language::Th),
+            None,
+            None,
+            Some(Theme::Light),
+            None,
+            None
+        ),
+        Save::Written
+    );
+    assert_eq!(saved(&prefs)["bots"][0]["id"], "one");
+    assert_eq!(saved(&prefs)["theme"], "light");
+    assert_eq!(
+        managed.set_bots(&[sample_bot("one"), sample_bot("two")]),
+        Save::Written
+    );
+    assert_eq!(saved(&prefs)["language"], "th");
+    assert_eq!(saved(&prefs)["theme"], "light");
+    assert_eq!(saved(&prefs)["bots"].as_array().unwrap().len(), 2);
+    managed.close_listener();
+}
+
+/// B1 (desktop side): the session re-checks the list; one bad entry, a repeated id, too many bots
+/// or no store refuses the whole list and the stored one is unchanged. A failed write keeps memory.
+#[tokio::test(flavor = "current_thread")]
+async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Written);
+    let mut bad = sample_bot("two");
+    bad.emoji = "😀".into();
+    let seven: Vec<Bot> = (0..7).map(|i| sample_bot(&format!("b{i}"))).collect();
+    for list in [
+        vec![sample_bot("one"), bad],
+        vec![sample_bot("x"), sample_bot("x")],
+        seven,
+    ] {
+        assert_eq!(managed.set_bots(&list), Save::Refused);
+    }
+    assert_eq!(
+        managed.session().as_ref().unwrap().bots,
+        [sample_bot("one")]
+    );
+    assert_eq!(saved(&prefs)["bots"].as_array().unwrap().len(), 1);
+    managed.close_listener();
+
+    let blocked = dir.path().join("blocked");
+    fs::write(&blocked, b"x").unwrap();
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&blocked)),
+        )
+        .unwrap();
+    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::MemoryOnly);
+    assert_eq!(
+        managed.session().as_ref().unwrap().bots,
+        [sample_bot("one")]
+    );
+    managed.close_listener();
+
+    // No store: refused, and the snapshot carries no bots.
+    let managed = Managed::default();
+    managed
+        .start(config(dir.path(), &exe, DEFAULT), &extras(), None)
+        .unwrap();
+    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Refused);
     managed.close_listener();
 }

@@ -520,3 +520,45 @@ it("reports a save with no response as unknown, and leaves the task outcome alon
   }));
   manager.close();
 });
+
+it("saves bots only on a host with a bot store, one command at a time, and reports the result", () => {
+  vi.useFakeTimers();
+  const sockets: Socket[] = [];
+  const update = vi.fn();
+  const manager = connectManager({
+    token: "fixture", update,
+    open: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
+  const socket = sockets[0]!;
+  const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
+  // Offline, then a host without a store (no `bots` key): nothing goes out (U2).
+  expect(manager.saveBots([bot])).toBe("offline");
+  socket.frame({ type: "snapshot", tasks: [] });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ bots: null }));
+  expect(manager.saveBots([bot])).toBe("unsupported");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ botsOutcome: "not_sent" }));
+  expect(socket.sent).toEqual([]);
+  socket.frame({ type: "snapshot", tasks: [], bots: [] });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ bots: [] }));
+  expect(manager.saveBots([bot])).toBe("sent");
+  const command = JSON.parse(socket.sent[0]!) as { type: string; request: string; bots: unknown[] };
+  expect(command).toEqual({ type: "bots", request: expect.stringMatching(/^[0-9a-f]{16}$/), bots: [bot] });
+  // A bots save is its own state: never a create's `inFlight`, never a preferences `saving`.
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ inFlight: false, saving: false, savingBots: true, botsOutcome: null }));
+  expect(manager.saveBots([])).toBe("busy");
+  expect(manager.create()).toBe(false);
+  socket.frame({ type: "result", operation: "bots", id: command.request, disposition: "accepted" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: false, botsOutcome: "accepted", outcome: null }));
+  // The refusal reads as `invalid`, and a link drop while saving is `unknown`.
+  expect(manager.saveBots([bot])).toBe("sent");
+  socket.frame({ type: "rejected", reason: "invalid" });
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: false, botsOutcome: "invalid" }));
+  expect(manager.saveBots([bot])).toBe("sent");
+  socket.close();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: false, botsOutcome: "unknown", outcome: null }));
+  manager.close();
+});

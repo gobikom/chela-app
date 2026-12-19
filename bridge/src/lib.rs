@@ -4,6 +4,7 @@
 pub mod admission;
 pub mod app;
 pub mod auth;
+pub mod bots;
 pub mod changes;
 pub mod codes;
 // Private owner contract and owned child process (#19/#31), wired through `wire::start`.

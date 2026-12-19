@@ -17,6 +17,7 @@ fn full() -> Record {
         text_size: Some(TextSize::L),
         notifications: Some(true),
         recent_folders: vec!["~/shop".into(), "/srv/data".into()],
+        bots: vec![],
     }
 }
 
@@ -72,6 +73,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             text_size: None,
             notifications: None,
             recent_folders: vec!["~/shop".into()],
+            bots: vec![],
         })
     );
     // A future version is read the same way, field by field.
@@ -104,6 +106,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             text_size: None,
             notifications: None,
             recent_folders: vec!["~/shop".into()],
+            bots: vec![],
         };
         match key {
             "language" => expected.language = None,
@@ -255,6 +258,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
     assert_eq!(
         keys,
         [
+            "bots",
             "language",
             "model",
             "notifications",
@@ -268,7 +272,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
     assert_eq!(
         value,
         json!({"version":1,"language":"th","sandbox":"read-only",
-            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"recent_folders":["~/shop","/srv/data"]})
+            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"recent_folders":["~/shop","/srv/data"],"bots":[]})
     );
     // Defaults are written as nulls and an empty list.
     store.save(&Record::default()).unwrap();
@@ -276,7 +280,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
         serde_json::from_slice(&fs::read(dir.path().join(FILE_NAME)).unwrap()).unwrap();
     assert_eq!(
         value,
-        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"recent_folders":[]})
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"recent_folders":[],"bots":[]})
     );
 }
 
@@ -357,11 +361,24 @@ fn the_worst_case_record_fits_the_size_limit() {
         theme: Some(Theme::System),
         text_size: Some(TextSize::L),
         notifications: Some(true),
-        recent_folders: vec![worst; MAX_RECENT_FOLDERS],
+        recent_folders: vec![worst.clone(); MAX_RECENT_FOLDERS],
+        // R4: six bots of the widest everything (escaped folder, 4-byte name characters, longest
+        // model) share the file with the five recents.
+        bots: (0..MAX_BOTS)
+            .map(|i| Bot {
+                id: format!("{i}{}", "a".repeat(bots::MAX_BOT_ID_BYTES - 1)),
+                name: "𝒜".repeat(bots::MAX_BOT_NAME_CHARS),
+                emoji: "🗂️".into(),
+                folder: worst.clone(),
+                model: Some("m".repeat(models::MAX_MODEL_BYTES)),
+            })
+            .collect(),
     };
     let bytes = encode(&record).unwrap();
     assert!(bytes.len() <= MAX_BYTES, "{}", bytes.len());
-    assert_eq!(decode(&bytes).unwrap().recent_folders.len(), 1); // deduplicated on load
+    let loaded = decode(&bytes).unwrap();
+    assert_eq!(loaded.recent_folders.len(), 1); // deduplicated on load
+    assert_eq!(loaded.bots, record.bots); // none dropped for size
 }
 
 #[test]
@@ -382,4 +399,108 @@ fn log_lines_are_fixed_text() {
         assert!(line.ends_with('\n'));
         assert!(!line.contains('{') && !line.contains('/'));
     }
+}
+
+fn bot(id: &str, name: &str) -> Bot {
+    Bot {
+        id: id.into(),
+        name: name.into(),
+        emoji: "🧾".into(),
+        folder: "~/Accounts".into(),
+        model: None,
+    }
+}
+
+/// R1: a valid list is saved, loaded back and written under the exact `bots` key shape.
+#[test]
+fn bots_round_trip() {
+    let (dir, store) = store();
+    let record = Record {
+        bots: vec![
+            bot("a-1", "Accounting bot"),
+            Bot {
+                model: Some("glm-5.2".into()),
+                ..bot("b2", "บอทบัญชี")
+            },
+        ],
+        ..full()
+    };
+    store.save(&record).unwrap();
+    assert_eq!(store.load(), Ok(Some(record)));
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.path().join(FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(
+        saved["bots"][0],
+        json!({"id":"a-1","name":"Accounting bot","emoji":"🧾","folder":"~/Accounts","model":null})
+    );
+    assert_eq!(saved["bots"][1]["model"], "glm-5.2");
+}
+
+/// R2: an invalid, unknown-keyed, duplicate or non-object entry is dropped; the others are kept.
+#[test]
+fn bots_invalid_entries_dropped() {
+    let good = json!({"id":"ok","name":"Fine","emoji":"🧾","folder":"~/f","model":null});
+    let with = |patch: fn(&mut Value)| {
+        let mut v = good.clone();
+        v["id"] = json!("other");
+        patch(&mut v);
+        v
+    };
+    let bad = [
+        with(|v| v["name"] = json!("a\u{202e}b")),
+        with(|v| v["name"] = json!("a\nb")),
+        with(|v| v["name"] = json!(" padded")),
+        with(|v| v["emoji"] = json!("😀")),
+        with(|v| v["folder"] = json!("")),
+        with(|v| v["folder"] = json!("a".repeat(MAX_FOLDER + 1))),
+        with(|v| v["model"] = json!("--flag")),
+        with(|v| v["id"] = json!("Upper")),
+        with(|v| v["extra"] = json!(1)),
+        with(|v| {
+            v.as_object_mut().unwrap().remove("model");
+        }),
+        json!("text"),
+        json!(null),
+        good.clone(), // repeated id
+    ];
+    let mut items = vec![good.clone()];
+    items.extend(bad);
+    let record = decode(json!({"bots": items}).to_string().as_bytes()).unwrap();
+    assert_eq!(
+        record.bots,
+        [bot("ok", "Fine")].map(|b| Bot {
+            folder: "~/f".into(),
+            ..b
+        })
+    );
+    // A non-array `bots` is the empty list.
+    assert!(decode(br#"{"bots":"x"}"#).unwrap().bots.is_empty());
+}
+
+/// R3: more than `MAX_BOTS` valid entries on disk are cut to the first six.
+#[test]
+fn bots_truncated_to_six() {
+    let items: Vec<Value> = (0..9)
+        .map(|i| json!({"id":format!("b{i}"),"name":"N","emoji":"🧾","folder":"~/f","model":null}))
+        .collect();
+    let record = decode(json!({"bots": items}).to_string().as_bytes()).unwrap();
+    let ids: Vec<_> = record.bots.iter().map(|b| b.id.as_str()).collect();
+    assert_eq!(ids, ["b0", "b1", "b2", "b3", "b4", "b5"]);
+}
+
+/// A file from before bots (no key) loads with none, and the emoji list is the pinned literal.
+#[test]
+fn an_older_file_has_no_bots_and_the_emoji_list_is_pinned() {
+    assert!(
+        decode(br#"{"version":1,"language":"th"}"#)
+            .unwrap()
+            .bots
+            .is_empty()
+    );
+    assert_eq!(
+        bots::BOT_EMOJI,
+        [
+            "🧾", "📄", "🌐", "🗂️", "✍️", "📣", "📊", "🛒", "🧮", "📅", "💬", "🤖"
+        ]
+    );
 }

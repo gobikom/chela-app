@@ -5,12 +5,18 @@ export { modelIdOk };
 
 const TASK_LIMIT = 2;
 // Room for two tasks, five 1024-byte recent folders after JSON escaping, eight 128-byte models,
-// preferences and setup diagnostics (bridge MAX_WRITE_BUFFER).
-const SNAPSHOT_LIMIT = 16384;
+// preferences, six bot profiles and setup diagnostics (bridge MAX_WRITE_BUFFER).
+const SNAPSHOT_LIMIT = 32768;
 /** bridge/src/models.rs `MAX_MODELS`. */
 const MODEL_LIMIT = 8;
 const RECENT_LIMIT = 5;
 const FOLDER_LIMIT = 1024;
+/** bridge/src/bots.rs `MAX_BOTS`. */
+export const BOT_LIMIT = 6;
+const BOT_NAME_LIMIT = 40;
+const BOT_ID = /^[a-z0-9-]{1,40}$/;
+/** The emoji a bot may carry: the same 12 strings, in the same order, as bridge/src/bots.rs `BOT_EMOJI`. */
+export const BOT_EMOJI = ["🧾", "📄", "🌐", "🗂️", "✍️", "📣", "📊", "🛒", "🧮", "📅", "💬", "🤖"] as const;
 const ID = /^[a-f0-9]{16}$/;
 
 declare const taskIdBrand: unique symbol;
@@ -63,7 +69,10 @@ export type SetupCheck = {
   [K in keyof typeof SETUP_CODES]: SetupRow<keyof (typeof SETUP_CODES)[K]>;
 } & { chela: { version: SetupVersion } };
 
-export type ManagementOperation = "create" | "close" | "preferences";
+/** A bot profile (#356): a named assistant with its own work folder. Identity and memory live in the folder. */
+export type Bot = { id: string; name: string; emoji: string; folder: string; model: string | null };
+
+export type ManagementOperation = "create" | "close" | "preferences" | "bots";
 export type ManagementEvent =
   | {
     type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[];
@@ -77,6 +86,8 @@ export type ManagementEvent =
     defaultModel: string | null;
     /** The host's remembered choices; null when the host cannot save them (CLI, an older desktop app). */
     preferences: Preferences | null;
+    /** The stored bot profiles; null when the host cannot save them (no bots UI then). */
+    bots: Bot[] | null;
     /** Launch diagnostics, or null when the host did not publish them. */
     setupCheck: SetupCheck | null;
   }
@@ -187,6 +198,36 @@ function preferencesOf(value: unknown, models: OfferedModel[]): Preferences | nu
   return { language, sandbox, model, theme, textSize, notifications, modelReset: input.model_reset, firstRun: input.first_run };
 }
 
+const BOT_KEYS = ["id", "name", "emoji", "folder", "model"];
+
+/**
+ * The bridge's rule for a stored bot (bridge/src/bots.rs `bot_ok`): an id of `[a-z0-9-]{1,40}`, a name of 1..=40
+ * characters with no edge space and no control or format character, an emoji from the fixed list, a folder as a
+ * recent folder may be and a model id or null. `null` = the host has no bot store.
+ */
+function botsOf(value: unknown): Bot[] | null | "bad" {
+  if (value === null) return null;
+  if (!Array.isArray(value) || value.length > BOT_LIMIT) return "bad";
+  const bots: Bot[] = [];
+  for (const item of value as unknown[]) {
+    const input = record(item);
+    if (!input || Object.keys(input).length !== BOT_KEYS.length || !BOT_KEYS.every((key) => Object.hasOwn(input, key))) {
+      return "bad";
+    }
+    const { id, name, emoji, folder, model } = input;
+    if (typeof id !== "string" || !BOT_ID.test(id) || bots.some((known) => known.id === id)
+      || typeof name !== "string" || name.length === 0 || [...name].length > BOT_NAME_LIMIT || name !== name.trim()
+      || controlOrFormat(name)
+      || typeof emoji !== "string" || !BOT_EMOJI.some((allowed) => allowed === emoji)
+      || typeof folder !== "string" || folder.length === 0 || folder.length > FOLDER_LIMIT || controlOrFormat(folder)
+      || (model !== null && !modelIdOk(model))) {
+      return "bad";
+    }
+    bots.push({ id, name, emoji, folder, model });
+  }
+  return bots;
+}
+
 function setupRow<C extends string>(value: unknown, states: Record<C, SetupState>, keys = 2): SetupRow<C> | null {
   const input = record(value);
   if (!input || Object.keys(input).length !== keys || typeof input.code !== "string" || !Object.hasOwn(states, input.code)) {
@@ -229,7 +270,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
     const operation = input.operation;
     const id = toId(input.id);
     const disposition = dispositions.find((value) => value === input.disposition);
-    if ((operation === "create" || operation === "close" || operation === "preferences") && id && disposition) {
+    if ((operation === "create" || operation === "close" || operation === "preferences" || operation === "bots") && id && disposition) {
       return { type: "result", operation, id, disposition };
     }
     return null;
@@ -257,11 +298,15 @@ export function managementEvent(raw: string): ManagementEvent | null {
   const hasPreferences = Object.hasOwn(input, "preferences");
   const preferences = hasPreferences ? preferencesOf(input.preferences, models) : null;
   if (hasPreferences && !preferences) return null;
+  // `bots` only from a host that can save them; absent reads as no bots UI.
+  const hasBots = Object.hasOwn(input, "bots");
+  const bots = hasBots ? botsOf(input.bots) : null;
+  if (bots === "bad") return null;
   const hasSetupCheck = Object.hasOwn(input, "setup_check");
   const setupCheck = hasSetupCheck ? setupCheckOf(input.setup_check) : null;
   if (hasSetupCheck && !setupCheck) return null;
   const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
-    + Number(hasPreferences) + Number(hasSetupCheck);
+    + Number(hasPreferences) + Number(hasBots) + Number(hasSetupCheck);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
   for (const value of input.tasks as unknown[]) {
@@ -273,7 +318,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
   }
   return {
     type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true,
-    models, defaultModel: models[0]?.id ?? null, preferences, setupCheck,
+    models, defaultModel: models[0]?.id ?? null, preferences, bots, setupCheck,
   };
 }
 
