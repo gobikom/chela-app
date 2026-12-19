@@ -377,10 +377,7 @@ pub async fn notify_attention(
 
 /// Posts one fixed test notice for the Settings toggle; see the module docs.
 #[tauri::command]
-pub async fn notify_test(
-    window: WebviewWindow,
-    lang: Lang,
-) -> Result<TestOutcome, &'static str> {
+pub async fn notify_test(window: WebviewWindow, lang: Lang) -> Result<TestOutcome, &'static str> {
     let url = window.url().ok();
     if let Err(why) =
         crate::picker::authorize(window.label(), url.as_ref(), crate::picker::granted())
