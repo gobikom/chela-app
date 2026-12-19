@@ -98,7 +98,7 @@
   "settings.notifications": "后台通知",
   "settings.notifications_hint": "应用在后台运行时，如果有任务需要您处理，就会发出通知。",
   "settings.notifications_test_attempted": "已尝试发送测试通知。如果没有看到，请检查系统的通知设置。",
-  "settings.notifications_test_attempted_settings": "已尝试发送测试通知。没有看到？请在「系统设置」中允许 chela 应用发送通知。",
+  "settings.notifications_test_attempted_settings": "已尝试发送测试通知。通知只会在 chela 应用位于后台时弹出，请到「通知中心」查看。那里也没有的话，请在「系统设置」中允许 chela 应用发送通知。",
   "settings.notifications_test_failed": "系统没有接受测试通知，通知可能不会显示。",
   "settings.notifications_open": "打开通知设置",
   "settings.notifications_open_failed": "无法打开系统设置。请自行打开「系统设置 › 通知」。",
