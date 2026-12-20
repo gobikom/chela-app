@@ -285,6 +285,34 @@ it.each([["denied", "bots.save_failed"], ["busy", "tabs.reason.busy"]] as const)
   expect(sent("bots")).toHaveLength(1);
 });
 
+it("#401: a closed Edit refused as busy is a bot-write notice: the next bot write clears it, an unrelated Home error stays", async () => {
+  const user = userEvent.setup();
+  const { management, sent, accept } = managedBots({ bots: [BOT, BOT_TWO] });
+  // An unrelated Home error first (a refused create).
+  await user.type(screen.getByRole("textbox", { name: "Message to chela" }), "Tidy this folder{Enter}");
+  act(() => management.frame({ type: "rejected", reason: "folder_missing" }));
+  const homeError = () => document.getElementById("home-error")!;
+  const notice = () => document.querySelector("[data-bot-notice]");
+  await waitFor(() => expect(homeError()).toHaveTextContent(en["folder.error.missing"]));
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  await user.keyboard("{Escape}");
+  act(() => management.frame({ type: "rejected", reason: "busy" }));
+  await waitFor(() => expect(notice()).toHaveTextContent(en["tabs.reason.busy"]));
+  // The retry: reopen, save again, the host accepts.
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(notice()).toBeNull(); // gone as soon as the new write is under way
+  accept("bots", sent("bots")[1]!.request);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(notice()).toBeNull();
+  expect(homeError()).toHaveTextContent(en["folder.error.missing"]);
+});
+
 it.each([["denied", "bots.save_failed"], ["busy", "tabs.reason.busy"]] as const)("#401: a closed New refused as %s says so on Home and starts nothing", async (disposition, key) => {
   const user = userEvent.setup();
   const { management, sent } = managedBots({ bots: [] });

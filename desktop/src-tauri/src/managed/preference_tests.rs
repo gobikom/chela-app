@@ -1262,6 +1262,52 @@ async fn a_failed_bots_write_after_a_good_one_keeps_the_saved_list_and_a_retry_l
     managed.close_listener();
 }
 
+/// #392 (review S1): a failed `apply_bots` publishes nothing. Memory is moved ahead of the last published
+/// snapshot on purpose (a good `set_bots` with no publish), so a publish by the failed call would show.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_apply_bots_leaves_the_published_snapshot_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    let life = life();
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one")]),
+        Save::Written
+    );
+    managed.publish(&life); // published: one bot
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one"), sample_bot("two")]),
+        Save::Written
+    ); // memory: two bots, not published
+    let parked = dir.path().join("parked");
+    fs::rename(&prefs, &parked).unwrap();
+    fs::write(&prefs, b"x").unwrap();
+    let revisions = managed.revisions();
+    assert_eq!(
+        managed.apply_bots(
+            &life,
+            bbase(&managed),
+            &[sample_bot("one"), sample_bot("two"), sample_bot("three")]
+        ),
+        Disposition::Denied
+    );
+    assert_eq!(managed.revisions(), revisions);
+    // A new connection reads what is published now, with no explicit publish after the failed call.
+    let mut socket = manage(&managed).await;
+    let snapshot = receive(&mut socket, |v| v["type"] == "snapshot").await;
+    assert_eq!(snapshot["bots"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["bots"][0]["id"], "one");
+    managed.close_listener();
+}
+
 // ---- #366 item 1: the reset notice (notice only, no Restore) ----
 
 fn names(dir: &Path) -> Vec<String> {

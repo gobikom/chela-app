@@ -696,7 +696,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     // list may already hold the bot from an earlier attempt (a retry), and a listed id is no sign this write landed. It settles at once, whatever the link did, with no snapshot to wait for.
     if (pending.kind === "new" && botsOutcome !== null && botsOutcome !== "accepted") {
       setBotPending(null);
-      if (pending.detached) setHomeError(key); else setBotFormError(key);
+      if (pending.detached) setRemoveNotice(key); else setBotFormError(key); // a closed form's failure is a bot-write notice on Home: the next bot write clears it, other Home errors stay
       return;
     }
     // The write's outcome reached the page before its snapshot (link drop): until a snapshot newer than that, a cached
@@ -732,7 +732,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     // A closed Edit never touches a form opened since (#369). A failure is said on Home, as for a closed New (#401); `stale`
     // stays silent here (the owner's decision: a closed edit says nothing about a list that moved on).
     if (pending.kind === "edit" && pending.detached) {
-      if (botsOutcome !== "accepted" && botsOutcome !== "stale") setHomeError(key);
+      if (botsOutcome !== "accepted" && botsOutcome !== "stale") setRemoveNotice(key); // as for a closed New above
       return;
     }
     if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
