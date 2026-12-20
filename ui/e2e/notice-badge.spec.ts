@@ -107,6 +107,9 @@ const expectEdgeDrawn = async (el: Locator, side: "top" | "bottom", name: string
   await expect(el, name).toHaveCSS(`border-${side}-width`, "1px");
   await expect.poll(() => el.evaluate((node, s) => { const cs = getComputedStyle(node); return `${cs.getPropertyValue(`border-${s}-style`)}|${cs.getPropertyValue(`border-${s}-color`)}`; }, side), { message: `${name} edge` })
     .toMatch(/^solid\|(?!rgba\(\d+, \d+, \d+, 0\))/);
+  // And it must be seen against the surface next to it: the edge colour differs from the notice's own (forced) background.
+  const { edge, surface } = await el.evaluate((node, s) => { const cs = getComputedStyle(node); return { edge: cs.getPropertyValue(`border-${s}-color`), surface: cs.backgroundColor }; }, side);
+  expect(edge, `${name} edge colour differs from its surface`).not.toBe(surface);
 };
 test("forced colors: the card and strip borders are still drawn (S1)", async ({ page, context }) => {
   await page.emulateMedia({ forcedColors: "active" });

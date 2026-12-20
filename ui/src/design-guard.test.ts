@@ -180,8 +180,15 @@ const TONE_TINT = /^(?:bg|border(?:-[trblxyse])?|from|via|to)-(?:warn|bad|info|o
 // alpha (`/`, with `_` for a space) or inside color-mix(). A solid `hsl(var(--warn))` is just a text or solid colour and stays allowed.
 const TONE_VAR = "var\\(\\s*--(?:warn|bad|info|ok)\\s*\\)";
 const TONE_ALPHA = new RegExp(`${TONE_VAR}[\\s_]*\\/|color-mix\\(.*${TONE_VAR}`);
-const TONE_ARBITRARY = /^(?:(?:bg|border(?:-[trblxyse])?|from|via|to|text|outline|ring|decoration|fill|stroke|shadow)-\[(.+)\]|\[[a-zA-Z-]+:(.+)\])$/;
-const isToneTint = (utility: string) => TONE_TINT.test(utility) || TONE_ALPHA.test(TONE_ARBITRARY.exec(utility)?.slice(1).find(Boolean) ?? "");
+const TONE_ARBITRARY = /^(?:(?:bg|border(?:-[trblxyse])?|from|via|to|text|outline|ring|decoration|fill|stroke|shadow)-\[(.+?)\](\/(?:\[[^\]]+\]|[\w.]+))?|\[[a-zA-Z-]+:(.+)\])$/;
+/** A status token in an arbitrary value is a tint when it has an alpha inside, or a trailing opacity modifier (`bg-[hsl(var(--warn))]/20`). */
+function isToneTint(utility: string): boolean {
+  if (TONE_TINT.test(utility)) return true;
+  const m = TONE_ARBITRARY.exec(utility);
+  if (!m) return false;
+  const value = m[1] ?? m[3] ?? "";
+  return TONE_ALPHA.test(value) || (m[2] !== undefined && new RegExp(TONE_VAR).test(value));
+}
 /** Tone tints and edges with an opacity modifier or arbitrary alpha, read from class strings (variants included, the whole token returned). */
 export function toneTints(text: string): string[] {
   return literals(text).flatMap(({ text: body }) => body.split(/\s+/).filter((t) => t && isToneTint(parts(t).at(-1)!)));
@@ -260,6 +267,8 @@ describe("design guard matcher", () => {
     ['"hover:border-[hsl(var(--bad)_/_0.4)] from-[hsl(var(--info)/var(--tint))] text-[hsl(var(--ok)/.5)]"', ["hover:border-[hsl(var(--bad)_/_0.4)]", "from-[hsl(var(--info)/var(--tint))]", "text-[hsl(var(--ok)/.5)]"]],
     ['"bg-[color-mix(in_srgb,hsl(var(--warn))_12%,transparent)]"', ["bg-[color-mix(in_srgb,hsl(var(--warn))_12%,transparent)]"]],
     ['"[background:hsl(var(--warn)/.12)] md:[border-color:hsl(var(--bad)/.4)]"', ["[background:hsl(var(--warn)/.12)]", "md:[border-color:hsl(var(--bad)/.4)]"]], // arbitrary property (I2)
+    ['"bg-[hsl(var(--warn))]/20 hover:border-[hsl(var(--bad))]/[.3] from-[hsl(var(--info))]/[var(--tint)]"', ["bg-[hsl(var(--warn))]/20", "hover:border-[hsl(var(--bad))]/[.3]", "from-[hsl(var(--info))]/[var(--tint)]"]], // trailing opacity modifier (round 2)
+    ['"bg-[hsl(var(--accent))]/20 bg-[hsl(var(--warn))] text-[hsl(var(--warn))]"', []], // non-status colour with a modifier, and a solid tone
     ['"bg-[hsl(var(--warn))] text-[hsl(var(--warn))] [color:hsl(var(--bad))] bg-[hsl(var(--accent)/.12)]"', []], // solid tone and non-status colours stay allowed
   ])("reads tone tints: %s (G-T3..G-T7)", (text, tokens) => expect(toneTints(text)).toEqual(tokens));
   it("exempts ui/ and scans layout files (G-T6)", () => {

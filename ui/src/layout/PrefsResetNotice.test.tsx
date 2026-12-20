@@ -69,7 +69,7 @@ it("a Dismiss the desktop could not finish keeps the banner, says so visibly and
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: t("prefs_reset.dismiss") }));
   await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t("prefs_reset.dismiss_failed")));
-  expect(screen.getByText(new RegExp(t("prefs_reset.dismiss_failed")), { selector: "span:not(.sr-only)" })).toBeVisible();
+  expect(screen.getByText(new RegExp(t("prefs_reset.dismiss_failed")), { selector: "[data-notice-body]" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: t("prefs_reset.dismiss") }));
   await vi.waitFor(() => expect(screen.queryByRole("button", { name: t("prefs_reset.dismiss") })).toBeNull());
   expect(invoke.mock.calls.filter(([, args]) => (args as { action?: string }).action === "dismiss")).toHaveLength(2);

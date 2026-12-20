@@ -51,13 +51,13 @@ export const Notice = forwardRef<HTMLElement, NoticeProps>(function Notice(
   { tone = "warn", shape = "card", as: Tag = "div", title, action, icon, className = "", children, ...rest },
   ref,
 ) {
-  // Inner wrappers are <span>s (phrasing content only), so the notice is valid inside a <p>. A `section` notice holds flow content
-  // (a heading, paragraphs, a row of buttons), so its wrappers are <div>s.
-  const Box = Tag === "section" ? "div" : "span";
+  // Inner wrappers are <div>s (a notice may hold paragraphs, a list or a heading), except in a <p>, where they are <span>s so the notice stays valid.
+  // `data-notice-body` marks the body column for tests.
+  const Box = Tag === "p" ? "span" : "div";
   return (
     <Tag ref={ref as never} data-notice={tone} className={noticeClasses({ tone, shape, className })} {...rest}>
       {icon !== false && <NoticeIcon tone={tone} name={icon || undefined} />}
-      <Box className="flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere]">
+      <Box data-notice-body="" className="flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere]">
         {title !== undefined && <Box className={`block font-semibold ${INK[tone]}`}>{title}</Box>}
         {children}
       </Box>

@@ -60,6 +60,12 @@ describe("Notice", () => {
     expect(container.firstElementChild!.tagName).toBe("SECTION");
     expect(container.querySelector("span h2, span p")).toBeNull();
   });
+  it("N6c: a default div notice holding a p and a ul puts no block element inside a span", () => {
+    const { container } = render(<Notice title="t" action={<button>a</button>}><p>body</p><ul><li>x</li></ul></Notice>);
+    expect(container.firstElementChild!.tagName).toBe("DIV");
+    expect(container.querySelector("span p, span ul, span div, span h2")).toBeNull();
+    expect(container.querySelector("[data-notice-body]")!.tagName).toBe("DIV");
+  });
   it("N7: the strip is full width with only a bottom edge", () => {
     render(<Notice shape="strip">text</Notice>);
     const el = screen.getByText("text").closest("[data-notice]")!;
