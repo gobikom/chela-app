@@ -7,6 +7,8 @@ import { PopoverPanel } from "./PopoverPanel";
 import { useHasChat } from "./save-chat";
 import { checkName, hideable, nameLength, useTaskLabels } from "./task-labels";
 import type { TabState } from "./TaskStatus";
+import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 
 const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
@@ -59,9 +61,9 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
   );
   return (
     <div ref={root} className="relative shrink-0">
-      <button ref={button} type="button" aria-haspopup="menu" aria-expanded={panel === "menu"} aria-controls={panel === "menu" ? menuId : undefined}
-        aria-label={actionLabel} className={`${control} grid h-8 w-8 place-items-center text-muted`}
-        onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></button>
+      <IconButton ref={button} aria-haspopup="menu" aria-expanded={panel === "menu"} aria-controls={panel === "menu" ? menuId : undefined}
+        aria-label={actionLabel}
+        onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></IconButton>
       {panel === "menu" && (
         <>
         <div ref={menu} id={menuId} role="menu" aria-label={actionLabel} style={position}
@@ -128,8 +130,8 @@ function RenameDialog({ anchor, title, name, onClose, onSave }: {
           {error === "unsafe" ? t("tasks.rename.unsafe") : error === "too_long" ? t("tasks.rename.too_long") : null}
         </p>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={`${control} bg-ctl px-3 py-2`} onClick={save}>{t("tasks.rename.save")}</button>
-          <button type="button" className={`${control} px-3 py-2`} onClick={() => onSave(null)}>{t("tasks.rename.reset")}</button>
+          <Button variant="secondary" size="sm" onClick={save}>{t("tasks.rename.save")}</Button>
+          <Button variant="ghost" size="sm" onClick={() => onSave(null)}>{t("tasks.rename.reset")}</Button>
         </div>
         <p className="text-xs text-muted">{t("tasks.rename.session_note")}</p>
       </div>

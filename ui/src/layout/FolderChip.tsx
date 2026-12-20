@@ -10,6 +10,7 @@ import { PopoverPanel } from "./PopoverPanel";
 import { usePickerWait } from "./usePickerWait";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+import { Button } from "../ui/Button";
 
 export const CHIP_GROUP = "inline-flex min-h-[30px] max-w-full items-center rounded-md border border-line-subtle bg-bg";
 const CHIP_BUTTON = "inline-flex min-h-[28px] max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-lg px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
@@ -190,10 +191,9 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                     applyTyped();
                   }}
                   className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-control bg-bg px-2.5 text-13 text-fg placeholder:text-muted" />
-                <button type="button" onClick={applyTyped}
-                  className="min-h-[32px] shrink-0 rounded-lg border border-control bg-ctl px-2.5 text-13 font-semibold text-fg hover:bg-ctl-h">
+                <Button variant="secondary" size="sm" className="shrink-0" onClick={applyTyped}>
                   {t("ctx.use_path")}
-                </button>
+                </Button>
               </div>
             </div>
           )}

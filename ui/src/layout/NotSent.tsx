@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "../ui/Button";
 
 /**
  * The first message of a task Home started that no receipt will ever confirm. Two honest variants:
@@ -15,7 +16,6 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
   const [copied, setCopied] = useState(false);
   const reasonId = `${id}-reason`;
   const cautionId = `${id}-caution`;
-  const BUTTON = "min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
   const describedBy = [!boxEmpty && reasonId, written && cautionId].filter(Boolean).join(" ") || undefined;
   return (
     <section data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2 flex flex-col gap-2 rounded-xl border border-warn/[var(--signal-border-opacity)] bg-warn/[.08] px-3.5 py-3 text-start">
@@ -29,13 +29,13 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
       <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
       <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card px-3 py-2 text-13 text-fg">{text}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={BUTTON} onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)); }}>
+        <Button variant="secondary" size="sm" onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)); }}>
           {t("notsent.copy")}
-        </button>
-        <button type="button" className={BUTTON} aria-disabled={!boxEmpty || undefined} aria-describedby={describedBy}
+        </Button>
+        <Button variant="secondary" size="sm" aria-disabled={!boxEmpty || undefined} aria-describedby={describedBy}
           onClick={() => { if (boxEmpty) onPut(); }}>
           {t("notsent.put")}
-        </button>
+        </Button>
         {!boxEmpty && <span id={reasonId} className="text-xs text-muted">{t("notsent.put_reason")}</span>}
         {written && <span id={cautionId} className="text-xs text-muted">{t("notsent.maybe_caution")}</span>}
         <span role="status" className="sr-only">{copied ? t("notsent.copied") : ""}</span>

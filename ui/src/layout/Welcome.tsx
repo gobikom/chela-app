@@ -23,8 +23,6 @@ type Step = 0 | 1 | 2 | 3;
 const LAST: Step = 3;
 /** Services that sign in with an account (a row each). Every other service uses an API key, which is only explained by `ai.keys.note`. */
 const ACCOUNT_SERVICES: readonly Provider[] = ["claude_code", "chatgpt", "grok"];
-/** Back and Skip: borderless text buttons (v6 .ghost), 28px tall. */
-const QUIET = "inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md px-2 text-sm text-muted hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 /** The step heading takes focus from code only (never a tab stop): no ring. The global :focus-visible rule would draw a box around it. */
 const NO_RING = { outline: "none" } as const;
 const LINK = "inline-flex min-h-[28px] items-center gap-1.5 rounded-md px-1.5 text-sm text-accent-t hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
@@ -328,8 +326,8 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
             ))}
           </div>
           <div className="flex items-center gap-2">
-            {step > 0 && <button type="button" className={QUIET} onClick={() => setStep((step - 1) as Step)}>{t("welcome.back")}</button>}
-            <button type="button" className={QUIET} onClick={skip}>{t("welcome.skip")}</button>
+            {step > 0 && <Button variant="ghost" size="sm" onClick={() => setStep((step - 1) as Step)}>{t("welcome.back")}</Button>}
+            <Button variant="ghost" size="sm" onClick={skip}>{t("welcome.skip")}</Button>
           </div>
         </div>
       </div>

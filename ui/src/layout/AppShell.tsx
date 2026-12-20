@@ -14,6 +14,7 @@ import { ChelaMark } from "../ui/ChelaMark";
 import { Icon, type IconName } from "../ui/icons";
 import { useOnline } from "./online";
 import { TipButton } from "../ui/Tooltip";
+import { Button } from "../ui/Button";
 
 /** The four screens the rail reaches. `tasks` is the task view itself (no rail slot: the header tabs are its way in). */
 export type Section = "home" | "tasks" | "changes" | "customize" | "settings";
@@ -225,12 +226,12 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
       </button>
       <div ref={slot} className="flex min-w-0 items-center gap-1.5 self-stretch" />
       <span className="flex-1" />
-      <button type="button" data-header="search" aria-haspopup="dialog" aria-keyshortcuts={shortcut.palette.aria} onClick={(event) => openPalette(event.currentTarget)}
-        className="inline-flex min-h-[30px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line-subtle bg-ctl px-3.5 text-13.5 font-medium text-muted hover:bg-ctl-h hover:text-fg">
+      <Button variant="secondary" size="sm" data-header="search" aria-haspopup="dialog" aria-keyshortcuts={shortcut.palette.aria} onClick={(event) => openPalette(event.currentTarget)}
+        className="shrink-0 [&:not(:hover)]:text-muted">
         <Icon name="search" size={14} />
         {t("header.search")}
         <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{glyphs(shortcut.palette)[0]}</kbd>
-      </button>
+      </Button>
       {!online && (
         <span data-offline-chip className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-bad/[.14] px-[9px] py-0.5 text-xs font-semibold leading-normal text-bad">
           <Icon name="wifioff" size={13} />{t("offline.chip")}

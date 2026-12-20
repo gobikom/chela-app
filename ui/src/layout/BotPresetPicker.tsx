@@ -6,8 +6,9 @@ import { Icon } from "../ui/icons";
 import type { BotPresetDraft } from "./BotForm";
 import { tabStops } from "./folder";
 import { isTypingIme } from "./shortcuts";
+import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 
-const BUTTON = "min-h-[36px] rounded-lg border border-control bg-ctl px-3.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 const CARD = "flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 /**
@@ -55,10 +56,9 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
         className="max-h-[calc(100vh-70px)] w-full max-w-[720px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("bots.preset_title")}</h2>
-          <button type="button" aria-label={t("shortcuts.close")} onClick={onCancel}
-            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+          <IconButton aria-label={t("shortcuts.close")} onClick={onCancel}>
             <Icon name="x" />
-          </button>
+          </IconButton>
         </div>
         <div className="flex flex-col gap-3.5 px-4 py-4">
           <p id={`${id}-sub`} className="m-0 text-13 text-text2">{t("bots.preset_subtitle")}</p>
@@ -85,7 +85,7 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
             </li>
           </ul>
           <div className="flex justify-end">
-            <button type="button" onClick={onCancel} className={BUTTON}>{t("bots.cancel")}</button>
+            <Button variant="secondary" onClick={onCancel}>{t("bots.cancel")}</Button>
           </div>
         </div>
       </div>
