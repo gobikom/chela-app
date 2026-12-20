@@ -111,7 +111,7 @@ export function Settings() {
   ];
   const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
   const failedHere = failed
-    && (preferences?.notSavedControls === undefined || preferences.notSavedControls.some((control) => TAB_OF[control] === active));
+    && (preferences?.notSavedControls === undefined || preferences.notSavedControls.length === 0 || preferences.notSavedControls.some((control) => TAB_OF[control] === active));
   return (
     <Page title={t("settings.title")} heading={heading}>
       <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>

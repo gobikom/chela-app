@@ -33,7 +33,7 @@ type Api = {
   notSavedUnconfirmed?: boolean;
   /**
    * Which controls the notice above is about: those whose last save failed, and those whose result was lost. Settings shows the
-   * notice only on the tab of one of them (#427). Absent from a host that does not say: then the notice shows on every tab.
+   * notice only on the tab of one of them (#427). Empty (or absent): the notice shows on every tab.
    */
   notSavedControls?: readonly Control[];
   /** The saved model, or one the person picked before it was saved, is no longer offered and they have not picked one since. */
@@ -119,8 +119,10 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
   const notifications = localNotifications ?? ((holding.current?.values.notifications ?? preferences?.notifications) === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [stale, setStale] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  // Which controls the lost saves carried; only picks the Settings tab that shows the notice (#427). A lost save that carried none
+  // (the first-run Welcome skip) is still unconfirmed, and shows on every tab.
   const [unconfirmedControls, setUnconfirmedControls] = useState<readonly Control[]>([]);
-  const unconfirmed = unconfirmedControls.length > 0;
   const [modelPicked, setModelPicked] = useState(false);
   // A model the person picked left the catalog before it was saved (#394): said with the existing model-gone line.
   const [modelDropped, setModelDropped] = useState(false);
@@ -254,12 +256,14 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       const at = preferencesUnknownAt ?? latest.current.snapshotSeq ?? 0;
       lost.current = { controls: new Set([...(lost.current?.controls ?? []), ...controls]), at: Math.min(at, lost.current?.at ?? at) };
       unknownOutstanding.current = true;
+      setUnconfirmed(true);
       setUnconfirmedControls((all) => [...new Set([...all, ...controls])]);
     } else if (outcome === "accepted") {
       lost.current = null;
       unknownOutstanding.current = false;
       setFailed([]);
       setStale(false);
+      setUnconfirmed(false);
       setUnconfirmedControls([]);
       if (language) rememberLanguage(language);
       else if (language === null) forgetLanguage();
@@ -352,7 +356,10 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
     flush();
   }, [flush]);
 
-  const notSavedControls = useMemo(() => [...new Set([...failed, ...unconfirmedControls])], [failed, unconfirmedControls]);
+  // Empty while a lost save carried no control: the notice then shows on whichever tab is open.
+  const notSavedControls = useMemo(
+    () => (unconfirmed && unconfirmedControls.length === 0 ? [] : [...new Set([...failed, ...unconfirmedControls])]),
+    [failed, unconfirmed, unconfirmedControls]);
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
     notifications,
