@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -170,6 +170,38 @@ it("Escape and Cancel close the form without saving", async () => {
   await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent("bots")).toHaveLength(0);
+});
+
+// WebKit does not focus a button the mouse clicked, so focus falls to the body (#426).
+const loseFocus = () => { (document.activeElement as HTMLElement | null)?.blur(); expect(document.activeElement).toBe(document.body); };
+
+it("#426: Escape closes the form when focus fell to the page body after a click, and focus returns to the opener", async () => {
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [] });
+  const opener = newBot();
+  await openNew(user);
+  await user.click(within(dialog()).getByRole("button", { name: "Cancel" }).previousElementSibling ?? dialog());
+  loseFocus();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sent("bots")).toHaveLength(0);
+  expect(document.activeElement).toBe(opener);
+});
+
+it("#426: Escape with focus on the body still ignores an input-method Escape and one another handler already took", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  await openNew(user);
+  loseFocus();
+  fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(document.body, { key: "Escape", keyCode: 229 });
+  const taken = (event: Event) => event.preventDefault();
+  document.addEventListener("keydown", taken, true); // runs before the form's own listener
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  document.removeEventListener("keydown", taken, true);
+  expect(dialog()).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("F2: Edit pre-fills name, emoji, folder and model only, and saves the changed list", async () => {

@@ -7,6 +7,7 @@ import { Icon } from "../ui/icons";
 import type { BotPresetDraft } from "./BotForm";
 import { tabStops } from "./folder";
 import { isTypingIme } from "./shortcuts";
+import { useEscapeFromBody } from "./useEscapeFromBody";
 import { Button, FOCUS_EDGE } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 
@@ -23,6 +24,7 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  useEscapeFromBody(onCancel); // focus on the page body after a mouse click in WebKit (#426)
 
   // Like the form: everything behind is inert while open, and focus starts on the first card.
   useLayoutEffect(() => {

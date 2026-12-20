@@ -497,3 +497,54 @@ it("#411: one ping for the queued enable, and none when another snapshot arrives
     vi.unstubAllGlobals();
   }
 });
+
+it("#427: a failed save is said on the tab of its control (display, safety, AI services) and nowhere else", async () => {
+  const { PreferencesContext } = await import("./preferences");
+  const api = { theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true, notSavedSettings: true, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {}, replaying: false, replay: () => {}, opener: null } as const;
+  const notice = () => screen.queryByText(en["settings.not_saved"]);
+  const cases = [
+    { controls: ["theme"], shown: "Language & display" },
+    { controls: ["sandbox"], shown: "Safety" },
+    { controls: ["model"], shown: "AI services" },
+  ] as const;
+  for (const { controls, shown } of cases) {
+    let node: HTMLElement | null = null;
+    let text = "";
+    render(<PreferencesContext.Provider value={{ ...api, notSavedSettings: !controls.includes("model" as never), notSavedModel: controls.includes("model" as never), notSavedControls: controls } as never}><AppShell><Settings /></AppShell></PreferencesContext.Provider>);
+    for (const name of ["AI services", "Safety", "Language & display", "About"]) {
+      await tab(name);
+      // The one live region stays in the page with the same text, so the failure is announced once and never again on a tab switch.
+      const status = notice()!;
+      node ??= status;
+      text = text || status.textContent!;
+      expect(status).toBe(node);
+      expect(status.textContent).toBe(text);
+      if (name === shown) expect(notice(), `${controls[0]} on ${name}`).not.toHaveClass("sr-only");
+      else expect(notice(), `${controls[0]} on ${name}`).toHaveClass("sr-only"); // announced, not shown
+    }
+    cleanup();
+  }
+});
+
+it("#427: a save with no changed control (Welcome skip) whose result is lost still shows the unconfirmed notice, on any tab", async () => {
+  const { usePreferences } = await import("./preferences");
+  function Skip() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({})}>Skip fixture</button>;
+  }
+  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: true, theme: null, textSize: null, notifications: null };
+  const tree = (outcome: PreferenceOutcome | null) => (
+    <SafetyModeProvider mode="choose">
+      <PreferencesProvider preferences={host} snapshotSeq={1} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>
+        <AppShell><Skip /><Settings /></AppShell>
+      </PreferencesProvider>
+    </SafetyModeProvider>
+  );
+  const { rerender } = render(tree(null));
+  await userEvent.setup().click(screen.getByRole("button", { name: "Skip fixture" }));
+  rerender(tree("unknown")); // the link dropped before the reply
+  for (const name of ["AI services", "Safety", "Language & display", "About"]) {
+    await tab(name);
+    expect(screen.getByText(en["settings.unconfirmed"]), name).not.toHaveClass("sr-only");
+  }
+});

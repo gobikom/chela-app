@@ -93,6 +93,18 @@ it("G5: Escape and Cancel close the gallery with nothing saved", async () => {
   expect(sent("create")).toHaveLength(0);
 });
 
+it("#426: Escape closes the gallery when focus fell to the page body after a click", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  const opener = newBot();
+  await user.click(opener);
+  (document.activeElement as HTMLElement).blur();
+  expect(document.activeElement).toBe(document.body);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});
+
 it("G6: Escape on the pre-filled form closes everything", async () => {
   const user = userEvent.setup();
   managedBots({ bots: [] });
