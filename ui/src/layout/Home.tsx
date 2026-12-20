@@ -138,7 +138,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : holding ? "text-sm text-muted" : "sr-only"}>
           {error ? <BreakHints text={t(error)} /> : sending ? t("home.sending") : ""}
         </p>
-        {removeNotice !== null && <p role="alert" data-bot-notice className="text-sm text-warn">{t(removeNotice)}</p>}
+        {removeNotice !== null && <p role="alert" data-bot-notice className="text-sm text-warn"><BreakHints text={t(removeNotice)} /></p>}
         {bots !== null && onSelectBot && onNewBot && onEditBot && onRemoveBot && (
           <HomeBots bots={bots} selectedId={selectedBotId} usable={botsUsable} busy={sending || busy}
             onSelect={onSelectBot} onNew={onNewBot} onEdit={onEditBot} onRemove={onRemoveBot} revision={botsRevision} blocked={removeBlocked} />

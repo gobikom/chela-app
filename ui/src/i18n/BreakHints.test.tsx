@@ -12,5 +12,14 @@ it("renders U+200B as <wbr>, leaving no invisible character in the DOM text (#40
 
 it("leaves text without hints unchanged", () => {
   const { container } = render(<p><BreakHints text="Remove bot" /></p>);
-  expect(container.innerHTML).toBe("<p>Remove bot</p>");
+  expect(container.textContent).toBe("Remove bot");
+});
+
+it("emits a single inline <span> so hints stay in inline flow inside flex/grid parents (#407)", () => {
+  for (const text of [th["bots.remove_confirm"], "Remove bot", ""]) {
+    const { container } = render(<div style={{ display: "flex" }}><BreakHints text={text} /></div>);
+    const host = container.firstElementChild as HTMLElement;
+    expect(host.childNodes).toHaveLength(1);
+    expect(host.firstElementChild?.tagName).toBe("SPAN");
+  }
 });

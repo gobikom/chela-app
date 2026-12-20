@@ -326,6 +326,21 @@ for (const lang of ["en", "th"] as const) {
   }
 }
 
+/** No attribute a screen reader or tooltip reads (aria-label, title, placeholder) or form value may carry a U+200B (#407). */
+async function expectNoZwspInAttributes(page: Page, step: string) {
+  const found = await page.evaluate(() => {
+    const out: string[] = [];
+    for (const el of Array.from(document.querySelectorAll("*"))) {
+      for (const attr of ["aria-label", "title", "placeholder", "aria-description", "alt"]) {
+        if (el.getAttribute(attr)?.includes("\u200b")) out.push(`${el.tagName.toLowerCase()}[${attr}]`);
+      }
+      if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.value.includes("\u200b")) out.push(`${el.tagName.toLowerCase()}.value`);
+    }
+    return out;
+  });
+  expect(found, `U+200B in attributes/values at: ${step}`).toEqual([]);
+}
+
 test("Thai Home with bots: the New bot controls and the gallery pass label-in-name, and no U+200B is in the text", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("lang", "th"));
   await installFakeBridge(page, { savedBots: [{ id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null }], savedPreferences: true });
@@ -334,6 +349,11 @@ test("Thai Home with bots: the New bot controls and the gallery pass label-in-na
   await expect(bots.locator("[data-bot-new]")).toBeVisible();
   expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
   await expectLabelInName(page, "th home bots");
+  // The exact accessible names: no U+200B, nothing split or doubled by the break hints.
+  await expect(bots.getByRole("button", { name: "สร้างบอทใหม่", exact: true })).toHaveCount(1);
+  await expect(bots.getByRole("button", { name: "+ บอทใหม่", exact: true })).toHaveCount(1);
+  await expect(bots.getByRole("button", { name: "ตัวเลือกของ Accounting bot", exact: true })).toHaveCount(1);
+  await expectNoZwspInAttributes(page, "th home bots");
   await bots.locator("[data-bot-new]").click();
   await expect(page.getByRole("dialog")).toBeVisible();
   expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
@@ -341,6 +361,8 @@ test("Thai Home with bots: the New bot controls and the gallery pass label-in-na
   await page.getByRole("dialog").locator("[data-preset=accounting]").click();
   await expect(page.locator("[data-bot-form]")).toBeVisible();
   await expectLabelInName(page, "th bot form");
+  expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
+  await expectNoZwspInAttributes(page, "th bot form");
 });
 
 for (const lang of ["en", "th"] as const) {
