@@ -690,6 +690,7 @@
   "bots.identity_in_folder": "Its role, personality and rules live in its folder (AGENTS.md). Change them there.",
   "bots.setup_bubble": "Setting up {{name}}…",
   "bots.save_failed": "Couldn't save the bot. Try again.",
+  "bots.stale": "The bot list changed before this change was saved, so it wasn't saved.",
   "bots.too_long": "That is too long. Shorten it.",
   "bots.name_required": "Enter a name.",
   "bots.name_unsafe": "Use a name without special or invisible characters.",

@@ -131,6 +131,19 @@ it("H2: Cancel keeps the bot and sends nothing", async () => {
   expect(card(BOT.id)).not.toBeNull();
 });
 
+it("#369: a stale removal says the list changed, keeps the card, and sends nothing again", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await user.click(card(BOT.id).querySelector<HTMLElement>("[data-bot-menu]")!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  await user.click(screen.getByRole("button", { name: "Remove bot" }));
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+  expect(card(BOT.id)).not.toBeNull();
+  expect(sent("bots")).toHaveLength(1);
+});
+
 it("a refused removal is said on Home", async () => {
   const user = userEvent.setup();
   const { management, sent } = managedBots();

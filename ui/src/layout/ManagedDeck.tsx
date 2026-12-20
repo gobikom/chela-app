@@ -235,12 +235,12 @@ type Props = {
   recentFolders?: string[];
   /** The stored bots (#356); null or absent when the host cannot keep them (no bots UI then). */
   bots?: Bot[] | null;
-  /** The revision of the snapshot `bots` came from: the `base` of a write built from `bots` (#369). */
-  botsRevision?: Revision | null;
   /** A bots save is waiting for its result; like a preferences save it never counts as a create result. */
   savingBots?: boolean;
   botsOutcome?: BotsOutcome | null;
-  /** Sends the full bot list (replace). Anything but "sent" means nothing went out. */
+  /** The revision of the snapshot `bots` came from: the `base` of a write built from it (#369). */
+  botsRevision?: Revision | null;
+  /** Sends the full bot list (replace) fenced by `base`. Anything but "sent" means nothing went out. */
   saveBots?: (bots: Bot[], base: Revision | null | undefined) => SaveResult;
   close: (task: TaskId) => void;
   /** Rendered right after the strip (the management status line). */
@@ -621,11 +621,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
     });
   }, [reports]);
-  // A form is opened at one revision of the bot list; the write it makes is pinned to that revision (#369), so any
-  // change to the list since (another window, a restore) is answered `stale` instead of being written over.
-  // `opened` is the bot as the form first showed it: only fields the person changed from it are written.
-  type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null; revision: Revision | null | undefined }
-    | { mode: "edit"; id: string; opened: Bot; revision: Revision | null | undefined };
+  // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
+  type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined };
   type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit" } | { kind: "remove" };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
@@ -663,19 +660,13 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   useEffect(() => {
     const pending = botPending;
     if (pending === null || savingBots) return;
-    const fail = () => {
-      if (pending.kind === "remove") setHomeError("bots.save_failed");
-      else {
-        setBotFormError("bots.save_failed");
-        // Refused as stale: the open form must not stay pinned to a list that is gone, or "Try again" could never work.
-        // Its next write is pinned to the list as it is now and still carries only what the person changed.
-        if (botsOutcome === "stale") setBotForm((form) => (form !== null && form.mode !== "pick" ? { ...form, revision: botsRevision } : form));
-      }
-    };
+    // #369: a refused (stale) write is dropped and said so, never resent.
+    const key = botsOutcome === "stale" ? "bots.stale" : "bots.save_failed";
+    const fail = () => { if (pending.kind === "remove") setHomeError(key); else setBotFormError(key); };
     if (pending.kind === "new") {
       if (pending.detached) {
         if (bots?.some((bot) => bot.id === pending.bot.id)) { setBotPending(null); setHomeError("bots.saved_later"); }
-        else if (botsOutcome !== null && botsOutcome !== "accepted") setBotPending(null);
+        else if (botsOutcome !== null && botsOutcome !== "accepted") { setBotPending(null); if (botsOutcome === "stale") setHomeError("bots.stale"); }
       } else if (bots?.some((bot) => bot.id === pending.bot.id)) {
         setBotPending(null);
         const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: pending.bot.name }) }, targetOf(pending.bot));
@@ -690,10 +681,10 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     }
     if (botsOutcome === null) return;
     setBotPending(null);
-    if (botsOutcome !== "accepted") fail();
+    if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
+    else if (botsOutcome !== "accepted") fail();
     else if (pending.kind === "edit") setBotForm(null);
   }, [botPending, bots, botsOutcome, savingBots]); // eslint-disable-line react-hooks/exhaustive-deps
-  /** `base` is the revision of the bot list the action was built from: the form's opening revision, or this render's for a click on the list. */
   const writeBots = (next: Bot[], pending: Pending, base: Revision | null | undefined, onFail: (key: string) => void) => {
     const sent = saveBots?.(next, base);
     if (sent !== "sent") { onFail("bots.save_failed"); return; }
@@ -703,19 +694,14 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (bots === null) return;
     setBotFormError(null);
     if (botForm?.mode === "edit") {
-      // The current list with only the fields the person changed from the bot as the form opened it, pinned to the opening revision.
-      const { id, opened, revision } = botForm;
-      const edited: Partial<Pick<Bot, "name" | "emoji" | "folder" | "model">> = {};
-      if (draft.name !== opened.name) edited.name = draft.name;
-      if (draft.emoji !== opened.emoji) edited.emoji = draft.emoji;
-      if (draft.folder !== opened.folder) edited.folder = draft.folder;
-      if (draft.model !== opened.model) edited.model = draft.model;
-      writeBots(bots.map((bot) => (bot.id === id ? { ...bot, ...edited } : bot)), { kind: "edit" }, revision, setBotFormError);
+      const id = botForm.id;
+      writeBots(bots.map((bot) => (bot.id === id ? { ...bot, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model } : bot)),
+        { kind: "edit" }, botForm.revision, setBotFormError);
       return;
     }
     const bot: Bot = { id: newBotId(), name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
     const prompt = buildBotSetupPrompt({ name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language });
-    writeBots([...bots, bot], { kind: "new", bot, prompt }, botForm?.mode === "new" ? botForm.revision : botsRevision, setBotFormError);
+    writeBots([...bots, bot], { kind: "new", bot, prompt }, botsRevision, setBotFormError);
   };
   const removeBot = (id: string) => {
     if (bots === null) return;
@@ -996,10 +982,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
-          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => {
-            const opened = bots?.find((bot) => bot.id === id);
-            if (opened) openBotForm({ mode: "edit", id, opened, revision: botsRevision });
-          }} onRemoveBot={removeBot}
+          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => openBotForm({ mode: "edit", id, revision: botsRevision })} onRemoveBot={removeBot}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
@@ -1007,10 +990,10 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
       )}
       {bots !== null && botForm?.mode === "pick" && (
-        <BotPresetPicker blocked={botBlocked} onPick={(preset) => { setPresetPick((n) => n + 1); setBotForm({ mode: "new", preset, revision: botsRevision }); }} onCancel={closeBotForm} />
+        <BotPresetPicker blocked={botBlocked} onPick={(preset) => { setPresetPick((n) => n + 1); setBotForm({ mode: "new", preset }); }} onCancel={closeBotForm} />
       )}
       {bots !== null && (botForm?.mode === "new" || editing) && (
-        <BotForm key={botForm?.mode === "edit" ? botForm.id : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={botForm?.mode === "edit" ? botForm.opened : undefined} blocked={botBlocked}
+        <BotForm key={botForm?.mode === "edit" ? botForm.id : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
           preset={botForm?.mode === "new" ? botForm.preset ?? undefined : undefined}
           onBack={botForm?.mode === "new" ? () => setBotForm({ mode: "pick" }) : undefined}
           saving={botPending !== null && !(botPending.kind === "new" && botPending.detached)} error={botFormError} onSubmit={submitBot} onCancel={closeBotForm} />

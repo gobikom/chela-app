@@ -15,7 +15,6 @@ import th from "../i18n/th.json";
 import { ManagedApp } from "../ManagedApp";
 import { FIXTURE_REVISION, FixtureSocket } from "../test/fixture-socket";
 
-const R1 = "0000000000000001" as Revision;
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
@@ -29,12 +28,12 @@ function setup(preferences: Prefs | null = NONE, sandboxChoice = true) {
   const open = () => (socket = new FixtureSocket()) as unknown as WebSocket;
   render(<ManagedApp token="fixture" open={open} />);
   const management = socket!;
-  const snapshot = (next: Prefs | null) => management.frame({
+  const snapshot = (next: Prefs | null, revision: string = FIXTURE_REVISION) => management.frame({
     type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: sandboxChoice,
-    models: [CLAUDE, GPT], default_model: CLAUDE.id, ...(next && { preferences: wire(next) }),
+    models: [CLAUDE, GPT], default_model: CLAUDE.id, ...(next && { preferences: wire(next), preferences_revision: revision }),
   });
   act(() => snapshot(preferences));
-  return { management, snapshot: (next: Prefs | null) => act(() => snapshot(next)) };
+  return { management, snapshot: (next: Prefs | null, revision?: string) => act(() => snapshot(next, revision)) };
 }
 const saves = (management: FixtureSocket) =>
   management.sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => c.type === "preferences");
@@ -65,7 +64,7 @@ it("fills appearance from snapshots and defaults a missing saved theme to Dark",
   expect(html).not.toHaveAttribute("data-text-size");
 });
 
-it("applies local appearance immediately and saves it; a denied write leaves no override, so the next write carries the host's values", async () => {
+it("applies local appearance immediately, saves it, and keeps touched fields after stale snapshots and denial", async () => {
   function Controls() {
     const prefs = usePreferences()!;
     return <>
@@ -76,61 +75,34 @@ it("applies local appearance immediately and saves it; a denied write leaves no 
   }
   const save = vi.fn(() => "sent" as const);
   const host: Preferences = { language: null, sandbox: null, model: GPT.id, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
-  const R2 = "0000000000000002" as Revision;
-  const R3 = "0000000000000003" as Revision;
-  const tree = (preferences: Preferences, revision: Revision, settled: number, outcome: PreferenceOutcome | null = null) => (
+  const tree = (preferences = host, outcome: PreferenceOutcome | null = null) => (
     <SafetyModeProvider mode="choose">
       <ModelCatalogProvider models={[{ ...GPT, provider: "chatgpt" }]} defaultModel={GPT.id}>
-        <PreferencesProvider preferences={preferences} revision={revision} settled={settled} saving={false} inFlight={false} outcome={outcome} save={save}>
+        <PreferencesProvider preferences={preferences} saving={false} inFlight={false} outcome={outcome} save={save}>
           <Controls />
         </PreferencesProvider>
       </ModelCatalogProvider>
     </SafetyModeProvider>
   );
-  const { rerender } = render(tree(host, R1, 0));
+  const { rerender } = render(tree());
   const html = document.documentElement;
   await go("Theme fixture");
   expect(html).toHaveAttribute("data-theme", "light");
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null }, R1);
-  // The host refused it, and another window changed the text size meanwhile.
-  rerender(tree({ ...host, textSize: "l" }, R2, 1, "denied"));
-  expect(html).toHaveAttribute("data-theme", "dark"); // nothing of the refused edit is left over
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null }, undefined);
+  rerender(tree({ ...host, textSize: "l" }, "denied"));
+  expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "l");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
   await go("Size fixture");
   expect(html).toHaveAttribute("data-text-size", "s");
-  // The write is the host snapshot with only the text size replaced: the host's theme, not the refused "light".
-  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "dark", textSize: "s", notifications: null }, R2);
-  // An accepted save arrives with the snapshot that holds what it saved.
-  rerender(tree({ ...host, textSize: "s" }, R3, 2, "accepted"));
-  expect(html).toHaveAttribute("data-theme", "dark");
+  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s", notifications: null }, undefined);
+  rerender(tree(host, "accepted"));
+  expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "s");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-it("never shows an edit's overlay over the snapshot that settled it (settlement happens in the render that has the snapshot)", async () => {
-  const seen: string[] = [];
-  function Probe() {
-    const prefs = usePreferences()!;
-    seen.push(prefs.theme);
-    return <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>;
-  }
-  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
-  const tree = (settled: number, outcome: PreferenceOutcome | null) => (
-    <PreferencesProvider preferences={host} revision={R1} settled={settled} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>
-      <Probe />
-    </PreferencesProvider>
-  );
-  const { rerender } = render(tree(0, null));
-  await go("Light fixture");
-  expect(seen.at(-1)).toBe("light");
-  const before = seen.length;
-  rerender(tree(1, "denied"));
-  expect(seen.slice(before).length).toBeGreaterThan(0);
-  expect(seen.slice(before).every((theme) => theme === "dark")).toBe(true);
-});
-
-it("applies the Theme radio immediately, sends the full save, and shows the host's theme again after a refusal", async () => {
+it("applies the Theme radio immediately, sends the full save, and keeps the choice after a stale snapshot and failure", async () => {
   const { management, snapshot } = setup({ ...NONE, text_size: "m" });
   await go("Settings");
   await tab("Language & display");
@@ -141,14 +113,13 @@ it("applies the Theme radio immediately, sends the full save, and shows the host
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
   expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
   snapshot(NONE);
-  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // still the person's edit while the write is out
   answer(management, "denied");
-  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked(); // the host holds no theme: the default again
-  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
-it("queues the latest notifications choice and, after a denial, shows the host's value again", async () => {
+it("queues the latest notifications choice and keeps it after a stale snapshot and denial", async () => {
   function Control() {
     const prefs = usePreferences()!;
     return <>
@@ -158,8 +129,8 @@ it("queues the latest notifications choice and, after a denial, shows the host's
   }
   const host: Preferences = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false };
   const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
-  const tree = (notifications: boolean | null, inFlight = false, settled = 0, outcome: PreferenceOutcome | null = null) => (
-    <PreferencesProvider preferences={{ ...host, notifications }} revision={R1} settled={settled} saving={false} inFlight={inFlight} outcome={outcome} save={save}>
+  const tree = (notifications: boolean | null, inFlight = false, outcome: PreferenceOutcome | null = null) => (
+    <PreferencesProvider preferences={{ ...host, notifications }} saving={false} inFlight={inFlight} outcome={outcome} save={save}>
       <Control />
     </PreferencesProvider>
   );
@@ -171,13 +142,13 @@ it("queues the latest notifications choice and, after a denial, shows the host's
   await go("On");
   save.mockClear().mockReturnValue("sent");
   rerender(tree(true));
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false }, R1);
-  rerender(tree(true, false, 1, "denied"));
-  expect(screen.getByRole("button", { name: "On" })).toBeVisible(); // the host's value; the refused edit is gone
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false }, undefined);
+  rerender(tree(true, false, "denied"));
+  expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
-it("applies the Text size radio immediately and shows the host's size again after a failed save", async () => {
+it("applies the Text size radio immediately and preserves it through a stale snapshot and failed save", async () => {
   const { management, snapshot } = setup({ ...NONE, theme: "light", text_size: "s" });
   await go("Settings");
   await tab("Language & display");
@@ -190,8 +161,8 @@ it("applies the Text size radio immediately and shows the host's size again afte
   expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
   snapshot(NONE);
   answer(management, "denied");
-  expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
-  expect(document.documentElement).not.toHaveAttribute("data-text-size");
+  expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-text-size", "l");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
@@ -338,124 +309,77 @@ it("shows not_saved after a denied save (polite status, no task status line) and
   const note = screen.getByText(en["settings.not_saved"]);
   expect(note).toHaveAttribute("role", "status");
   expect(document.body).not.toHaveTextContent(en["tabs.manager.denied"]);
-  // The refused edit is gone (the host's level shows again): the person applies it once more.
-  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
-  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-it("a stale refusal says the change wasn't saved, not that it works until the app closes, and a later accepted save clears it (#369)", async () => {
-  const { management } = setup();
+it("a stale refusal shows the host value again, says so once, and sends nothing more (#369)", async () => {
+  const { management } = setup({ ...NONE, sandbox: "workspace-write" });
   await go("Settings");
   await tab("Safety");
   const u = userEvent.setup();
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
   answer(management, "stale");
   const note = screen.getByText(en["settings.stale"]);
   expect(note).toHaveAttribute("role", "status");
-  expect(screen.queryByText(en["settings.not_saved"])).toBeNull(); // the disk-failure wording would promise it works
-  // The refused change is discarded, not left pending: the page shows what the host holds again.
-  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
-  await u.click(screen.getByRole("radio", { name: /Read only/ })); // the person applies it again
-  expect(saves(management)).toHaveLength(2);
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked(); // the host's value
+  expect(saves(management)).toHaveLength(1); // dropped, not resent
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.stale"])).toBeNull();
+  expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
 });
 
-const hostFrame = (management: FixtureSocket, revision: string, prefs: Prefs) => act(() => management.frame({
-  type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
-  models: [CLAUDE, GPT], default_model: CLAUDE.id, preferences: wire(prefs), preferences_revision: revision,
-}));
-
-it("#369: a change the host refused as stale is dropped, never resent under a later base with another change", async () => {
-  const { management } = setup();
-  const u = userEvent.setup();
+it("a stale refusal drops only the refused control; an edit made meanwhile goes out over the host's values (#369)", async () => {
+  const { management, snapshot } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
   await go("Settings");
   await tab("Language & display");
+  const u = userEvent.setup();
   await u.click(screen.getByRole("radio", { name: "Light" }));
+  await u.click(screen.getByRole("radio", { name: "Large" })); // waits behind the first save
   expect(saves(management)).toHaveLength(1);
-  // Another window changed the settings first: the theme write is refused, and the new snapshot carries revision 5.
-  hostFrame(management, "0000000000000005", { ...NONE, theme: "system" });
-  answer(management, "stale");
-  expect(screen.getByText(en["settings.stale"])).toBeVisible();
-  // The refused theme is gone from the pending edits: the page shows what the host holds.
-  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
-  await tab("Safety");
-  await u.click(screen.getByRole("radio", { name: /Read only/ }));
-  const [, later] = saves(management);
-  expect(later).toMatchObject({ base: "0000000000000005", sandbox: "read-only", theme: "system" }); // not "light"
+  const R2 = "0000000000000002";
+  act(() => management.frame({ type: "result", operation: "preferences", id: saves(management)[0]!.request, disposition: "stale" }));
+  expect(saves(management)).toHaveLength(1); // the snapshot after the result has not arrived
+  snapshot({ ...NONE, theme: "dark", text_size: "m" }, R2);
+  expect(saves(management)).toHaveLength(2);
+  expect(saves(management)[1]).toMatchObject({ base: R2, theme: "dark", text_size: "l" });
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
 });
 
-it("#369: an accepted write clears what it saved, so a later change carries the host's values, not the old local ones", async () => {
-  const { management } = setup();
-  const u = userEvent.setup();
+it("an accepted save keeps the local value and the next edit waits for the snapshot after the result (#369)", async () => {
+  const { management, snapshot } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
   await go("Settings");
   await tab("Language & display");
+  const u = userEvent.setup();
   await u.click(screen.getByRole("radio", { name: "Light" }));
-  hostFrame(management, "0000000000000002", { ...NONE, theme: "light" });
-  answer(management, "accepted");
-  // The host then changes the theme itself (another window); nothing local is left to override it.
-  hostFrame(management, "0000000000000003", { ...NONE, theme: "dark" });
-  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
-  await tab("Safety");
-  await u.click(screen.getByRole("radio", { name: /Read only/ }));
-  const [, later] = saves(management);
-  expect(later).toMatchObject({ base: "0000000000000003", sandbox: "read-only", theme: "dark" });
+  act(() => management.frame({ type: "result", operation: "preferences", id: saves(management)[0]!.request, disposition: "accepted" }));
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  expect(saves(management)).toHaveLength(1); // the result's snapshot has not arrived yet
+  const R2 = "0000000000000002";
+  snapshot({ ...NONE, theme: "light", text_size: "m" }, R2);
+  expect(saves(management)).toHaveLength(2);
+  expect(saves(management)[1]).toMatchObject({ base: R2, theme: "light", text_size: "l" });
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
+  expect(screen.queryByText(en["settings.stale"])).toBeNull();
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-it("#369: an edit queued behind a bots write goes out when the bots write settles, with that snapshot's revision", () => {
-  function Control() {
-    const prefs = usePreferences()!;
-    return <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>;
-  }
-  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
-  const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
-  const R2 = "0000000000000002" as Revision;
-  const tree = (savingBots: boolean, preferences: Preferences, revision: Revision) => (
-    <PreferencesProvider preferences={preferences} revision={revision} saving={false} savingBots={savingBots} inFlight={false} outcome={null} save={save}>
-      <Control />
-    </PreferencesProvider>
-  );
-  const { rerender } = render(tree(true, host, R1));
-  act(() => screen.getByRole("button", { name: "Light fixture" }).click());
-  expect(save).toHaveBeenCalledTimes(1); // refused as busy: the bots write is in flight
-  save.mockClear().mockReturnValue("sent");
-  // Only `savingBots` changes (the bots snapshot also carries revision 2): the queued edit is tried again.
-  rerender(tree(false, { ...host, notifications: true }, R2));
-  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ theme: "light", notifications: true }), R2);
-});
-
-it("#369: one write is out at a time: edits made before it settles wait for it, whatever the socket would accept, then go out as one write from the new snapshot", async () => {
-  function Controls() {
-    const prefs = usePreferences()!;
-    return <>
-      <button onClick={() => prefs.change({ theme: "light" })}>Theme fixture</button>
-      <button onClick={() => prefs.change({ textSize: "s" })}>Size fixture</button>
-      <button onClick={() => prefs.change({ notifications: true })}>Notify fixture</button>
-    </>;
-  }
-  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: "m", notifications: null, modelReset: false, firstRun: false };
-  const save = vi.fn(() => "sent" as const); // a socket that would take every write
-  const R2 = "0000000000000002" as Revision;
-  const tree = (preferences: Preferences, revision: Revision, settled: number, outcome: PreferenceOutcome | null = null) => (
-    <PreferencesProvider preferences={preferences} revision={revision} settled={settled} saving={false} inFlight={false} outcome={outcome} save={save}>
-      <Controls />
-    </PreferencesProvider>
-  );
-  const { rerender } = render(tree(host, R1, 0));
-  await go("Theme fixture");
-  await go("Size fixture");
-  await go("Notify fixture");
-  expect(save).toHaveBeenCalledTimes(1); // the theme write is out; the other two wait
-  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "light", textSize: "m", notifications: null }), R1);
-  // It settles (accepted) with the snapshot that holds it, and the two waiting edits go out together, from that snapshot.
-  rerender(tree({ ...host, theme: "light", language: "th" }, R2, 1, "accepted"));
-  expect(save).toHaveBeenCalledTimes(2);
-  expect(save).toHaveBeenLastCalledWith({ language: "th", sandbox: null, model: null, theme: "light", textSize: "s", notifications: true }, R2);
-  // Nothing more goes out until that one settles too.
-  rerender(tree({ ...host, theme: "light", language: "th", textSize: "s", notifications: true }, "0000000000000003" as Revision, 1, "accepted"));
-  expect(save).toHaveBeenCalledTimes(2);
+it("a refused language follows the host's language again, with one save (#369)", async () => {
+  const { management } = setup({ ...NONE, language: "en" });
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  expect(i18n.language).toBe("th");
+  answer(management, "stale");
+  await act(async () => {});
+  expect(i18n.language).toBe("en");
+  expect(saves(management)).toHaveLength(1);
 });
 
 it("#369: the values and the base of a save come from the same render", () => {
@@ -463,6 +387,8 @@ it("#369: the values and the base of a save come from the same render", () => {
     const prefs = usePreferences()!;
     return <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>;
   }
+  const R1 = "0000000000000001" as Revision;
+  const R2 = "0000000000000002" as Revision;
   const host: Preferences = { language: "en", sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
   const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
   const tree = (preferences: Preferences, revision: Revision, inFlight: boolean) => (
@@ -472,93 +398,9 @@ it("#369: the values and the base of a save come from the same render", () => {
   );
   const { rerender } = render(tree(host, R1, true));
   act(() => screen.getByRole("button", { name: "Light fixture" }).click());
-  const R2 = "0000000000000002" as Revision;
   save.mockClear().mockReturnValue("sent");
   rerender(tree({ ...host, language: "th" }, R2, false));
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ language: "th", theme: "light" }), R2);
-});
-
-it("#369: a denied theme edit leaves no override behind: the next write carries the host's theme", async () => {
-  const { management } = setup({ ...NONE, theme: "system" });
-  const u = userEvent.setup();
-  await go("Settings");
-  await tab("Language & display");
-  await u.click(screen.getByRole("radio", { name: "Light" }));
-  answer(management, "denied");
-  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
-  await u.click(screen.getByRole("radio", { name: "Large" }));
-  const [, later] = saves(management);
-  expect(later).toMatchObject({ theme: "system", text_size: "l", base: FIXTURE_REVISION }); // never the refused "light"
-});
-
-it("#369: stale clears every field the write carried; the next write is the new snapshot plus the new edit only", async () => {
-  const { management } = setup(null);
-  const u = userEvent.setup();
-  await go("Settings");
-  await tab("Safety");
-  await u.click(screen.getByRole("radio", { name: /Read only/ }));
-  await tab("Language & display");
-  await u.click(screen.getByRole("radio", { name: "Light" }));
-  expect(saves(management)).toHaveLength(0); // the host cannot save yet: both wait
-  hostFrame(management, "0000000000000004", { ...NONE, theme: "dark" });
-  const [both] = saves(management);
-  expect(both).toMatchObject({ base: "0000000000000004", sandbox: "read-only", theme: "light" }); // one write, both edits
-  hostFrame(management, "0000000000000005", { ...NONE, sandbox: "workspace-write", theme: "system" });
-  answer(management, "stale");
-  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
-  await u.click(screen.getByRole("radio", { name: "Large" }));
-  const [, later] = saves(management);
-  expect(later).toMatchObject({ base: "0000000000000005", sandbox: "workspace-write", theme: "system", text_size: "l" });
-});
-
-it("#369: an edit made after the result but before the snapshot is queued and sent from the new snapshot, with its revision", async () => {
-  const { management } = setup();
-  management.manual = true;
-  const u = userEvent.setup();
-  await go("Settings");
-  await tab("Language & display");
-  await u.click(screen.getByRole("radio", { name: "Light" }));
-  expect(saves(management)).toHaveLength(1);
-  // The result is in; the snapshot after it is not.
-  act(() => management.frame({ type: "result", operation: "preferences", id: saves(management)[0]!.request, disposition: "accepted" }));
-  await u.click(screen.getByRole("radio", { name: "Large" }));
-  expect(saves(management)).toHaveLength(1); // not sent: the first write has not settled
-  // The snapshot and a click reach the page together, before the provider has rendered either.
-  act(() => {
-    management.frame({
-      type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models: [CLAUDE, GPT], default_model: CLAUDE.id,
-      preferences: wire({ ...NONE, theme: "light", text_size: "l" }), preferences_revision: "0000000000000002",
-    });
-    screen.getByRole("radio", { name: "System" }).click();
-  });
-  const [, second] = saves(management);
-  expect(saves(management)).toHaveLength(2);
-  expect(second).toMatchObject({ base: "0000000000000002", theme: "system", text_size: "l" }); // the new snapshot + the click only
-});
-
-it("#369: a refused language with a host that holds none puts the default language back and updates the start-up cache", async () => {
-  const { management } = setup();
-  await go("Settings");
-  await tab("Language & display");
-  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
-  expect(i18n.language).toBe("th");
-  expect(localStorage.getItem("lang")).toBe("th");
-  answer(management, "denied");
-  expect(i18n.language).toBe("en");
-  expect(localStorage.getItem("lang")).toBe("en");
-  expect(document.documentElement).toHaveAttribute("lang", "en");
-  expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
-});
-
-it("#369: a refused language with a host that holds another one shows the host's", async () => {
-  const { management } = setup({ ...NONE, language: "ja" });
-  await go(i18n.t("rail.settings"));
-  await tab(i18n.t("settings.tab.display"));
-  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
-  expect(i18n.language).toBe("th");
-  answer(management, "stale");
-  expect(i18n.language).toBe("ja");
-  expect(localStorage.getItem("lang")).toBe("ja");
 });
 
 it("shows not_saved in AI services when the model was the change", async () => {
@@ -674,7 +516,7 @@ it("shows the save-failure notice outside Settings, only once on Settings, and c
   await go("Settings");
   expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
   await tab("Safety");
-  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
   await go("Changes");

@@ -1,13 +1,21 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreferenceLanguage } from "../bridge/management";
-import { OFFERED, isOffered, rememberLanguage } from "../i18n";
+import { OFFERED, isOffered } from "../i18n";
 import { usePreferences } from "./preferences";
 
 const LANGS = OFFERED;
 const ENDONYM = { en: "English", th: "ภาษาไทย", ja: "日本語", "zh-Hans": "简体中文" };
 const CARDS = LANGS.map((code) => ({ code, big: ENDONYM[code] }));
-export { rememberLanguage };
+/** The in-session cache read at start-up (i18n/index.ts). Storage can be blocked: the switch still works, it just is not remembered. */
+export function rememberLanguage(code: PreferenceLanguage) {
+  if (!isOffered(code)) return;
+  try {
+    localStorage.setItem("lang", code);
+  } catch {
+    // Not remembered.
+  }
+}
 
 /**
  * Changes the language the way the Language switch does: live, remembered, and saved to the host's preferences.

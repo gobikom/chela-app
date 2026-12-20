@@ -36,12 +36,6 @@ export type ManagementState = {
   saving: boolean;
   /** A bots save is waiting for its result. */
   savingBots?: boolean;
-  /**
-   * Counts the preferences writes that have settled (result and following snapshot, a rejection, or a lost link).
-   * It moves in the same publish that releases `saving` and sets `preferenceOutcome`, so a caller that saw it move
-   * knows that write is over and the snapshot in hand is the one after it (#369).
-   */
-  preferencesSettled?: number;
   outcome: Outcome | null;
   /** The bridge's fixed code when `outcome` is a generic "invalid" mapped from `confirm_required` / `sandbox_unavailable`. For debugging only; never shown. */
   code?: RejectedReason;
@@ -167,7 +161,6 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     const saving = pending?.type === "preferences";
     const savingBots = pending?.type === "bots";
     const outcome = pending && !saving && !savingBots ? "unknown" : state.outcome;
-    const settledPreferences = saving || awaiting.preferences !== undefined;
     // A result that was already received stands: only an unanswered write is unknown.
     const preferenceOutcome = saving ? "unknown" : awaiting.preferences ?? state.preferenceOutcome;
     const botsOutcome = savingBots ? "unknown" : awaiting.bots ?? state.botsOutcome;
@@ -175,7 +168,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     unsettle();
     const closed = {
       firstSnapshotPending: false, inFlight: false, saving: false, savingBots: false, pendingClose: undefined, outcome,
-      preferenceOutcome, botsOutcome, ...(settledPreferences && { preferencesSettled: (state.preferencesSettled ?? 0) + 1 }), ...failure,
+      preferenceOutcome, botsOutcome, ...failure,
     };
     if (attempts >= MAX_ATTEMPTS) {
       publish({ status: "failed", ...closed });
@@ -250,9 +243,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         // The snapshot after a write's result releases that write, in the same publish, so a queued
         // write is built from this snapshot's revision and never from the one before the write.
         const released: Partial<ManagementState> = {
-          ...(awaiting.preferences !== undefined && {
-            saving: false, preferenceOutcome: awaiting.preferences, preferencesSettled: (state.preferencesSettled ?? 0) + 1,
-          }),
+          ...(awaiting.preferences !== undefined && { saving: false, preferenceOutcome: awaiting.preferences }),
           ...(awaiting.bots !== undefined && { savingBots: false, botsOutcome: awaiting.bots }),
         };
         unsettle(); // `response` belongs to the command in flight, if any, and keeps running
@@ -277,9 +268,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
           awaitSnapshot(socket, kind, outcome);
         } else {
           // A rejection changed nothing on the host, and no snapshot follows it.
-          publish(kind === "preferences"
-            ? { saving: false, preferenceOutcome: outcome, preferencesSettled: (state.preferencesSettled ?? 0) + 1 }
-            : { savingBots: false, botsOutcome: outcome });
+          publish(kind === "preferences" ? { saving: false, preferenceOutcome: outcome } : { savingBots: false, botsOutcome: outcome });
         }
       } else if (pending && (event.type === "rejected" || matches(pending, event))) {
         clearTimeout(response);

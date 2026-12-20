@@ -690,6 +690,7 @@
   "bots.identity_in_folder": "役割・性格・ルールはボットのフォルダ（AGENTS.md）にあります。変更はそこで行ってください。",
   "bots.setup_bubble": "{{name}} を設定しています…",
   "bots.save_failed": "ボットを保存できませんでした。もう一度お試しください。",
+  "bots.stale": "この変更を保存する前にボットの一覧が変更されたため、保存されませんでした。",
   "bots.too_long": "長すぎます。短くしてください。",
   "bots.name_required": "名前を入力してください。",
   "bots.name_unsafe": "特殊な文字や見えない文字を含まない名前にしてください。",
