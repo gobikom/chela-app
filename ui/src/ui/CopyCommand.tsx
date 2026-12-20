@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "./Button";
 
 const COPIED_MS = 2000;
 
@@ -33,14 +34,14 @@ export function CopyCommand({ command }: { command: string }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <code id={id} className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs text-fg">{command}</code>
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        size="sm"
         aria-describedby={id}
         onClick={(event) => void copy(event.currentTarget.parentElement?.querySelector("code") ?? null)}
-        className="rounded-md border border-control bg-raised px-2 py-1 text-xs font-semibold text-fg motion-safe:transition-colors hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         {t(copied ? "ai.copied" : "ai.copy")}
-      </button>
+      </Button>
       <span className={state === "failed" ? "w-full text-xs text-warn" : "sr-only"} aria-live="polite">
         {state === "copied" ? t("ai.copied") : state === "failed" ? t("ai.copy_failed") : ""}
       </span>

@@ -357,3 +357,204 @@ for (const theme of SCHEMES) {
     await expect(find).toHaveCSS("height", "32px");
   });
 }
+
+// #410 (#375 PR4a): the remaining controls draw their focus on the control. Bordered = border + 1px ring edge, borderless =
+// 2px inset ring, primary = inset accent-fg; the outline stays transparent (forced colors repaints it).
+const BOT = { id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null };
+const THREE_MODELS = [{ id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }, { id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "grok-sub/grok-4.7", provider: "grok" }];
+const TWO_MODELS = [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }];
+const BAD: Record<Scheme, string> = { light: "rgb(160, 31, 37)", dark: "rgb(255, 122, 127)" };
+const MUTED: Record<Scheme, string> = { light: "rgb(73, 73, 67)", dark: "rgb(168, 168, 161)" };
+const TRANSPARENT = "rgba(0, 0, 0, 0)";
+
+async function homeWith(page: Page, theme: Scheme, options: Parameters<typeof installFakeBridge>[1] = {}) {
+  const bridge = await installFakeBridge(page, { savedPreferences: true, theme, ...options });
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  return bridge;
+}
+async function taskWith(page: Page, theme: Scheme, options: Parameters<typeof installFakeBridge>[1] = {}) {
+  const bridge = await homeWith(page, theme, options);
+  await page.locator('[data-task-action="new"]').first().click();
+  const field = page.getByRole("textbox", { name: "Message to chela" });
+  await field.fill("Plan my folder");
+  await field.press("Enter");
+  await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  await expect(page.getByText(REPLY)).toBeVisible();
+  // The first turn is over before a test pushes its own frames (a late turn_started would race them).
+  await expect(page.getByRole("region", { name: "Changed files" }).getByText("14 files changed in this task")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+  return bridge;
+}
+/** A bordered control: border = ring plus a 1px ring edge outside it, transparent outline, and the height of the scale. */
+async function expectEdge(page: Page, theme: Scheme, control: Locator, height: string, name: string) {
+  await tabTo(page, control);
+  await expect.poll(() => shadow(control), { message: `${name} edge` }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+  await expect(control, name).toHaveCSS("border-top-color", RING[theme]);
+  await expect(control, name).toHaveCSS("outline-color", TRANSPARENT);
+  await expect(control, name).toHaveCSS("height", height);
+}
+/** A borderless control: a 2px inset ring, transparent outline. */
+async function expectInset(page: Page, theme: Scheme, control: Locator, name: string, height?: string) {
+  await tabTo(page, control);
+  await expect.poll(() => shadow(control), { message: `${name} inset ring` }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 2px inset`));
+  await expect(control, name).toHaveCSS("outline-color", TRANSPARENT);
+  if (height) await expect(control, name).toHaveCSS("height", height);
+}
+
+for (const theme of SCHEMES) {
+  test(`${theme}: Copy is a 32px secondary button with one ring`, async ({ page }) => {
+    await homeWith(page, theme);
+    await page.locator('[data-rail="home"]').click();
+    await expectEdge(page, theme, page.locator("[data-home-noservice] button").first(), "32px", "Copy");
+  });
+
+  test(`${theme}: ErrorCard New task is a 32px secondary button`, async ({ page }) => {
+    const bridge = await taskWith(page, theme, { models: THREE_MODELS });
+    bridge.push({ type: "turn_started" });
+    bridge.push({ type: "turn_failed", reason: "usage_limit" });
+    bridge.push({ type: "turn_ended", stop_reason: "error" });
+    await expectEdge(page, theme, page.locator('[data-error-action="new-task"]').last(), "32px", "New task");
+  });
+
+  test(`${theme}: approval Allow is 36px inset accent-fg, Deny 36px with a red label, Show 32px`, async ({ page }) => {
+    const bridge = await taskWith(page, theme);
+    bridge.push({ type: "turn_started" });
+    bridge.push({ type: "approval_asked", id: "ap1", nonce: "n-ap1", tool: "bash", action: "ls", action_masked: true, reason: "r" });
+    const card = page.locator("[data-approval-card]");
+    const allow = card.getByRole("button", { name: /^Allow/ });
+    const deny = card.getByRole("button", { name: /^Deny/ });
+    const show = card.getByRole("button", { name: "Show the actual command" });
+    await tabTo(page, allow);
+    await expect.poll(() => shadow(allow), { message: "Allow inset" }).toMatch(new RegExp(`${esc(ACCENT_FG)} 0px 0px 0px 2px inset`));
+    await expect(allow).toHaveCSS("outline-color", TRANSPARENT);
+    await expect(allow).toHaveCSS("height", "36px");
+    await expectEdge(page, theme, deny, "36px", "Deny");
+    await expect(deny).toHaveCSS("color", BAD[theme]);
+    await expectEdge(page, theme, show, "32px", "Show");
+  });
+
+  test(`${theme}: composer chips are 32px with an inset ring; a disabled chip is muted and keeps the ring`, async ({ page }) => {
+    await homeWith(page, theme, { models: TWO_MODELS });
+    for (const [name, chip] of [
+      ["folder", page.locator('[data-chips="home"] [data-chip="folder"]')],
+      ["safety", page.locator('[data-chips="home"] [data-chip="safety"]')],
+      ["skills", page.locator('[data-chip="skills"]')],
+      ["model", page.locator('button[data-chip="model"]')],
+    ] as const) await expectInset(page, theme, chip, name, "32px");
+    const folder = page.locator('[data-chips="home"] [data-chip="folder"]');
+    await folder.evaluate((el) => el.setAttribute("aria-disabled", "true"));
+    await expect(folder).toHaveCSS("color", MUTED[theme]);
+    await expectInset(page, theme, folder, "disabled folder", "32px");
+    // The provider mark of a disabled model chip drops its cyan tint and takes the chip's muted colour.
+    const model = page.locator('button[data-chip="model"]');
+    await model.evaluate((el) => el.setAttribute("aria-disabled", "true"));
+    const mark = model.locator("[data-letter]");
+    await expect(mark).toHaveCSS("background-color", TRANSPARENT);
+    await expect(mark).toHaveCSS("color", MUTED[theme]);
+  });
+
+  test(`${theme}: Home cards draw the ring on their own border, and a disabled card keeps it at full strength`, async ({ page }) => {
+    await homeWith(page, theme, { savedBots: [BOT] });
+    const starter = page.locator("[data-suggest]").first();
+    const botCard = page.locator("[data-bot-select]").first();
+    const newCard = page.locator("[data-bot-new-card]");
+    for (const [name, card] of [["starter", starter], ["bot", botCard], ["new bot", newCard]] as const) {
+      await tabTo(page, card);
+      await expect.poll(() => shadow(card), { message: `${name} edge` }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+      await expect(card, name).toHaveCSS("border-top-color", RING[theme]);
+      await expect(card, name).toHaveCSS("outline-color", TRANSPARENT);
+    }
+    await expect(newCard).toHaveCSS("border-top-style", "solid");
+    await starter.evaluate((el) => el.setAttribute("aria-disabled", "true"));
+    await tabTo(page, starter);
+    await expect(starter).toHaveCSS("opacity", "1");
+    await expect(starter).toHaveCSS("border-top-color", RING[theme]);
+    await expect(starter.locator("> *").first()).toHaveCSS("opacity", "0.6");
+    await page.locator("[data-home-bots] [data-bot-new]").click();
+    const blank = page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ });
+    await tabTo(page, blank);
+    await expect(blank).toHaveCSS("border-top-color", RING[theme]);
+    await expect.poll(() => shadow(blank), { message: "template card edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+  });
+
+  test(`${theme}: 32px icon buttons (task Close, tab-bar +, Find close) draw an inset ring`, async ({ page }) => {
+    await taskWith(page, theme);
+    await expectInset(page, theme, page.locator('[data-task-action="close"]'), "Close", "32px");
+    await expectInset(page, theme, page.locator('[data-task-action="new"]').first(), "+", "32px");
+    await page.keyboard.press("ControlOrMeta+f");
+    const close = page.getByRole("button", { name: "Close find" });
+    await expectInset(page, theme, close, "Find close", "32px");
+    await expect(close).toHaveCSS("width", "32px");
+  });
+
+  test(`${theme}: the Home open-task row draws a rounded inset ring`, async ({ page }) => {
+    await taskWith(page, theme);
+    await page.locator('[data-rail="home"]').click();
+    const row = page.locator("[data-open-task]").first();
+    await expectInset(page, theme, row, "open task row");
+    await expect(row).toHaveCSS("border-top-left-radius", "12px");
+  });
+}
+
+test("a click that does not focus New bot (WebKit) still returns focus to it when the gallery closes", async ({ page }) => {
+  await homeWith(page, "light", { savedBots: [] });
+  const newCard = page.locator("[data-bot-new-card]");
+  await page.locator("#home-input").focus();
+  // el.click() presses without moving focus, like a WebKit mouse click.
+  await newCard.evaluate((el) => (el as HTMLElement).click());
+  await expect(page.getByRole("dialog", { name: "Create a bot" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(newCard).toBeFocused();
+  await page.locator("#home-input").focus();
+  await newCard.evaluate((el) => (el as HTMLElement).click());
+  await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
+  await page.getByRole("dialog", { name: "New bot" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(newCard).toBeFocused();
+});
+
+test("forced colours: Copy keeps a visible outline", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await homeWith(page, "light");
+  await page.locator('[data-rail="home"]').click();
+  const copy = page.locator("[data-home-noservice] button").first();
+  await tabTo(page, copy);
+  await expect(copy).toHaveCSS("outline-style", "solid");
+  await expect(copy).toHaveCSS("outline-width", "2px");
+  await expect(copy).not.toHaveCSS("outline-color", TRANSPARENT);
+});
+
+test("forced colours: a chip, a card, an icon button and an open-task row keep a visible outline", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await taskWith(page, "light", { savedBots: [BOT], models: TWO_MODELS });
+  await page.locator('[data-rail="home"]').click();
+  const controls: [string, Locator][] = [
+    ["chip", page.locator('[data-chips="home"] [data-chip="folder"]')],
+    ["card", page.locator("[data-suggest]").first()],
+    ["icon button", page.locator('[data-task-action="new"]').first()],
+    ["open-task row", page.locator("[data-open-task]").first()],
+  ];
+  for (const [name, control] of controls) {
+    await tabTo(page, control);
+    await expect(control, name).toHaveCSS("outline-style", "solid");
+    await expect(control, name).toHaveCSS("outline-width", "2px");
+    await expect(control, name).not.toHaveCSS("outline-color", TRANSPARENT);
+  }
+  // A row sits in an overflow-hidden list: its outline is drawn inside the row (-2px), or the list would clip it.
+  await expect(page.locator("[data-open-task]").first()).toHaveCSS("outline-offset", "-2px");
+});
+
+test("forced colours: a lone closed row draws its outline inside the row, so the list cannot clip it", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await taskWith(page, "light");
+  await page.locator('[data-task-action="close"]').click();
+  await page.locator('[data-rail="home"]').click();
+  const row = page.locator("[data-closed-task]");
+  await expect(row).toHaveCount(1);
+  await tabTo(page, row);
+  await expect(row).toHaveCSS("outline-style", "solid");
+  await expect(row).toHaveCSS("outline-width", "2px");
+  await expect(row).toHaveCSS("outline-offset", "-2px");
+  await expect(row).not.toHaveCSS("outline-color", TRANSPARENT);
+});

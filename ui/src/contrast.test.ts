@@ -123,7 +123,6 @@ const CHIPS = [
   "t|muted|card|ghost label",
   "t|fg|card>ctl-h|ghost hover",
   "t|bad|card>ctl|danger label",
-  "t|bad|card>ctl>bad@tint|danger hover",
   "u|ring|card|focus ring/card",
   "u|ring|bg|focus ring/bg",
   "u|ring|raised|focus ring/raised",
@@ -217,6 +216,25 @@ const CHIPS = [
   "u|ring|raised>ctl|field focus border vs its own fill (dialog)",
   "u|ring|raised|field focus edge vs a dialog or popover",
   "u|control|raised>ctl|field rest border vs its own fill (popover)",
+  // PR4a (#410): card buttons on tinted cards, the bot chip tint, the selected bot card, and dimmed disabled card content.
+  "u|ring|bg>bad@.09|secondary focus edge on the error card (page)",
+  "u|ring|panel>bad@.09|secondary focus edge on the error card (panel)",
+  "u|ring|bg>warn@.06|focus on the approval card (page)",
+  "u|ring|panel>warn@.06|focus on the approval card (panel)",
+  "u|ring|ctl>accent@.08|bot chip clear inset ring on the bot chip tint",
+  "u|ring|card|selected bot card focus border vs its rendered surface (bg-card wins over the tint)",
+  "x|fg@.6|card|aria-disabled card content (reported)",
+  // Deny (danger variant): red label on its own ctl fill, at rest, on hover, and muted when aria-disabled.
+  "t|bad|ctl|Deny label (danger) at rest",
+  "t|bad|ctl-h|Deny label (danger) on hover",
+  "t|muted|ctl|Deny label (danger), aria-disabled",
+  // Disabled chips (aria-disabled:text-muted) on the chip group (bg), the composer box (ctl), and the bot chip tint; no hover fill.
+  "t|muted|bg|disabled chip label in the chip group",
+  "t|muted|ctl|disabled chip label in the composer box",
+  "x|dim|ctl>accent@.08|disabled bot chip × glyph on its tint (reported)",
+  // Task rows: the inset ring on the list surface and on its hover fill.
+  "u|ring|card|task row inset ring on the list surface",
+  "u|ring|ctl|task row inset ring on its hover fill",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 

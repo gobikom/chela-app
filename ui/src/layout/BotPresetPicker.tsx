@@ -6,10 +6,10 @@ import { Icon } from "../ui/icons";
 import type { BotPresetDraft } from "./BotForm";
 import { tabStops } from "./folder";
 import { isTypingIme } from "./shortcuts";
-import { Button } from "../ui/Button";
+import { Button, FOCUS_EDGE } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 
-const CARD = "flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
+const CARD = `flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h ${FOCUS_EDGE}`;
 
 /**
  * Step 1 of "New bot" (#356 PR-2): a gallery of ready-made starts. Picking one only hands its fixed text to the form

@@ -2,9 +2,9 @@ import { createRef } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { Button, buttonClasses } from "./Button";
+import { Button, buttonClasses, CHIP_DISABLED, FOCUS_EDGE, FOCUS_INSET } from "./Button";
 import { TipButton } from "./Tooltip";
-import { IconButton } from "./IconButton";
+import { IconButton, iconButtonClasses } from "./IconButton";
 
 const button = (name = "Go") => screen.getByRole("button", { name });
 
@@ -102,6 +102,40 @@ describe("Button", () => {
         unmount();
       }
     }
+  });
+});
+
+describe("#410 focus primitives", () => {
+  const tokens = (classes: string) => classes.split(/\s+/).filter(Boolean);
+  it("danger is a secondary with a red label and the edge focus", () => {
+    render(<Button variant="danger">Go</Button>);
+    expect(button()).toHaveClass("border-line-subtle", "bg-ctl", "text-bad", "focus-visible:border-ring", "focus-visible:shadow-focus-edge", "aria-disabled:text-muted");
+    expect(button()).not.toHaveClass("text-fg");
+  });
+  it("FOCUS_EDGE is pinned to the secondary recipe", () => {
+    const secondary = tokens(buttonClasses({ variant: "secondary" }));
+    for (const token of tokens(FOCUS_EDGE)) expect(secondary, token).toContain(token);
+  });
+  it("FOCUS_INSET is pinned to the ghost and icon button recipes", () => {
+    const ghost = tokens(buttonClasses({ variant: "ghost" }));
+    const icon = tokens(iconButtonClasses());
+    for (const token of tokens(FOCUS_INSET)) expect(icon, token).toContain(token);
+    expect(ghost).toContain("focus-visible:shadow-focus-inset");
+  });
+  it("iconButtonClasses is what IconButton renders, with layout classes last", () => {
+    expect(iconButtonClasses("cursor-not-allowed")).toMatch(/size-8.*aria-disabled:text-dim.*cursor-not-allowed$/);
+    render(<IconButton aria-label="Close" className="cursor-not-allowed" />);
+    expect(screen.getByRole("button", { name: "Close" }).className).toBe(iconButtonClasses("cursor-not-allowed"));
+  });
+  it("an aria-disabled danger button still reports clicks to the caller", async () => {
+    const onClick = vi.fn();
+    render(<Button variant="danger" aria-disabled="true" onClick={onClick}>Go</Button>);
+    await userEvent.setup().click(button());
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+  it("a disabled chip is muted, with no hover fill, and never loses its inset ring", () => {
+    expect(tokens(CHIP_DISABLED)).toEqual(expect.arrayContaining(["aria-disabled:text-muted", "aria-disabled:hover:bg-transparent", "aria-disabled:hover:text-muted", "aria-disabled:cursor-not-allowed"]));
+    expect(CHIP_DISABLED).not.toMatch(/focus|shadow|opacity/);
   });
 });
 

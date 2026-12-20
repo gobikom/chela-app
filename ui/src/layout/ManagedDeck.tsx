@@ -14,6 +14,7 @@ import { buildBotSetupPrompt } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
 import { buildContinuePrompt } from "../chat/continue-prompt";
 import { Chat } from "../chat/Chat";
+import { iconButtonClasses } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
 import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
@@ -176,7 +177,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
             onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
             reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={notes.requestClose}
-            className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg hover:bg-ctl-h hover:text-fg ${closeReason ? "text-dim" : "text-muted"}`}>
+            className={iconButtonClasses()}>
             <Icon name="x" size={14} />
           </TipButton>
           </div>
@@ -633,10 +634,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const formOpener = useRef<HTMLElement | null>(null);
   // True from opening a form until its close has been handled, so the first mount never steals focus.
   const formWasOpen = useRef(false);
-  const openBotForm = (next: BotFormState) => {
+  const openBotForm = (next: BotFormState, opener?: HTMLElement) => {
     const active = document.activeElement;
     formWasOpen.current = true;
-    formOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    // The control the person activated: a WebKit click does not focus it, and an Edit menu item unmounts (#410).
+    formOpener.current = opener ?? (active instanceof HTMLElement && active !== document.body ? active : null);
     setBotFormError(null);
     setBotForm(next);
   };
@@ -860,7 +862,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         })}
       </div>}
       <TipButton ref={newTask} data-task-action="new" label={t("tabs.new")} side="below-start" onActivate={openNewTask}
-        className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg">
+        className={iconButtonClasses()}>
         <Icon name="plus" size={16} />
         <span className="sr-only">{t("tabs.new")}</span>
       </TipButton>
@@ -987,7 +989,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
-          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => openBotForm({ mode: "edit", id, revision: botsRevision })} onRemoveBot={removeBot}
+          onNewBot={(opener) => openBotForm({ mode: "pick" }, opener)} onEditBot={(id, opener) => openBotForm({ mode: "edit", id, revision: botsRevision }, opener)} onRemoveBot={removeBot}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}

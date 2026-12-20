@@ -4,6 +4,7 @@ import type { Client } from "../bridge/client";
 import { spoofable } from "../bridge/management";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { approvalReply, type ApprovalAsk } from "../bridge/store";
+import { Button } from "../ui/Button";
 
 import { shortcut as shortcuts } from "../layout/shortcuts";
 import { SHOW_APPROVAL_DETAILS } from "./approval-details";
@@ -59,10 +60,6 @@ function Kbd({ children }: { children: string }) {
     </kbd>
   );
 }
-
-const button =
-  "inline-flex min-h-[34px] items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-13.5 " +
-  "motion-safe:transition-colors aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 
 const pre = "m-0 whitespace-pre-wrap rounded-[12px] border border-line bg-bg px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]";
 
@@ -172,11 +169,10 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       {notWhole && <p id={partial} className="m-0 text-13.5 text-warn">{t(warning)}</p>}
       {visible && (
         <>
-          <button type="button" aria-expanded={open} aria-controls={details} aria-disabled={sending || undefined}
-            onClick={() => { if (!sending) setOpen((v) => !v); }}
-            className="inline-flex min-h-[28px] items-center self-start whitespace-nowrap rounded-[8px] border border-control bg-transparent px-2 text-13 text-muted hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-50">
+          <Button variant="secondary" size="sm" className="self-start whitespace-nowrap" aria-expanded={open} aria-controls={details} aria-disabled={sending || undefined}
+            onClick={() => { if (!sending) setOpen((v) => !v); }}>
             {t(open ? "approval.hide" : "approval.show")}
-          </button>
+          </Button>
           {open && view !== null && (
             <div id={details} className="flex min-w-0 flex-col gap-1">
               {view.kind === "unsafe" ? <p className="m-0 text-13.5 text-warn">{t("approval.unsafe_details")}</p> : (
@@ -198,21 +194,19 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
         </>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" aria-disabled={blocked || undefined}
+        <Button className="whitespace-nowrap" aria-disabled={blocked || undefined}
           aria-keyshortcuts={shortcut ? shortcuts.allow.aria : undefined}
           aria-describedby={notWhole ? partial : undefined}
-          onClick={() => answer("once")}
-          className={`${button} bg-accent px-4 font-bold text-accent-fg hover:bg-accent-h`}>
+          onClick={() => answer("once")}>
           {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
-        </button>
+        </Button>
         <span className={sending || stopping ? "text-13 text-muted" : "sr-only"}>
           {sending ? t("approval.sending") : stopping ? t("approval.stopping") : ""}
         </span>
         <span className="grow" />
-        <button type="button" aria-disabled={blocked || undefined} aria-keyshortcuts={shortcuts.deny.aria} onClick={() => answer("reject")}
-          className={`${button} border border-control bg-ctl px-3.5 font-medium text-bad hover:bg-ctl-h`}>
+        <Button variant="danger" className="whitespace-nowrap" aria-disabled={blocked || undefined} aria-keyshortcuts={shortcuts.deny.aria} onClick={() => answer("reject")}>
           {t("approval.deny")} <Kbd>Esc</Kbd>
-        </button>
+        </Button>
       </div>
       <p className="m-0 text-xs text-muted">{t("approval.deny_hint")}</p>
     </section>
