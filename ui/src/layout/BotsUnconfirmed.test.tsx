@@ -103,7 +103,7 @@ async function createNew(user: ReturnType<typeof userEvent.setup>, view: ReturnT
   await user.type(within(dialog()).getByRole("textbox", { name: /^What it helps with/ }), "Sort receipts");
   await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), "~/Fresh");
   await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
-  const sentList = vi.mocked(saveBots!).mock.calls[0]![0];
+  const sentList = vi.mocked(saveBots!).mock.calls.at(-1)![0];
   view.rerender(<ManagedDeck {...base({ saveBots, create, savingBots: true })} />);
   return sentList;
 }
@@ -326,4 +326,24 @@ it("#393: an accepted retry starts setup from the entry the snapshot lists, even
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ folder: "~/Elsewhere" }));
   expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});
+
+it("#402: a later New's outcome clears the earlier bots notices from Home", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  await save(user);
+  dropped(view);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: [BOT_TWO] })} />);
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+  expect(screen.getByText(en["bots.unconfirmed"])).toBeVisible();
+  // A New is then created, its form closed, and the host accepts it.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, bots: [BOT_TWO], snapshotSeq: 2 })} />);
+  const list = await createNew(user, view, saveBots, create);
+  await user.keyboard("{Escape}");
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", bots: list, snapshotSeq: 3 })} />);
+  expect(await screen.findByText(en["bots.saved_later"])).toBeVisible();
+  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
+  expect(screen.queryByText(en["bots.edit_gone"])).toBeNull();
 });

@@ -677,7 +677,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     // #369: a refused (stale) write is dropped and said so, never resent.
     const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
     const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
-    // A retry's id was already listed before it was sent: only the host's explicit accept, with an entry matching the retry, shows it saved.
+    // A retry's id was already listed before it was sent: the host's explicit accept plus that same id in the snapshot is enough.
     const proven = (listed: Bot | undefined) => listed !== undefined && (pending.kind !== "new" || !pending.retry || botsOutcome === "accepted");
     // #393: the link dropped before the result. The outcome is unknown, and no later snapshot can settle it (the host moves its list
     // before the disk write), so it is never reported as saved or failed: the first snapshot after the drop only ends the wait.
@@ -738,6 +738,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     const sent = saveBots?.(next, base);
     // A busy or offline refusal says so; only a real failure says the save failed (#391).
     if (sent !== "sent") { onFail(sent === "busy" ? "tabs.reason.busy" : sent === "offline" ? "tabs.reason.offline" : "bots.save_failed"); return; }
+    setRemoveNotice(null); // the earlier bots notice on Home is out of date once a new write is under way
     setBotPending(pending);
   };
   const submitBot = (draft: BotDraft) => {
