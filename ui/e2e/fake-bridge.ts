@@ -47,6 +47,13 @@ export type FakeBridge = {
   /** While true, a `managed_prompt`'s turn is not ended (queued, started, reply text only) until `releaseTurn()`. */
   holdTurn: boolean;
   releaseTurn: () => void;
+  /** While true, the next `preferences` write is applied by the host but its result (and snapshot) are held until `releasePreferences()`. */
+  holdPreferences: boolean;
+  releasePreferences: () => void;
+  /** How the host answered each `preferences` write, in order of receipt (`accepted` / `stale`). */
+  preferenceResults: string[];
+  /** The remembered choices the host holds now (what its file would say). */
+  hostPreferences: () => { language: string | null; theme: unknown; text_size: unknown };
 };
 type BotProfile = { id: string; name: string; emoji: string; folder: string; model: string | null };
 type Options = {
@@ -87,35 +94,65 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
     holdTurn: false, releaseTurn: () => {},
+    holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
+    hostPreferences: () => ({ language, theme: saved.theme, text_size: saved.text_size }),
   };
   const created: string[] = [];
   let language: PreferenceLanguage | null = null;
   let notifications: boolean | null = null;
+  /** The other remembered choices: a write that is accepted shows up in the next snapshot, like the real host's file. */
+  let saved: { sandbox: unknown; model: unknown; theme: unknown; text_size: unknown } = { sandbox: null, model: null, theme: theme ?? null, text_size: null };
   let bots: BotProfile[] | undefined = savedBots;
   /** The tasks the last create/close left, so a bots snapshot does not drop them. */
   let tasks: object[] = firstRun ? (base.tasks as object[]) : [];
   let preferencesShown = firstRun || savedPreferences;
   /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
   const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
-  /** Every snapshot carries the current bots once the host has a bot store. */
-  const frame = (value: object) => JSON.stringify(bots ? { ...value, bots } : value);
-  const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: theme ?? null, text_size: null, notifications, model_reset: false, first_run: first });
+  /** The host's opaque revision tokens (#369), one per kind; a full write built from another one is answered `stale`. */
+  let preferencesRevision = 1;
+  let botsRevision = 1;
+  const revision = (n: number) => n.toString(16).padStart(16, "0");
+  /** Every snapshot carries the current bots once the host has a bot store, and each shown value its revision. */
+  const frame = (value: object) => JSON.stringify({
+    ...value,
+    ...("preferences" in value && { preferences_revision: revision(preferencesRevision) }),
+    ...(bots && { bots, bots_revision: revision(botsRevision) }),
+  });
+  const preferences = (first: boolean) => ({ language, ...saved, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
-      const command = JSON.parse(String(raw)) as { type: string; request?: string; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown };
+      const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown;
+        sandbox?: unknown; model?: unknown; theme?: unknown; text_size?: unknown };
       bridge.managed.push(command);
+      // Like the carrier: every result frame is followed by the current snapshot frame.
       if (command.type === "preferences" && command.request) {
-        if (command.language === null) language = null;
-        else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
-        if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
-        ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: "accepted" }));
-        preferencesShown = true;
-        ws.send(frame({ ...base, preferences: preferences(false) }));
+        const stale = command.base !== revision(preferencesRevision);
+        if (!stale) {
+          if (command.language === null) language = null;
+          else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
+          if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
+          saved = { sandbox: command.sandbox ?? null, model: command.model ?? null, theme: command.theme ?? null, text_size: command.text_size ?? null };
+          preferencesRevision += 1;
+        }
+        bridge.preferenceResults.push(stale ? "stale" : "accepted");
+        const answer = () => {
+          ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: stale ? "stale" : "accepted" }));
+          preferencesShown = true;
+          ws.send(current());
+        };
+        if (bridge.holdPreferences) {
+          bridge.holdPreferences = false; // only the first write is held
+          bridge.releasePreferences = answer;
+        } else answer();
       }
       if (command.type === "bots" && command.request && Array.isArray(command.bots)) {
-        bots = command.bots as BotProfile[];
-        ws.send(JSON.stringify({ type: "result", operation: "bots", id: command.request, disposition: "accepted" }));
+        const stale = command.base !== revision(botsRevision);
+        if (!stale) {
+          bots = command.bots as BotProfile[];
+          botsRevision += 1;
+        }
+        ws.send(JSON.stringify({ type: "result", operation: "bots", id: command.request, disposition: stale ? "stale" : "accepted" }));
         ws.send(current());
       }
       if (command.type === "close" && typeof command.task === "string") {

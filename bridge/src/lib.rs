@@ -28,6 +28,8 @@ pub mod server;
 pub mod session;
 pub mod setup_check;
 mod snapshot;
+#[cfg(all(test, unix))]
+mod test_script;
 pub mod wire;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
