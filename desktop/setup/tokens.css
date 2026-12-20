@@ -44,7 +44,7 @@
   --mark-tile: 204 41.67% 9.41%; /* #0e1a22 */
   --mark-ink: 187.94 85.71% 53.33%; /* #22d3ee */
   --mark-finger: 0.55; /* inner finger opacity: 3.6:1 or more on the tile and on every dark surface */
-  --mark-glow: 0 0 48px -6px hsl(187.94 85.71% 53.33% / 0.35); /* halo behind the large mark (Welcome, setup); none in Light */
+  --mark-glow: 0 0 16px hsl(187.94 85.71% 53.33% / 0.35); /* drop-shadow() argument: a halo that follows the claw, not a box (Welcome, setup); invisible in Light */
   --radius: 10px;
   --radius-xl: 12px;
   --radius-2xl: 16px;
@@ -90,7 +90,7 @@
   --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
   --mark-ink: 190.15 85% 31.37%; /* #0c7d94 */
   --mark-finger: 0.9; /* inner finger opacity: 3.6:1 or more on the tile and on every light surface */
-  --mark-glow: none;
+  --mark-glow: 0 0 0 transparent;
   --radius: 10px;
   --radius-xl: 12px;
   --radius-2xl: 16px;
@@ -137,7 +137,7 @@
     --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
     --mark-ink: 190.15 85% 31.37%; /* #0c7d94 */
     --mark-finger: 0.9; /* inner finger opacity: 3.6:1 or more on the tile and on every light surface */
-    --mark-glow: none;
+    --mark-glow: 0 0 0 transparent;
     --radius: 10px;
     --radius-xl: 12px;
     --radius-2xl: 16px;

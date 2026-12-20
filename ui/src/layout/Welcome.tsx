@@ -237,7 +237,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
         className="mx-auto flex w-full max-w-[520px] flex-col gap-[22px] px-4 pb-[72px] pt-10"
       >
         <div className="flex flex-col items-center gap-3.5 text-center">
-          <ChelaMark size={56} className="shadow-mark-glow" />
+          <ChelaMark size={56} className="drop-shadow-mark-glow" />
           <p id={labelId} className="sr-only">{t("welcome.label")}</p>
           <p id={stepId} className="sr-only">{t("welcome.step", { n: step + 1 })}</p>
           <div className="flex flex-col gap-1">

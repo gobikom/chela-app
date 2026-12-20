@@ -33,7 +33,7 @@ html[lang=th] .h1 { letter-spacing: 0; line-height: 1.45 }
 .lbl { display: block; margin: 0; font-size: 11.5px; font-weight: 650; color: hsl(var(--muted)); letter-spacing: .06em; text-transform: uppercase }
 html[lang=th] .lbl { letter-spacing: .01em; font-size: 12.5px; text-transform: none }
 .mark { width: 22px; height: 22px; flex-shrink: 0 }
-.mark.lg { width: 56px; height: 56px; box-shadow: var(--mark-glow) }
+.mark.lg { width: 56px; height: 56px; filter: drop-shadow(var(--mark-glow)) }
 .mark svg { display: block; width: 100%; height: 100% }
 .mark .ink { stroke: hsl(var(--mark-ink)) }
 .mark .finger { stroke-opacity: var(--mark-finger) }
