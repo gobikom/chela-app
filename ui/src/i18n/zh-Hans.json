@@ -703,7 +703,7 @@
   "bots.folder_too_long": "文件夹路径太长，请选择路径更短的文件夹。",
   "bots.saved_later": "机器人已保存，可在主页的卡片上开始使用。",
   "bots.edit_gone": "此机器人已不在列表中，因此已关闭编辑。",
-  "bots.unconfirmed": "无法确认机器人是否已保存。chela 应用重新连接后会再次检查。",
+  "bots.unconfirmed": "无法确认机器人的更改。请查看机器人列表。",
   "bots.setup_gone": "此机器人已不在列表中，因此未开始设置。",
   "bots.preset_title": "创建机器人",
   "bots.preset_subtitle": "请选择最接近您工作的一项。下一步可以修改名称、规则和性格。",

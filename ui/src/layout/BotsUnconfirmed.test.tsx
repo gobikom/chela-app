@@ -298,3 +298,32 @@ it.each(unknown)("#393: a lost outcome (%s) followed by a matching snapshot at a
   await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
   expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled"); // the write is no longer pending
 });
+
+it("#402: a lost Edit outcome whose first newer snapshot omits the edited bot shows both bots.edit_gone and bots.unconfirmed on Home", async () => {
+  const user = userEvent.setup();
+  const view = render(<ManagedDeck {...base()} />);
+  await save(user);
+  dropped(view);
+  expect(await within(dialog()).findByText(en["bots.unconfirmed"])).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: [BOT_TWO] })} />);
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+  expect(screen.getByText(en["bots.unconfirmed"])).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("#393: an accepted retry starts setup from the entry the snapshot lists, even if another lease changed it since", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "denied", bots: list })} />);
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ saveBots, create, bots: list })} />);
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  view.rerender(<ManagedDeck {...base({ saveBots, create, savingBots: true, bots: list })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", bots: moved(list) })} />);
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ folder: "~/Elsewhere" }));
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});

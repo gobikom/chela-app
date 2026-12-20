@@ -678,14 +678,16 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
     const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
     // A retry's id was already listed before it was sent: only the host's explicit accept, with an entry matching the retry, shows it saved.
-    const proven = (listed: Bot | undefined) => listed !== undefined && (pending.kind !== "new" || !pending.retry || (botsOutcome === "accepted" && sameBot(listed, pending.bot)));
+    const proven = (listed: Bot | undefined) => listed !== undefined && (pending.kind !== "new" || !pending.retry || botsOutcome === "accepted");
     // #393: the link dropped before the result. The outcome is unknown, and no later snapshot can settle it (the host moves its list
     // before the disk write), so it is never reported as saved or failed: the first snapshot after the drop only ends the wait.
     if (botsOutcome === "unknown") {
-      if (pending.kind === "remove") setRemoveNotice("bots.unconfirmed");
-      else if (pending.detached) { if (botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt) setHomeError("bots.unconfirmed"); }
-      else setBotFormError("bots.unconfirmed");
-      if (botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt && bots !== null) setBotPending(null);
+      const settled = botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt && bots !== null;
+      // The notice goes where the person is looking: the form while it is open, otherwise Home (beside any bots.edit_gone).
+      const hidden = pending.kind === "remove" || pending.detached || (pending.kind === "edit" && bots !== null && !bots.some((bot) => bot.id === pending.target.id));
+      if (!hidden) setBotFormError("bots.unconfirmed");
+      else if (pending.kind === "remove" || settled) setRemoveNotice("bots.unconfirmed");
+      if (settled) setBotPending(null);
       return;
     }
     // Every explicit rejection of a New (stale, denied, busy, invalid, offline...) is settled before any list is looked at: the host
@@ -709,8 +711,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         if (proven(listed)) { setBotPending(null); setHomeError("bots.saved_later"); }
         else if (botsOutcome === "accepted" && (authoritative || listed !== undefined)) setBotPending(null); // gone again, or not changed by this retry: nothing to start
       } else if (bots?.some((bot) => bot.id === pending.bot.id) && !proven(bots.find((bot) => bot.id === pending.bot.id))) {
-        // A retry whose snapshot shows only the earlier attempt's row: not saved. Before its answer there is nothing to judge yet.
-        if (botsOutcome !== null) { setBotPending(null); setBotFormError("bots.save_failed"); }
+        // A retry's listed row is the earlier attempt's until the host answers this one: nothing to judge yet.
       } else if (bots?.some((bot) => bot.id === pending.bot.id)) {
         setBotPending(null);
         // Setup runs for the bot as the authoritative list has it (another client may have changed its folder), never the submission.
