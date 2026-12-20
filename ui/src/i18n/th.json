@@ -157,7 +157,7 @@
   "setup_check.bridge.lost": "chela app หลุดจากการเชื่อมต่อ",
   "setup_check.bridge.lost_fix": "ปิด chela app แล้วเปิดใหม่",
   "safety.read_only": "ดูได้อย่างเดียว",
-  "safety.read_only_desc": "ดูไฟล์ในโฟลเดอร์งานได้ แต่แก้ ย้าย หรือลบไม่ได้",
+  "safety.read_only_desc": "อ่านไฟล์ในโฟลเดอร์งานได้ แต่สร้าง แก้ไข ย้าย หรือลบไม่ได้",
   "safety.workspace_write": "แก้ไขได้เฉพาะในโฟลเดอร์งาน",
   "safety.recommended": "แนะนำ",
   "safety.workspace_write_desc": "แก้ไฟล์ได้เฉพาะในโฟลเดอร์ที่คุณเลือก",

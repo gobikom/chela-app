@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { plainText } from "../i18n/plain";
 import { BOT_PRESET_EMOJI, BOT_PRESET_IDS, presetDraft } from "../bots/presets";
 import { Icon } from "../ui/icons";
 import type { BotPresetDraft } from "./BotForm";
@@ -52,10 +53,10 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
 
   return createPortal(
     <div ref={root} className="fixed inset-0 z-[75] flex items-start justify-center bg-black/45 px-4 pt-10">
-      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-sub`} data-bot-presets onKeyDown={onKeyDown}
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label={plainText(t("bots.preset_title"))} aria-describedby={`${id}-sub`} data-bot-presets onKeyDown={onKeyDown}
         className="max-h-[calc(100vh-70px)] w-full max-w-[720px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
-          <h2 id={`${id}-title`} className="text-lg font-semibold">{t("bots.preset_title")}</h2>
+          <h2 className="text-lg font-semibold">{t("bots.preset_title")}</h2>
           <IconButton aria-label={t("shortcuts.close")} onClick={onCancel}>
             <Icon name="x" />
           </IconButton>
@@ -67,9 +68,9 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
             {BOT_PRESET_IDS.map((preset) => (
               <li key={preset} className="flex">
                 <button type="button" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
-                  aria-labelledby={`${id}-${preset}-t`} aria-describedby={`${id}-${preset}-d ${id}-${preset}-e`}>
+                  aria-label={plainText(t(`bots.preset.${preset}.title`))} aria-describedby={`${id}-${preset}-d ${id}-${preset}-e`}>
                   <span aria-hidden="true" className="text-2xl leading-none">{BOT_PRESET_EMOJI[preset]}</span>
-                  <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg">{t(`bots.preset.${preset}.title`)}</span>
+                  <span className="text-14 font-semibold text-fg">{t(`bots.preset.${preset}.title`)}</span>
                   <span id={`${id}-${preset}-d`} className="text-13 text-text2">{t(`bots.preset.${preset}.desc`)}</span>
                   <span id={`${id}-${preset}-e`} className="text-13 text-accent-t">{t(`bots.preset.${preset}.example`)}</span>
                 </button>

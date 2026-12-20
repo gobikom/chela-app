@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
+import { plainText } from "../i18n/plain";
 import { plusButton } from "../test/header";
 import { BOT, BOT_TWO, DEFAULT_MODEL, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
 
@@ -199,10 +200,31 @@ it("Thai: the Remove confirm sits under lang=th and keeps บอท isolated fro
   managedBots();
   expect(document.documentElement.lang).toBe("th");
   await user.click(card(BOT.id).querySelector<HTMLElement>("[data-bot-menu]")!);
-  await user.click(screen.getByRole("menuitem", { name: th["bots.remove"] }));
+  await user.click(screen.getByRole("menuitem", { name: plainText(th["bots.remove"]) }));
   const alert = screen.getByRole("alert");
   expect(alert.textContent).toBe(th["bots.remove_confirm"]);
   expect(alert.textContent).toContain("ของ\u200bบอท\u200bยัง");
+});
+
+it("Thai: bot controls have plain accessible names, without U+200B (#407)", async () => {
+  const user = userEvent.setup();
+  await i18n.changeLanguage("th");
+  managedBots();
+  expect(screen.getByRole("button", { name: plainText(th["bots.new"]) })).toBeVisible();
+  expect(screen.getByRole("button", { name: `+ ${plainText(th["bots.new_card"])}` })).toBeVisible();
+  await user.click(card(BOT.id).querySelector<HTMLElement>("[data-bot-menu]")!);
+  await user.click(screen.getByRole("menuitem", { name: plainText(th["bots.remove"]) }));
+  expect(screen.getByRole("button", { name: plainText(th["bots.remove_yes"]) })).toBeVisible();
+  expect(plainText(th["bots.remove_yes"])).not.toContain("\u200b");
+});
+
+it("Thai: the clear-bot button is named without U+200B (#407)", async () => {
+  const user = userEvent.setup();
+  await i18n.changeLanguage("th");
+  managedBots();
+  await user.click(select(BOT.id));
+  expect(document.querySelector("[data-bot-clear]")).toHaveAccessibleName(plainText(th["bots.unselect"]));
+  expect(screen.getByRole("button", { name: "เลิกใช้บอทนี้" })).toBeVisible();
 });
 
 it("at 6 bots the New buttons are hidden and the limit is said", () => {

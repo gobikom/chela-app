@@ -157,7 +157,7 @@
   "setup_check.bridge.lost": "chela 应用的连接已断开。",
   "setup_check.bridge.lost_fix": "请退出 chela 应用，再重新打开。",
   "safety.read_only": "仅查看",
-  "safety.read_only_desc": "可以查看工作文件夹中的文件，但不能更改、移动或删除。",
+  "safety.read_only_desc": "可以读取工作文件夹中的文件，但不能创建、编辑、移动或删除。",
   "safety.workspace_write": "仅在工作文件夹内编辑",
   "safety.recommended": "推荐",
   "safety.workspace_write_desc": "只能更改您所选文件夹中的文件。",

@@ -157,7 +157,7 @@
   "setup_check.bridge.lost": "chela アプリの接続が切れました。",
   "setup_check.bridge.lost_fix": "chela アプリを終了してから開き直してください。",
   "safety.read_only": "閲覧のみ",
-  "safety.read_only_desc": "作業フォルダ内のファイルは閲覧できますが、変更、移動、削除はできません。",
+  "safety.read_only_desc": "作業フォルダ内のファイルを読めますが、作成、編集、移動、削除はできません。",
   "safety.workspace_write": "作業フォルダ内のみ編集可",
   "safety.recommended": "おすすめ",
   "safety.workspace_write_desc": "選んだフォルダの中だけでファイルを変更できます。",

@@ -124,7 +124,7 @@ it("Settings Safety: two radio cards, Recommended preselected, described, hint, 
   expect(recommended).toBeChecked();
   expect(recommended).toHaveAccessibleDescription("Can change files only in the folder you chose.");
   expect(within(group).getByRole("radio", { name: "Read only" })).toHaveAccessibleDescription(
-    "Can look at files in the work folder, but can't change, move or delete them.");
+    "Can read files in the work folder, but can't create, edit, move or delete them.");
   expect(screen.getByText("Applies to new tasks. Tasks already open keep their setting.")).toHaveClass("text-muted");
   expect(document.body).not.toHaveTextContent("Full access");
   await u.click(within(group).getByRole("radio", { name: "Read only" }));

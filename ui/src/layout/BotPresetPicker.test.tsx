@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
+import { plainText } from "../i18n/plain";
 import { plusButton } from "../test/header";
 import { FIRST, managedBots } from "../test/bots-app";
 
@@ -47,7 +48,7 @@ it("G2: picking Accounting pre-fills the form, in Thai too, and sends nothing", 
   const thai = userEvent.setup();
   managedBots({ bots: [] });
   await thai.click(newBot());
-  await thai.click(card(new RegExp(th["bots.preset.accounting.title"])));
+  await thai.click(card(plainText(th["bots.preset.accounting.title"])));
   expect(within(dialog()).getByDisplayValue(th["bots.preset.accounting.role"])).toBeVisible();
   expect(within(dialog()).getByDisplayValue(th["bots.preset.accounting.rules"])).toBeVisible();
 });
@@ -176,4 +177,21 @@ it("G12: each card is named by its title alone and described by its description 
   await user.click(newBot());
   const button = card(en["bots.preset.accounting.title"]);
   expect(button).toHaveAccessibleDescription(`${en["bots.preset.accounting.desc"]} ${en["bots.preset.accounting.example"]}`);
+});
+
+it("Thai: the gallery, its cards and the form have plain accessible names, without U+200B (#407)", async () => {
+  const user = userEvent.setup();
+  await i18n.changeLanguage("th");
+  managedBots({ bots: [] });
+  await user.click(newBot());
+  expect(dialog()).toHaveAccessibleName(plainText(th["bots.preset_title"]));
+  for (const id of ["accounting", "documents", "translation", "tidy", "drafting"]) {
+    const name = plainText(th[`bots.preset.${id}.title` as keyof typeof th]);
+    expect(name).not.toContain("\u200b");
+    expect(card(name)).toHaveAccessibleName(name);
+  }
+  await user.click(card(plainText(th["bots.preset.accounting.title"])));
+  expect(dialog()).toHaveAccessibleName(plainText(th["bots.form_title_new"]));
+  expect(field(plainText(th["bots.name"]))).toHaveValue(th["bots.preset.accounting.name"]);
+  expect(th["bots.preset.accounting.name"]).not.toContain("\u200b");
 });

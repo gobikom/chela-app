@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { plainText } from "../i18n/plain";
 import { hasNativePicker, notifyLang, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
 import { BOT_EMOJI, spoofable, type Bot } from "../bridge/management";
 import { BOT_CAPS, type BotLanguage } from "../bots/setup-prompt";
@@ -206,7 +207,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const text = (field: "name" | "personality" | "callMe", value: string, set: (value: string) => void, label: string, optional = false) => (
     <div className="flex flex-col gap-1">
       <label htmlFor={`${id}-${field}`} className={LABEL}>{label}{optional && <span className="font-normal text-muted"> ({t("bots.optional")})</span>}</label>
-      <input id={`${id}-${field}`} data-field={field} dir="auto" value={value} autoComplete="off" spellCheck={false}
+      <input id={`${id}-${field}`} data-field={field} dir="auto" aria-label={plainText(label) + (optional ? ` (${t("bots.optional")})` : "")} value={value} autoComplete="off" spellCheck={false}
         aria-invalid={errors[field] ? true : undefined} aria-describedby={describe(field)} aria-required={optional ? undefined : true}
         onChange={(event) => { set(event.target.value); setErrors((all) => ({ ...all, [field]: undefined })); }}
         onKeyDown={(event) => {
@@ -221,7 +222,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const area = (field: "role" | "rules", value: string, set: (value: string) => void, label: string, required: boolean) => (
     <div className="flex flex-col gap-1">
       <label htmlFor={`${id}-${field}`} className={LABEL}>{label}{!required && <span className="font-normal text-muted"> ({t("bots.optional")})</span>}</label>
-      <textarea id={`${id}-${field}`} data-field={field} dir="auto" rows={3} value={value} spellCheck={false}
+      <textarea id={`${id}-${field}`} data-field={field} dir="auto" aria-label={plainText(label) + (!required ? ` (${t("bots.optional")})` : "")} rows={3} value={value} spellCheck={false}
         aria-invalid={errors[field] ? true : undefined} aria-describedby={describe(field)} aria-required={required ? true : undefined}
         onChange={(event) => { set(event.target.value); setErrors((all) => ({ ...all, [field]: undefined })); }}
         className={`${FIELD} resize-y`} />
@@ -233,10 +234,10 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const stale = bot?.model && !models.some((m) => m.id === bot.model) ? bot.model : null;
   return createPortal(
     <div ref={root} className="fixed inset-0 z-[75] flex items-start justify-center bg-black/45 px-4 pt-10">
-      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-bot-form={mode} onKeyDown={onKeyDown}
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label={plainText(t(creating ? "bots.form_title_new" : "bots.form_title_edit"))} data-bot-form={mode} onKeyDown={onKeyDown}
         className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
-          <h2 id={`${id}-title`} className="text-lg font-semibold">{t(creating ? "bots.form_title_new" : "bots.form_title_edit")}</h2>
+          <h2 className="text-lg font-semibold">{t(creating ? "bots.form_title_new" : "bots.form_title_edit")}</h2>
           <IconButton aria-label={t("shortcuts.close")} onClick={cancel}>
             <Icon name="x" />
           </IconButton>

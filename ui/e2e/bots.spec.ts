@@ -147,12 +147,15 @@ test("TH: the Remove confirm never breaks inside บอท (or ของ), at an
   const css = await alert.evaluate((el) => ({ lang: document.documentElement.lang, wordBreak: getComputedStyle(el).wordBreak, overflowWrap: getComputedStyle(el).overflowWrap }));
   expect(css).toEqual({ lang: "th", wordBreak: "normal", overflowWrap: "normal" });
 
+  await page.evaluate(() => document.fonts.ready);
   const sweep = await alert.evaluate((el) => {
     const panel = el.parentElement as HTMLElement;
+    const min = Math.ceil(parseFloat(getComputedStyle(panel).minWidth) || 0); // the panel can't go narrower than this
     const text = el.firstChild as Text;
     const bad: { width: number; text: string }[] = [];
     let widths = 0;
-    for (let width = 120; width <= 260; width++) {
+    let wrapped = 0;
+    for (let width = Math.max(120, min); width <= 260; width++) {
       panel.style.width = `${width}px`;
       panel.style.maxWidth = `${width}px`;
       const range = document.createRange();
@@ -167,12 +170,15 @@ test("TH: the Remove confirm never breaks inside บอท (or ของ), at an
         if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
         lines[lines.length - 1] += text.data.charAt(i);
       }
+      if (Math.round(panel.getBoundingClientRect().width) !== width) continue; // clamped by the CSS: not a width we measured
       widths++;
+      if (lines.length > 1) wrapped++;
       const joined = lines.join("\n");
       if (/ข\nอง|ขอ\nง|บ\nอท|บอ\nท/.test(joined)) bad.push({ width, text: joined });
     }
-    return { widths, bad };
+    return { widths, wrapped, bad };
   });
-  expect(sweep.widths).toBe(141);
+  expect(sweep.widths).toBeGreaterThan(50); // real widths measured, not loop iterations
+  expect(sweep.wrapped).toBeGreaterThan(0); // the sentence did wrap, so the test can't pass vacuously
   expect(sweep.bad).toEqual([]);
 });

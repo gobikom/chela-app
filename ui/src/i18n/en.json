@@ -157,7 +157,7 @@
   "setup_check.bridge.lost": "chela app lost its connection.",
   "setup_check.bridge.lost_fix": "Quit chela app and open it again.",
   "safety.read_only": "Read only",
-  "safety.read_only_desc": "Can look at files in the work folder, but can't change, move or delete them.",
+  "safety.read_only_desc": "Can read files in the work folder, but can't create, edit, move or delete them.",
   "safety.workspace_write": "Edit inside the work folder",
   "safety.recommended": "Recommended",
   "safety.workspace_write_desc": "Can change files only in the folder you chose.",
