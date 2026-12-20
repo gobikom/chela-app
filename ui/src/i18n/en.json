@@ -704,6 +704,7 @@
   "bots.saved_later": "The bot was saved. Start it from its card on Home.",
   "bots.edit_gone": "This bot is no longer in your list, so its edit was closed.",
   "bots.unconfirmed": "Couldn't confirm the bot was saved. chela app will check when it reconnects.",
+  "bots.setup_gone": "This bot is no longer in your list, so setup didn't start.",
   "bots.preset_title": "Create a bot",
   "bots.preset_subtitle": "Pick the one closest to your work. You can change the name, rules and personality next.",
   "bots.back": "Back",

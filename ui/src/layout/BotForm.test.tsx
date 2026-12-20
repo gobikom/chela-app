@@ -564,4 +564,7 @@ it("#393: an accepted New that another lease removed (no link drop) is dropped b
   listAt(management, [], R2); // the post-write list was changed again by another lease: the bot is gone
   expect(within(dialog()).queryByText(en["tabs.reason.busy"])).toBeNull();
   expect(sent("create")).toHaveLength(0);
+  // The draft stays and the form says why setup did not start.
+  expect(within(dialog()).getByText(en["bots.setup_gone"])).toBeVisible();
+  expect(field(/^Name/)).toHaveValue("Accounting bot");
 });

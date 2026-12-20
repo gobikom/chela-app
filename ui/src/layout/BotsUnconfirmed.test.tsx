@@ -243,27 +243,52 @@ it("#402: a failed Remove and bots.edit_gone for a different bot show together",
   expect(screen.getByText(en["bots.save_failed"])).toBeVisible();
 });
 
-const moved = (list: ComponentProps<typeof ManagedDeck>["bots"]) => list!.map((bot, index, all) => (index === all.length - 1 ? { ...bot, folder: "~/Elsewhere", name: "Renamed bot" } : bot));
+const moved = (list: ComponentProps<typeof ManagedDeck>["bots"]) => list!.map((bot, index, all) => (index === all.length - 1 ? { ...bot, folder: "~/Elsewhere", name: "Renamed bot", emoji: "📣" } : bot));
+const REQUEST = "00112233aabbccdd";
+const TASK = "0000000000000001";
+/** The prompt chela's first task receives: the create's request is answered with a task row, whose socket then opens. */
+async function launched(view: ReturnType<typeof render>, props: Partial<Props>, sockets: FixtureSocket[], create: ReturnType<typeof vi.fn>) {
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  (create.mock.calls[0]![0] as { onRequest?: (request: string) => void }).onRequest?.(REQUEST);
+  view.rerender(<ManagedDeck {...base({ ...props, tasks: [{ task: TASK, request: REQUEST, phase: "ready" }] as never })} />);
+  await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+  sockets.at(-1)!.onopen?.();
+  await waitFor(() => expect(sockets.at(-1)!.sent.some((line) => line.includes("managed_prompt"))).toBe(true));
+  return (JSON.parse(sockets.at(-1)!.sent.find((line) => line.includes("managed_prompt"))!) as { text: string }).text;
+}
 
 it("#393: after a reconnect, setup for a New uses the folder in the snapshot, not the one submitted", async () => {
   const user = userEvent.setup();
   const saveBots = vi.fn(() => "sent" as const);
   const create = vi.fn();
-  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const sockets: FixtureSocket[] = [];
+  const open = () => { const socket = new FixtureSocket(); sockets.push(socket); return socket as unknown as WebSocket; };
+  const view = render(<ManagedDeck {...base({ saveBots, create, open })} />, safe);
   const list = await createNew(user, view, saveBots, create);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "accepted", botsUnknownAt: 1 })} />);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 2, bots: moved(list) })} />);
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  view.rerender(<ManagedDeck {...base({ saveBots, create, open, connected: false, botsOutcome: "accepted", botsUnknownAt: 1 })} />);
+  const props = { saveBots, create, open, botsOutcome: "accepted" as const, botsUnknownAt: 1, snapshotSeq: 2, bots: moved(list) };
+  view.rerender(<ManagedDeck {...base(props)} />);
+  const prompt = await launched(view, props, sockets, create);
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ folder: "~/Elsewhere" }));
+  expect(prompt).toContain("Name: Renamed bot");
+  expect(prompt).toContain("Emoji: 📣");
+  expect(prompt).not.toContain("Fresh bot");
+  expect(prompt).toContain("What it helps with: Sort receipts");
 });
 
 it("#393: on the normal path setup for a New also uses the bot as the snapshot lists it", async () => {
   const user = userEvent.setup();
   const saveBots = vi.fn(() => "sent" as const);
   const create = vi.fn();
-  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const sockets: FixtureSocket[] = [];
+  const open = () => { const socket = new FixtureSocket(); sockets.push(socket); return socket as unknown as WebSocket; };
+  const view = render(<ManagedDeck {...base({ saveBots, create, open })} />, safe);
   const list = await createNew(user, view, saveBots, create);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", bots: moved(list) })} />);
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  const props = { saveBots, create, open, botsOutcome: "accepted" as const, bots: moved(list) };
+  view.rerender(<ManagedDeck {...base(props)} />);
+  const prompt = await launched(view, props, sockets, create);
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ folder: "~/Elsewhere" }));
+  expect(prompt).toContain("Name: Renamed bot");
+  expect(prompt).toContain("Emoji: 📣");
+  expect(prompt).not.toContain("Fresh bot");
 });

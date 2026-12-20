@@ -10,7 +10,7 @@ import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/cl
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
 import { newBotId } from "../bots/bot-id";
-import { buildBotSetupPrompt } from "../bots/setup-prompt";
+import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
 import { buildContinuePrompt } from "../chat/continue-prompt";
 import { Chat } from "../chat/Chat";
@@ -630,7 +630,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined };
-  type Pending = { kind: "new"; bot: Bot; prompt: string; base: Revision | null | undefined; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
+  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -711,14 +711,14 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         setBotPending(null);
         // Setup runs for the bot as the authoritative list has it (another client may have changed its folder), never the submission.
         const listed = bots.find((bot) => bot.id === pending.bot.id) ?? pending.bot;
-        const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: listed.name }) }, targetOf(listed));
+        const started = startFromHome(buildBotSetupPrompt({ ...pending.answers, name: listed.name, emoji: listed.emoji }), { text: t("bots.setup_bubble", { name: listed.name }) }, targetOf(listed));
         setBotForm(null);
         // The bot is saved but the task could not start now (two tasks open, offline): Home says so.
         if (!started) setHomeError("home.not_started");
       } else if (botsOutcome !== null && botsOutcome !== "accepted") {
         setBotPending(null);
         fail();
-      } else if (botsOutcome === "accepted" && authoritative) setBotPending(null); // gone again (another lease): no setup
+      } else if (botsOutcome === "accepted" && authoritative) { setBotPending(null); setBotFormError("bots.setup_gone"); } // gone again (another lease): no setup, said inline
       return;
     }
     if (botsOutcome === null) return;
@@ -752,8 +752,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       return;
     }
     const bot: Bot = { id: newBotId(), name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
-    const prompt = buildBotSetupPrompt({ name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language });
-    writeBots([...bots, bot], { kind: "new", bot, prompt, base: botsRevision }, botsRevision, setBotFormError);
+    // Kept as answers until launch: the prompt is built then, with the name and emoji the snapshot lists.
+    const answers: BotAnswers = { name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language };
+    writeBots([...bots, bot], { kind: "new", bot, answers, base: botsRevision }, botsRevision, setBotFormError);
   };
   // `base`: the revision the Remove confirmation opened on, so a list that moved meanwhile is refused (#397).
   const removeBot = (id: string, base: Revision | null | undefined) => {
