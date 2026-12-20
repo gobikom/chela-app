@@ -11,6 +11,7 @@ import { modelLabel, useModelChoice } from "./model-choice";
 import { Field as TextField, FieldArea } from "../ui/Field";
 import { Select } from "../ui/Select";
 import { isTypingIme } from "./shortcuts";
+import { useEscapeFromBody } from "./useEscapeFromBody";
 import { usePickerWait } from "./usePickerWait";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
@@ -71,6 +72,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   // Layout cleanup runs during unmount itself, before any later picker reply can land.
   useLayoutEffect(() => () => { epoch.current += 1; }, []);
   const cancel = () => { epoch.current += 1; onCancel(); };
+  useEscapeFromBody(cancel); // focus on the page body after a mouse click in WebKit (#426)
   // The stored values the form opened with: a folder the person did not touch goes back byte-identical, never trimmed (#389).
   const opened = useRef(bot);
   const [name, setName] = useState(bot?.name ?? preset?.name ?? "");

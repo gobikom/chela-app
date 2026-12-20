@@ -84,6 +84,28 @@ test("TH: the Bots section reads in Thai", async ({ page }) => {
   await expect(page.locator("[data-home-bots]").getByRole("heading", { name: "บอท" })).toBeVisible();
 });
 
+// #426: a click on something that takes no focus (a heading, as WebKit does for a button too) drops focus to the page body.
+test("EN: Escape closes the gallery and the bot form after a click on plain text inside them", async ({ page }) => {
+  await installFakeBridge(page, { savedBots: [], savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  const opener = page.locator("[data-home-bots] [data-bot-new]");
+  await opener.click();
+  const gallery = page.getByRole("dialog", { name: "Create a bot" });
+  await gallery.getByRole("heading", { name: "Create a bot" }).click();
+  await expect(page.locator("body")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(gallery).toBeHidden();
+  await expect(opener).toBeFocused();
+
+  await opener.click();
+  await gallery.getByRole("button", { name: /Start blank/ }).click();
+  const form = page.getByRole("dialog", { name: "New bot" });
+  await form.getByRole("heading", { name: "New bot" }).click();
+  await expect(page.locator("body")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(form).toBeHidden();
+});
+
 test("EN: Remove asks first and sends the list without the bot", async ({ page }) => {
   const bridge = await installFakeBridge(page, OPTIONS);
   await page.goto(MANAGED_ROUTE);

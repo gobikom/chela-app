@@ -7,7 +7,7 @@ import { forgetLanguage, isOffered, rememberLanguage } from "../i18n";
 import { useModelChoice } from "./model-choice";
 import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
-type Control = "language" | "sandbox" | "model" | "theme" | "textSize" | "notifications";
+export type Control = "language" | "sandbox" | "model" | "theme" | "textSize" | "notifications";
 /** What a control just changed to. A model is its id; the default model is sent as null. */
 type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean };
 
@@ -31,6 +31,11 @@ type Api = {
    * prove which (the host may apply the write after the link dropped), so the line only says it could not be confirmed (#393).
    */
   notSavedUnconfirmed?: boolean;
+  /**
+   * Which controls the notice above is about: those whose last save failed, and those whose result was lost. Settings shows the
+   * notice only on the tab of one of them (#427). Absent from a host that does not say: then the notice shows on every tab.
+   */
+  notSavedControls?: readonly Control[];
   /** The saved model, or one the person picked before it was saved, is no longer offered and they have not picked one since. */
   modelGone: boolean;
   /** This is the first launch (no preferences file yet) and the Welcome overlay has not been dismissed in this session. */
@@ -114,7 +119,8 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
   const notifications = localNotifications ?? ((holding.current?.values.notifications ?? preferences?.notifications) === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [stale, setStale] = useState(false);
-  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [unconfirmedControls, setUnconfirmedControls] = useState<readonly Control[]>([]);
+  const unconfirmed = unconfirmedControls.length > 0;
   const [modelPicked, setModelPicked] = useState(false);
   // A model the person picked left the catalog before it was saved (#394): said with the existing model-gone line.
   const [modelDropped, setModelDropped] = useState(false);
@@ -248,13 +254,13 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       const at = preferencesUnknownAt ?? latest.current.snapshotSeq ?? 0;
       lost.current = { controls: new Set([...(lost.current?.controls ?? []), ...controls]), at: Math.min(at, lost.current?.at ?? at) };
       unknownOutstanding.current = true;
-      setUnconfirmed(true);
+      setUnconfirmedControls((all) => [...new Set([...all, ...controls])]);
     } else if (outcome === "accepted") {
       lost.current = null;
       unknownOutstanding.current = false;
       setFailed([]);
       setStale(false);
-      setUnconfirmed(false);
+      setUnconfirmedControls([]);
       if (language) rememberLanguage(language);
       else if (language === null) forgetLanguage();
       // The host holds these values now (#400): once its snapshot is here the controls follow it again, so a later save does
@@ -346,6 +352,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
     flush();
   }, [flush]);
 
+  const notSavedControls = useMemo(() => [...new Set([...failed, ...unconfirmedControls])], [failed, unconfirmedControls]);
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
     notifications,
@@ -356,12 +363,13 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
     notSavedModel: failed.includes("model"),
     notSavedStale: stale,
     notSavedUnconfirmed: unconfirmed,
+    notSavedControls,
     modelGone: (preferences?.modelReset === true && !modelPicked) || modelDropped,
     firstRun: (preferences?.firstRun === true && !seen) || replaying,
     markSeen,
     replaying,
     replay,
     opener,
-  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, unconfirmed, modelPicked, modelDropped, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, unconfirmed, notSavedControls, modelPicked, modelDropped, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }

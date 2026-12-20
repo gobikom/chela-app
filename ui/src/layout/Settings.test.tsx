@@ -497,3 +497,23 @@ it("#411: one ping for the queued enable, and none when another snapshot arrives
     vi.unstubAllGlobals();
   }
 });
+
+it("#427: a failed save is said on the tab of its control (display, safety, AI services) and nowhere else", async () => {
+  const { PreferencesContext } = await import("./preferences");
+  const api = { theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true, notSavedSettings: true, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {}, replaying: false, replay: () => {}, opener: null } as const;
+  const notice = () => screen.queryByText(en["settings.not_saved"]);
+  const cases = [
+    { controls: ["theme"], shown: "Language & display" },
+    { controls: ["sandbox"], shown: "Safety" },
+    { controls: ["model"], shown: "AI services" },
+  ] as const;
+  for (const { controls, shown } of cases) {
+    render(<PreferencesContext.Provider value={{ ...api, notSavedSettings: !controls.includes("model" as never), notSavedModel: controls.includes("model" as never), notSavedControls: controls } as never}><AppShell><Settings /></AppShell></PreferencesContext.Provider>);
+    for (const name of ["AI services", "Safety", "Language & display", "About"]) {
+      await tab(name);
+      if (name === shown) expect(notice(), `${controls[0]} on ${name}`).toBeVisible();
+      else expect(notice(), `${controls[0]} on ${name}`).toBeNull();
+    }
+    cleanup();
+  }
+});
