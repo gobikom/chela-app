@@ -12,6 +12,7 @@ const TYPES: Record<string, string> = {
   "index.html": "text/html",
   "setup.js": "text/javascript",
   "setup.css": "text/css",
+  "tokens.css": "text/css",
 };
 
 async function expectAxeClean(page: Page, step: string) {
@@ -114,16 +115,20 @@ const SIZES = [
 ];
 
 for (const size of SIZES) {
-  for (const lang of ["en", "th"] as const) {
-    test(`setup page (${lang}, ${size.width}x${size.height}): form, failed and saved views are axe-clean`, async ({
+  for (const [lang, scheme] of [["en", "dark"], ["th", "dark"], ["en", "light"], ["th", "light"]] as const) {
+    test(`setup page (${lang}, ${scheme}, ${size.width}x${size.height}): form, failed and saved views are axe-clean`, async ({
       page,
     }) => {
+      await page.emulateMedia({ colorScheme: scheme }); // the window follows the OS light/dark through tokens.css (#375)
       await page.setViewportSize(size);
       await open(page, base, lang);
       await expect(page.locator("#view-setup")).toBeVisible();
       await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
       await expect(page.locator("html")).toHaveAttribute("lang", lang);
-      await expectAxeClean(page, `form ${lang} ${size.width}`);
+      // The palette really is the emulated scheme's (a page stuck on one theme would still pass axe): tokens.css --bg.
+      await expect(page.locator("html")).toHaveCSS("color-scheme", scheme);
+      await expect(page.locator("body")).toHaveCSS("background-color", scheme === "light" ? "rgb(250, 250, 248)" : "rgb(12, 12, 12)");
+      await expectAxeClean(page, `form ${lang} ${scheme} ${size.width}`);
 
       await page.unrouteAll();
       await open(page, { ...base, mode: "failed", need: null, failure: "not_ready" }, lang);
@@ -133,14 +138,14 @@ for (const size of SIZES) {
       s.setAttribute("data-status", "failed:readiness_timeout+stop_unconfirmed");
     });
       await expect(page.locator("#stop-note")).toBeVisible();
-      await expectAxeClean(page, `failed ${lang} ${size.width}`);
+      await expectAxeClean(page, `failed ${lang} ${scheme} ${size.width}`);
 
       await page.locator("#failed-change").click();
       await expect(page.locator("#view-setup")).toBeVisible();
       await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
       await page.locator("#save").click();
       await expect(page.locator("#view-saved")).toBeVisible();
-      await expectAxeClean(page, `saved ${lang} ${size.width}`);
+      await expectAxeClean(page, `saved ${lang} ${scheme} ${size.width}`);
     });
   }
 }

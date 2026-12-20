@@ -1,4 +1,4 @@
-// Brand mark: the claw "C" on a tile. Geometry mirrors docs/brand/chela-glyph.svg (brand.test.ts enforces it).
+// Brand mark: the claw "C", with no tile in the app (the tile is only for the app icon and favicons). Geometry mirrors docs/brand/chela-glyph.svg (brand.test.ts enforces it).
 // Colours come from the --mark-* theme tokens; no inline style (the bridge CSP blocks it).
 const OUTER = "M92 36 C70 30 40 40 36 64 C40 88 70 98 92 92";
 const FINGER = "M58 72 C58 60 68 53 82 53";
@@ -14,7 +14,6 @@ export function ChelaMark({ size, className }: { size: number; className?: strin
       focusable="false"
       className={className ? `shrink-0 ${className}` : "shrink-0"}
     >
-      <rect width="128" height="128" rx="28" className="fill-mark-tile" />
       <path d={OUTER} fill="none" strokeWidth="13" strokeLinecap="round" className="stroke-mark-ink" />
       {/* At 16px and below the quiet finger would vanish, so it is drawn at full colour. */}
       <path d={FINGER} fill="none" strokeWidth="9" strokeLinecap="round"

@@ -114,8 +114,6 @@ const DESIGN_GUARD_BASELINE: string[] = [
   "layout/SafetyChoice.tsx::px-[9px]",
   "layout/TaskStatus.tsx::rounded-[5px]",
   "layout/Welcome.tsx::pb-[72px]",
-  "layout/Welcome.tsx::rounded-[12px]",
-  "layout/Welcome.tsx::hsl(var(--accent))",
 ];
 
 const src = resolve(process.cwd(), "src");

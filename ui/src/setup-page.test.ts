@@ -1163,6 +1163,22 @@ describe("setup page: CSP and markup rules", () => {
     expect(css).not.toMatch(/@import|url\(/);
   });
 
+  it("takes every colour from the shared tokens: no hex or rgb literal in setup.css (G12), tokens.css linked first (#375)", () => {
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(code.match(/#[0-9a-fA-F]{3,8}\b|rgba?\(/g) ?? []).toEqual([]);
+    expect(html.indexOf('href="tokens.css"')).toBeGreaterThan(-1);
+    expect(html.indexOf('href="tokens.css"')).toBeLessThan(html.indexOf('href="setup.css"'));
+    expect(html).not.toMatch(/class="tile"/);
+  });
+
+  it("draws notices as tint, tone border and normal text, and a 44px Save (#375)", () => {
+    for (const tone of ["warn", "bad", "ok"]) {
+      expect(css).toContain(`.note.${tone} { background: hsl(var(--${tone}) / var(--tint)); border: 1px solid hsl(var(--${tone}) / var(--signal-border-opacity)) }`);
+    }
+    expect(css).toMatch(/\.note\.warn, \.note\.bad, \.note\.ok \{ color: hsl\(var\(--fg\)\) \}/);
+    expect(css).toMatch(/\.btnl \{ min-height: 44px;/);
+  });
+
   it("keeps #status for the app's error delivery", () => {
     expect(html).toContain('id="status"');
   });

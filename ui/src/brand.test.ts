@@ -72,14 +72,25 @@ describe("mark contrast (WCAG 1.4.11, 3:1)", () => {
     expect(opacity(palettes.systemLight)).toBe(opacity(palettes.light));
   });
 
+  it.each(["dark", "light"] as const)("%s: the tile-less in-app mark (ink and finger) is 3:1 on every surface (#375)", (name) => {
+    const p = palettes[name];
+    const ink = tok(p, "mark-ink");
+    for (const surface of ["bg", "panel", "card", "raised"]) {
+      expect(contrast(ink, tok(p, surface)), `ink on ${surface}`).toBeGreaterThanOrEqual(3);
+      expect(contrast(blend(ink, tok(p, surface), opacity(p)), tok(p, surface)), `finger on ${surface}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("matches the master SVG colours and finger opacity", () => {
     const dark = read("docs/brand/chela-mark-dark.svg");
     const light = read("docs/brand/chela-mark-light.svg");
-    expect(light).toContain('stroke-opacity=".75"');
-    expect(opacity(palettes.light)).toBe(0.75);
+    expect(light).toContain('stroke-opacity=".9"');
+    expect(opacity(palettes.light)).toBe(0.9);
     expect(opacity(palettes.dark)).toBe(0.55);
-    near(contrast(hex("#5cc8e6"), hex("#0e1a22")), contrast(tok(palettes.dark, "mark-ink"), tok(palettes.dark, "mark-tile")));
-    near(contrast(hex("#0e6f86"), hex("#e6f7fb")), contrast(tok(palettes.light, "mark-ink"), tok(palettes.light, "mark-tile")));
+    near(contrast(hex("#22d3ee"), hex("#0e1a22")), contrast(tok(palettes.dark, "mark-ink"), tok(palettes.dark, "mark-tile")));
+    near(contrast(hex("#0c7d94"), hex("#e6f7fb")), contrast(tok(palettes.light, "mark-ink"), tok(palettes.light, "mark-tile")));
+    expect(dark).toContain("#22d3ee");
+    expect(light).toContain("#0c7d94");
     expect(dark).toContain("#0e1a22");
     expect(light).toContain("#e6f7fb");
   });

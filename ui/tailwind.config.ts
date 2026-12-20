@@ -72,6 +72,8 @@ export default {
       boxShadow: { "pill-edge": "inset 0 0 0 1px hsl(var(--ring)), var(--seg-shadow)", pop: "var(--shadow-pop)", modal: "var(--shadow-modal)" },
       // Deliberately overrides `rounded-md` everywhere to the theme radius (10px), so no per-file churn. xl / 2xl keep
       // Tailwind's 12 / 16px, now named tokens (cards and notices 12, dialogs 16).
+      // The large mark's halo follows the glyph (drop-shadow on the svg), so nothing paints a box behind it.
+      dropShadow: { "mark-glow": "var(--mark-glow)" },
       borderRadius: { md: "var(--radius)", xl: "var(--radius-xl)", "2xl": "var(--radius-2xl)" },
       fontFamily: {
         // v6 stack: system UI for Latin, then Thai faces; the bundled Noto Sans Thai is the guaranteed fallback.
