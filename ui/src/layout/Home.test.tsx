@@ -53,10 +53,10 @@ it("is the page when no task is open, and + / the rail open it over a running ta
   expect(screen.getAllByRole("button").filter((b) => b.hasAttribute("data-suggest"))).toHaveLength(4);
 });
 
-it("puts the 2px accent focus outline on the composer box", () => {
+it("puts the 2px ring focus outline on the composer box", () => {
   managed({}, []);
   expect(message().closest("form")).toHaveClass(
-    "focus-within:outline", "focus-within:outline-2", "focus-within:outline-accent",
+    "focus-within:outline", "focus-within:outline-2", "focus-within:outline-ring",
   );
 });
 

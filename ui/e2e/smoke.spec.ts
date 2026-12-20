@@ -989,7 +989,7 @@ for (const lang of ["en", "th"] as const) {
 }
 
 for (const lang of ["en", "th"] as const) {
-  test(`Changes (${lang}): the selected Files/Folders segment is an accent pill that is 3:1 against the track, even when focus has left it`, async ({ page }) => {
+  test(`Changes (${lang}): the selected Files/Folders segment is a cyan pill with a 3:1 ring edge against the track, even when focus has left it`, async ({ page }) => {
     await page.setViewportSize({ width: 960, height: 640 });
     await installFakeBridge(page);
     await page.goto(MANAGED_ROUTE);
@@ -1016,10 +1016,13 @@ for (const lang of ["en", "th"] as const) {
       };
       const fill = solid(el);
       const track = solid(el.parentElement);
-      return { pill: cr(fill, track), text: cr(rgba(getComputedStyle(el).color).c, fill) };
+      // The cyan fill alone is 1.8:1 on a light track (#375), so the pill carries a 1px inset ring edge (shadow-seg): the first shadow.
+      const shadow = getComputedStyle(el).boxShadow;
+      const edge = shadow === "none" ? fill : rgba(shadow.match(/rgba?\([^)]+\)|color\(srgb[^)]+\)/)![0]).c;
+      return { pill: cr(shadow === "none" ? fill : edge, track), text: cr(rgba(getComputedStyle(el).color).c, fill) };
     };
     const on = await folders.evaluate(ratio);
-    // The selected pill (accent fill) is the cue: 3:1 against the track, and its label is readable on it.
+    // The selected pill (cyan fill + ring edge) is the cue: its edge is 3:1 against the track, and its label is readable on it.
     expect(on.pill).toBeGreaterThanOrEqual(3);
     expect(on.text).toBeGreaterThanOrEqual(4.5);
     expect((await files.evaluate(ratio)).pill, "unselected has no pill").toBeLessThan(1.2);

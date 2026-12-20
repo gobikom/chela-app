@@ -906,7 +906,7 @@ it("still shows a create's model refusal that arrives after Home was left for Se
   expect(screen.getByText("That model is no longer offered. Pick another one.")).toBeVisible();
 });
 
-it("marks the selected tab with weight and an accent bar, not only a background (F1)", () => {
+it("marks the selected tab with weight and a ring bar, not only a background (F1)", () => {
   const sockets = new Map<string, FixtureSocket>();
   const open = (url: string) => {
     const socket = new FixtureSocket();
@@ -918,7 +918,7 @@ it("marks the selected tab with weight and an accent bar, not only a background 
   act(() => { for (const s of sockets.values()) s.onopen?.(); });
   const [one, two] = screen.getAllByRole("tab");
   expect(one).toHaveAttribute("aria-selected", "true");
-  expect(one).toHaveClass("font-semibold", "border-b-2", "border-accent");
+  expect(one).toHaveClass("font-semibold", "border-b-2", "border-ring");
   expect(one).not.toHaveClass("bg-ctl-h");
   expect(two).not.toHaveClass("font-semibold");
   expect(two!.className).not.toContain("shadow-");

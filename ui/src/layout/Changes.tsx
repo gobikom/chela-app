@@ -58,7 +58,7 @@ function FileRow({ path, selected, onOpen }: { path: string; selected: boolean; 
   return (
     <li>
       <button type="button" aria-current={selected ? "true" : undefined} onClick={onOpen}
-        className={`grid min-h-[52px] w-full grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] px-2.5 py-1.5 text-start hover:bg-card ${selected ? "bg-ctl-h shadow-[inset_0_0_0_1px_hsl(var(--accent))]" : ""}`}>
+        className={`grid min-h-[52px] w-full grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] px-2.5 py-1.5 text-start hover:bg-card ${selected ? "bg-ctl-h shadow-[inset_0_0_0_1px_hsl(var(--ring))]" : ""}`}>
         <span aria-hidden="true" className="grid h-8 w-8 place-items-center rounded-[7px] bg-ctl-h text-text2"><Icon name="doc" size={16} /></span>
         <span className="flex min-w-0 flex-col">
           <Path text={name} className="font-[550]" />
@@ -77,7 +77,7 @@ function FolderCards({ files, labelledBy }: { files: string[]; labelledBy: strin
       {byFolder(files).map(({ dir, count }) => (
         <li key={dir} className="flex min-w-0 flex-col gap-1 rounded-xl border border-card-line bg-card p-2.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span aria-hidden="true" className="text-accent"><Icon name="folder" size={15} /></span>
+            <span aria-hidden="true" className="text-accent-t"><Icon name="folder" size={15} /></span>
             {dir ? <Path text={dir} className="min-w-0 flex-1 text-12.5 font-semibold" /> : <span className="min-w-0 flex-1 truncate text-12.5 font-semibold">{t("changes.folder_root")}</span>}
           </span>
           <span className="text-xs text-muted">{t("changes.group_count", { count })}</span>

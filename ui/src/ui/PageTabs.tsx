@@ -37,7 +37,7 @@ export function PageTabs<Id extends string>({ group, label, tabs, active, onChan
             <button key={tab.id} ref={(el) => { refs.current[index] = el; }} type="button" role="tab"
               id={tabId(group, tab.id)} aria-controls={on ? panelId(group, tab.id) : undefined} aria-selected={on} tabIndex={on ? 0 : -1}
               onClick={() => onChange(tab.id)} onKeyDown={(event) => onKeyDown(event, index)}
-              className={`page-tab -mb-px min-h-[38px] border-b-2 px-3.5 text-13.5 hover:text-fg ${on ? "border-accent font-semibold text-fg" : "border-transparent font-medium text-muted"}`}>
+              className={`page-tab -mb-px min-h-[38px] border-b-2 px-3.5 text-13.5 hover:text-fg ${on ? "border-ring font-semibold text-fg" : "border-transparent font-medium text-muted"}`}>
               <span className="page-tab-label block" data-label={tab.label}>{tab.label}</span>
             </button>
           );

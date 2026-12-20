@@ -33,7 +33,7 @@ function ApiKeyLink() {
     <>
       {" "}
       <a href={API_KEY_DOC} target="_blank" rel="noopener noreferrer"
-        className="rounded-md text-accent underline underline-offset-2 hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+        className="rounded-md text-accent-t underline underline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
         {t("ai.signin.api_key_link")}
       </a>
     </>

@@ -151,15 +151,15 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                   const hidden = spoofable(path);
                   const label = hidden ? t("ctx.folder_unshown_n", { number: index + 1 }) : path;
                   return (
-                  <label key={path} title={hidden ? undefined : path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent`}>
+                  <label key={path} title={hidden ? undefined : path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring`}>
                     <input type="radio" name={`${id}-folder`} value={path} aria-label={label} checked={path === folder}
                       onChange={() => { onFolder(path); closeToChip(); }} className="peer sr-only" />
-                    <span aria-hidden="true" className="text-accent"><Icon name="folder" size={16} /></span>
+                    <span aria-hidden="true" className="text-accent-t"><Icon name="folder" size={16} /></span>
                     <span className="min-w-0 flex-1 leading-[1.35]">
                       <span className="block truncate">{hidden ? label : basename(path)}</span>
                       {!hidden && <span className="block truncate font-mono text-xs text-muted"><bdi dir="ltr">{midTrunc(path)}</bdi></span>}
                     </span>
-                    <span aria-hidden="true" className="text-accent opacity-0 peer-checked:opacity-100">✓</span>
+                    <span aria-hidden="true" className="text-accent-t opacity-0 peer-checked:opacity-100">✓</span>
                   </label>
                   );
                 })}
@@ -204,12 +204,12 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
               <span id={`${id}-safety`} className={HEADING}>{t("ctx.safety_label")}</span>
               <div role="radiogroup" aria-labelledby={`${id}-safety`} className="flex flex-col gap-px">
                 {SAFETY_CHOICES.map((choice) => (
-                  <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
+                  <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
                     <input type="radio" name={`${id}-safety-choice`} value={choice} checked={preset === choice}
                       aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
                       onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}
                       className="peer sr-only" />
-                    <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
+                    <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
                     <span className="min-w-0 leading-[1.4]">
                       <span id={`${id}-${choice}-t`} className="font-semibold">
                         {t(KEY_SAFETY[choice].title)}
@@ -273,7 +273,7 @@ export function TaskContextChip(): ReactNode {
         <PopoverPanel anchor={anchor} label={t("ctx.locked_chip")} onClose={() => setAnchor(null)} width={340}>
           <span className={HEADING}>{t("ctx.folder_label")}</span>
           <span className="flex items-center gap-2 px-2.5 py-1.5 text-13" title={hidden ? undefined : folder}>
-            <span className="text-accent"><Icon name="folder" size={16} /></span>
+            <span className="text-accent-t"><Icon name="folder" size={16} /></span>
             {hidden ? (
               <span className="min-w-0 leading-[1.35]">{t("ctx.folder_unshown")}</span>
             ) : (

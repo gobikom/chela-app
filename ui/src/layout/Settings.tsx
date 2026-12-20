@@ -75,7 +75,7 @@ export function NotificationsRow() {
       <label className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
         <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
           checked={preferences.notifications} onChange={(event) => toggle(event.currentTarget.checked)} />
-        <span aria-hidden="true" className="switch-track relative h-6 w-11 rounded-full border border-transparent bg-switch-off after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:content-[''] peer-checked:border-accent peer-checked:bg-accent peer-checked:after:translate-x-5 peer-checked:after:bg-accent-fg peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
+        <span aria-hidden="true" className="switch-track relative h-6 w-11 rounded-full border border-transparent bg-switch-off after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:content-[''] peer-checked:border-switch-on peer-checked:bg-switch-on peer-checked:after:translate-x-5 peer-checked:after:bg-switch-on-thumb peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring" />
       </label>
     </div>
   );

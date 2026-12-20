@@ -6,7 +6,7 @@ const base =
   "inline-flex items-center justify-center font-semibold motion-safe:transition-colors " +
   "disabled:cursor-not-allowed disabled:opacity-50";
 const variants = {
-  primary: "bg-accent text-accent-fg hover:opacity-90",
+  primary: "bg-accent text-accent-fg hover:bg-accent-h",
   ghost: "border border-control bg-raised text-fg hover:bg-panel",
 };
 // Shape owns padding and radius, so a round button never fights the pill padding through className.

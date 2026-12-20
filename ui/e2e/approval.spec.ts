@@ -76,13 +76,17 @@ async function expectControlContrast(page: Page, step: string) {
       // The boundary is whichever identifies the control best: its border (when drawn) or its own fill.
       const edges = [fill, border && Number.parseFloat(style.borderTopWidth) > 0 ? border : null].filter((c) => c !== null);
       const outline = style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) >= 2 ? rgba(style.outlineColor) : null;
+      // A filled control whose label is 4.5:1 on its fill is identified by the label (WCAG 1.4.11 asks nothing of the fill edge).
+      const label = rgba(style.color);
+      const filledLabel = fill && fill[3] > 0.5 && label ? ratio(over(label, fill), fill.slice(0, 3)) : 0;
       return {
         name: el.textContent,
+        filledLabel,
         boundary: Math.max(0, ...edges.map((edge) => Math.min(...surfaces.map((s) => ratio(over(edge, s), s))))),
         focus: outline ? Math.min(...surfaces.map((s) => ratio(over(outline, s), s))) : 0,
       };
     });
-    expect(result.boundary, `boundary of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
+    expect(Math.max(result.boundary, result.filledLabel >= 4.5 ? 3 : 0), `boundary of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
     expect(result.focus, `focus outline of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
   }
 }

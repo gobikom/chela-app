@@ -8,7 +8,7 @@ import { useHasChat } from "./save-chat";
 import { checkName, hideable, nameLength, useTaskLabels } from "./task-labels";
 import type { TabState } from "./TaskStatus";
 
-const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
+const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 /** `onSaveChat` is given only where the task's chat is at hand (its own panel); the item shows only when that chat has messages. */
 export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, closeNowReason = null }: {

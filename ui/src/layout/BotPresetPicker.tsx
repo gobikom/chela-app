@@ -7,8 +7,8 @@ import type { BotPresetDraft } from "./BotForm";
 import { tabStops } from "./folder";
 import { isTypingIme } from "./shortcuts";
 
-const BUTTON = "min-h-[36px] rounded-lg border border-control bg-ctl px-3.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
-const CARD = "flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
+const BUTTON = "min-h-[36px] rounded-lg border border-control bg-ctl px-3.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
+const CARD = "flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 /**
  * Step 1 of "New bot" (#356 PR-2): a gallery of ready-made starts. Picking one only hands its fixed text to the form
@@ -56,7 +56,7 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("bots.preset_title")}</h2>
           <button type="button" aria-label={t("shortcuts.close")} onClick={onCancel}
-            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
             <Icon name="x" />
           </button>
         </div>
@@ -71,7 +71,7 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
                   <span aria-hidden="true" className="text-2xl leading-none">{BOT_PRESET_EMOJI[preset]}</span>
                   <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg">{t(`bots.preset.${preset}.title`)}</span>
                   <span id={`${id}-${preset}-d`} className="text-13 text-text2">{t(`bots.preset.${preset}.desc`)}</span>
-                  <span id={`${id}-${preset}-e`} className="text-13 text-accent">{t(`bots.preset.${preset}.example`)}</span>
+                  <span id={`${id}-${preset}-e`} className="text-13 text-accent-t">{t(`bots.preset.${preset}.example`)}</span>
                 </button>
               </li>
             ))}

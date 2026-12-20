@@ -4,7 +4,7 @@ import { BOT_LIMIT, spoofable, type Bot } from "../bridge/management";
 import { unsafeName } from "./drawable";
 import { basename } from "./folder";
 
-const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent";
+const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 /** A bot's name as it may be drawn: one that could spoof is replaced by a fixed label. */
 export const botName = (bot: Pick<Bot, "name">, unshown: string) => (unsafeName(bot.name) ? unshown : bot.name);
@@ -36,7 +36,7 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
         <h2 id="home-bots-title" className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("bots.title")}</h2>
         {!full && (
           <button type="button" data-bot-new aria-disabled={!canNew || undefined} onClick={() => { if (canNew) onNew(); }}
-            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
             {t("bots.new")}
           </button>
         )}
@@ -51,7 +51,7 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
         {!full && (
           <li className="flex">
             <button type="button" data-bot-new-card aria-disabled={!canNew || undefined} onClick={() => { if (canNew) onNew(); }}
-              className="flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line2 bg-transparent p-3 text-13 text-muted hover:border-accent/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              className="flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line2 bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
               + {t("bots.new_card")}
             </button>
           </li>
@@ -91,7 +91,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
     <li ref={root} data-bot={bot.id} className="relative flex">
       <button type="button" data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
         aria-describedby={usable ? undefined : "home-bots-unavailable"} onClick={() => { if (usable && !busy) onSelect(); }}
-        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-2xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg motion-safe:transition-colors hover:border-accent/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${selected ? "border-accent bg-accent/[.08]" : "border-card-line"}`}>
+        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-2xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg motion-safe:transition-colors hover:border-ring/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${selected ? "border-ring bg-accent/[.08]" : "border-card-line"}`}>
         <span className="flex min-w-0 items-center gap-2 text-14 font-semibold">
           <span aria-hidden="true">{bot.emoji}</span>
           <bdi dir="auto" className="block min-w-0 truncate" data-bot-name>{name}</bdi>

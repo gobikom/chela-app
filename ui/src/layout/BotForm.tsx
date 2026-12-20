@@ -23,7 +23,7 @@ export type BotPresetDraft = Partial<Pick<BotDraft, "name" | "emoji" | "role" | 
 const FOLDER_LIMIT = 1024;
 const FIELD = "min-h-[36px] w-full rounded-lg border border-control bg-ctl px-2.5 py-1.5 text-14 text-fg placeholder:text-dim";
 const LABEL = "text-13 font-semibold text-fg";
-const BUTTON = "min-h-[36px] rounded-lg border border-control bg-ctl px-3.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
+const BUTTON = "min-h-[36px] rounded-lg border border-control bg-ctl px-3.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
 
 type Field = "name" | "role" | "personality" | "rules" | "callMe" | "folder";
 type Errors = Partial<Record<Field, string>>;
@@ -237,7 +237,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t(creating ? "bots.form_title_new" : "bots.form_title_edit")}</h2>
           <button type="button" aria-label={t("shortcuts.close")} onClick={cancel}
-            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
             <Icon name="x" />
           </button>
         </div>
@@ -247,9 +247,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
             <legend className={`${LABEL} mb-1 p-0`}>{t("bots.emoji")}</legend>
             <div className="flex flex-wrap gap-1.5">
               {BOT_EMOJI.map((option) => (
-                <label key={option} className="cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent rounded-lg">
+                <label key={option} className="cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring rounded-lg">
                   <input type="radio" name={`${id}-emoji`} value={option} checked={emoji === option} onChange={() => setEmoji(option)} className="peer sr-only" />
-                  <span aria-hidden="true" className="grid size-9 place-items-center rounded-lg border border-line2 bg-ctl text-lg peer-checked:border-accent peer-checked:bg-accent/[.12]">{option}</span>
+                  <span aria-hidden="true" className="grid size-9 place-items-center rounded-lg border border-line2 bg-ctl text-lg peer-checked:border-ring peer-checked:bg-accent/[.12]">{option}</span>
                   <span className="sr-only">{option}</span>
                 </label>
               ))}
@@ -321,7 +321,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
             {onBack && <button type="button" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }} className={BUTTON}>{t("bots.back")}</button>}
             <button type="button" onClick={cancel} className={BUTTON}>{t("bots.cancel")}</button>
             <button type="submit" aria-disabled={blocked !== null || saving || undefined}
-              className="min-h-[36px] rounded-lg bg-accent px-3.5 text-13 font-semibold text-accent-fg hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent aria-disabled:cursor-not-allowed aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:opacity-60">
+              className="min-h-[36px] rounded-lg bg-accent px-3.5 text-13 font-semibold text-accent-fg hover:bg-accent-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:opacity-60">
               {t(saving ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}
             </button>
           </div>

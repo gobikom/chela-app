@@ -24,10 +24,10 @@ const LAST: Step = 3;
 /** Services that sign in with an account (a row each). Every other service uses an API key, which is only explained by `ai.keys.note`. */
 const ACCOUNT_SERVICES: readonly Provider[] = ["claude_code", "chatgpt", "grok"];
 /** Back and Skip: borderless text buttons (v6 .ghost), 28px tall. */
-const QUIET = "inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md px-2 text-sm text-muted hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+const QUIET = "inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md px-2 text-sm text-muted hover:bg-raised hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 /** The step heading takes focus from code only (never a tab stop): no ring. The global :focus-visible rule would draw a box around it. */
 const NO_RING = { outline: "none" } as const;
-const LINK = "inline-flex min-h-[28px] items-center gap-1.5 rounded-md px-1.5 text-sm text-accent-t hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+const LINK = "inline-flex min-h-[28px] items-center gap-1.5 rounded-md px-1.5 text-sm text-accent-t hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 const NOTE = "mt-2 text-sm text-muted";
 
 /** Starting a task from the Welcome's folder picker: the same create the New task dialog sends. */
@@ -324,7 +324,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
             : <Button className="w-full" onClick={() => finish(true)}>{t("welcome.start")}</Button>}
           <div aria-hidden="true" className="flex items-center gap-1.5">
             {[0, 1, 2, 3].map((n) => (
-              <span key={n} className={`h-1.5 rounded-full ${n === step ? "w-[18px] bg-accent" : "w-1.5 bg-dim"}`} />
+              <span key={n} className={`h-1.5 rounded-full ${n === step ? "w-[18px] bg-ring" : "w-1.5 bg-dim"}`} />
             ))}
           </div>
           <div className="flex items-center gap-2">

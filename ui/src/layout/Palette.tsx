@@ -290,7 +290,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
           aria-haspopup="listbox" aria-activedescendant={shown.length > 0 ? optionId(active) : undefined} autoComplete="off" spellCheck={false}
           placeholder={t("palette.placeholder")} value={query}
           onChange={(event) => { setQuery(event.target.value); setIndex(0); }}
-          className="w-full border-0 border-b border-line bg-transparent px-4 py-3.5 text-15 text-fg outline-none placeholder:text-muted focus-visible:outline-none focus-visible:[box-shadow:inset_0_-2px_0_hsl(var(--accent))] forced-colors:focus-visible:outline forced-colors:focus-visible:outline-2 forced-colors:focus-visible:-outline-offset-2 forced-colors:focus-visible:outline-[Highlight]" />
+          className="w-full border-0 border-b border-line bg-transparent px-4 py-3.5 text-15 text-fg outline-none placeholder:text-muted focus-visible:outline-none focus-visible:[box-shadow:inset_0_-2px_0_hsl(var(--ring))] forced-colors:focus-visible:outline forced-colors:focus-visible:outline-2 forced-colors:focus-visible:-outline-offset-2 forced-colors:focus-visible:outline-[Highlight]" />
         {shown.length > 0 && <div id={listId} role="listbox" aria-label={t("palette.label")} className="min-h-0 overflow-auto p-1.5">
           {groups.map((g) => (
             <div key={g.group} role="group" aria-labelledby={`${uid}-h-${g.group}`}>
@@ -304,7 +304,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
                     onMouseDown={(event) => event.preventDefault()}
                     onMouseMove={() => { if (n !== active) setIndex(n); }}
                     onClick={() => run(item)}
-                    className={`relative flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-start ${on ? "bg-accent/[.12] outline outline-1 -outline-offset-1 outline-accent/[var(--signal-border-opacity)] before:absolute before:inset-y-1.5 before:start-0 before:w-[3px] before:rounded-full before:bg-accent before:content-[''] forced-colors:outline-2 forced-colors:outline-[Highlight]" : "hover:bg-ctl"} ${item.reason ? "text-muted" : "text-fg"}`}>
+                    className={`relative flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-start ${on ? "bg-accent/[.12] outline outline-1 -outline-offset-1 outline-ring/[var(--signal-border-opacity)] before:absolute before:inset-y-1.5 before:start-0 before:w-[3px] before:rounded-full before:bg-ring before:content-[''] forced-colors:outline-2 forced-colors:outline-[Highlight]" : "hover:bg-ctl"} ${item.reason ? "text-muted" : "text-fg"}`}>
                     <span className="text-muted"><GlyphIcon name={item.icon} /></span>
                     <span className="flex min-w-0 grow flex-col leading-[1.35]">
                       <span lang={item.lang} className={`truncate ${on ? "font-semibold" : ""}`}>{item.label}</span>
