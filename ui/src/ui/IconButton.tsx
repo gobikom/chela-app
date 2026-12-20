@@ -5,7 +5,8 @@ import { forwardRef, type ButtonHTMLAttributes } from "react";
 const CLASSES =
   "grid size-8 shrink-0 place-items-center rounded-md text-muted motion-safe:transition-colors hover:bg-ctl-h hover:text-fg " +
   "focus-visible:outline-transparent focus-visible:shadow-focus-inset forced-colors:focus-visible:outline-[Highlight] " +
-  "disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+  "disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed " +
+  "aria-disabled:text-dim aria-disabled:hover:bg-transparent aria-disabled:hover:text-dim";
 
 export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { "aria-label": string }>(function IconButton(
   { className = "", type = "button", ...rest },

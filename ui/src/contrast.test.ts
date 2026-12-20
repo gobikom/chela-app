@@ -191,6 +191,13 @@ const CHIPS = [
   "u|ring|bg>warn@.08|focus on the not-sent card",
   "t|muted|card>warn@tint|ghost label on a warn notice",
   "thin|line-subtle|card>ctl|secondary border vs its own fill",
+  // PR2 review: an aria-disabled button stays focusable, so it recolours instead of dimming and the ring keeps its contrast.
+  "u|ring|raised>ctl|disabled primary focus inset ring on its ctl fill (dialog footer)",
+  "u|ring|bg>ctl|disabled primary focus inset ring on its ctl fill (page)",
+  "u|ring|raised|disabled ghost / icon focus inset ring on a dialog",
+  "u|ring|bg|disabled ghost / icon focus inset ring on the page",
+  "t|muted|raised>ctl|disabled primary / secondary label on its ctl fill",
+  "t|dim|raised|disabled ghost / icon label",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 

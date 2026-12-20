@@ -73,6 +73,15 @@ describe("Button", () => {
     await user.click(button());
     expect(onClick).toHaveBeenCalledTimes(4);
   });
+  it("dims a real disabled button as a whole, but an aria-disabled one only changes colours (its focus ring keeps its contrast)", () => {
+    for (const variant of ["primary", "secondary", "ghost"] as const) {
+      const { unmount } = render(<Button variant={variant}>Go</Button>);
+      expect(button()).toHaveClass("disabled:opacity-50");
+      expect(button().className, `${variant} aria-disabled opacity`).not.toMatch(/aria-disabled:opacity/);
+      expect(button().className, `${variant} aria-disabled colour`).toMatch(/aria-disabled:text-/);
+      unmount();
+    }
+  });
   it("never carries two weights or two text colours", () => {
     for (const variant of ["primary", "secondary", "ghost"] as const) {
       for (const size of ["sm", "md"] as const) {
