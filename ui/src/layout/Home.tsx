@@ -13,6 +13,7 @@ import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
 import { useSendReason } from "./send-reason";
 import { Button } from "../ui/Button";
+import { Field } from "../ui/Field";
 
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
 export const SUGGESTIONS = [
@@ -189,9 +190,9 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
         {visible.length > 0 && (
           <div role="search" className="relative inline-flex items-center">
             <span aria-hidden="true" className="pointer-events-none absolute start-2.5 text-muted"><Icon name="search" size={14} /></span>
-            <input type="text" value={query} onChange={(event) => { setUsed(true); setQuery(event.target.value); }} aria-label={t("home.tasks.search")}
+            <Field type="text" size="sm" icon value={query} onChange={(event) => { setUsed(true); setQuery(event.target.value); }} aria-label={t("home.tasks.search")}
               placeholder={t("home.tasks.search")} autoComplete="off" spellCheck={false} data-home-search
-              className="min-h-[32px] w-[240px] max-w-full rounded-lg border border-control bg-ctl ps-8 pe-2.5 text-13 text-fg placeholder:text-dim" />
+              className="w-[240px] max-w-full" />
           </div>
         )}
       </div>

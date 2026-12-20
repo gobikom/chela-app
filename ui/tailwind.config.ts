@@ -68,6 +68,9 @@ export default {
         "mark-tile": "hsl(var(--mark-tile))",
         "mark-ink": "hsl(var(--mark-ink))",
       },
+      // Tailwind's default aria set has no `invalid`.
+      aria: { invalid: 'invalid="true"' },
+      // Field (#375 PR3): the same edge; an invalid field takes it in warn.
       // Selected segment: a 1px ring edge (the pill is the cyan fill, 1.8:1 on a white track) plus the soft drop shadow.
       // Button / IconButton keyboard focus (#375 PR2): a ring that hugs the control, never a gap. Bordered: the border turns
       // ring + 1px outside. Filled primary: inset accent-fg. Borderless: inset ring.
@@ -76,6 +79,7 @@ export default {
         pop: "var(--shadow-pop)",
         modal: "var(--shadow-modal)",
         "focus-edge": "0 0 0 1px hsl(var(--ring))",
+        "focus-edge-warn": "0 0 0 1px hsl(var(--warn))",
         "focus-inset": "inset 0 0 0 2px hsl(var(--ring))",
         "focus-inset-fg": "inset 0 0 0 2px hsl(var(--accent-fg))",
       },

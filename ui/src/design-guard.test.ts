@@ -137,6 +137,44 @@ describe("design guard: tokens and primitives only", () => {
   });
 });
 
+// #375 PR3: a text field outside the primitives is a hand-rolled recipe. Use Field / FieldArea / Select (ui/src/ui/Field.tsx).
+const NON_TEXT = new Set(["checkbox", "radio", "hidden", "file", "range", "color", "submit", "button", "reset", "image"]);
+/** Raw <input> (text-like or non-literal type), <textarea> and <select> JSX elements, read with the TypeScript parser. */
+export function rawFields(source: string): string[] {
+  const file = ts.createSourceFile("guard.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(file);
+      if (tag === "textarea" || tag === "select") out.push(tag);
+      if (tag === "input") {
+        const type = node.attributes.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(file) === "type");
+        const init = type && ts.isJsxAttribute(type) ? type.initializer : undefined;
+        if (!init || !ts.isStringLiteral(init) || !NON_TEXT.has(init.text)) out.push("input");
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return out;
+}
+/** Leftovers that are not fields in a frame (a borderless command palette header, the composer textarea inside its box). Burn-down only. */
+const FIELD_BASELINE: string[] = ["layout/Composer.tsx::textarea", "layout/Palette.tsx::input"];
+const rawFound = files.filter((f) => !f.startsWith("ui/")).flatMap((f) => rawFields(readFileSync(resolve(src, f), "utf8")).map((tag) => `${f}::${tag}`));
+
+describe("design guard: text fields use the Field / Select primitives", () => {
+  it("has no raw field outside the baseline (G-F1)", () => {
+    const have = tally(FIELD_BASELINE);
+    const seen = tally(rawFound);
+    expect(Object.keys(seen).filter((e) => seen[e]! > (have[e] ?? 0)).map((e) => `new raw field: ${e}`)).toEqual([]);
+  });
+  it("lists only raw fields still in the source (G-F2)", () => {
+    const have = tally(FIELD_BASELINE);
+    const seen = tally(rawFound);
+    expect(Object.keys(have).filter((e) => (seen[e] ?? 0) < have[e]!).map((e) => `fixed, remove from the baseline: ${e}`)).toEqual([]);
+  });
+});
+
 describe("design guard matcher", () => {
   const flagged = (text: string, primitive = false) => guardMatches(text, primitive).map((m) => m.token);
   it.each([
@@ -196,6 +234,21 @@ describe("design guard matcher", () => {
     const real = 'const MARK: R = {\n  a: { cls: "bg-[#d97757]" },\n};\nconst X = "bg-[#d97757]";';
     expect(violations(MARK_FILE, real)).toEqual([`${MARK_FILE}::bg-[#d97757]`]);
     expect(violations("layout/Other.tsx", real)).toHaveLength(2);
+  });
+  it.each([
+    ['<input type="text" />', ["input"]], ["<input value={v} />", ["input"]], // G-F3
+    ...["search", "password", "url", "email", "number"].map((t) => [`<input type="${t}" />`, ["input"]] as const), // G-F4
+    ...[...NON_TEXT].map((t) => [`<input type="${t}" />`, []] as const), // G-F5
+    ["<input type={kind} />", ["input"]], // G-F6
+    ["<textarea\n rows={3}\n/>", ["textarea"]], ["<select>{o}</select>", ["select"]], // G-F7
+    ['const s = "<input type=\\"text\\">"; // <textarea>', []], ["const a = <p>use an &lt;input&gt;</p>;", []], // G-F8
+    ['<input onChange={(e) => f(e)} type="checkbox" />', []],
+    ["<Field />", []], ["<Select />", []], ["<ComposerPrimitive.Input />", []], // G-F9
+  ] as const)("reads raw fields: %s (G-F3..G-F9)", (code, expected) => {
+    expect(rawFields(code)).toEqual(expected);
+  });
+  it("never scans the primitives under ui/ (G-F10)", () => {
+    expect(rawFound.some((e) => e.startsWith("ui/"))).toBe(false);
   });
   it("scans no test files and every other ts/tsx file (G6)", () => {
     expect(files.some((file) => /\.test\./.test(file))).toBe(false);

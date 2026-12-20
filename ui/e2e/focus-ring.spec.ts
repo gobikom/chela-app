@@ -137,6 +137,8 @@ type Scheme = "light" | "dark";
 // --ring per theme (Light #0c7d94, Dark #22d3ee) and --accent-fg (#03242b in both): the colours the focus shadows must paint.
 const RING: Record<Scheme, string> = { light: "rgb(12, 125, 148)", dark: "rgb(34, 211, 238)" };
 const ACCENT_FG = "rgb(3, 36, 43)";
+// --warn per theme (Light #8c4300, Dark #ffb020): the invalid field border and its focus edge.
+const WARN: Record<Scheme, string> = { light: "rgb(140, 67, 0)", dark: "rgb(255, 176, 32)" };
 const SCHEMES = ["light", "dark"] as const;
 async function openBotForm(page: Page, theme: Scheme) {
   await installFakeBridge(page, { savedBots: [], savedPreferences: true, theme });
@@ -257,4 +259,72 @@ test("forced colours: buttons keep a visible outline", async ({ page }) => {
     await expect(control, name).toHaveCSS("outline-width", "2px");
     await expect(control, name).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
   }
+});
+
+for (const theme of SCHEMES) {
+  test(`${theme}: a text field and a select turn their border to the ring plus 1px, with no outside outline`, async ({ page }) => {
+    const form = await openBotForm(page, theme);
+    for (const [name, control] of [
+      ["text field", form.getByRole("textbox", { name: "Name" })],
+      ["select", form.getByRole("combobox", { name: "Language" })],
+    ] as const) {
+      await tabTo(page, control);
+      await expect.poll(() => shadow(control), { message: `${name} edge` }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+      await expect(control, name).toHaveCSS("border-top-color", RING[theme]);
+      await expect(control, name).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+
+  test(`${theme}: an invalid field turns its border amber, and keeps the amber edge while focused`, async ({ page }) => {
+    const form = await openBotForm(page, theme);
+    const name = form.getByRole("textbox", { name: "Name" });
+    await tabTo(page, name);
+    await name.press("Enter");
+    await expect(name).toHaveAttribute("aria-invalid", "true");
+    await expect(name).toBeFocused();
+    await expect(name).toHaveCSS("border-top-color", WARN[theme]);
+    await expect.poll(() => shadow(name), { message: "invalid focus edge" }).toMatch(new RegExp(`${esc(WARN[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(name).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    const role = form.getByRole("textbox", { name: "What it helps with" });
+    await expect(role).toHaveAttribute("aria-invalid", "true");
+    await expect(role).not.toBeFocused();
+    await expect(role).toHaveCSS("border-top-color", WARN[theme]);
+    expect(await shadow(role)).not.toContain(WARN[theme]);
+  });
+
+  test(`${theme}: the composer box draws one ring: border plus 1px edge, no outline`, async ({ page }) => {
+    await installFakeBridge(page, { savedPreferences: true, theme });
+    await page.goto(MANAGED_ROUTE);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.locator('[data-task-action="new"]').first().click();
+    const field = page.getByRole("textbox", { name: "Message to chela" });
+    await expect(field).toBeVisible();
+    const box = page.locator("form", { has: field });
+    await tabTo(page, field);
+    await expect(box).toHaveCSS("border-top-color", RING[theme]);
+    await expect.poll(() => shadow(box), { message: "composer edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(box).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  });
+}
+
+test("forced colours: fields, selects and the composer box keep a visible outline", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  const form = await openBotForm(page, "light");
+  for (const [name, control] of [
+    ["field", form.getByRole("textbox", { name: "Name" })],
+    ["select", form.getByRole("combobox", { name: "Language" })],
+  ] as const) {
+    await tabTo(page, control);
+    await expect(control, name).toHaveCSS("outline-style", "solid");
+    await expect(control, name).toHaveCSS("outline-width", "2px");
+    await expect(control, name).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  }
+  await form.getByRole("button", { name: "Cancel" }).click();
+  await page.locator('[data-task-action="new"]').first().click();
+  const field = page.getByRole("textbox", { name: "Message to chela" });
+  const box = page.locator("form", { has: field });
+  await tabTo(page, field);
+  await expect(box).toHaveCSS("outline-style", "solid");
+  await expect(box).toHaveCSS("outline-width", "2px");
+  await expect(box).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
 });
