@@ -6,6 +6,7 @@ import { unsafeName } from "./drawable";
 import { basename } from "./folder";
 import { Button, FOCUS_EDGE } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
+import { Notice } from "../ui/Notice";
 
 const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
@@ -47,7 +48,7 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
           </Button>
         )}
       </div>
-      {!usable && <p id="home-bots-unavailable" role="status" data-bots-unavailable className="m-0 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn"><BreakHints text={t("bots.unavailable")} /></p>}
+      {!usable && <Notice as="p" id="home-bots-unavailable" role="status" data-bots-unavailable className="m-0"><BreakHints text={t("bots.unavailable")} /></Notice>}
       {full && <p className="m-0 text-xs text-muted"><BreakHints text={t("bots.limit")} /></p>}
       <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-2.5 p-0">
         {bots.map((bot) => (

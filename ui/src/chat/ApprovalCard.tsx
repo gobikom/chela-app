@@ -8,6 +8,7 @@ import { Button } from "../ui/Button";
 
 import { shortcut as shortcuts } from "../layout/shortcuts";
 import { SHOW_APPROVAL_DETAILS } from "./approval-details";
+import { Badge } from "../ui/Badge";
 
 export { SHOW_APPROVAL_DETAILS };
 
@@ -158,10 +159,10 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       }}
       className="mb-4 flex min-w-0 flex-col gap-[10px] rounded-[16px] border border-warn/35 bg-gradient-to-b from-warn/[.06] to-transparent p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-warn/[.12] px-[9px] py-0.5 text-xs font-semibold leading-normal text-warn">
+        <Badge tone="warn">
           <span aria-hidden="true" className="w-3 text-center text-11 leading-none">!</span>
           {t("approval.chip")}
-        </span>
+        </Badge>
         {total > 1 && <span id={position} className="text-xs text-muted">{t("approval.position", { index, total })}</span>}
       </div>
       <h3 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h3>

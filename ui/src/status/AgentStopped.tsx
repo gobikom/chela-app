@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { Notice } from "../ui/Notice";
 
 /** I-L: the bridge never restarts chela on its own, so say what happened and what to do. The bridge's raw reason is diagnostic English and is never shown (rule #21). */
 export function AgentStopped({ taskScoped, showHint = true }: {
@@ -7,9 +8,8 @@ export function AgentStopped({ taskScoped, showHint = true }: {
 }) {
   const { t } = useTranslation();
   return (
-    <div role="alert" className="rounded-md border border-warn bg-panel p-4 text-sm">
-      <p className="font-semibold text-warn">{t("stopped.title_plain")}</p>
-      {showHint && <p className="mt-1 text-muted">{t(taskScoped ? "stopped.task_hint" : "stopped.hint")}</p>}
-    </div>
+    <Notice role="alert" tone="warn" title={t("stopped.title_plain")}>
+      {showHint && <span className="block text-muted">{t(taskScoped ? "stopped.task_hint" : "stopped.hint")}</span>}
+    </Notice>
   );
 }

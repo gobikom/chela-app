@@ -15,6 +15,8 @@ import { Icon, type IconName } from "../ui/icons";
 import { useOnline } from "./online";
 import { TipButton } from "../ui/Tooltip";
 import { Button } from "../ui/Button";
+import { Badge } from "../ui/Badge";
+import { noticeClasses, NoticeIcon } from "../ui/Notice";
 
 /** The four screens the rail reaches. `tasks` is the task view itself (no rail slot: the header tabs are its way in). */
 export type Section = "home" | "tasks" | "changes" | "customize" | "settings";
@@ -204,8 +206,8 @@ function OfflineBanner() {
   const online = useOnline();
   return (
     <div aria-live="polite" data-offline-banner={online ? undefined : ""}
-      className={online ? undefined : "flex shrink-0 items-center gap-2.5 border-b border-line bg-warn/[.12] px-4 py-2 text-13 text-warn"}>
-      {!online && <><Icon name="wifioff" size={16} /><span className="min-w-0 [overflow-wrap:anywhere]">{t("offline.banner")}</span></>}
+      className={online ? undefined : noticeClasses({ shape: "strip" })}>
+      {!online && <><NoticeIcon name="wifioff" /><span className="min-w-0 [overflow-wrap:anywhere]">{t("offline.banner")}</span></>}
     </div>
   );
 }
@@ -233,9 +235,9 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
         <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{glyphs(shortcut.palette)[0]}</kbd>
       </Button>
       {!online && (
-        <span data-offline-chip className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-bad/[.14] px-[9px] py-0.5 text-xs font-semibold leading-normal text-bad">
+        <Badge tone="bad" data-offline-chip className="shrink-0">
           <Icon name="wifioff" size={13} />{t("offline.chip")}
-        </span>
+        </Badge>
       )}
     </header>
   );
