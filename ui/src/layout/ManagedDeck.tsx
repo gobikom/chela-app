@@ -630,7 +630,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined };
-  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
+  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; retry: boolean; fenced: boolean; base: Revision | null | undefined; detached?: boolean } | { kind: "remove"; removed: string };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -690,10 +690,13 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       }
       const landed = pending.kind === "new" ? proven(bots.find((bot) => bot.id === pending.bot.id))
         : pending.kind === "remove" ? !bots.some((bot) => bot.id === pending.removed)
-        : sameBot(bots.find((bot) => bot.id === pending.target.id), pending.target);
+        // An Edit whose row already matched when it was sent (a denied first attempt) shows it landed only if its fence could pass
+        // (the form's revision was the list's) and the revision has moved on.
+        : sameBot(bots.find((bot) => bot.id === pending.target.id), pending.target) && (!pending.retry || (pending.fenced && botsRevision !== pending.base));
       if (pending.kind !== "new" || !landed) {
         setBotPending(null);
         if (pending.kind === "remove") setRemoveNotice(landed ? null : "bots.save_failed");
+        else if (pending.kind === "new" && pending.detached && !landed) setHomeError("bots.save_failed");
         else if (!pending.detached) {
           if (landed) { setBotFormError(null); setBotForm(null); } else setBotFormError("bots.save_failed");
         }
@@ -762,7 +765,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       const next = { ...stored, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
       // Nothing changed from what the form opened with (not from a list that moved since): no command, the form closes (#389).
       if (sameBot(botForm.original ?? stored, next)) { setBotForm(null); return; }
-      writeBots(bots.map((bot) => (bot.id === id ? next : bot)), { kind: "edit", target: next }, botForm.revision, setBotFormError);
+      writeBots(bots.map((bot) => (bot.id === id ? next : bot)), { kind: "edit", target: next, retry: sameBot(stored, next), fenced: botForm.revision === botsRevision, base: botsRevision }, botForm.revision, setBotFormError);
       return;
     }
     const id = submittedId.current?.pick === presetPick ? submittedId.current.id : newBotId();

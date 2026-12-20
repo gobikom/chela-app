@@ -353,7 +353,7 @@ it.each(denied)("#393: a denied New (%s) clears, shows the failure, and never st
   expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled");
 });
 
-it("#393: a retried New whose link dropped, and whose reconnect snapshot still shows the denied attempt's row at the same revision, is not a success", async () => {
+it.each([["changed", "2"], ["identical", ""]])("#393: a retried New (%s fields) whose link dropped, and whose reconnect snapshot still shows the denied attempt's row at the same revision, is not a success", async (_name, extra) => {
   const user = userEvent.setup();
   const saveBots = vi.fn(() => "sent" as const);
   const create = vi.fn();
@@ -364,7 +364,7 @@ it("#393: a retried New whose link dropped, and whose reconnect snapshot still s
   view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "denied", bots: list })} />);
   expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
   view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, bots: list })} />); // the next send clears the outcome
-  await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), "2");
+  if (extra) await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), extra);
   await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
   expect(saveBots).toHaveBeenCalledTimes(2);
   view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, savingBots: true, bots: list })} />);
@@ -393,4 +393,45 @@ it("#393: an accepted retry whose stored entry matches it succeeds and starts se
   view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "accepted", bots: list })} />);
   await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
   expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});
+
+it("#393: a closed New retry whose reconnect snapshot shows no proof says bots.save_failed on Home", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const rev = "0000000000000001" as never;
+  const view = render(<ManagedDeck {...base({ saveBots, create, botsRevision: rev })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "denied", bots: list })} />);
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, bots: list })} />);
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, savingBots: true, bots: list })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, bots: list })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: list })} />);
+  expect(await screen.findByText(en["bots.save_failed"])).toBeVisible();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("#393: an Edit retry fenced on an older revision than the list it was sent from is not a success when the reconnect shows the first attempt's row", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const R1 = "0000000000000001" as never;
+  const R2 = "0000000000000002" as never;
+  const view = render(<ManagedDeck {...base({ saveBots, botsRevision: R1 })} />);
+  await save(user); // opens on R1, saves "Books"
+  expect(saveBots).toHaveBeenCalledTimes(1);
+  // Denied, but the host kept the change in memory: the list is now at R2 with the renamed row. The form still holds R1.
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, botsOutcome: "denied", bots: [renamed, BOT_TWO] })} />);
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, bots: [renamed, BOT_TWO] })} />);
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(saveBots).toHaveBeenCalledTimes(2);
+  expect(saveBots).toHaveBeenLastCalledWith(expect.anything(), R1); // it could never pass the fence
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, savingBots: true, bots: [renamed, BOT_TWO] })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, bots: [renamed, BOT_TWO] })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: [renamed, BOT_TWO] })} />);
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
 });
