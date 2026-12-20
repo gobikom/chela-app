@@ -1114,9 +1114,9 @@ async fn preferences_save_keeps_bots_and_bots_save_keeps_preferences() {
 }
 
 /// B1 (desktop side): the session re-checks the list; one bad entry, a repeated id, too many bots
-/// or no store refuses the whole list and the stored one is unchanged. A failed write keeps memory.
+/// or no store refuses the whole list and the stored one is unchanged. A failed write changes nothing (#392).
 #[tokio::test(flavor = "current_thread")]
-async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
+async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
     let (exe, _) = fixture(dir.path());
@@ -1161,15 +1161,15 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
         )
         .unwrap();
     fs::write(&blocked, b"x").unwrap();
+    let before = managed.revisions();
     assert_eq!(
         managed.set_bots(bbase(&managed), &[sample_bot("one")]),
-        Save::MemoryOnly
+        Save::Refused
     );
-    assert_eq!(
-        managed.session().as_ref().unwrap().bots,
-        [sample_bot("one")]
-    );
-    // `apply_bots` on a failed write: Denied, yet memory and the snapshot carry the list.
+    // A failed write changes nothing (#392): memory and the revision are what they were.
+    assert!(managed.session().as_ref().unwrap().bots.is_empty());
+    assert_eq!(managed.revisions(), before);
+    // `apply_bots` on a failed write: Denied, and the snapshot carries no bots.
     let life = life();
     assert_eq!(
         managed.apply_bots(
@@ -1179,19 +1179,19 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
         ),
         Disposition::Denied
     );
+    assert_eq!(managed.revisions(), before);
     let mut socket = manage(&managed).await;
     managed.publish(&life);
-    let snapshot = receive(&mut socket, |v| {
-        v["type"] == "snapshot" && v["bots"].as_array().is_some_and(|b| b.len() == 2)
-    })
-    .await;
-    assert_eq!(snapshot["bots"][1]["id"], "two");
+    let snapshot = receive(&mut socket, |v| v["type"] == "snapshot").await;
+    assert!(snapshot["bots"].as_array().is_none_or(|b| b.is_empty()));
+    assert!(blocked.is_file());
     // A refused list is Denied and changes nothing.
     assert_eq!(
         managed.apply_bots(&life, bbase(&managed), &[sample_bot("x"), sample_bot("x")]),
         Disposition::Denied
     );
-    assert_eq!(managed.session().as_ref().unwrap().bots.len(), 2);
+    assert!(managed.session().as_ref().unwrap().bots.is_empty());
+    assert_eq!(managed.revisions(), before);
     managed.close_listener();
 
     // No store: refused, and the snapshot carries no bots.
@@ -1203,6 +1203,62 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
         managed.set_bots(bbase(&managed), &[sample_bot("one")]),
         Save::Refused
     );
+    managed.close_listener();
+}
+
+/// #392 / #390: a failed bots write after a good one keeps the saved list, leaves preferences and
+/// recents alone, and the same call (same base) lands once the disk is back.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_bots_write_after_a_good_one_keeps_the_saved_list_and_a_retry_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    write(
+        &prefs,
+        json!({"version": 1, "language": "th", "theme": "light"}),
+    );
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one")]),
+        Save::Written
+    );
+    let file_before = fs::read(prefs.join(FILE_NAME)).unwrap();
+    let revisions = managed.revisions();
+    let (preferences, recent) = {
+        let session = managed.session();
+        let session = session.as_ref().unwrap();
+        (session.preferences.clone(), session.recent.clone())
+    };
+    // Block: move the saved file's directory away and put a file in its place.
+    let parked = dir.path().join("parked");
+    fs::rename(&prefs, &parked).unwrap();
+    fs::write(&prefs, b"x").unwrap();
+    let base = bbase(&managed);
+    let both = [sample_bot("one"), sample_bot("two")];
+    assert_eq!(managed.set_bots(base, &both), Save::Refused);
+    {
+        let session = managed.session();
+        let session = session.as_ref().unwrap();
+        assert_eq!(session.bots, [sample_bot("one")]);
+        assert_eq!(session.preferences, preferences);
+        assert_eq!(session.recent, recent);
+    }
+    assert_eq!(managed.revisions(), revisions);
+    // Unblock: the same call with the same base lands.
+    fs::remove_file(&prefs).unwrap();
+    fs::rename(&parked, &prefs).unwrap();
+    assert_eq!(fs::read(prefs.join(FILE_NAME)).unwrap(), file_before);
+    assert_eq!(managed.set_bots(base, &both), Save::Written);
+    assert_eq!(managed.revisions().1.value(), revisions.1.value() + 1);
+    assert_eq!(saved(&prefs)["bots"].as_array().unwrap().len(), 2);
+    assert_eq!(saved(&prefs)["language"], "th");
     managed.close_listener();
 }
 

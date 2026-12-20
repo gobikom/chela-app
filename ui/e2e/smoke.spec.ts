@@ -357,12 +357,22 @@ test("Thai Home with bots: the New bot controls and the gallery pass label-in-na
   await bots.locator("[data-bot-new]").click();
   await expect(page.getByRole("dialog")).toBeVisible();
   expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
-  // The gallery cards already fail label-content-name in English (name = title only), so only the U+200B check applies here.
+  // Each card's name carries its title, description and example (#413), so the visible text is inside the name.
+  await expectLabelInName(page, "th gallery");
+  await expectNoZwspInAttributes(page, "th gallery");
   await page.getByRole("dialog").locator("[data-preset=accounting]").click();
   await expect(page.locator("[data-bot-form]")).toBeVisible();
   await expectLabelInName(page, "th bot form");
   expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
   await expectNoZwspInAttributes(page, "th bot form");
+});
+
+test("English gallery: the preset cards pass label-in-name (#413)", async ({ page }) => {
+  await installFakeBridge(page, { savedBots: [], savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator("[data-home-bots] [data-bot-new]").first().click();
+  await expect(page.getByRole("dialog").locator("[data-preset=accounting]")).toBeVisible();
+  await expectLabelInName(page, "en gallery");
 });
 
 for (const lang of ["en", "th"] as const) {

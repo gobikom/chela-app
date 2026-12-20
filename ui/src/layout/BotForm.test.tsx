@@ -270,6 +270,49 @@ it("#369: an accepted edit whose form was closed meanwhile shows nothing and clo
   expect(screen.queryByText(en["bots.stale"])).toBeNull();
 });
 
+// #401: a form closed while its save is on the way still says how it ended, on Home. A closed Edit refused as `stale` stays silent (owner's decision, #369 above).
+it.each([["denied", "bots.save_failed"], ["busy", "tabs.reason.busy"]] as const)("#401: a closed Edit refused as %s says so on Home", async (disposition, key) => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  act(() => management.frame(disposition === "busy" ? { type: "rejected", reason: "busy" } : { type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition }));
+  expect(await screen.findByText(en[key])).toBeVisible();
+  expect(sent("bots")).toHaveLength(1);
+});
+
+it.each([["denied", "bots.save_failed"], ["busy", "tabs.reason.busy"]] as const)("#401: a closed New refused as %s says so on Home and starts nothing", async (disposition, key) => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  act(() => management.frame(disposition === "busy" ? { type: "rejected", reason: "busy" } : { type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition }));
+  expect(await screen.findByText(en[key])).toBeVisible();
+  expect(sent("create")).toHaveLength(0);
+});
+
+it("#401: a closed Edit whose bot was removed stays silent (no save_failed)", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  await user.keyboard("{Escape}");
+  listAt(management, [BOT_TWO], R2);
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "denied" }));
+  // The form was already closed, so the bot going away says nothing either, and the refusal adds no failure line.
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+  expect(screen.queryByText(en["bots.edit_gone"])).toBeNull();
+  expect(document.querySelector(`[data-bot="${BOT.id}"]`)).toBeNull(); // the list did move on, so the settle ran
+});
+
 it("rejects a name that could spoof (an invisible character)", async () => {
   const user = userEvent.setup();
   const { sent } = managedBots({ bots: [] });
