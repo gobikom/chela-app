@@ -19,7 +19,7 @@ describe("Field", () => {
   });
   it("focus is a ring border plus a 1px edge, with a transparent outline", () => {
     render(<Field aria-label="x" />);
-    expect(screen.getByRole("textbox")).toHaveClass("focus-visible:border-ring", "focus-visible:shadow-focus-edge", "focus-visible:outline-transparent", "forced-colors:focus-visible:outline-[Highlight]");
+    expect(screen.getByRole("textbox")).toHaveClass("focus-visible:border-ring", "focus-visible:shadow-focus-edge", "focus-visible:outline-transparent", "forced-colors:focus-visible:outline-[Highlight]", "focus-visible:outline-offset-0");
   });
   it("aria-invalid takes the warn tone, also while focused", () => {
     render(<Field aria-label="x" aria-invalid="true" />);
@@ -99,6 +99,7 @@ describe("FIELD_FOCUS_WITHIN", () => {
     expect(FIELD_FOCUS_WITHIN).toContain("focus-within:shadow-focus-edge");
     expect(FIELD_FOCUS_WITHIN).toContain("focus-within:outline-transparent");
     expect(FIELD_FOCUS_WITHIN).toContain("forced-colors:focus-within:outline-[Highlight]");
+    expect(FIELD_FOCUS_WITHIN).toContain("focus-within:outline-offset-0");
     expect(FIELD_FOCUS_WITHIN).not.toContain("outline-ring");
     expect(FIELD_FOCUS_WITHIN).not.toContain("border-ring/45");
   });

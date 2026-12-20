@@ -317,6 +317,7 @@ test("forced colours: fields, selects and the composer box keep a visible outlin
     await tabTo(page, control);
     await expect(control, name).toHaveCSS("outline-style", "solid");
     await expect(control, name).toHaveCSS("outline-width", "2px");
+    await expect(control, name).toHaveCSS("outline-offset", "0px");
     await expect(control, name).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
   }
   await form.getByRole("button", { name: "Cancel" }).click();
@@ -326,5 +327,33 @@ test("forced colours: fields, selects and the composer box keep a visible outlin
   await tabTo(page, field);
   await expect(box).toHaveCSS("outline-style", "solid");
   await expect(box).toHaveCSS("outline-width", "2px");
+  await expect(box).toHaveCSS("outline-offset", "0px");
   await expect(box).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
 });
+
+// An active chat: the composer box and the Find bar field (Cmd/Ctrl+F) draw the same single ring; Find is 32px tall at the default text size.
+for (const theme of SCHEMES) {
+  test(`${theme}: in a task, the composer box and the Find field each draw one ring, and Find is 32px`, async ({ page }) => {
+    await installFakeBridge(page, { savedPreferences: true, theme });
+    await page.goto(MANAGED_ROUTE);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.locator('[data-task-action="new"]').first().click();
+    const composer = page.getByRole("textbox", { name: "Message to chela" });
+    await composer.fill("Plan my folder");
+    await composer.press("Enter");
+    await expect(page.getByText(REPLY)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+    const box = page.locator("form", { has: composer });
+    await tabTo(page, composer);
+    await expect(box).toHaveCSS("border-top-color", RING[theme]);
+    await expect.poll(() => shadow(box), { message: "task composer edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(box).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await page.keyboard.press("ControlOrMeta+f");
+    const find = page.getByRole("searchbox", { name: "Find text" });
+    await expect(find).toBeFocused();
+    await expect(find).toHaveCSS("border-top-color", RING[theme]);
+    await expect.poll(() => shadow(find), { message: "find edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(find).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await expect(find).toHaveCSS("height", "32px");
+  });
+}

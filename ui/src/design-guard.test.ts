@@ -148,9 +148,11 @@ export function rawFields(source: string): string[] {
       const tag = node.tagName.getText(file);
       if (tag === "textarea" || tag === "select") out.push(tag);
       if (tag === "input") {
+        // A spread can override `type`, so an input with any spread is never exempted by its literal type.
+        const spread = node.attributes.properties.some((p) => ts.isJsxSpreadAttribute(p));
         const type = node.attributes.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(file) === "type");
         const init = type && ts.isJsxAttribute(type) ? type.initializer : undefined;
-        if (!init || !ts.isStringLiteral(init) || !NON_TEXT.has(init.text)) out.push("input");
+        if (spread || !init || !ts.isStringLiteral(init) || !NON_TEXT.has(init.text)) out.push("input");
       }
     }
     ts.forEachChild(node, visit);
@@ -160,7 +162,9 @@ export function rawFields(source: string): string[] {
 }
 /** Leftovers that are not fields in a frame (a borderless command palette header, the composer textarea inside its box). Burn-down only. */
 const FIELD_BASELINE: string[] = ["layout/Composer.tsx::textarea", "layout/Palette.tsx::input"];
-const rawFound = files.filter((f) => !f.startsWith("ui/")).flatMap((f) => rawFields(readFileSync(resolve(src, f), "utf8")).map((tag) => `${f}::${tag}`));
+/** The only files allowed to render a raw field: the primitives themselves. */
+const FIELD_PRIMITIVES = ["ui/Field.tsx", "ui/Select.tsx"];
+const rawFound = files.filter((f) => !FIELD_PRIMITIVES.includes(f)).flatMap((f) => rawFields(readFileSync(resolve(src, f), "utf8")).map((tag) => `${f}::${tag}`));
 
 describe("design guard: text fields use the Field / Select primitives", () => {
   it("has no raw field outside the baseline (G-F1)", () => {
@@ -243,12 +247,15 @@ describe("design guard matcher", () => {
     ["<textarea\n rows={3}\n/>", ["textarea"]], ["<select>{o}</select>", ["select"]], // G-F7
     ['const s = "<input type=\\"text\\">"; // <textarea>', []], ["const a = <p>use an &lt;input&gt;</p>;", []], // G-F8
     ['<input onChange={(e) => f(e)} type="checkbox" />', []],
+    ['<input type="checkbox" {...{ type: "text" }} />', ["input"]], // a spread can override the type
+    ['<input {...rest} type="checkbox" />', ["input"]],
     ["<Field />", []], ["<Select />", []], ["<ComposerPrimitive.Input />", []], // G-F9
   ] as const)("reads raw fields: %s (G-F3..G-F9)", (code, expected) => {
     expect(rawFields(code)).toEqual(expected);
   });
-  it("never scans the primitives under ui/ (G-F10)", () => {
-    expect(rawFound.some((e) => e.startsWith("ui/"))).toBe(false);
+  it("exempts exactly the two primitive files, and scans every other file under ui/ (G-F10)", () => {
+    expect(rawFound.some((e) => FIELD_PRIMITIVES.some((f) => e.startsWith(`${f}::`)))).toBe(false);
+    expect(files.filter((f) => !FIELD_PRIMITIVES.includes(f) && f.startsWith("ui/")).length).toBeGreaterThan(0);
   });
   it("scans no test files and every other ts/tsx file (G6)", () => {
     expect(files.some((file) => /\.test\./.test(file))).toBe(false);
