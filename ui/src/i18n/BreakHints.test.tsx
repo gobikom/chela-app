@@ -23,3 +23,9 @@ it("emits a single inline <span> so hints stay in inline flow inside flex/grid p
     expect(host.firstElementChild?.tagName).toBe("SPAN");
   }
 });
+
+it("renders the accounting preset description with one <wbr> and no ZWSP in the text (#420)", () => {
+  const { container } = render(<p><BreakHints text={th["bots.preset.accounting.desc"]} /></p>);
+  expect(container.textContent).toBe("สรุปใบเสร็จ ใบกำกับภาษี ทำตารางรายรับ-รายจ่าย");
+  expect(container.querySelectorAll("wbr")).toHaveLength(1);
+});
