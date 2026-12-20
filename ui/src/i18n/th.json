@@ -720,7 +720,7 @@
   "bots.preset.blank.title": "เริ่มจากว่าง",
   "bots.preset.blank.desc": "กรอกเองทุกช่อง",
   "bots.preset.accounting.title": "บอท\u200bบัญชี",
-  "bots.preset.accounting.desc": "สรุปใบเสร็จ ใบกำกับภาษี ทำตารางรายรับ-รายจ่าย",
+  "bots.preset.accounting.desc": "สรุปใบเสร็จ ใบกำกับภาษี ทำ\u200bตารางรายรับ-รายจ่าย",
   "bots.preset.accounting.example": "เช่น “สรุปใบเสร็จเดือนนี้เป็นตาราง”",
   "bots.preset.accounting.name": "บอทบัญชี",
   "bots.preset.accounting.role": "อ่านใบเสร็จ ใบกำกับภาษี และรายการเดินบัญชีในโฟลเดอร์นี้ แล้วสรุปเป็นตารางรายรับ-รายจ่ายที่อ่านง่าย บันทึกเป็นไฟล์ใหม่ในโฟลเดอร์นี้",

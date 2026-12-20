@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { Icon } from "../ui/icons";
 import { useSection } from "./AppShell";
 import { usePreferences } from "./preferences";
+import { Notice } from "../ui/Notice";
 
 /**
  * Shows the Settings save-failure line on every other screen, so a failed save from the command palette is not silent.
@@ -26,12 +26,8 @@ export function PreferenceSaveNotice() {
   if (!preferences?.available) return null;
   const show = failed && !inSettings;
   const message = t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved");
-  const text = <>
-    <span className="mt-0.5"><Icon name="alert" size={16} /></span>
-    <span className="min-w-0 [overflow-wrap:anywhere]">{message}</span>
-  </>;
   return (<>
     <p role="status" className="sr-only">{show && !announcedInSettings.current ? message : ""}</p>
-    {show && <p className="flex shrink-0 items-start gap-2.5 border-b border-line bg-warn/[.12] px-5 py-1.5 text-13 text-warn">{text}</p>}
+    {show && <Notice as="p" shape="strip">{message}</Notice>}
   </>);
 }
