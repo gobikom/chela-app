@@ -768,18 +768,22 @@ it("round 2: a refused language with a host that holds none goes back to English
   expect(localStorage.getItem("lang")).toBe("ja"); // an edit that never left the app does not block caching
 });
 
-it("the language cache is written by an accepted save, and by no snapshot while a lost result is unsettled", async () => {
+it("the language cache waits while a lost result is unsettled, and follows a clean snapshot once the first snapshot after it has settled", async () => {
   const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
   const { rerender } = render(probe(save));
   await go("Language fixture");
-  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
-  await waitFor(() => expect(i18n.language).toBe("th"));
+  // Unknown, and no snapshot after it yet: a snapshot of the old link must not reach the cache.
+  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, outcome: "unknown", snapshotSeq: 1, preferencesUnknownAt: 1 }));
   expect(localStorage.getItem("lang")).toBeNull();
-  await go("Size fixture");
-  rerender(probe(save, { preferences: { ...HOST, language: "th", textSize: "l" }, outcome: "accepted", snapshotSeq: 3, preferencesUnknownAt: 1 }));
-  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, outcome: "accepted", snapshotSeq: 4, preferencesUnknownAt: 1 }));
+  // The first snapshot after it settles the controls (the host's language is shown) and the cache follows it.
+  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
   await waitFor(() => expect(i18n.language).toBe("ja"));
-  expect(localStorage.getItem("lang")).toBe("ja"); // clean again after an accepted save
+  expect(localStorage.getItem("lang")).toBe("ja");
+  // A later clean snapshot caches too, with no accepted save in between.
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 3, preferencesUnknownAt: 1 }));
+  await waitFor(() => expect(i18n.language).toBe("th"));
+  expect(localStorage.getItem("lang")).toBe("th");
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible(); // the line itself stays until an accepted save
 });
 
 it("I2: a lost result delivered together with its follow-up snapshot already follows that snapshot", async () => {

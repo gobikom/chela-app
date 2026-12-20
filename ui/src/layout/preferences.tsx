@@ -89,8 +89,8 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
   const sent = useRef<Set<Control> | null>(null);
   // The language the write in flight carried: cached once the host accepted it.
   const sentLanguage = useRef<PreferenceLanguage | null>(null);
-  // A save ended `unknown` and no save was accepted since: the host may or may not hold it, so no snapshot may reach the
-  // language cache (only an accepted save does).
+  // A save ended `unknown` and the first snapshot after it has not arrived: the snapshot of the old link may or may not
+  // hold it, so it must not reach the language cache. An accepted save or that settling snapshot ends it.
   const unknownOutstanding = useRef(false);
   // A save that ended `unknown`: its controls keep their values until the first snapshot after it (`at`), then follow it.
   const lost = useRef<{ controls: Set<Control>; at: number } | null>(null);
@@ -231,6 +231,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     const held = lost.current;
     if (!held || !preferences || snapshots <= held.at) return;
     lost.current = null;
+    unknownOutstanding.current = false; // settled: the snapshot fill may cache again (the line itself stays until an accepted save)
     undo(held.controls);
   }, [snapshots, preferences, undo]);
   // Send what waited behind a create, close or earlier save (latest wins).
