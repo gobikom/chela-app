@@ -139,20 +139,33 @@ test("model select by real keyboard: Tab onto it, type-ahead picks a model, the 
     probe.remove();
     void muted;
     return {
-      outlineStyle: style.outlineStyle,
-      outlineWidth: parseFloat(style.outlineWidth),
-      ring: ratio(rgb(style.outlineColor), card),
-      border: ratio(rgb(style.borderTopColor), card),
+      outlineColor: style.outlineColor,
+      shadow: style.boxShadow,
+      ring: ratio(rgb(style.borderTopColor), card),
+      card,
       chevron: ratio(chevron, fill),
       text: ratio(rgb(style.color), fill),
     };
   });
-  expect(ratios.outlineStyle).not.toBe("none");
-  expect(ratios.outlineWidth).toBeGreaterThanOrEqual(2);
-  expect(ratios.ring, "focus ring").toBeGreaterThanOrEqual(3);
-  expect(ratios.border, "select border").toBeGreaterThanOrEqual(3);
+  // #375 PR3: the focus indicator is the border turned ring plus a 1px edge; the authored outline is transparent (forced colors repaints it).
+  expect(ratios.outlineColor).toBe("rgba(0, 0, 0, 0)");
+  expect(ratios.shadow).toMatch(/0px 0px 0px 1px(?! inset)/);
+  expect(ratios.ring, "focus border").toBeGreaterThanOrEqual(3);
   expect(ratios.chevron, "chevron").toBeGreaterThanOrEqual(3);
   expect(ratios.text, "value text").toBeGreaterThanOrEqual(4.5);
+  // Rest border once focus has moved on (blur is a DOM state, not a wait).
+  await select.blur();
+  await expect(select).not.toBeFocused();
+  const rest = await select.evaluate((el, card) => {
+    const lum = (rgb: number[]) => {
+      const [r, g, b] = rgb.map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const border = (getComputedStyle(el).borderTopColor.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
+    const [hi, lo] = [lum(border), lum(card)].sort((x, y) => y - x);
+    return (hi! + 0.05) / (lo! + 0.05);
+  }, ratios.card);
+  expect(rest, "select border").toBeGreaterThanOrEqual(3);
 });
 
 test("rule 21: free text from chela on a failed turn never reaches the AI services page", async ({ page }) => {

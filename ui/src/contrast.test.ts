@@ -207,6 +207,16 @@ const CHIPS = [
   "thin|ctl|bg|disabled primary fill vs the page (reported)",
   "thin|ctl|card|disabled primary fill vs a card (reported)",
   "t|dim|raised|disabled ghost / icon label",
+  // PR3 additions: Field / Select. Focus = border ring + 1px ring edge; aria-invalid = warn border (+ warn edge when focused).
+  "u|warn|card>ctl|invalid field border vs its own fill",
+  "u|warn|raised|invalid field border / warn edge vs a dialog or popover",
+  "u|warn|card|invalid field border vs a card",
+  "u|warn|bg|invalid field border vs the page",
+  "u|warn|panel|invalid field border vs a panel",
+  "t|warn|raised|field error text in a dialog",
+  "u|ring|raised>ctl|field focus border vs its own fill (dialog)",
+  "u|ring|raised|field focus edge vs a dialog or popover",
+  "u|control|raised>ctl|field rest border vs its own fill (popover)",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 
