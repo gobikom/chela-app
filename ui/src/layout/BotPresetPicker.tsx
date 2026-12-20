@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { BreakHints } from "../i18n/BreakHints";
 import { BOT_PRESET_EMOJI, BOT_PRESET_IDS, presetDraft } from "../bots/presets";
 import { Icon } from "../ui/icons";
 import type { BotPresetDraft } from "./BotForm";
@@ -55,23 +56,23 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-sub`} data-bot-presets onKeyDown={onKeyDown}
         className="max-h-[calc(100vh-70px)] w-full max-w-[720px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
-          <h2 id={`${id}-title`} className="text-lg font-semibold">{t("bots.preset_title")}</h2>
+          <h2 id={`${id}-title`} className="text-lg font-semibold"><BreakHints text={t("bots.preset_title")} /></h2>
           <IconButton aria-label={t("shortcuts.close")} onClick={onCancel}>
             <Icon name="x" />
           </IconButton>
         </div>
         <div className="flex flex-col gap-3.5 px-4 py-4">
           <p id={`${id}-sub`} className="m-0 text-13 text-text2">{t("bots.preset_subtitle")}</p>
-          {blocked !== null && <p role="status" className="m-0 text-13 text-warn" data-bot-blocked>{t(blocked)}</p>}
+          {blocked !== null && <p role="status" className="m-0 text-13 text-warn" data-bot-blocked><BreakHints text={t(blocked)} /></p>}
           <ul role="list" aria-label={t("bots.preset_group")} className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 min-[420px]:grid-cols-2 min-[640px]:grid-cols-3">
             {BOT_PRESET_IDS.map((preset) => (
               <li key={preset} className="flex">
                 <button type="button" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
                   aria-labelledby={`${id}-${preset}-t`} aria-describedby={`${id}-${preset}-d ${id}-${preset}-e`}>
                   <span aria-hidden="true" className="text-2xl leading-none">{BOT_PRESET_EMOJI[preset]}</span>
-                  <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg">{t(`bots.preset.${preset}.title`)}</span>
-                  <span id={`${id}-${preset}-d`} className="text-13 text-text2">{t(`bots.preset.${preset}.desc`)}</span>
-                  <span id={`${id}-${preset}-e`} className="text-13 text-accent-t">{t(`bots.preset.${preset}.example`)}</span>
+                  <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg"><BreakHints text={t(`bots.preset.${preset}.title`)} /></span>
+                  <span id={`${id}-${preset}-d`} className="text-13 text-text2"><BreakHints text={t(`bots.preset.${preset}.desc`)} /></span>
+                  <span id={`${id}-${preset}-e`} className="text-13 text-accent-t"><BreakHints text={t(`bots.preset.${preset}.example`)} /></span>
                 </button>
               </li>
             ))}

@@ -31,7 +31,9 @@ it.each(Object.entries(LOCALES))("P1: %s has every chrome and card key, and the 
   for (const key of ["preset_title", "preset_subtitle", "back", "preset_group", "preset.blank.title", "preset.blank.desc"]) expect(resources[`bots.${key}`]?.trim()).toBeTruthy();
   for (const id of BOT_PRESET_IDS) {
     for (const field of ["title", "desc", "example", "name", "role", "personality", "rules"]) expect(resources[`bots.preset.${id}.${field}`]?.trim()).toBeTruthy();
-    expect(resources[`bots.preset.${id}.name`]).toBe(resources[`bots.preset.${id}.title`]);
+    // The Thai title may carry U+200B line-break hints (#407); the saved name never does.
+    expect(resources[`bots.preset.${id}.name`]).toBe(resources[`bots.preset.${id}.title`]?.replaceAll("\u200b", ""));
+    expect(resources[`bots.preset.${id}.name`]).not.toContain("\u200b");
   }
 });
 

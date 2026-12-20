@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { BreakHints } from "../i18n/BreakHints";
 import { BOT_LIMIT, spoofable, type Bot, type Revision } from "../bridge/management";
 import { unsafeName } from "./drawable";
 import { basename } from "./folder";
@@ -42,12 +43,12 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
         <h2 id="home-bots-title" className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("bots.title")}</h2>
         {!full && (
           <Button variant="secondary" size="sm" data-bot-new aria-disabled={!canNew || undefined} onClick={(event) => { if (canNew) onNew(event.currentTarget); }}>
-            {t("bots.new")}
+            <BreakHints text={t("bots.new")} />
           </Button>
         )}
       </div>
-      {!usable && <p id="home-bots-unavailable" role="status" data-bots-unavailable className="m-0 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn">{t("bots.unavailable")}</p>}
-      {full && <p className="m-0 text-xs text-muted">{t("bots.limit")}</p>}
+      {!usable && <p id="home-bots-unavailable" role="status" data-bots-unavailable className="m-0 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn"><BreakHints text={t("bots.unavailable")} /></p>}
+      {full && <p className="m-0 text-xs text-muted"><BreakHints text={t("bots.limit")} /></p>}
       <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-2.5 p-0">
         {bots.map((bot) => (
           <BotCard key={bot.id} bot={bot} selected={bot.id === selectedId} usable={usable} busy={busy}
@@ -57,7 +58,7 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
           <li className="flex">
             <button type="button" data-bot-new-card aria-disabled={!canNew || undefined} onClick={(event) => { if (canNew) onNew(event.currentTarget); }}
               className={`flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line-subtle bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:text-dim focus-visible:border-solid ${FOCUS_EDGE}`}>
-              + {t("bots.new_card")}
+              <BreakHints text={`+ ${t("bots.new_card")}`} />
             </button>
           </li>
         )}
@@ -94,7 +95,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revi
   }, [panel]);
   const label = t("bots.menu", { name });
   const item = (text: string, action: () => void) => (
-    <button type="button" role="menuitem" tabIndex={-1} className={`${control} px-3 py-2 text-start`} onClick={action}>{text}</button>
+    <button type="button" role="menuitem" tabIndex={-1} className={`${control} px-3 py-2 text-start`} onClick={action}><BreakHints text={text} /></button>
   );
   return (
     <li ref={root} data-bot={bot.id} className="relative flex">
@@ -135,11 +136,11 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revi
               </>
             ) : (
               <>
-                <p role="alert" className="m-0 px-3 py-2 text-13">{t("bots.remove_confirm")}</p>
-                {blocked !== null && <p id={reasonId} className="m-0 px-3 py-2 text-13 text-warn" data-bot-remove-blocked>{t(blocked)}</p>}
+                <p role="alert" className="m-0 px-3 py-2 text-13"><BreakHints text={t("bots.remove_confirm")} /></p>
+                {blocked !== null && <p id={reasonId} className="m-0 px-3 py-2 text-13 text-warn" data-bot-remove-blocked><BreakHints text={t(blocked)} /></p>}
                 <button type="button" data-bot-remove-yes aria-disabled={blocked !== null || undefined} aria-describedby={blocked !== null ? reasonId : undefined}
                   className={`${control} px-3 py-2 text-start text-warn aria-disabled:cursor-not-allowed aria-disabled:opacity-60`}
-                  onClick={() => { if (blocked !== null) return; setPanel(null); onRemove(base.current); }}>{t("bots.remove_yes")}</button>
+                  onClick={() => { if (blocked !== null) return; setPanel(null); onRemove(base.current); }}><BreakHints text={t("bots.remove_yes")} /></button>
                 <button type="button" className={`${control} px-3 py-2 text-start`} onClick={close}>{t("bots.cancel")}</button>
               </>
             )}
