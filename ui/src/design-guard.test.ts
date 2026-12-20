@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // #375 design guardrail. In non-test ui/src files outside the primitives (ui/src/ui/), no class string may hold:
@@ -7,53 +8,23 @@ import { describe, expect, it } from "vitest";
 //   (d) the accent cyan used as an indicator (text / border / outline / ring / ... -accent, before:/after:bg-accent,
 //       hsl(var(--accent))). Accent is a fill only (bg-accent + text-accent-fg, or /[.08-.12] tints); everything else
 //       is --ring (indicators, focus) or --accent-t (text): the cyan is 1.8:1 on white.
-// Only string / template literals are read (comments and plain data are not), and each class token is judged whole.
+// Only string / template literals are read (via the TypeScript parser; comments and JSX text are not), and each class token is judged whole.
 // Existing offenders are listed one by one in DESIGN_GUARD_BASELINE ("file::token", repeated per use). The list is exact:
 // a violation not in it fails, and an entry no longer in the source fails too ("remove it"), so a swap cannot hide.
 
 type Literal = { text: string; pos: number };
 
-/** String and template literal bodies (with `${}` expressions scanned as code), skipping comments. */
+/** String and template literal text, read with the TypeScript parser (comments, JSX text and apostrophes never count). */
 export function literals(src: string): Literal[] {
   const out: Literal[] = [];
-  const code = (i: number, until: string | null): number => {
-    let depth = 0;
-    while (i < src.length) {
-      const c = src[i]!;
-      if (c === "/" && src[i + 1] === "/" && src[i - 1] !== ":") { while (i < src.length && src[i] !== "\n") i++; continue; }
-      if (c === "/" && src[i + 1] === "*") { const end = src.indexOf("*/", i + 2); i = end < 0 ? src.length : end + 2; continue; }
-      if (c === '"' || c === "'") {
-        const start = ++i;
-        while (i < src.length && src[i] !== c && src[i] !== "\n") i += src[i] === "\\" ? 2 : 1;
-        out.push({ text: src.slice(start, i), pos: start });
-        i++;
-        continue;
-      }
-      if (c === "`") { i = template(i + 1); continue; }
-      if (until !== null) {
-        if (c === "{") depth++;
-        else if (c === "}" && depth-- === 0) return i + 1;
-      }
-      i++;
+  const file = ts.createSourceFile("guard.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const visit = (node: ts.Node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+      out.push({ text: node.text, pos: node.getStart(file) });
     }
-    return i;
+    ts.forEachChild(node, visit);
   };
-  const template = (i: number): number => {
-    let start = i;
-    while (i < src.length && src[i] !== "`") {
-      if (src[i] === "\\") { i += 2; continue; }
-      if (src[i] === "$" && src[i + 1] === "{") {
-        out.push({ text: src.slice(start, i), pos: start });
-        i = code(i + 2, "}");
-        start = i;
-        continue;
-      }
-      i++;
-    }
-    out.push({ text: src.slice(start, i), pos: start });
-    return i + 1;
-  };
-  code(0, null);
+  visit(file);
   return out;
 }
 
@@ -79,7 +50,7 @@ type Arm = "radius" | "padding" | "colour" | "accent";
 /** The banned arm a class token falls under, if any. Primitives skip (a) to (c). */
 export function armOf(token: string, primitive: boolean): Arm | null {
   const all = parts(token);
-  const utility = all[all.length - 1]!;
+  const utility = all[all.length - 1]!.replace(/^!/, ""); // Tailwind's important modifier
   const variants = all.slice(0, -1);
   if (ACCENT_UTILITY.test(utility)) return "accent";
   if (/^bg-accent(?:\/.+)?$/.test(utility) && variants.some((v) => v === "before" || v === "after")) return "accent";
@@ -194,6 +165,17 @@ describe("design guard matcher", () => {
     ['"border-ring text-accent-t outline-ring"', "ring and accent-t"],
     ["const x = `a ${cond ? \"b\" : \"c\"} d`;", "a template with a nested expression"],
   ])("allows %s (%s)", (text) => expect(flagged(text)).toEqual([]));
+  it.each([
+    ['"!rounded-[7px]"', ["!rounded-[7px]"]],
+    ['"!px-[9px]"', ["!px-[9px]"]],
+    ['"hover:!text-accent"', ["hover:!text-accent"]],
+    ['"before:!bg-accent"', ["before:!bg-accent"]],
+    ['"!bg-accent !text-accent-fg"', []],
+  ])("sees through the important modifier: %s", (text, tokens) => expect(flagged(text)).toEqual(tokens));
+  it("reads multiline class strings and template text, and ignores apostrophes in JSX text", () => {
+    expect(flagged("const a = (\n  <p className={`flex\n    rounded-[7px]\n    ${x}`}>Don't px-[3px] // text-accent</p>\n);")).toEqual(["rounded-[7px]"]);
+    expect(flagged('const b = <p title="it\'s">{x ? "p-[2px]" : "ok"} it\'s <b className="text-accent" /></p>;')).toEqual(["p-[2px]", "text-accent"]);
+  });
   it("reads a template's expressions as code and its text as classes", () => {
     expect(flagged("`flex ${on ? 'px-[3px]' : ''} rounded-[2px]`")).toEqual(["px-[3px]", "rounded-[2px]"]);
   });
