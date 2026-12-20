@@ -96,7 +96,7 @@ it("applies local appearance immediately, saves it, and undoes a denied change w
   await go("Size fixture");
   expect(html).toHaveAttribute("data-text-size", "s");
   expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "dark", textSize: "s", notifications: null }, undefined);
-  rerender(tree(host, "accepted"));
+  rerender(tree({ ...host, textSize: "s" }, "accepted")); // the host holds the accepted value in the snapshot with its result
   expect(html).toHaveAttribute("data-theme", "dark");
   expect(html).toHaveAttribute("data-text-size", "s");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
@@ -302,7 +302,7 @@ it("shows settings.remembered with preferences", async () => {
 });
 
 it("shows not_saved after a denied save (polite status, no task status line) and clears it when a later save is accepted", async () => {
-  const { management } = setup();
+  const { management, snapshot } = setup();
   await go("Settings");
   await tab("Safety");
   const u = userEvent.setup();
@@ -313,13 +313,14 @@ it("shows not_saved after a denied save (polite status, no task status line) and
   expect(document.body).not.toHaveTextContent(en["tabs.manager.denied"]);
   expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked(); // undone
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  snapshot({ ...NONE, sandbox: "read-only" }); // the host's snapshot after the accepted write holds it
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
   expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
 });
 
 it("a stale refusal shows the host value again, says so once, and sends nothing more (#369)", async () => {
-  const { management } = setup({ ...NONE, sandbox: "workspace-write" });
+  const { management, snapshot } = setup({ ...NONE, sandbox: "workspace-write" });
   await go("Settings");
   await tab("Safety");
   const u = userEvent.setup();
@@ -332,6 +333,7 @@ it("a stale refusal shows the host value again, says so once, and sends nothing 
   expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked(); // the host's value
   expect(saves(management)).toHaveLength(1); // dropped, not resent
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  snapshot({ ...NONE, sandbox: "read-only" });
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.stale"])).toBeNull();
   expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
@@ -795,7 +797,7 @@ it("round 3: an accepted save caches the language its payload carried, whichever
   save.mockReturnValue("sent");
   // The language save's result is lost, and the snapshot after it already holds the language.
   rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
-  await waitFor(() => expect(save).toHaveBeenCalledTimes(4)); // the queued size edit goes out, carrying the snapshot's language
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2)); // the queued size edit waited for the first result, then goes out carrying the snapshot's language
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ language: "th", textSize: "l" }), undefined);
   localStorage.clear(); // whatever the snapshot fill did meanwhile: the accepted save below is what must leave the cache right
   rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: null, snapshotSeq: 2, saving: true }));
@@ -865,4 +867,237 @@ it("I3: a queued edit that fails offline after the link dropped does not replace
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
   expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked(); // the queued edit itself is undone
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // the lost one waits for the host's word
+});
+
+// ---- Bundle B follow-ups (#394 #396 #398 #400 #405 #411) ----
+
+const R2 = "0000000000000002";
+const modelBox = () => screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ });
+
+it("an earlier accepted choice follows the host again and is not resent by an unrelated save (#400)", async () => {
+  const { management, snapshot } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  answer(management, "accepted");
+  snapshot({ ...NONE, theme: "dark", text_size: "m" }, R2); // the host changed it elsewhere
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  expect(saves(management).at(-1)).toMatchObject({ theme: "dark", text_size: "l" });
+});
+
+it("a control changed again after the send keeps its newer value when the first save is accepted (#400)", async () => {
+  const { management, snapshot } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  await u.click(screen.getByRole("radio", { name: "Dark" })); // queued behind the first save
+  answer(management, "accepted");
+  snapshot({ ...NONE, theme: "light", text_size: "m" }, R2);
+  expect(saves(management)).toHaveLength(2);
+  expect(saves(management)[1]).toMatchObject({ theme: "dark" });
+});
+
+it("an accepted model or Safety pick follows the host, and an unrelated save carries the host's value (#400)", async () => {
+  const { management, snapshot } = setup({ ...NONE, model: CLAUDE.id, sandbox: "workspace-write" });
+  management.manual = true;
+  await go("Settings");
+  const u = userEvent.setup();
+  await tab("AI services");
+  await u.selectOptions(modelBox(), GPT.id);
+  answer(management, "accepted");
+  await tab("Safety");
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  expect(saves(management)).toHaveLength(1); // waits for the snapshot after the result
+  snapshot({ ...NONE, model: GPT.id, sandbox: "workspace-write" }, R2);
+  expect(saves(management)).toHaveLength(2);
+  answer(management, "accepted");
+  snapshot({ ...NONE, model: CLAUDE.id, sandbox: "read-only" }, "0000000000000003"); // the host moved the model on
+  await tab("Language & display");
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  expect(saves(management).at(-1)).toMatchObject({ model: CLAUDE.id, sandbox: "read-only", text_size: "l" });
+});
+
+it("a preference change made while a bots save is out is sent when the bots save settles (#398)", () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>;
+  }
+  const R1 = "0000000000000001" as Revision;
+  const R3 = "0000000000000003" as Revision;
+  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const save = vi.fn((_: unknown, base: Revision | null | undefined) => (base === R1 ? "busy" : "sent") as "busy" | "sent");
+  const tree = (revision: Revision, savingBots: boolean) => (
+    <PreferencesProvider preferences={host} revision={revision} saving={false} savingBots={savingBots} inFlight={false} outcome={null} save={save}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(R1, true));
+  act(() => screen.getByRole("button", { name: "Light fixture" }).click());
+  expect(save).toHaveBeenCalledTimes(1);
+  rerender(tree(R3, false));
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "light" }), R3);
+});
+
+it("a model the catalog dropped before it was saved is said with the fixed model-gone line (#394)", async () => {
+  const { management } = setup();
+  management.manual = true;
+  await go("Settings");
+  await tab("AI services");
+  await userEvent.setup().selectOptions(modelBox(), GPT.id);
+  expect(saves(management)).toHaveLength(1);
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
+    models: [CLAUDE], default_model: CLAUDE.id, preferences: wire(NONE), preferences_revision: R2,
+  }));
+  expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
+  expect(screen.queryByText(/gpt-6\.2/)).toBeNull(); // fixed text: no model id (rule #21)
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
+    models: [CLAUDE, GPT], default_model: CLAUDE.id, preferences: wire(NONE), preferences_revision: "0000000000000003",
+  }));
+  await userEvent.setup().selectOptions(modelBox(), GPT.id);
+  expect(screen.queryByText(en["ai.saved_model_gone"])).toBeNull(); // picking again clears it
+});
+
+it("no model-gone line when the pick was accepted before the catalog dropped it (#394)", async () => {
+  const { management, snapshot } = setup();
+  management.manual = true;
+  await go("Settings");
+  await tab("AI services");
+  const u = userEvent.setup();
+  await u.selectOptions(modelBox(), GPT.id);
+  answer(management, "accepted");
+  snapshot({ ...NONE, model: GPT.id }, R2); // the snapshot after the result holds the pick
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true,
+    models: [CLAUDE], default_model: CLAUDE.id, preferences: wire(NONE), preferences_revision: "0000000000000003",
+  }));
+  expect(screen.queryByText(en["ai.saved_model_gone"])).toBeNull();
+});
+
+// Characterization pins: already fixed by #395/#422, green on arrival.
+it("pin (#405): a denied model save puts the host's model back for the next task", async () => {
+  const { management } = setup({ ...NONE, model: CLAUDE.id });
+  const u = userEvent.setup();
+  await go("Settings");
+  await tab("AI services");
+  await u.selectOptions(modelBox(), GPT.id);
+  answer(management, "denied");
+  expect(modelBox()).toHaveValue(CLAUDE.id);
+  await u.click(plusButton());
+  expect(screen.getByRole("button", { name: "Model: claude-sonnet-5, Claude (Claude Code)" })).toBeVisible();
+});
+
+it("pin (#405): a Safety pick that was refused, or made offline, is put back", async () => {
+  const { management } = setup({ ...NONE, sandbox: "workspace-write" });
+  const u = userEvent.setup();
+  await go("Settings");
+  await tab("Safety");
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  answer(management, "denied");
+  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
+  act(() => management.close());
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
+});
+
+it("pin (#396): a save queued behind a create is undone with the not-saved line when the link drops", async () => {
+  const { management } = setup({ ...NONE, theme: "dark" });
+  const u = userEvent.setup();
+  await u.click(plusButton());
+  await u.type(screen.getByRole("textbox", { name: "Message to chela" }), "Tidy this folder");
+  await u.click(screen.getByRole("button", { name: "Send" }));
+  await go("Settings");
+  await tab("Language & display");
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  expect(saves(management)).toHaveLength(0);
+  act(() => management.close());
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
+  expect(saves(management)).toHaveLength(0);
+});
+
+// ---- Round 1 review: effects bound to the write that carries them (#400) ----
+
+function Controls() {
+  const prefs = usePreferences()!;
+  return <>
+    <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>
+    <button onClick={() => prefs.change({ textSize: "l" })}>Large fixture</button>
+    <button onClick={() => prefs.change({ theme: "system" })}>System fixture</button>
+    <output data-testid="theme">{prefs.theme}</output>
+  </>;
+}
+const hostPrefs: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: "m", notifications: null, modelReset: false, firstRun: false };
+
+it("an accepted save does not roll back when the link drops before its snapshot; the reconnect snapshot releases it (#400)", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number, resultAt?: number) => (
+    <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} preferencesResultAt={resultAt} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(hostPrefs, null, 1));
+  await go("Light fixture");
+  rerender(tree(hostPrefs, "accepted", 1, 1)); // accepted, published on the close with the OLD snapshot
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  rerender(tree({ ...hostPrefs, theme: "system" }, "accepted", 2, 1)); // the reconnect snapshot is the fresh one
+  expect(screen.getByTestId("theme")).toHaveTextContent("system");
+});
+
+it("a second save waits until the first save's result has been consumed (#400 round 1)", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null) => (
+    <PreferencesProvider preferences={preferences} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(hostPrefs, null));
+  await go("Light fixture");
+  await go("Large fixture"); // the manager would allow it, but the first result has not been handled yet
+  expect(save).toHaveBeenCalledTimes(1);
+  rerender(tree({ ...hostPrefs, theme: "light" }, "accepted"));
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "light", textSize: "l" }), undefined);
+});
+
+it("a queued edit goes out from the values the lost result's snapshot reconciled, not from the lost pick (#400 round 2)", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const tree = (outcome: PreferenceOutcome | null, snapshotSeq: number) => (
+    <PreferencesProvider preferences={hostPrefs} snapshotSeq={snapshotSeq} preferencesUnknownAt={outcome === "unknown" ? 1 : undefined} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(null, 1));
+  await go("Light fixture");
+  await go("Large fixture"); // queued behind the Light save
+  rerender(tree("unknown", 2)); // the result is lost; the snapshot with it still says Dark
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "dark", textSize: "l" }), undefined);
+  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
+});
+
+it("a failed edit rolls back to the accepted value that is being held, not to the stale snapshot (#400 round 2)", async () => {
+  const save = vi.fn<() => "sent" | "offline">().mockReturnValueOnce("sent").mockReturnValue("offline");
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number, resultAt?: number) => (
+    <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} preferencesResultAt={resultAt} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(hostPrefs, null, 1));
+  await go("Light fixture");
+  await go("System fixture"); // queued behind Light
+  rerender(tree(hostPrefs, "accepted", 1, 1)); // Light accepted, the link closed before its snapshot; System goes out offline and is undone
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  rerender(tree({ ...hostPrefs, theme: "light" }, "accepted", 2, 1)); // the reconnect snapshot releases the hold
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
 });
