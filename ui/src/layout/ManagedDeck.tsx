@@ -636,7 +636,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
   // The id a New draft was last submitted with, per draft (`presetPick`): a retry after a denial reuses it, so a copy the host
-  // kept in memory is replaced rather than duplicated.
+  // already stored (a result that got lost) is replaced rather than duplicated.
   const submittedId = useRef<{ pick: number; id: string } | null>(null);
   const [botFormError, setBotFormError] = useState<string | null>(null);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
@@ -681,8 +681,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
     // A retry's id was already listed before it was sent: the host's explicit accept plus that same id in the snapshot is enough.
     const proven = (listed: Bot | undefined) => listed !== undefined && (pending.kind !== "new" || !pending.retry || botsOutcome === "accepted");
-    // #393: the link dropped before the result. The outcome is unknown, and no later snapshot can settle it (the host moves its list
-    // before the disk write), so it is never reported as saved or failed: the first snapshot after the drop only ends the wait.
+    // #393: the link dropped before the result. The outcome is unknown, and no later snapshot can settle it (the host now commits its list
+    // only after the disk write, but this deliberately never trusts a snapshot after a lost outcome), so it is never reported as saved or failed: the first snapshot after the drop only ends the wait.
     if (botsOutcome === "unknown") {
       const settled = botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt && bots !== null;
       // The notice goes where the person is looking: the form while it is open, otherwise Home (beside any bots.edit_gone).
@@ -692,11 +692,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       if (settled) setBotPending(null);
       return;
     }
-    // Every explicit rejection of a New (stale, denied, busy, invalid, offline...) is settled before any list is looked at: the host
-    // may still hold the bot in memory (after a failed disk write, or a first attempt), and a listed id is no sign this write landed. It settles at once, whatever the link did, with no snapshot to wait for.
+    // Every explicit rejection of a New (stale, denied, busy, invalid, offline...) is settled before any list is looked at: the host's
+    // list may already hold the bot from an earlier attempt (a retry), and a listed id is no sign this write landed. It settles at once, whatever the link did, with no snapshot to wait for.
     if (pending.kind === "new" && botsOutcome !== null && botsOutcome !== "accepted") {
       setBotPending(null);
-      if (pending.detached) setHomeError(key); else setBotFormError(key);
+      if (pending.detached) setRemoveNotice(key); else setBotFormError(key); // a closed form's failure is a bot-write notice on Home: the next bot write clears it, other Home errors stay
       return;
     }
     // The write's outcome reached the page before its snapshot (link drop): until a snapshot newer than that, a cached
@@ -727,8 +727,14 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     }
     if (botsOutcome === null) return;
     setBotPending(null);
-    // A closed form, or one whose bot is gone (said once, by `bots.edit_gone`), settles silently, a refusal included, and never closes a form opened since (#369).
-    if (pending.kind === "edit" && (pending.detached || (bots !== null && !bots.some((bot) => bot.id === pending.target.id)))) return;
+    // An edit whose bot is gone said so once already (`bots.edit_gone`), a refusal included.
+    if (pending.kind === "edit" && bots !== null && !bots.some((bot) => bot.id === pending.target.id)) return;
+    // A closed Edit never touches a form opened since (#369). A failure is said on Home, as for a closed New (#401); `stale`
+    // stays silent here (the owner's decision: a closed edit says nothing about a list that moved on).
+    if (pending.kind === "edit" && pending.detached) {
+      if (botsOutcome !== "accepted" && botsOutcome !== "stale") setRemoveNotice(key); // as for a closed New above
+      return;
+    }
     if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
     else if (botsOutcome !== "accepted") fail();
     else if (pending.kind === "edit") setBotForm(null);

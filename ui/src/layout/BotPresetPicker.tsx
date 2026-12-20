@@ -10,6 +10,8 @@ import { isTypingIme } from "./shortcuts";
 import { Button, FOCUS_EDGE } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 
+// The name is title + description + example (label-in-name, #413). The `{" "}` between the spans is invisible in the flex column,
+// but gives the visible text word breaks, so a checker comparing it with the name finds every word.
 const CARD = `flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h ${FOCUS_EDGE}`;
 
 /**
@@ -68,19 +70,19 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
             {BOT_PRESET_IDS.map((preset) => (
               <li key={preset} className="flex">
                 <button type="button" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
-                  aria-labelledby={`${id}-${preset}-t`} aria-describedby={`${id}-${preset}-d ${id}-${preset}-e`}>
+                  aria-labelledby={`${id}-${preset}-t ${id}-${preset}-d ${id}-${preset}-e`}>
                   <span aria-hidden="true" className="text-2xl leading-none">{BOT_PRESET_EMOJI[preset]}</span>
-                  <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg"><BreakHints text={t(`bots.preset.${preset}.title`)} /></span>
-                  <span id={`${id}-${preset}-d`} className="text-13 text-text2"><BreakHints text={t(`bots.preset.${preset}.desc`)} /></span>
+                  <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg"><BreakHints text={t(`bots.preset.${preset}.title`)} /></span>{" "}
+                  <span id={`${id}-${preset}-d`} className="text-13 text-text2"><BreakHints text={t(`bots.preset.${preset}.desc`)} /></span>{" "}
                   <span id={`${id}-${preset}-e`} className="text-13 text-accent-t"><BreakHints text={t(`bots.preset.${preset}.example`)} /></span>
                 </button>
               </li>
             ))}
             <li className="flex">
               <button type="button" data-preset="blank" onClick={() => onPick(null)} className={CARD}
-                aria-labelledby={`${id}-blank-t`} aria-describedby={`${id}-blank-d`}>
+                aria-labelledby={`${id}-blank-t ${id}-blank-d`}>
                 <span aria-hidden="true" className="grid size-6 place-items-center text-muted"><Icon name="plus" size={20} /></span>
-                <span id={`${id}-blank-t`} className="text-14 font-semibold text-fg">{t("bots.preset.blank.title")}</span>
+                <span id={`${id}-blank-t`} className="text-14 font-semibold text-fg">{t("bots.preset.blank.title")}</span>{" "}
                 <span id={`${id}-blank-d`} className="text-13 text-text2">{t("bots.preset.blank.desc")}</span>
               </button>
             </li>
