@@ -176,6 +176,10 @@ describe("design guard matcher", () => {
     expect(flagged("const a = (\n  <p className={`flex\n    rounded-[7px]\n    ${x}`}>Don't px-[3px] // text-accent</p>\n);")).toEqual(["rounded-[7px]"]);
     expect(flagged('const b = <p title="it\'s">{x ? "p-[2px]" : "ok"} it\'s <b className="text-accent" /></p>;')).toEqual(["p-[2px]", "text-accent"]);
   });
+  it("reads a multiline quoted className", () => {
+    expect(flagged('const c = <div className="flex\n    rounded-[7px]\n    text-accent" />;')).toEqual(["rounded-[7px]", "text-accent"]);
+    expect(flagged("const d = <div>Don't <span className=\"text-accent\" /></div>;")).toEqual(["text-accent"]);
+  });
   it("reads a template's expressions as code and its text as classes", () => {
     expect(flagged("`flex ${on ? 'px-[3px]' : ''} rounded-[2px]`")).toEqual(["px-[3px]", "rounded-[2px]"]);
   });
