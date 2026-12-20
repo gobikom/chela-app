@@ -73,6 +73,10 @@ export type ManagementState = {
   botsOutcome?: BotsOutcome | null;
   /** The `snapshotSeq` when the bots outcome became `unknown`; a later snapshot settles it (#393). */
   botsUnknownAt?: number;
+  /** The same for a preferences save: captured before the snapshot published with a wire `unknown` advances `snapshotSeq` (#393). */
+  preferencesUnknownAt?: number;
+  /** The `snapshotSeq` at the latest link drop; the first snapshot after it comes from the new link (#395). */
+  linkDropSeq?: number;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
@@ -168,6 +172,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     const botsOutcome = savingBots ? "unknown" : awaiting.bots ?? state.botsOutcome;
     // Read before `unsettle` clears `awaiting`: an outcome that reached the page without its snapshot is as of now (#393).
     const unsnapshotted = savingBots || awaiting.bots !== undefined;
+    const prefsUnknown = saving || awaiting.preferences === "unknown" || failure.preferenceOutcome === "unknown";
     pending = null;
     unsettle();
     const closed = {
@@ -175,6 +180,8 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       preferenceOutcome, botsOutcome, ...failure,
       // The unknown is as of the snapshots seen so far; the reconnect's first one settles it (#393).
       ...(unsnapshotted && { botsUnknownAt: state.snapshotSeq ?? 0 }),
+      ...(prefsUnknown && { preferencesUnknownAt: state.snapshotSeq ?? 0 }),
+      linkDropSeq: state.snapshotSeq ?? 0,
     };
     if (attempts >= MAX_ATTEMPTS) {
       publish({ status: "failed", ...closed });
@@ -252,6 +259,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
           ...(awaiting.preferences !== undefined && { saving: false, preferenceOutcome: awaiting.preferences }),
           ...(awaiting.bots !== undefined && { savingBots: false, botsOutcome: awaiting.bots }),
           ...(awaiting.bots === "unknown" && { botsUnknownAt: state.snapshotSeq ?? 0 }),
+          ...(awaiting.preferences === "unknown" && { preferencesUnknownAt: state.snapshotSeq ?? 0 }),
         };
         unsettle(); // `response` belongs to the command in flight, if any, and keeps running
         publish({
@@ -318,7 +326,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     if (savingBots) {
       publish({ savingBots: true, botsOutcome: null, botsUnknownAt: undefined });
     } else if (saving) {
-      publish({ saving: true, preferenceOutcome: null });
+      publish({ saving: true, preferenceOutcome: null, preferencesUnknownAt: undefined });
     } else {
       publish({ inFlight: true, pendingClose: command.type === "close" ? command.task : undefined, outcome: null, code: undefined });
     }
