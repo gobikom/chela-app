@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { buttonClasses } from "../ui/Button";
 import { TipButton } from "../ui/Tooltip";
 import { useSection } from "./AppShell";
 import { ContextChips } from "./FolderChip";
@@ -117,8 +118,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
           {!bot && <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />}
         </div>
         <TipButton type="submit" reason={reason} side="below-end" data-task-action="send"
-          className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-accent p-0 text-accent-fg hover:bg-accent-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
-          >
+          className={buttonClasses({ shape: "round" })}>
           <SendGlyph />
           <span className="sr-only">{t("home.send")}</span>
         </TipButton>
