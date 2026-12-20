@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
 
 // #376: a mouse click never leaves a focus ring on the chat log or on a task tab; a key press brings it back. WebKit (the
 // macOS app) is not available here, so the page is driven the way WebKit behaves: focus stays where it was while a pointer
@@ -199,7 +199,13 @@ for (const theme of SCHEMES) {
     const field = page.getByRole("textbox", { name: "Message to chela" });
     await field.fill("Plan my folder");
     await field.press("Enter");
-    await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+    const task = page.getByRole("tab", { name: /^Task 1/ });
+    await expect(task).toBeVisible();
+    // Go offline only once the first turn is over: a late turn_started would swap Send for Stop mid keyboard sequence.
+    await expect(page.getByText(REPLY)).toBeVisible();
+    await expect(task.locator('[data-state="run"]')).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
     await context.setOffline(true);
     await expect(page.locator("[data-offline-chip]")).toBeVisible();
     const send = page.getByRole("button", { name: "Send" });

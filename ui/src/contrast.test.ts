@@ -197,6 +197,12 @@ const CHIPS = [
   "u|ring|raised|disabled ghost / icon focus inset ring on a dialog",
   "u|ring|bg|disabled ghost / icon focus inset ring on the page",
   "t|muted|raised>ctl|disabled primary / secondary label on its ctl fill",
+  // The aria-disabled primary has a transparent border (the ctl fill shows through it), so its inset ring touches only the ctl fill.
+  "u|ring|card>ctl|disabled primary focus ring vs the fill under its border (card)",
+  "u|ring|panel>ctl|disabled primary focus ring vs the fill under its border (panel)",
+  "thin|ctl|raised|disabled primary fill vs a dialog (how visible the button is)",
+  "thin|ctl|bg|disabled primary fill vs the page",
+  "thin|ctl|card|disabled primary fill vs a card",
   "t|dim|raised|disabled ghost / icon label",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
