@@ -8,6 +8,7 @@ import en from "../i18n/en.json";
 import { BOT, BOT_TWO } from "../test/bots-app";
 import { FixtureSocket } from "../test/fixture-socket";
 import { ManagedDeck } from "./ManagedDeck";
+import { SafetyModeProvider } from "./safety";
 
 // #393 (bots side): an `unknown` outcome (the link dropped after the send) is not a failure; the next snapshot settles it.
 // Props-driven, so nothing here waits on reconnect timing.
@@ -146,4 +147,40 @@ it("#393: while a bot write is pending a second Remove is blocked and only one c
   expect(yes).toHaveAttribute("aria-disabled", "true");
   await user.click(yes);
   expect(saveBots).toHaveBeenCalledTimes(1);
+});
+
+it("#393: an accepted New that is absent from the first snapshot after the reconnect is dropped, no setup starts, and writes are not left blocked", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, { wrapper: ({ children }) => <SafetyModeProvider mode="choose">{children}</SafetyModeProvider> });
+  await user.click(document.querySelector<HTMLElement>("[data-bot-new]")!);
+  await user.click(within(dialog()).getByRole("button", { name: new RegExp(`^.*${en["bots.preset.blank.title"]}`) }));
+  await user.type(within(dialog()).getByRole("textbox", { name: /^Name/ }), "Fresh bot");
+  await user.type(within(dialog()).getByRole("textbox", { name: /^What it helps with/ }), "Sort receipts");
+  await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), "~/Fresh");
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  expect(saveBots).toHaveBeenCalledTimes(1);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, savingBots: true })} />);
+  // Accepted, then the link dropped before its snapshot: the snapshot after it is what says whether the bot is there.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "accepted", botsUnknownAt: 1 })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 2 })} />);
+  await user.keyboard("{Escape}");
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled");
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("#402: a Remove settling in the same render as the edited bot disappearing keeps bots.edit_gone", async () => {
+  const user = userEvent.setup();
+  const view = render(<ManagedDeck {...base()} />);
+  await remove(user);
+  dropped(view);
+  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [BOT_TWO], snapshotSeq: 2 })} />);
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
 });

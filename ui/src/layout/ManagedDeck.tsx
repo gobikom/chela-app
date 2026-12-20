@@ -684,7 +684,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         : sameBot(bots.find((bot) => bot.id === pending.target.id), pending.target);
       if (pending.kind !== "new" || !landed) {
         setBotPending(null);
-        if (pending.kind === "remove") setHomeError(landed ? null : "bots.save_failed");
+        // Only the Remove's own notice is cleared: another line (an edit closed because its bot went) stays.
+        if (pending.kind === "remove") setHomeError((now) => (landed ? (now === "bots.unconfirmed" ? null : now) : "bots.save_failed"));
         else if (!pending.detached) {
           if (landed) { setBotFormError(null); setBotForm(null); } else setBotFormError("bots.save_failed");
         }
@@ -693,9 +694,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       setBotFormError(null);
     }
     if (pending.kind === "new") {
+      // After a link drop an accepted outcome reaches the page before its snapshot: the first snapshot after the drop decides whether the bot is there.
+      const authoritative = botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt;
       if (pending.detached) {
         if (bots?.some((bot) => bot.id === pending.bot.id)) { setBotPending(null); setHomeError("bots.saved_later"); }
         else if (botsOutcome !== null && botsOutcome !== "accepted") { setBotPending(null); if (botsOutcome === "stale") setHomeError("bots.stale"); }
+        else if (botsOutcome === "accepted" && authoritative) setBotPending(null); // gone again (another lease): nothing to start
       } else if (bots?.some((bot) => bot.id === pending.bot.id)) {
         setBotPending(null);
         const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: pending.bot.name }) }, targetOf(pending.bot));
@@ -705,7 +709,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       } else if (botsOutcome !== null && botsOutcome !== "accepted") {
         setBotPending(null);
         fail();
-      }
+      } else if (botsOutcome === "accepted" && authoritative) setBotPending(null); // gone again (another lease): no setup
       return;
     }
     if (botsOutcome === null) return;

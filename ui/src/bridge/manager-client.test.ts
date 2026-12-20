@@ -789,3 +789,16 @@ it("#393: a wire `unknown` result is published with the snapshot that follows it
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ botsOutcome: "unknown", snapshotSeq: 2, botsUnknownAt: 1 }));
   manager.close();
 });
+
+it("#393: a wire `unknown` followed by a drop keeps its marker through the reconnect snapshot, and later bot writes go out", () => {
+  const { manager, socket, sockets, update } = fenced();
+  const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
+  manager.saveBots([bot], REV(101) as never);
+  socket.frame({ type: "result", operation: "bots", id: sentOf(socket, 0).request, disposition: "unknown" });
+  socket.close();
+  vi.advanceTimersByTime(1);
+  sockets[1]!.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready", botsOutcome: "unknown", snapshotSeq: 2, botsUnknownAt: 1 }));
+  expect(manager.saveBots([bot], REV(102) as never)).toBe("sent");
+  manager.close();
+});
