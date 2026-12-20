@@ -165,6 +165,9 @@ it("#393: an accepted New that is absent from the first snapshot after the recon
   // Accepted, then the link dropped before its snapshot: the snapshot after it is what says whether the bot is there.
   view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "accepted", botsUnknownAt: 1 })} />);
   view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 2 })} />);
+  // The draft stays and the form says why setup did not start.
+  expect(within(dialog()).getByText(en["bots.setup_gone"])).toBeVisible();
+  expect(within(dialog()).getByRole("textbox", { name: /^Name/ })).toHaveValue("Fresh bot");
   await user.keyboard("{Escape}");
   await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
   await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
@@ -291,4 +294,32 @@ it("#393: on the normal path setup for a New also uses the bot as the snapshot l
   expect(prompt).toContain("Name: Renamed bot");
   expect(prompt).toContain("Emoji: 📣");
   expect(prompt).not.toContain("Fresh bot");
+});
+
+it("#393: a New refused as stale whose link then dropped before the snapshot is settled at once: draft kept, bots.stale inline, writes unblocked", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  await createNew(user, view, saveBots, create);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "stale", botsUnknownAt: 1 })} />);
+  expect(within(dialog()).getByText(en["bots.stale"])).toBeVisible();
+  expect(within(dialog()).getByRole("textbox", { name: /^Name/ })).toHaveValue("Fresh bot");
+  expect(create).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "stale", botsUnknownAt: 1, snapshotSeq: 2 })} />);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled");
+});
+
+it("#393: a closed New refused as stale whose link dropped before the snapshot says bots.stale on Home", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  await createNew(user, view, saveBots, create);
+  await user.keyboard("{Escape}");
+  view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "stale", botsUnknownAt: 1 })} />);
+  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
 });
