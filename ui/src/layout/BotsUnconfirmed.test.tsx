@@ -184,3 +184,61 @@ it("#402: a Remove settling in the same render as the edited bot disappearing ke
   expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
   expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
 });
+
+/** Creates a New bot through the form; resolves with the list the deck sent (the new bot last). */
+async function createNew(user: ReturnType<typeof userEvent.setup>, view: ReturnType<typeof render>, saveBots: Props["saveBots"], create: Props["create"]) {
+  await user.click(document.querySelector<HTMLElement>("[data-bot-new]")!);
+  await user.click(within(dialog()).getByRole("button", { name: new RegExp(`^.*${en["bots.preset.blank.title"]}`) }));
+  await user.type(within(dialog()).getByRole("textbox", { name: /^Name/ }), "Fresh bot");
+  await user.type(within(dialog()).getByRole("textbox", { name: /^What it helps with/ }), "Sort receipts");
+  await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), "~/Fresh");
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  const sentList = vi.mocked(saveBots!).mock.calls[0]![0];
+  view.rerender(<ManagedDeck {...base({ saveBots, create, savingBots: true })} />);
+  return sentList;
+}
+const safe = { wrapper: ({ children }: { children: React.ReactNode }) => <SafetyModeProvider mode="choose">{children}</SafetyModeProvider> };
+
+it.each([["present", true], ["absent", false]])("#393: an accepted New whose link dropped right after a snapshot that already listed it waits for the reconnect snapshot (%s there)", async (_name, present) => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  // A snapshot sent before the result already listed the new bot; the link then dropped before the follow-up snapshot.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, savingBots: true, bots: list })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "accepted", botsUnknownAt: 1, bots: list })} />);
+  expect(create).not.toHaveBeenCalled();
+  expect(screen.queryByText(en["home.not_started"])).toBeNull();
+  // The reconnect snapshot decides.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 2, bots: present ? list : [BOT, BOT_TWO] })} />);
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(present ? 1 : 0));
+  expect(screen.queryByText(en["home.not_started"])).toBeNull();
+});
+
+it("#393: a closed New whose link dropped after a snapshot that listed it does not say saved until the reconnect snapshot", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  await user.keyboard("{Escape}");
+  view.rerender(<ManagedDeck {...base({ saveBots, create, savingBots: true, bots: list })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "accepted", botsUnknownAt: 1, bots: list })} />);
+  expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 2, bots: list })} />);
+  expect(await screen.findByText(en["bots.saved_later"])).toBeVisible();
+});
+
+it("#402: a failed Remove and bots.edit_gone for a different bot show together", async () => {
+  const user = userEvent.setup();
+  const view = render(<ManagedDeck {...base()} />);
+  await remove(user);
+  dropped(view);
+  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [BOT], snapshotSeq: 2 })} />);
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+  expect(screen.getByText(en["bots.save_failed"])).toBeVisible();
+});

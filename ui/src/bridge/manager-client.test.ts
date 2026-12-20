@@ -802,3 +802,16 @@ it("#393: a wire `unknown` followed by a drop keeps its marker through the recon
   expect(manager.saveBots([bot], REV(102) as never)).toBe("sent");
   manager.close();
 });
+
+it("#393: sending a new bots write clears the previous write's unknown marker", () => {
+  const { manager, socket, sockets, update } = fenced();
+  const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
+  manager.saveBots([bot], REV(101) as never);
+  socket.close();
+  vi.advanceTimersByTime(1);
+  sockets[1]!.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ botsUnknownAt: 1 }));
+  expect(manager.saveBots([bot], REV(102) as never)).toBe("sent");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: true, botsOutcome: null, botsUnknownAt: undefined }));
+  manager.close();
+});

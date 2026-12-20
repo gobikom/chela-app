@@ -272,6 +272,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const [draft, setDraft] = useState("");
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
+  // Remove's own line, so its outcome and another line (an edit closed because its bot went) can show together.
+  const [removeNotice, setRemoveNotice] = useState<string | null>(null);
   // The message Home sent with a create; once the new task appears it becomes that task's first prompt.
   const sending = useRef<string | null>(null);
   // With it, that message was started from an imported chat (Continue in chela): the sent text is long context and the bubble shows this instead.
@@ -671,11 +673,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (pending === null || savingBots) return;
     // #369: a refused (stale) write is dropped and said so, never resent.
     const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
-    const fail = () => { if (pending.kind === "remove") setHomeError(key); else setBotFormError(key); };
+    const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
     // #393: the link dropped before the result. Not a failure yet: the first snapshot after it shows whether the write landed.
     if (botsOutcome === "unknown") {
       if (botsUnknownAt === undefined || snapshotSeq <= botsUnknownAt || bots === null) {
-        if (pending.kind === "remove") setHomeError("bots.unconfirmed");
+        if (pending.kind === "remove") setRemoveNotice("bots.unconfirmed");
         else if (!pending.detached) setBotFormError("bots.unconfirmed");
         return;
       }
@@ -684,8 +686,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         : sameBot(bots.find((bot) => bot.id === pending.target.id), pending.target);
       if (pending.kind !== "new" || !landed) {
         setBotPending(null);
-        // Only the Remove's own notice is cleared: another line (an edit closed because its bot went) stays.
-        if (pending.kind === "remove") setHomeError((now) => (landed ? (now === "bots.unconfirmed" ? null : now) : "bots.save_failed"));
+        if (pending.kind === "remove") setRemoveNotice(landed ? null : "bots.save_failed");
         else if (!pending.detached) {
           if (landed) { setBotFormError(null); setBotForm(null); } else setBotFormError("bots.save_failed");
         }
@@ -693,6 +694,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       }
       setBotFormError(null);
     }
+    // The write's outcome reached the page before its snapshot (link drop): until a snapshot newer than that, a cached
+    // list says nothing about it, so neither the bot's presence nor its absence settles a New.
+    if (pending.kind === "new" && botsUnknownAt !== undefined && snapshotSeq <= botsUnknownAt) return;
     if (pending.kind === "new") {
       // After a link drop an accepted outcome reaches the page before its snapshot: the first snapshot after the drop decides whether the bot is there.
       // Or a snapshot at a revision other than the one the write was built from: the host's list moved on after the write,
@@ -752,9 +756,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   // `base`: the revision the Remove confirmation opened on, so a list that moved meanwhile is refused (#397).
   const removeBot = (id: string, base: Revision | null | undefined) => {
     if (bots === null) return;
-    setHomeError(removeBlocked);
+    setRemoveNotice(removeBlocked);
     if (removeBlocked !== null) return;
-    writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove", removed: id }, base, setHomeError);
+    writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove", removed: id }, base, setRemoveNotice);
   };
   const removeBlocked = !connected ? "tabs.reason.offline" : busy || botPending !== null ? "tabs.reason.busy" : null;
   const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
@@ -1031,7 +1035,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
-          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => openBotForm({ mode: "edit", id, revision: botsRevision, original: bots?.find((bot) => bot.id === id) })} onRemoveBot={removeBot} botsRevision={botsRevision} removeBlocked={removeBlocked}
+          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => openBotForm({ mode: "edit", id, revision: botsRevision, original: bots?.find((bot) => bot.id === id) })} removeNotice={removeNotice} onRemoveBot={removeBot} botsRevision={botsRevision} removeBlocked={removeBlocked}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}

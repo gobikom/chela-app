@@ -316,7 +316,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     pending = command;
     awaitResponse(socket);
     if (savingBots) {
-      publish({ savingBots: true, botsOutcome: null });
+      publish({ savingBots: true, botsOutcome: null, botsUnknownAt: undefined });
     } else if (saving) {
       publish({ saving: true, preferenceOutcome: null });
     } else {

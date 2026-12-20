@@ -80,6 +80,8 @@ export type HomeProps = {
   botsRevision?: Revision | null;
   /** Why Remove cannot run now (offline or busy), as an i18n key; null when it can (#391). */
   removeBlocked?: string | null;
+  /** Remove's own outcome line (an i18n key), shown beside `error` rather than replacing it. */
+  removeNotice?: string | null;
 };
 
 /**
@@ -87,7 +89,7 @@ export type HomeProps = {
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false, bots = null, botsUsable = true, selectedBotId = null, onSelectBot, onNewBot, onEditBot, onRemoveBot, botsRevision, removeBlocked = null }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false, bots = null, botsUsable = true, selectedBotId = null, onSelectBot, onNewBot, onEditBot, onRemoveBot, botsRevision, removeBlocked = null, removeNotice = null }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -131,6 +133,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : holding ? "text-sm text-muted" : "sr-only"}>
           {error ? t(error) : sending ? t("home.sending") : ""}
         </p>
+        {removeNotice !== null && <p role="alert" data-bot-notice className="text-sm text-warn">{t(removeNotice)}</p>}
         {bots !== null && onSelectBot && onNewBot && onEditBot && onRemoveBot && (
           <HomeBots bots={bots} selectedId={selectedBotId} usable={botsUsable} busy={sending || busy}
             onSelect={onSelectBot} onNew={onNewBot} onEdit={onEditBot} onRemove={onRemoveBot} revision={botsRevision} blocked={removeBlocked} />
