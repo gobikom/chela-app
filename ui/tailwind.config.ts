@@ -46,7 +46,6 @@ export default {
         muted: "hsl(var(--muted))",
         dim: "hsl(var(--dim))",
         line: "hsl(var(--line))",
-        line2: "hsl(var(--line-subtle))", // removed in #375 PR1b (renamed line-subtle)
         "line-subtle": "hsl(var(--line-subtle))",
         control: "hsl(var(--control-border))",
         "card-line": "hsl(var(--line-card))",

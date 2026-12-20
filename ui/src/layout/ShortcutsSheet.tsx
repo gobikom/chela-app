@@ -80,7 +80,7 @@ function SheetDialog({ close }: { close: () => void }) {
     <div ref={root} className="fixed inset-0 z-[75] flex items-start justify-center bg-black/45 px-4 pt-16">
       <div role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-note`} data-shortcuts-sheet=""
         onKeyDown={onKeyDown}
-        className="max-h-[calc(100vh-110px)] w-full max-w-[600px] overflow-auto rounded-2xl border border-line2 bg-raised text-fg shadow-[0_30px_80px_rgba(0,0,0,.65)]">
+        className="max-h-[calc(100vh-110px)] w-full max-w-[600px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("shortcuts.title")}</h2>
           <button ref={button} type="button" aria-label={t("shortcuts.close")} onClick={close}

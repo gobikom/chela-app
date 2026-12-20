@@ -51,7 +51,7 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
         {!full && (
           <li className="flex">
             <button type="button" data-bot-new-card aria-disabled={!canNew || undefined} onClick={() => { if (canNew) onNew(); }}
-              className="flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line2 bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+              className="flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line-subtle bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
               + {t("bots.new_card")}
             </button>
           </li>
@@ -108,7 +108,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
           onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></button>
         {panel !== null && (
           <div ref={menu} id={menuId} role={panel === "menu" ? "menu" : "group"} aria-label={label}
-            className="absolute end-0 top-full z-40 mt-1 flex w-max min-w-40 max-w-[260px] flex-col overflow-auto rounded-xl border border-line2 bg-raised p-1 text-sm shadow-lg"
+            className="absolute end-0 top-full z-40 mt-1 flex w-max min-w-40 max-w-[260px] flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-lg"
             onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPanel(null); }}
             onKeyDown={(event) => {
               if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); close(); return; }

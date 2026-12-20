@@ -52,7 +52,7 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
   return createPortal(
     <div ref={root} className="fixed inset-0 z-[75] flex items-start justify-center bg-black/45 px-4 pt-10">
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={`${id}-sub`} data-bot-presets onKeyDown={onKeyDown}
-        className="max-h-[calc(100vh-70px)] w-full max-w-[720px] overflow-auto rounded-2xl border border-line2 bg-raised text-fg shadow-[0_30px_80px_rgba(0,0,0,.65)]">
+        className="max-h-[calc(100vh-70px)] w-full max-w-[720px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("bots.preset_title")}</h2>
           <button type="button" aria-label={t("shortcuts.close")} onClick={onCancel}

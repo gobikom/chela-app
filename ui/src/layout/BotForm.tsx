@@ -233,7 +233,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   return createPortal(
     <div ref={root} className="fixed inset-0 z-[75] flex items-start justify-center bg-black/45 px-4 pt-10">
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-bot-form={mode} onKeyDown={onKeyDown}
-        className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line2 bg-raised text-fg shadow-[0_30px_80px_rgba(0,0,0,.65)]">
+        className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t(creating ? "bots.form_title_new" : "bots.form_title_edit")}</h2>
           <button type="button" aria-label={t("shortcuts.close")} onClick={cancel}
@@ -249,7 +249,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
               {BOT_EMOJI.map((option) => (
                 <label key={option} className="cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring rounded-lg">
                   <input type="radio" name={`${id}-emoji`} value={option} checked={emoji === option} onChange={() => setEmoji(option)} className="peer sr-only" />
-                  <span aria-hidden="true" className="grid size-9 place-items-center rounded-lg border border-line2 bg-ctl text-lg peer-checked:border-ring peer-checked:bg-accent/[.12]">{option}</span>
+                  <span aria-hidden="true" className="grid size-9 place-items-center rounded-lg border border-line-subtle bg-ctl text-lg peer-checked:border-ring peer-checked:bg-accent/[.12]">{option}</span>
                   <span className="sr-only">{option}</span>
                 </label>
               ))}
