@@ -1,8 +1,8 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { Preferences } from "../bridge/management";
+import type { Preferences, Revision } from "../bridge/management";
 import type { PreferenceOutcome } from "../bridge/manager-client";
 import { applyAppearance, type Theme, type TextSize } from "../appearance";
 import { PreferencesProvider, usePreferences } from "./preferences";
@@ -13,16 +13,7 @@ import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { ManagedApp } from "../ManagedApp";
-
-class FixtureSocket {
-  readyState = 1;
-  onclose: ((event?: { code: number }) => void) | null = null;
-  onmessage: ((message: { data: string }) => void) | null = null;
-  sent: string[] = [];
-  send(value: string) { this.sent.push(value); }
-  close() { this.onclose?.(); }
-  frame(value: object) { this.onmessage?.({ data: JSON.stringify(value) }); }
-}
+import { FIXTURE_REVISION, FixtureSocket } from "../test/fixture-socket";
 
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
@@ -37,12 +28,12 @@ function setup(preferences: Prefs | null = NONE, sandboxChoice = true) {
   const open = () => (socket = new FixtureSocket()) as unknown as WebSocket;
   render(<ManagedApp token="fixture" open={open} />);
   const management = socket!;
-  const snapshot = (next: Prefs | null) => management.frame({
+  const snapshot = (next: Prefs | null, revision: string = FIXTURE_REVISION) => management.frame({
     type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: sandboxChoice,
-    models: [CLAUDE, GPT], default_model: CLAUDE.id, ...(next && { preferences: wire(next) }),
+    models: [CLAUDE, GPT], default_model: CLAUDE.id, ...(next && { preferences: wire(next), preferences_revision: revision }),
   });
   act(() => snapshot(preferences));
-  return { management, snapshot: (next: Prefs | null) => act(() => snapshot(next)) };
+  return { management, snapshot: (next: Prefs | null, revision?: string) => act(() => snapshot(next, revision)) };
 }
 const saves = (management: FixtureSocket) =>
   management.sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => c.type === "preferences");
@@ -97,14 +88,14 @@ it("applies local appearance immediately, saves it, and keeps touched fields aft
   const html = document.documentElement;
   await go("Theme fixture");
   expect(html).toHaveAttribute("data-theme", "light");
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null });
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null }, undefined);
   rerender(tree({ ...host, textSize: "l" }, "denied"));
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "l");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
   await go("Size fixture");
   expect(html).toHaveAttribute("data-text-size", "s");
-  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s", notifications: null });
+  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s", notifications: null }, undefined);
   rerender(tree(host, "accepted"));
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "s");
@@ -120,7 +111,7 @@ it("applies the Theme radio immediately, sends the full save, and keeps the choi
   expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
   await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
   snapshot(NONE);
   answer(management, "denied");
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
@@ -151,7 +142,7 @@ it("queues the latest notifications choice and keeps it after a stale snapshot a
   await go("On");
   save.mockClear().mockReturnValue("sent");
   rerender(tree(true));
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false });
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false }, undefined);
   rerender(tree(true, false, "denied"));
   expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
@@ -167,7 +158,7 @@ it("applies the Text size radio immediately and preserves it through a stale sna
   snapshot({ ...NONE, theme: "light", text_size: "s" });
   await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
   expect(document.documentElement).toHaveAttribute("data-text-size", "l");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
   snapshot(NONE);
   answer(management, "denied");
   expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
@@ -250,7 +241,7 @@ it("saves the full set on each change, with untouched fields taken from the snap
   await tab("ความปลอดภัย");
   await userEvent.setup().click(screen.getByRole("radio", { name: /แก้ไขได้เฉพาะในโฟลเดอร์งาน/ }));
   const [save] = saves(management);
-  expect(Object.keys(save!).sort()).toEqual(["language", "model", "notifications", "request", "sandbox", "text_size", "theme", "type"]);
+  expect(Object.keys(save!).sort()).toEqual(["base", "language", "model", "notifications", "request", "sandbox", "text_size", "theme", "type"]);
   expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id, theme: "light", text_size: "l", notifications: true });
 });
 
@@ -323,15 +314,145 @@ it("shows not_saved after a denied save (polite status, no task status line) and
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
+it("a stale refusal shows the host value again, says so once, and sends nothing more (#369)", async () => {
+  const { management } = setup({ ...NONE, sandbox: "workspace-write" });
+  await go("Settings");
+  await tab("Safety");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
+  answer(management, "stale");
+  const note = screen.getByText(en["settings.stale"]);
+  expect(note).toHaveAttribute("role", "status");
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked(); // the host's value
+  expect(saves(management)).toHaveLength(1); // dropped, not resent
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  answer(management, "accepted");
+  expect(screen.queryByText(en["settings.stale"])).toBeNull();
+  expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
+});
+
+it("a stale refusal drops only the refused control; an edit made meanwhile goes out over the host's values (#369)", async () => {
+  const { management, snapshot } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  await u.click(screen.getByRole("radio", { name: "Large" })); // waits behind the first save
+  expect(saves(management)).toHaveLength(1);
+  const R2 = "0000000000000002";
+  act(() => management.frame({ type: "result", operation: "preferences", id: saves(management)[0]!.request, disposition: "stale" }));
+  expect(saves(management)).toHaveLength(1); // the snapshot after the result has not arrived
+  snapshot({ ...NONE, theme: "dark", text_size: "m" }, R2);
+  expect(saves(management)).toHaveLength(2);
+  expect(saves(management)[1]).toMatchObject({ base: R2, theme: "dark", text_size: "l" });
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+});
+
+it("an accepted save keeps the local value and the next edit waits for the snapshot after the result (#369)", async () => {
+  const { management, snapshot } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  act(() => management.frame({ type: "result", operation: "preferences", id: saves(management)[0]!.request, disposition: "accepted" }));
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  expect(saves(management)).toHaveLength(1); // the result's snapshot has not arrived yet
+  const R2 = "0000000000000002";
+  snapshot({ ...NONE, theme: "light", text_size: "m" }, R2);
+  expect(saves(management)).toHaveLength(2);
+  expect(saves(management)[1]).toMatchObject({ base: R2, theme: "light", text_size: "l" });
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
+  expect(screen.queryByText(en["settings.stale"])).toBeNull();
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
+it("a refused language follows the host's language again, with one save (#369)", async () => {
+  const { management } = setup({ ...NONE, language: "en" });
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  expect(i18n.language).toBe("th");
+  answer(management, "stale");
+  await act(async () => {});
+  expect(i18n.language).toBe("en");
+  expect(saves(management)).toHaveLength(1);
+});
+
+it("a refused language goes back to the language in effect before, and its cache, when the host holds none (#369)", async () => {
+  const { management } = setup(); // the host has no language
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  expect(i18n.language).toBe("th");
+  expect(localStorage.getItem("lang")).toBe("th");
+  answer(management, "stale");
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBe("en");
+  expect(saves(management)).toHaveLength(1);
+});
+
+it("a refused language goes back to the language before that save, not before the first switch (#369)", async () => {
+  const { management } = setup(); // the host has no language
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  answer(management, "denied"); // refused for another reason: Thai stays active and cached
+  expect(i18n.language).toBe("th");
+  await u.click(screen.getByRole("radio", { name: "日本語" }));
+  expect(i18n.language).toBe("ja");
+  expect(saves(management)).toHaveLength(2);
+  answer(management, "stale");
+  await waitFor(() => expect(i18n.language).toBe("th"));
+  expect(localStorage.getItem("lang")).toBe("th");
+});
+
+it("#369: the values and the base of a save come from the same render", () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>;
+  }
+  const R1 = "0000000000000001" as Revision;
+  const R2 = "0000000000000002" as Revision;
+  const host: Preferences = { language: "en", sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
+  const tree = (preferences: Preferences, revision: Revision, inFlight: boolean) => (
+    <PreferencesProvider preferences={preferences} revision={revision} saving={false} inFlight={inFlight} outcome={null} save={save}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(host, R1, true));
+  act(() => screen.getByRole("button", { name: "Light fixture" }).click());
+  save.mockClear().mockReturnValue("sent");
+  rerender(tree({ ...host, language: "th" }, R2, false));
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ language: "th", theme: "light" }), R2);
+});
+
 it("shows not_saved in AI services when the model was the change", async () => {
   const { management } = setup();
   await go("Settings");
   await tab("AI services");
   await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   answer(management, "denied");
-  expect(screen.getByText(en["settings.not_saved"])).toBeInTheDocument();
+  expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
   await tab("Safety");
+  expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1); // the Settings line covers every tab
+});
+
+it("a stale model save is said on whichever Settings tab is open when the result arrives (#369)", async () => {
+  const { management } = setup();
+  await go("Settings");
+  await tab("AI services");
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
+  await tab("Safety"); // left the AI tab before the result
+  answer(management, "stale");
+  expect(screen.getByText(en["settings.stale"])).toHaveAttribute("role", "status");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(saves(management)).toHaveLength(1);
 });
 
 it("shows the model-gone note until the user picks a model, and Home's model picker shows the default", async () => {

@@ -79,7 +79,7 @@ it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has 
     expect(toggle).not.toBeChecked();
     expect(save.mock.calls).toEqual([true, false].map((notifications) => [{
       language: null, sandbox: null, model: null, theme: null, textSize: null, notifications,
-    }]));
+    }, undefined])); // no `revision` given to this isolated provider, so no base
   } finally {
     vi.unstubAllGlobals();
   }
