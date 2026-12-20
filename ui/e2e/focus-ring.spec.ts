@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
 
 // #376: a mouse click never leaves a focus ring on the chat log or on a task tab; a key press brings it back. WebKit (the
 // macOS app) is not available here, so the page is driven the way WebKit behaves: focus stays where it was while a pointer
@@ -120,5 +120,141 @@ test("forced colours: task and page tabs keep a visible outline, also after a po
     await expect(tab).toBeFocused();
     await expect(tab, `${name} after a pointer press`).toHaveCSS("outline-style", "solid");
     await expect(tab, `${name} after a pointer press`).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  }
+});
+
+// #375 PR2: Button / IconButton draw their focus on the control (no gap) and keep a visible outline in forced colors.
+// A dialog closes on Escape, so keyboard modality comes from a Shift+Tab / Tab round trip, which also lands on the control.
+const tabTo = async (page: Page, control: Locator) => {
+  await control.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(control).toBeFocused();
+};
+const shadow = (control: Locator) => control.evaluate((el) => getComputedStyle(el).boxShadow);
+const esc = (value: string) => value.replace(/[()]/g, "\\$&");
+type Scheme = "light" | "dark";
+// --ring per theme (Light #0c7d94, Dark #22d3ee) and --accent-fg (#03242b in both): the colours the focus shadows must paint.
+const RING: Record<Scheme, string> = { light: "rgb(12, 125, 148)", dark: "rgb(34, 211, 238)" };
+const ACCENT_FG = "rgb(3, 36, 43)";
+const SCHEMES = ["light", "dark"] as const;
+async function openBotForm(page: Page, theme: Scheme) {
+  await installFakeBridge(page, { savedBots: [], savedPreferences: true, theme });
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.locator("[data-home-bots] [data-bot-new]").click();
+  await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
+  const form = page.getByRole("dialog", { name: "New bot" });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+for (const theme of SCHEMES) {
+  test(`${theme}: a primary and a ghost button draw their focus inside the control, with no outside outline`, async ({ page }) => {
+    await installFakeBridge(page, { firstRun: true, catalog: true, theme });
+    await page.goto(MANAGED_ROUTE);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const dialog = page.getByRole("dialog");
+    const primary = dialog.getByRole("button", { name: "Continue" });
+    const ghost = dialog.getByRole("button", { name: "Skip" });
+    await tabTo(page, primary);
+    await expect.poll(() => shadow(primary), { message: "primary inner ring" }).toMatch(new RegExp(`${esc(ACCENT_FG)} 0px 0px 0px 2px inset`));
+    await expect(primary).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await tabTo(page, ghost);
+    await expect.poll(() => shadow(ghost), { message: "ghost inset ring" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 2px inset`));
+    await expect(ghost).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  });
+
+  test(`${theme}: a secondary button turns its border to the ring plus 1px, and an icon button draws an inset ring`, async ({ page }) => {
+    const form = await openBotForm(page, theme);
+    const secondary = form.getByRole("button", { name: "Cancel" });
+    const icon = form.getByRole("button", { name: "Close", exact: true });
+    await tabTo(page, secondary);
+    await expect.poll(() => shadow(secondary), { message: "secondary edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(secondary).toHaveCSS("border-top-color", RING[theme]);
+    await expect(secondary).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await tabTo(page, icon);
+    await expect.poll(() => shadow(icon), { message: "icon inset ring" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 2px inset`));
+    await expect(icon).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  });
+
+  test(`${theme}: an aria-disabled button keeps a full-strength focus ring (border + edge, no whole-element dimming)`, async ({ page }) => {
+    const form = await openBotForm(page, theme);
+    // The look is driven by the attribute alone, so set it on Save directly (the form only sets it while saving or blocked).
+    const save = form.getByRole("button", { name: "Create and start first task" });
+    await save.evaluate((el) => el.setAttribute("aria-disabled", "true"));
+    await expect(save).toHaveAttribute("aria-disabled", "true");
+    await tabTo(page, save);
+    await expect(save).toHaveCSS("opacity", "1");
+    // The secondary recipe: the border becomes the ring and a 1px ring shadow sits outside it; never the enabled primary's inset accent-fg.
+    await expect.poll(() => shadow(save), { message: "disabled primary focus edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(save).toHaveCSS("border-top-color", RING[theme]);
+    await expect(save).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  });
+}
+
+for (const theme of SCHEMES) {
+  test(`${theme}: the offline Send looks and focuses like a disabled primary button: full opacity, ring border plus edge`, async ({ page, context }) => {
+    await installFakeBridge(page, { savedPreferences: true, theme });
+    await page.goto(MANAGED_ROUTE);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.locator('[data-task-action="new"]').first().click();
+    const field = page.getByRole("textbox", { name: "Message to chela" });
+    await field.fill("Plan my folder");
+    await field.press("Enter");
+    const task = page.getByRole("tab", { name: /^Task 1/ });
+    await expect(task).toBeVisible();
+    // Go offline only once the first turn is over: a late turn_started would swap Send for Stop mid keyboard sequence.
+    await expect(page.getByText(REPLY)).toBeVisible();
+    await expect(task.locator('[data-state="run"]')).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+    await context.setOffline(true);
+    await expect(page.locator("[data-offline-chip]")).toBeVisible();
+    const send = page.getByRole("button", { name: "Send" });
+    await expect(send).toHaveAttribute("aria-disabled", "true");
+    await tabTo(page, send);
+    await expect(send).toHaveCSS("opacity", "1");
+    await expect(send).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await expect.poll(() => shadow(send), { message: "offline Send focus edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(send).toHaveCSS("border-top-color", RING[theme]);
+    await context.setOffline(false);
+  });
+}
+
+for (const theme of SCHEMES) {
+  test(`${theme}: the Home composer Send is the same Button: disabled = ring border plus edge, enabled = inset accent-fg`, async ({ page }) => {
+    await installFakeBridge(page, { savedPreferences: true, theme });
+    await page.goto(MANAGED_ROUTE);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.locator('[data-task-action="new"]').first().click();
+    const field = page.getByRole("textbox", { name: "Message to chela" });
+    await expect(field).toBeVisible();
+    const send = page.locator('[data-task-action="send"]');
+    await expect(send).toHaveAttribute("aria-disabled", "true"); // an empty draft
+    await tabTo(page, send);
+    await expect(send).toHaveCSS("opacity", "1");
+    await expect(send).toHaveCSS("border-top-color", RING[theme]);
+    await expect.poll(() => shadow(send), { message: "disabled Send edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(send).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await field.fill("Plan my folder");
+    await expect(send).not.toHaveAttribute("aria-disabled", "true");
+    await tabTo(page, send);
+    await expect.poll(() => shadow(send), { message: "enabled Send inset ring" }).toMatch(new RegExp(`${esc(ACCENT_FG)} 0px 0px 0px 2px inset`));
+  });
+}
+
+test("forced colours: buttons keep a visible outline", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  const form = await openBotForm(page, "light");
+  for (const [name, control] of [
+    ["secondary", form.getByRole("button", { name: "Cancel" })],
+    ["primary", form.getByRole("button", { name: "Create and start first task" })],
+    ["icon", form.getByRole("button", { name: "Close", exact: true })],
+  ] as const) {
+    await tabTo(page, control);
+    await expect(control, name).toHaveCSS("outline-style", "solid");
+    await expect(control, name).toHaveCSS("outline-width", "2px");
+    await expect(control, name).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
   }
 });

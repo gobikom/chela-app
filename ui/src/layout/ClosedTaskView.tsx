@@ -11,6 +11,7 @@ import { otherModalOpen } from "./Palette";
 import { useSendReason } from "./send-reason";
 import { isEditable, isTypingIme } from "./shortcuts";
 import { useTabTitle } from "./TaskStatus";
+import { Button } from "../ui/Button";
 
 // The find bar returns focus to the element with this id (the heading) and points its buttons at `${id}-log`.
 const FIND_ID = "closed-task-find";
@@ -137,10 +138,9 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, onRefresh, refr
       <div className="min-h-0 flex-1 overflow-auto">
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-16 pt-8">
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" data-closed-back onClick={onBack}
-            className="rounded-lg px-2.5 py-1.5 text-13 text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+          <Button variant="ghost" size="sm" data-closed-back onClick={onBack}>
             {t("closed.back")}
-          </button>
+          </Button>
         </div>
         <div className="flex min-w-0 flex-col">
           <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{imported ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code") : t("closed.title", { number: task.number })}</h1>
@@ -148,21 +148,18 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, onRefresh, refr
         </div>
         <div className="flex flex-wrap gap-2">
           {task.messages !== null && (
-            <button type="button" data-closed-save onClick={() => onSave(task)}
-              className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+            <Button variant="secondary" size="sm" data-closed-save onClick={() => onSave(task)}>
               {t("closed.save")}
-            </button>
+            </Button>
           )}
           {imported && task.importId !== undefined && onRefresh && (
-            <button type="button" data-closed-refresh aria-disabled={refreshing || undefined} onClick={() => { if (!refreshing) onRefresh(task); }}
-              className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+            <Button variant="secondary" size="sm" data-closed-refresh aria-disabled={refreshing || undefined} onClick={() => { if (!refreshing) onRefresh(task); }}>
               {t("closed.refresh")}
-            </button>
+            </Button>
           )}
-          <button type="button" data-closed-remove onClick={() => onRemove(task)}
-            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+          <Button variant="secondary" size="sm" data-closed-remove onClick={() => onRemove(task)}>
             {t("closed.remove")}
-          </button>
+          </Button>
         </div>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
         {task.messages === null

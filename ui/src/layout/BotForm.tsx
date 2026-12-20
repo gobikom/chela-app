@@ -10,6 +10,8 @@ import { modelLabel, useModelChoice } from "./model-choice";
 import { Select } from "../ui/Select";
 import { isTypingIme } from "./shortcuts";
 import { usePickerWait } from "./usePickerWait";
+import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 
 /** What the form hands back. `role`..`language` are used once by the setup prompt and never stored. */
 export type BotDraft = {
@@ -23,7 +25,6 @@ export type BotPresetDraft = Partial<Pick<BotDraft, "name" | "emoji" | "role" | 
 const FOLDER_LIMIT = 1024;
 const FIELD = "min-h-[36px] w-full rounded-lg border border-control bg-ctl px-2.5 py-1.5 text-14 text-fg placeholder:text-dim";
 const LABEL = "text-13 font-semibold text-fg";
-const BUTTON = "min-h-[36px] rounded-lg border border-control bg-ctl px-3.5 text-13 font-semibold text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
 
 type Field = "name" | "role" | "personality" | "rules" | "callMe" | "folder";
 type Errors = Partial<Record<Field, string>>;
@@ -236,10 +237,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
         className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t(creating ? "bots.form_title_new" : "bots.form_title_edit")}</h2>
-          <button type="button" aria-label={t("shortcuts.close")} onClick={cancel}
-            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+          <IconButton aria-label={t("shortcuts.close")} onClick={cancel}>
             <Icon name="x" />
-          </button>
+          </IconButton>
         </div>
         <form className="flex flex-col gap-3.5 px-4 py-4" onSubmit={(event) => { event.preventDefault(); submit(); }} noValidate>
           {text("name", name, setName, t("bots.name"))}
@@ -273,10 +273,10 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
             <span id={`${id}-folder-label`} className={LABEL}>{t("bots.folder")}</span>
             {canPick ? (
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" data-field="folder" aria-describedby={describe("folder")} aria-disabled={picking || waiting || undefined}
-                  onClick={() => void choose()} className={BUTTON}>
+                <Button variant="secondary" data-field="folder" aria-describedby={describe("folder")} aria-disabled={picking || waiting || undefined}
+                  onClick={() => void choose()}>
                   <span className="inline-flex items-center gap-1.5"><Icon name="folder" size={14} />{t("bots.choose_folder")}</span>
-                </button>
+                </Button>
                 {shownFolder !== null && <span className="min-w-0 truncate text-13 text-text2" title={spoofable(folder) ? undefined : folder}><bdi dir="ltr" data-bot-folder>{shownFolder}</bdi></span>}
               </div>
             ) : (
@@ -318,12 +318,11 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           {blocked !== null && <p role="status" className="text-13 text-warn" data-bot-blocked>{t(blocked)}</p>}
           <p role={error ? "alert" : "status"} className={error ? "text-13 text-warn" : "sr-only"}>{error ? t(error) : saving ? t("bots.saving") : ""}</p>
           <div className="flex flex-wrap justify-end gap-2">
-            {onBack && <button type="button" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }} className={BUTTON}>{t("bots.back")}</button>}
-            <button type="button" onClick={cancel} className={BUTTON}>{t("bots.cancel")}</button>
-            <button type="submit" aria-disabled={blocked !== null || saving || undefined}
-              className="min-h-[36px] rounded-lg bg-accent px-3.5 text-13 font-semibold text-accent-fg hover:bg-accent-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-not-allowed aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:opacity-60">
+            {onBack && <Button variant="secondary" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }}>{t("bots.back")}</Button>}
+            <Button variant="secondary" onClick={cancel}>{t("bots.cancel")}</Button>
+            <Button type="submit" aria-disabled={blocked !== null || saving || undefined}>
               {t(saving ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}
-            </button>
+            </Button>
           </div>
         </form>
       </div>

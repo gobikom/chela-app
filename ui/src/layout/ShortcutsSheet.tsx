@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Icon } from "../ui/icons";
 import { approvalShortcutsAvailable, glyphs, isTypingIme, SHORTCUTS } from "./shortcuts";
+import { IconButton } from "../ui/IconButton";
 
 type SheetValue = { open: boolean; openSheet: (from?: HTMLElement | null) => void; closeSheet: () => void };
 const SheetContext = createContext<SheetValue>({ open: false, openSheet: () => {}, closeSheet: () => {} });
@@ -83,10 +84,9 @@ function SheetDialog({ close }: { close: () => void }) {
         className="max-h-[calc(100vh-110px)] w-full max-w-[600px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("shortcuts.title")}</h2>
-          <button ref={button} type="button" aria-label={t("shortcuts.close")} onClick={close}
-            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring forced-colors:focus-visible:outline-[Highlight]">
+          <IconButton ref={button} aria-label={t("shortcuts.close")} onClick={close}>
             <Icon name="x" />
-          </button>
+          </IconButton>
         </div>
         <div className="space-y-3 px-4 py-3">
           {GROUPS.filter((group) => group !== "approval" || approvals).map((group) => (

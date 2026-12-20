@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { BOT_LIMIT, spoofable, type Bot } from "../bridge/management";
 import { unsafeName } from "./drawable";
 import { basename } from "./folder";
+import { Button } from "../ui/Button";
+import { IconButton } from "../ui/IconButton";
 
 const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
@@ -35,10 +37,9 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
       <div className="flex flex-wrap items-center gap-2.5">
         <h2 id="home-bots-title" className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("bots.title")}</h2>
         {!full && (
-          <button type="button" data-bot-new aria-disabled={!canNew || undefined} onClick={() => { if (canNew) onNew(); }}
-            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+          <Button variant="secondary" size="sm" data-bot-new aria-disabled={!canNew || undefined} onClick={() => { if (canNew) onNew(); }}>
             {t("bots.new")}
-          </button>
+          </Button>
         )}
       </div>
       {!usable && <p id="home-bots-unavailable" role="status" data-bots-unavailable className="m-0 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn">{t("bots.unavailable")}</p>}
@@ -103,9 +104,9 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
         </span>
       </button>
       <div className="absolute end-1.5 top-1.5">
-        <button ref={button} type="button" aria-haspopup="menu" aria-expanded={panel !== null} aria-controls={panel === null ? undefined : menuId}
-          aria-label={label} data-bot-menu={bot.id} className={`${control} grid size-8 place-items-center text-muted`}
-          onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></button>
+        <IconButton ref={button} aria-haspopup="menu" aria-expanded={panel !== null} aria-controls={panel === null ? undefined : menuId}
+          aria-label={label} data-bot-menu={bot.id}
+          onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></IconButton>
         {panel !== null && (
           <div ref={menu} id={menuId} role={panel === "menu" ? "menu" : "group"} aria-label={label}
             className="absolute end-0 top-full z-40 mt-1 flex w-max min-w-40 max-w-[260px] flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-lg"

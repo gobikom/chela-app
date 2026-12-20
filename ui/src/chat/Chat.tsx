@@ -22,7 +22,7 @@ import { useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
 import { answerable, type Message, type PromptDisplay } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
-import { Button } from "../ui/Button";
+import { Button, buttonClasses } from "../ui/Button";
 import { ChelaMark } from "../ui/ChelaMark";
 import { TipButton } from "../ui/Tooltip";
 import { ApprovalCard } from "./ApprovalCard";
@@ -443,7 +443,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </p>
         {interactive && connection === "failed" && stopped === null && (
           <div className="px-4 pb-2">
-            <Button variant="ghost" onClick={(event) => {
+            <Button variant="secondary" onClick={(event) => {
               if (document.activeElement === event.currentTarget) conversation.current?.focus();
               client.retry();
             }}>
@@ -478,15 +478,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             {busy ? (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
-                  <Button variant="ghost" shape="round">
+                  <Button variant="secondary" shape="round">
                     <span className="sr-only">{t("chat.interrupt")}</span>
                     <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
                   </Button>
                 </ComposerPrimitive.Cancel>
               </ThreadPrimitive.If>
             ) : !online ? (
-              <TipButton reason={t("offline.send_reason")} side="above-end"
-                className="inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-full bg-accent p-0 text-accent-fg opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+              <TipButton reason={t("offline.send_reason")} side="above-end" className={buttonClasses({ shape: "round" })}>
                 <span className="sr-only">{t("chat.send")}</span>
                 <SendGlyph />
               </TipButton>

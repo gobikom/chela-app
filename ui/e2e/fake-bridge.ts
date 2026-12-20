@@ -62,6 +62,8 @@ type Options = {
   firstRun?: boolean;
   /** Not the first launch, but the host can save preferences (the snapshot carries `preferences.first_run: false`). */
   savedPreferences?: boolean;
+  /** The saved theme preference the snapshot carries (null = follow the OS, which the app resolves to dark by default). */
+  theme?: "light" | "dark";
   /** The model catalog lists subscription services (Claude Code, ChatGPT, Grok) and API-key ones (Anthropic, OpenAI). */
   catalog?: boolean;
   /** An explicit model catalog for the snapshot (the first one is the default); wins over `catalog`. */
@@ -84,7 +86,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
   const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, managed: [], hold: false, release: () => {},
@@ -99,7 +101,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let language: PreferenceLanguage | null = null;
   let notifications: boolean | null = null;
   /** The other remembered choices: a write that is accepted shows up in the next snapshot, like the real host's file. */
-  let saved: { sandbox: unknown; model: unknown; theme: unknown; text_size: unknown } = { sandbox: null, model: null, theme: null, text_size: null };
+  let saved: { sandbox: unknown; model: unknown; theme: unknown; text_size: unknown } = { sandbox: null, model: null, theme: theme ?? null, text_size: null };
   let bots: BotProfile[] | undefined = savedBots;
   /** The tasks the last create/close left, so a bots snapshot does not drop them. */
   let tasks: object[] = firstRun ? (base.tasks as object[]) : [];

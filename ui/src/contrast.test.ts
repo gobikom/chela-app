@@ -182,6 +182,31 @@ const CHIPS = [
   "u|switch-on-thumb|switch-on|switch on thumb/track",
   "u|ring|card|radio dot/card",
   "t|accent-t|raised>accent@.12|accent badge on raised",
+  // PR2 additions: Button / IconButton focus on hover and on tinted notices.
+  "u|accent-fg|accent-h|primary focus inner ring on hover",
+  "u|ring|card>ctl-h|ghost / icon focus inset on its hover fill",
+  "u|ring|card>ctl|secondary focus border vs its own fill",
+  "u|ring|card>warn@tint|focus on a warn notice",
+  "u|ring|bg>warn@.12|focus on the prefs-reset warn strip (bg-warn/[.12])",
+  "u|ring|bg>warn@.08|focus on the not-sent card",
+  "t|muted|card>warn@tint|ghost label on a warn notice",
+  "thin|line-subtle|card>ctl|secondary border vs its own fill",
+  // PR2 review: an aria-disabled button stays focusable, so it recolours instead of dimming and the ring keeps its contrast.
+  "u|ring|raised>ctl|disabled primary focus border vs its ctl fill (dialog footer)",
+  "u|ring|bg>ctl|disabled primary focus border vs its ctl fill (page)",
+  "u|ring|raised|disabled ghost / icon focus inset ring on a dialog",
+  "u|ring|bg|disabled ghost / icon focus inset ring on the page",
+  "t|muted|raised>ctl|disabled primary / secondary label on its ctl fill",
+  // The aria-disabled primary keeps its line-subtle edge at rest; on focus it takes the secondary recipe (border = ring + 1px ring outside),
+  // so the ring is never next to that edge: it touches its own ctl fill (inside) and the surface behind (outside).
+  "u|ring|card>ctl|disabled primary focus border vs its ctl fill (card)",
+  "u|ring|panel>ctl|disabled primary focus border vs its ctl fill (panel)",
+  "u|ring|card|disabled primary focus edge vs a card",
+  "u|ring|panel|disabled primary focus edge vs a panel",
+  "thin|ctl|raised|disabled primary fill vs a dialog (reported)",
+  "thin|ctl|bg|disabled primary fill vs the page (reported)",
+  "thin|ctl|card|disabled primary fill vs a card (reported)",
+  "t|dim|raised|disabled ghost / icon label",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 

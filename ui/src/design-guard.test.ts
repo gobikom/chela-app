@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 //   (d) the accent cyan used as an indicator (text / border / outline / ring / ... -accent, before:/after:bg-accent,
 //       hsl(var(--accent))). Accent is a fill only (bg-accent + text-accent-fg, or /[.08-.12] tints); everything else
 //       is --ring (indicators, focus) or --accent-t (text): the cyan is 1.8:1 on white.
+//   (e) Tailwind's important modifier `!` (anywhere, primitives included): a variant / size prop or a token is the way to change a primitive.
 // Only string / template literals are read (via the TypeScript parser; comments and JSX text are not), and each class token is judged whole.
 // Existing offenders are listed one by one in DESIGN_GUARD_BASELINE ("file::token", repeated per use). The list is exact:
 // a violation not in it fails, and an entry no longer in the source fails too ("remove it"), so a swap cannot hide.
@@ -46,11 +47,12 @@ function parts(token: string): string[] {
   return out;
 }
 
-type Arm = "radius" | "padding" | "colour" | "accent";
+type Arm = "radius" | "padding" | "colour" | "accent" | "important";
 /** The banned arm a class token falls under, if any. Primitives skip (a) to (c). */
 export function armOf(token: string, primitive: boolean): Arm | null {
   const all = parts(token);
-  const utility = all[all.length - 1]!.replace(/^!/, ""); // Tailwind's important modifier
+  if (/^!(?:[a-z-]|\[)/.test(all[all.length - 1]!)) return "important"; // (e) before the primitive exemption
+  const utility = all[all.length - 1]!;
   const variants = all.slice(0, -1);
   if (ACCENT_UTILITY.test(utility)) return "accent";
   if (/^bg-accent(?:\/.+)?$/.test(utility) && variants.some((v) => v === "before" || v === "after")) return "accent";
@@ -98,7 +100,6 @@ const DESIGN_GUARD_BASELINE: string[] = [
   "layout/AiServices.tsx::pl-[46px]",
   "layout/AppShell.tsx::before:rounded-r-[3px]",
   "layout/AppShell.tsx::px-[5px]",
-  "layout/AppShell.tsx::rounded-[10px]",
   "layout/AppShell.tsx::rounded-[5px]",
   "layout/AppShell.tsx::px-[5px]",
   "layout/AppShell.tsx::px-[9px]",
@@ -162,14 +163,19 @@ describe("design guard matcher", () => {
     ['"bg-accent/[.12] text-accent-t after:bg-accent-fg"', "accent tint, accent-t, accent-fg"],
     ['"border-ring text-accent-t outline-ring"', "ring and accent-t"],
     ["const x = `a ${cond ? \"b\" : \"c\"} d`;", "a template with a nested expression"],
+    ['const s = ["a != b", "Hello!", "!"];', "punctuation, not a class"],
   ])("allows %s (%s)", (text) => expect(flagged(text)).toEqual([]));
   it.each([
     ['"!rounded-[7px]"', ["!rounded-[7px]"]],
     ['"!px-[9px]"', ["!px-[9px]"]],
     ['"hover:!text-accent"', ["hover:!text-accent"]],
     ['"before:!bg-accent"', ["before:!bg-accent"]],
-    ['"!bg-accent !text-accent-fg"', []],
-  ])("sees through the important modifier: %s", (text, tokens) => expect(flagged(text)).toEqual(tokens));
+    ['"!bg-accent !text-accent-fg"', ["!bg-accent", "!text-accent-fg"]],
+    ['"!py-0.5"', ["!py-0.5"]],
+    ['"hover:![mask-type:luminance]"', ["hover:![mask-type:luminance]"]],
+    ['"![mask-type:luminance]"', ["![mask-type:luminance]"]],
+    ['"hover:!bg-ctl md:!w-full"', ["hover:!bg-ctl", "md:!w-full"]],
+  ])("bans the important modifier (e): %s", (text, tokens) => expect(flagged(text)).toEqual(tokens));
   it("reads multiline class strings and template text, and ignores apostrophes in JSX text", () => {
     expect(flagged("const a = (\n  <p className={`flex\n    rounded-[7px]\n    ${x}`}>Don't px-[3px] // text-accent</p>\n);")).toEqual(["rounded-[7px]"]);
     expect(flagged('const b = <p title="it\'s">{x ? "p-[2px]" : "ok"} it\'s <b className="text-accent" /></p>;')).toEqual(["p-[2px]", "text-accent"]);
@@ -184,6 +190,7 @@ describe("design guard matcher", () => {
   it("exempts primitives from radius, padding and colour, but not from accent indicators (G7)", () => {
     expect(flagged('"rounded-[7px] px-[3px] bg-[#123456]"', true)).toEqual([]);
     expect(flagged('"outline-accent"', true)).toEqual(["outline-accent"]);
+    expect(flagged('"!rounded-md"', true)).toEqual(["!rounded-md"]);
   });
   it("exempts provider colours only inside the MARK constant of AiServices", () => {
     const real = 'const MARK: R = {\n  a: { cls: "bg-[#d97757]" },\n};\nconst X = "bg-[#d97757]";';

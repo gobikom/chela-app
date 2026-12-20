@@ -1,23 +1,46 @@
 import { forwardRef, type ButtonHTMLAttributes } from "react";
 
-type Props = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "ghost"; shape?: "pill" | "round"; size?: "md" | "sm" };
+type Variant = "primary" | "secondary" | "ghost";
+type Props = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant } & (
+    | { shape?: "pill"; size?: "sm" | "md" }
+    | { shape: "round"; size?: "md" }
+  );
 
+// primary = the one main action; secondary = other actions; ghost = low-emphasis / navigation (Back, Skip).
+// Sizes: sm 32 / md 36. `className` is for layout only (margin, width, shrink); colour, size, radius and weight come
+// from props. Focus hugs the control (no gap): secondary border -> ring + 1px, primary inset accent-fg, ghost inset ring.
+// No colour transition on any variant: the inset ring switches instantly, so a fading fill or label (aria-disabled, hover, a live OS theme
+// switch) would pass the ring or the label through a low contrast. Every theme-dependent colour updates in the same frame.
+// The outline stays transparent so forced-colors mode repaints it. A real `disabled` button dims as a whole (it cannot take
+// focus); an `aria-disabled` one stays focusable, so it changes fill / label colour instead and the focus ring keeps its contrast.
 const base =
-  "inline-flex items-center justify-center font-semibold motion-safe:transition-colors " +
-  "disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex items-center justify-center gap-1.5 border focus-visible:outline-transparent " +
+  "forced-colors:focus-visible:outline-[Highlight] disabled:cursor-not-allowed disabled:opacity-50 " +
+  "aria-disabled:cursor-not-allowed";
 const variants = {
-  primary: "bg-accent text-accent-fg hover:bg-accent-h",
-  ghost: "border border-control bg-raised text-fg hover:bg-panel",
+  primary: "border-transparent bg-accent font-semibold text-accent-fg hover:bg-accent-h focus-visible:shadow-focus-inset-fg " +
+    "aria-disabled:border-line-subtle aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:hover:bg-ctl " +
+    "aria-disabled:focus-visible:border-ring aria-disabled:focus-visible:shadow-focus-edge",
+  secondary: "border-line-subtle bg-ctl font-medium text-fg hover:bg-ctl-h focus-visible:border-ring focus-visible:shadow-focus-edge " +
+    "aria-disabled:text-muted aria-disabled:hover:bg-ctl",
+  ghost: "border-transparent bg-transparent font-medium text-muted hover:bg-ctl-h hover:text-fg focus-visible:shadow-focus-inset " +
+    "aria-disabled:text-dim aria-disabled:hover:bg-transparent aria-disabled:hover:text-dim",
 };
-// Shape owns padding and radius, so a round button never fights the pill padding through className.
+// Shape owns radius and padding, so a round button never carries two radii/paddings (Tailwind resolves by stylesheet order).
 const shapes = {
-  pill: { md: "rounded-md px-4 py-2 text-sm", sm: "rounded-md px-3 py-1 text-xs" },
-  round: { md: "h-9 w-9 shrink-0 rounded-full p-0 text-sm", sm: "h-7 w-7 shrink-0 rounded-full p-0 text-xs" },
+  pill: { sm: "rounded-md py-1 min-h-8 px-3 text-13", md: "rounded-md py-1 min-h-9 px-3.5 text-13.5" },
+  round: { md: "size-9 shrink-0 rounded-full p-0 text-13.5" },
 };
+
+/** The class list of a Button, for a control that owns its element (`TipButton`) but must look and focus exactly like one. */
+export function buttonClasses({ variant = "primary", shape = "pill", size = "md", className = "" }: { variant?: Variant; shape?: "pill" | "round"; size?: "sm" | "md"; className?: string } = {}): string {
+  const shapeClass = shape === "round" ? shapes.round.md : shapes.pill[size];
+  return `${base} ${variants[variant]} ${shapeClass} ${className}`;
+}
 
 export const Button = forwardRef<HTMLButtonElement, Props>(function Button(
   { variant = "primary", shape = "pill", size = "md", className = "", type = "button", ...rest },
   ref,
 ) {
-  return <button ref={ref} type={type} className={`${base} ${variants[variant]} ${shapes[shape][size]} ${className}`} {...rest} />;
+  return <button ref={ref} type={type} className={buttonClasses({ variant, shape, size: size as "sm" | "md", className })} {...rest} />;
 });

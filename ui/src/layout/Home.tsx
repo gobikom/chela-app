@@ -12,6 +12,7 @@ import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
 import { useSendReason } from "./send-reason";
+import { Button } from "../ui/Button";
 
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
 export const SUGGESTIONS = [
@@ -242,10 +243,9 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
       <div className="flex flex-wrap items-center gap-2.5">
         <h2 id="closed-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted outline-none focus:[outline-style:none]">{t("home.closed.title")}</h2>
         {onImport && (
-          <button type="button" data-import-chat aria-disabled={importing || undefined} onClick={() => { if (!importing) onImport(); }}
-            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+          <Button variant="secondary" size="sm" data-import-chat aria-disabled={importing || undefined} onClick={() => { if (!importing) onImport(); }}>
             {t("home.closed.import")}
-          </button>
+          </Button>
         )}
       </div>
       <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>

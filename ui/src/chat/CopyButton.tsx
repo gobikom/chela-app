@@ -39,7 +39,7 @@ export function CopyButton({ label, getText, beginCopy, icon }: {
   }
 
   return (
-    <Button variant="ghost" size="sm" aria-label={copied ? t("copy.copied") : label} onClick={() => void copy()}
+    <Button variant="secondary" size="sm" aria-label={copied ? t("copy.copied") : label} onClick={() => void copy()}
       className={icon ? "shrink-0 gap-1.5" : undefined}>
       {icon && <Icon name="copy" size={14} />}
       {copied ? t("copy.copied") : label}

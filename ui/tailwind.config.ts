@@ -69,7 +69,16 @@ export default {
         "mark-ink": "hsl(var(--mark-ink))",
       },
       // Selected segment: a 1px ring edge (the pill is the cyan fill, 1.8:1 on a white track) plus the soft drop shadow.
-      boxShadow: { "pill-edge": "inset 0 0 0 1px hsl(var(--ring)), var(--seg-shadow)", pop: "var(--shadow-pop)", modal: "var(--shadow-modal)" },
+      // Button / IconButton keyboard focus (#375 PR2): a ring that hugs the control, never a gap. Bordered: the border turns
+      // ring + 1px outside. Filled primary: inset accent-fg. Borderless: inset ring.
+      boxShadow: {
+        "pill-edge": "inset 0 0 0 1px hsl(var(--ring)), var(--seg-shadow)",
+        pop: "var(--shadow-pop)",
+        modal: "var(--shadow-modal)",
+        "focus-edge": "0 0 0 1px hsl(var(--ring))",
+        "focus-inset": "inset 0 0 0 2px hsl(var(--ring))",
+        "focus-inset-fg": "inset 0 0 0 2px hsl(var(--accent-fg))",
+      },
       // Deliberately overrides `rounded-md` everywhere to the theme radius (10px), so no per-file churn. xl / 2xl keep
       // Tailwind's 12 / 16px, now named tokens (cards and notices 12, dialogs 16).
       // The large mark's halo follows the glyph (drop-shadow on the svg), so nothing paints a box behind it.

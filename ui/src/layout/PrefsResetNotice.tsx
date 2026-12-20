@@ -43,7 +43,7 @@ export function PrefsResetNotice() {
           {t(notice === "not_saved" ? "prefs_reset.not_saved" : "prefs_reset.text")}
           {dismissFailed && <> {t("prefs_reset.dismiss_failed")}</>}
         </span>
-        {notice !== "not_saved" && <Button variant="ghost" className="!py-0.5" disabled={busy} onClick={dismiss}>{t("prefs_reset.dismiss")}</Button>}
+        {notice !== "not_saved" && <Button variant="secondary" size="sm" disabled={busy} onClick={dismiss}>{t("prefs_reset.dismiss")}</Button>}
       </div>
     )}
   </>);
