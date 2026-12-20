@@ -727,8 +727,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     }
     if (botsOutcome === null) return;
     setBotPending(null);
-    // #369: an edit whose form was closed while it saved still reports a refusal on Home, and never closes a form opened since.
-    // A closed form, or one whose bot is gone (said once, by `bots.edit_gone`), settles silently, a refusal included.
+    // A closed form, or one whose bot is gone (said once, by `bots.edit_gone`), settles silently, a refusal included, and never closes a form opened since (#369).
     if (pending.kind === "edit" && (pending.detached || (bots !== null && !bots.some((bot) => bot.id === pending.target.id)))) return;
     if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
     else if (botsOutcome !== "accepted") fail();
@@ -740,7 +739,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     const sent = saveBots?.(next, base);
     // A busy or offline refusal says so; only a real failure says the save failed (#391).
     if (sent !== "sent") { onFail(sent === "busy" ? "tabs.reason.busy" : sent === "offline" ? "tabs.reason.offline" : "bots.save_failed"); return; }
-    setRemoveNotice(null); // the earlier bots notice on Home is out of date once a new write is under way
+    // Earlier bots notices on Home are out of date once a new write is under way; other Home errors stay.
+    setRemoveNotice(null);
+    setHomeError((now) => (now?.startsWith("bots.") ? null : now));
     setBotPending(pending);
   };
   const submitBot = (draft: BotDraft) => {

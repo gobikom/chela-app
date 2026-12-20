@@ -341,9 +341,16 @@ it("#402: a later New's outcome clears the earlier bots notices from Home", asyn
   // A New is then created, its form closed, and the host accepts it.
   view.rerender(<ManagedDeck {...base({ saveBots, create, bots: [BOT_TWO], snapshotSeq: 2 })} />);
   const list = await createNew(user, view, saveBots, create);
+  // Gone as soon as the write is sent, before any outcome is delivered.
+  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
+  expect(screen.queryByText(en["bots.edit_gone"])).toBeNull();
   await user.keyboard("{Escape}");
   view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", bots: list, snapshotSeq: 3 })} />);
   expect(await screen.findByText(en["bots.saved_later"])).toBeVisible();
-  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
-  expect(screen.queryByText(en["bots.edit_gone"])).toBeNull();
+  // Removing a bot then sends a write: the saved line is out of date at once, before its outcome.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, bots: list, snapshotSeq: 3 })} />);
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  await user.click(screen.getByRole("button", { name: "Remove bot" }));
+  expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
 });
