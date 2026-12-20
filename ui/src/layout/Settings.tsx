@@ -48,11 +48,14 @@ export function NotificationsRow() {
   if (!hasNativePicker() || !preferences?.available) return null;
   const toggle = (next: boolean) => {
     const turn = ++latest.current;
-    preferences.change({ notifications: next });
-    if (!next) { setLine(null); return; }
-    void notifyTest(notifyLang(i18n.language)).then((result) => {
-      if (turn !== latest.current || !result) return;
-      setLine(result.outcome === "attempted" ? { kind: "attempted", settings: result.settings } : { kind: "unavailable", settings: false });
+    if (!next) { preferences.change({ notifications: next }); setLine(null); return; }
+    // The test notice goes out only after the host accepted the save (#411): a refused or offline save puts the switch back.
+    preferences.change({ notifications: next }, () => {
+      if (turn !== latest.current) return;
+      void notifyTest(notifyLang(i18n.language)).then((result) => {
+        if (turn !== latest.current || !result) return;
+        setLine(result.outcome === "attempted" ? { kind: "attempted", settings: result.settings } : { kind: "unavailable", settings: false });
+      });
     });
   };
   const openSettings = () => {

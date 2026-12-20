@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { applyAppearance } from "../appearance";
@@ -11,6 +12,8 @@ import { AppShell } from "./AppShell";
 import { SafetyModeProvider, type SafetyMode } from "./safety";
 import { NotificationsRow, Settings } from "./Settings";
 import { PreferencesProvider } from "./preferences";
+import type { Preferences } from "../bridge/management";
+import type { PreferenceOutcome } from "../bridge/manager-client";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 
@@ -262,9 +265,18 @@ function notificationsHost(answers: { test?: () => Promise<unknown>; open?: () =
     return Promise.resolve(null);
   });
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
-  const row = () => render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
-    <NotificationsRow />
-  </PreferencesProvider>);
+  // The host answers the save the moment it is sent. The answer arrives with the snapshot that holds the saved value, as it does
+  // from the real host (#400), and the test notice goes out only after an accepted one (#411).
+  function Host({ outcome, result }: { outcome: PreferenceOutcome; result: "sent" | "offline" }) {
+    const [state, setState] = useState<{ prefs: Preferences; outcome: PreferenceOutcome | null }>({ prefs: notificationPrefs, outcome: null });
+    return <PreferencesProvider preferences={state.prefs} inFlight={false} saving={false} outcome={state.outcome} save={(saved) => {
+      if (result === "sent") setState({ prefs: outcome === "accepted" ? { ...notificationPrefs, notifications: saved.notifications } : notificationPrefs, outcome });
+      return result;
+    }}>
+      <NotificationsRow />
+    </PreferencesProvider>;
+  }
+  const row = (outcome: PreferenceOutcome = "accepted", result: "sent" | "offline" = "sent") => render(<Host outcome={outcome} result={result} />);
   return { invoke, row };
 }
 
@@ -379,5 +391,52 @@ it("the notification result region is in the accessibility tree from the first r
   } finally {
     vi.unstubAllGlobals();
     await i18n.changeLanguage("en");
+  }
+});
+
+// ---- #411: the test notice goes out only after the host accepted the save ----
+
+it.each(["denied", "stale", "invalid", "unknown"] as const)("#411: no test notice after a %s save", async (outcome) => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({});
+  try {
+    row(outcome);
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    if (outcome !== "unknown") await waitFor(() => expect(screen.getByRole("switch", { name: en["settings.notifications"] })).not.toBeChecked());
+    expect(invoke).not.toHaveBeenCalledWith("notify_test", expect.anything());
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("#411: no test notice when the save never left the app (offline)", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({});
+  try {
+    row("accepted", "offline");
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: en["settings.notifications"] })).not.toBeChecked());
+    expect(invoke).not.toHaveBeenCalledWith("notify_test", expect.anything());
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("#411: the test notice waits for the result and goes out once after an accepted save", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke, row } = notificationsHost({});
+  const sentTests = () => invoke.mock.calls.filter(([command]) => command === "notify_test").length;
+  try {
+    // A host that has not answered yet: nothing is sent.
+    const pending = render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={() => "sent"}><NotificationsRow /></PreferencesProvider>);
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    expect(sentTests()).toBe(0);
+    pending.unmount();
+    row();
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    await screen.findByText(en["settings.notifications_test_attempted_settings"]);
+    expect(sentTests()).toBe(1);
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

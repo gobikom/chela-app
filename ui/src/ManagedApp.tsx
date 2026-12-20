@@ -78,6 +78,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
       preferences={state.preferences}
       inFlight={state.inFlight}
       saving={state.saving}
+      savingBots={state.savingBots}
       outcome={state.preferenceOutcome}
       revision={state.preferencesRevision}
       snapshotSeq={state.snapshotSeq}
