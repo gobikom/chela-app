@@ -634,6 +634,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
+  // The id a New draft was last submitted with, per draft (`presetPick`): a retry after a denial reuses it, so a copy the host
+  // kept in memory is replaced rather than duplicated.
+  const submittedId = useRef<{ pick: number; id: string } | null>(null);
   const [botFormError, setBotFormError] = useState<string | null>(null);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
   const [botPending, setBotPending] = useState<Pending | null>(null);
@@ -758,10 +761,13 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       writeBots(bots.map((bot) => (bot.id === id ? next : bot)), { kind: "edit", target: next }, botForm.revision, setBotFormError);
       return;
     }
-    const bot: Bot = { id: newBotId(), name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
+    const id = submittedId.current?.pick === presetPick ? submittedId.current.id : newBotId();
+    submittedId.current = { pick: presetPick, id };
+    const bot: Bot = { id, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
     // Kept as answers until launch: the prompt is built then, with the name and emoji the snapshot lists.
     const answers: BotAnswers = { name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language };
-    writeBots([...bots, bot], { kind: "new", bot, answers, base: botsRevision }, botsRevision, setBotFormError);
+    writeBots(bots.some((listed) => listed.id === id) ? bots.map((listed) => (listed.id === id ? bot : listed)) : [...bots, bot],
+      { kind: "new", bot, answers, base: botsRevision }, botsRevision, setBotFormError);
   };
   // `base`: the revision the Remove confirmation opened on, so a list that moved meanwhile is refused (#397).
   const removeBot = (id: string, base: Revision | null | undefined) => {
@@ -773,7 +779,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const removeBlocked = !connected ? "tabs.reason.offline" : busy || botPending !== null ? "tabs.reason.busy" : null;
   const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
   const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving || botPending !== null ? "tabs.reason.busy"
-    : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
+    : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT && !(botForm?.mode === "new" && submittedId.current?.pick === presetPick && bots?.some((listed) => listed.id === submittedId.current?.id)) ? "bots.limit" : null;
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.

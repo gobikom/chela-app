@@ -568,3 +568,35 @@ it("#393: an accepted New that another lease removed (no link drop) is dropped b
   expect(within(dialog()).getByText(en["bots.setup_gone"])).toBeVisible();
   expect(field(/^Name/)).toHaveValue("Accounting bot");
 });
+
+const FILLER = (n: number) => Array.from({ length: n }, (_, i) => ({ ...BOT_TWO, id: `b0000000-0000-4000-8000-0000000001${i}0`, name: `Filler ${i}` }));
+
+it("#393: retrying a denied New replaces the copy the host kept, so the list never holds the bot twice", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  const first = (sent("bots")[0]!.bots as { id: string }[])[0]!;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "denied" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  listAt(management, [first], R2); // the host kept it in memory
+  await user.click(send());
+  expect(sent("bots")).toHaveLength(2);
+  expect(sent("bots")[1]).toMatchObject({ base: R2 });
+  expect((sent("bots")[1]!.bots as { id: string }[]).map((bot) => bot.id)).toEqual([first.id]);
+});
+
+it("#393: retrying a denied New whose kept copy fills the last slot is allowed", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: FILLER(5) });
+  await fillNew(user);
+  await user.click(send());
+  const first = (sent("bots")[0]!.bots as { id: string }[])[5]!;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "denied" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  listAt(management, [...FILLER(5), first], R2); // six listed, the sixth is the kept copy
+  expect(within(dialog()).queryByText(en["bots.limit"])).toBeNull();
+  await user.click(send());
+  expect(sent("bots")).toHaveLength(2);
+  expect(sent("bots")[1]!.bots as unknown[]).toHaveLength(6);
+});
