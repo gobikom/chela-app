@@ -16,7 +16,7 @@ function UndoAll() {
   const { t } = useTranslation();
   return (
     <TipButton label={t("changes.undo_all")} reason={t("changes.undo_needs_update")} side="below-end"
-      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-dashed border-line2 bg-transparent px-3.5 text-13.5 font-medium text-dim opacity-70">
+      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-dashed border-line-subtle bg-transparent px-3.5 text-13.5 font-medium text-dim opacity-70">
       <Icon name="undo" size={14} />
       {t("changes.undo_all")}
     </TipButton>
@@ -139,7 +139,7 @@ function Preview({ path, state }: { path: string | null; state: ChangesGroup["pr
     <div className={path === null ? "contents" : "flex min-h-0 flex-1 flex-col"}>
       {path !== null && <div className="border-b border-line px-4 py-3"><Path text={name} className="text-sm font-semibold" /></div>}
       <div className={path === null ? "contents" : "min-h-0 flex-1 overflow-auto px-4 py-3"}>
-        {path === null && <p className="m-6 rounded-xl border border-dashed border-line2 p-[22px] text-center text-13 text-muted">{t("changes.preview.pick")}</p>}
+        {path === null && <p className="m-6 rounded-xl border border-dashed border-line-subtle p-[22px] text-center text-13 text-muted">{t("changes.preview.pick")}</p>}
         <p role="status" className={!status ? "sr-only" : `m-0 text-13 ${shown?.status === "refused" ? "text-text2" : "text-muted"}`}>{status}</p>
         {shown?.status === "text" && parts.length > 0 && (
           <div role="region" aria-labelledby={nameId} tabIndex={0} className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
@@ -234,7 +234,7 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
         <div role="region" aria-label={t("changes.list_label")} tabIndex={0}
           className="min-h-0 flex-1 overflow-auto px-4 pb-[60px] pt-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2">
           {shown.length === 0
-            ? <p className="m-3 rounded-xl border border-dashed border-line2 p-[22px] text-center text-muted">{t("changes.no_tasks")}</p>
+            ? <p className="m-3 rounded-xl border border-dashed border-line-subtle p-[22px] text-center text-muted">{t("changes.no_tasks")}</p>
             : shown.map((group) => <Group key={group.id} group={group} view={view} showPaths={showPaths} onOpen={openFile} picked={picked?.id === group.id ? picked.path : null} />)}
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-card-line bg-card px-3.5 py-2.5 text-13 text-text2">
             <span aria-hidden="true" className="mt-0.5 text-muted"><Icon name="info" /></span>

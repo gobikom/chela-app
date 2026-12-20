@@ -226,7 +226,7 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
       <div ref={slot} className="flex min-w-0 items-center gap-1.5 self-stretch" />
       <span className="flex-1" />
       <button type="button" data-header="search" aria-haspopup="dialog" aria-keyshortcuts={shortcut.palette.aria} onClick={(event) => openPalette(event.currentTarget)}
-        className="inline-flex min-h-[30px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line2 bg-ctl px-3.5 text-13.5 font-medium text-muted hover:bg-ctl-h hover:text-fg">
+        className="inline-flex min-h-[30px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line-subtle bg-ctl px-3.5 text-13.5 font-medium text-muted hover:bg-ctl-h hover:text-fg">
         <Icon name="search" size={14} />
         {t("header.search")}
         <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{glyphs(shortcut.palette)[0]}</kbd>

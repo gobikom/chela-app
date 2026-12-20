@@ -65,7 +65,7 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
       {panel === "menu" && (
         <>
         <div ref={menu} id={menuId} role="menu" aria-label={actionLabel} style={position}
-          className="fixed z-40 flex w-max min-w-36 flex-col overflow-auto rounded-xl border border-line2 bg-raised p-1 text-sm shadow-lg"
+          className="fixed z-40 flex w-max min-w-36 flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-lg"
           onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPanel(null); }}
           onKeyDown={(event) => {
             if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); close(); return; }

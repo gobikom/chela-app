@@ -284,7 +284,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
     <div ref={root}>
       <div data-palette-scrim aria-hidden="true" onMouseDown={() => finish(false)} className="fixed inset-0 z-[74] bg-black/45" />
       <div role="dialog" aria-modal="true" data-palette aria-label={t("palette.label")} onKeyDown={onKeyDown}
-        className="fixed start-1/2 top-16 z-[75] flex max-h-[calc(100vh-110px)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-line2 bg-raised shadow-[0_30px_80px_rgba(0,0,0,.65)]">
+        className="fixed start-1/2 top-16 z-[75] flex max-h-[calc(100vh-110px)] w-[min(600px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl border border-line-subtle bg-raised shadow-modal">
         <label htmlFor={`${uid}-q`} className="sr-only">{t("palette.placeholder")}</label>
         <input ref={input} id={`${uid}-q`} type="text" role="combobox" aria-expanded={shown.length > 0} aria-controls={shown.length > 0 ? listId : undefined} aria-autocomplete="list"
           aria-haspopup="listbox" aria-activedescendant={shown.length > 0 ? optionId(active) : undefined} autoComplete="off" spellCheck={false}
@@ -316,7 +316,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
             </div>
           ))}
         </div>}
-        {shown.length === 0 && <p className="m-2 rounded-xl border border-dashed border-line2 p-3.5 text-muted">{t("palette.empty")}</p>}
+        {shown.length === 0 && <p className="m-2 rounded-xl border border-dashed border-line-subtle p-3.5 text-muted">{t("palette.empty")}</p>}
         <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 border-t border-line px-3.5 py-2 text-xs text-muted">
           <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> {t("palette.move")}</span>
           <span><Kbd>⏎</Kbd> {t("palette.open")}</span>
