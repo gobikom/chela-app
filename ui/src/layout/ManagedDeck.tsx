@@ -623,7 +623,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined };
-  type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit" } | { kind: "remove" };
+  type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit"; detached?: boolean } | { kind: "remove" };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -641,7 +641,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setBotForm(next);
   };
   // Closing while a new bot is still being saved: the save carries on, but no task starts; Home says so once it is saved.
-  const closeBotForm = () => { setBotForm(null); setBotPending((now) => (now?.kind === "new" ? { ...now, detached: true } : null)); setBotFormError(null); };
+  const closeBotForm = () => { setBotForm(null); setBotPending((now) => (now?.kind === "new" || now?.kind === "edit" ? { ...now, detached: true } : null)); setBotFormError(null); };
   // The dialog has unmounted and removed inert from what was behind it: focus goes back to what opened it.
   useEffect(() => {
     if (botForm !== null || !formWasOpen.current) return;
@@ -681,6 +681,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     }
     if (botsOutcome === null) return;
     setBotPending(null);
+    // #369: an edit whose form was closed while it saved still reports a refusal on Home, and never closes a form opened since.
+    if (pending.kind === "edit" && pending.detached) { if (botsOutcome === "stale") setHomeError("bots.stale"); return; }
     if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
     else if (botsOutcome !== "accepted") fail();
     else if (pending.kind === "edit") setBotForm(null);

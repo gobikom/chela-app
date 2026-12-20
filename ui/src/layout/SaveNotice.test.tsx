@@ -56,14 +56,14 @@ it("LOWS2: a model save failure takes the same path outside Settings", () => {
   expect(banner()).toBeVisible();
 });
 
-it("LOWS2: a model failure that began on another Settings tab is announced after leaving Settings", () => {
+it("LOWS2: a model failure that began in Settings is announced there (on any tab), so leaving shows it without announcing again", () => {
   const update = mount({});
   go("settings");
-  update({ notSavedModel: true }); // only AiServices on the AI tab announces this, so Settings did not
+  update({ notSavedModel: true });
   expect(live()).toBeEmptyDOMElement();
   go("tasks");
-  expect(live()).toHaveTextContent(i18n.t(NOT_SAVED));
   expect(banner()).toBeVisible();
+  expect(live()).toBeEmptyDOMElement();
 });
 
 it("LOWS2: a new failure after the old one cleared is announced again", () => {

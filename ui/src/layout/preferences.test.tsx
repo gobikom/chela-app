@@ -409,9 +409,21 @@ it("shows not_saved in AI services when the model was the change", async () => {
   await tab("AI services");
   await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   answer(management, "denied");
-  expect(screen.getByText(en["settings.not_saved"])).toBeInTheDocument();
+  expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
   await tab("Safety");
+  expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1); // the Settings line covers every tab
+});
+
+it("a stale model save is said on whichever Settings tab is open when the result arrives (#369)", async () => {
+  const { management } = setup();
+  await go("Settings");
+  await tab("AI services");
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
+  await tab("Safety"); // left the AI tab before the result
+  answer(management, "stale");
+  expect(screen.getByText(en["settings.stale"])).toHaveAttribute("role", "status");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(saves(management)).toHaveLength(1);
 });
 
 it("shows the model-gone note until the user picks a model, and Home's model picker shows the default", async () => {

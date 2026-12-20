@@ -193,22 +193,58 @@ it("F2: Edit pre-fills name, emoji, folder and model only, and saves the changed
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
-it("#369: a stale edit is pinned to the list the form opened on, closes the form, says so on Home, and is not resent", async () => {
-  const user = userEvent.setup();
-  const { management, sent } = managedBots({ bots: [BOT] });
+const BOT_THREE = { ...BOT_TWO, id: "b0000000-0000-4000-8000-000000000003", name: "Blog bot" };
+const openEdit = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
   await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+};
+
+it("#369: a stale edit is pinned to the list the form opened on, closes the form, says so on Home, adopts the host's list, and is not resent", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT] });
+  await openEdit(user);
   listAt(management, [BOT, BOT_TWO], R2); // another bot was added elsewhere while the form is open
   await user.clear(field(/^Name/));
   await user.type(field(/^Name/), "Books");
   await user.click(within(dialog()).getByRole("button", { name: "Save" }));
   expect(sent("bots")).toHaveLength(1);
   expect(sent("bots")[0]).toMatchObject({ base: FIXTURE_REVISION }); // the revision the form opened on, not R2
+  management.manual = true; // the snapshot after the result is scripted below
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  listAt(management, [BOT, BOT_TWO, BOT_THREE], "0000000000000003"); // a distinct list: the host's, not the one the form saw
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(await screen.findByText(en["bots.stale"])).toBeVisible();
-  expect(document.querySelector(`[data-bot="${BOT_TWO.id}"]`)).not.toBeNull(); // the host's list
+  expect(document.querySelector(`[data-bot="${BOT_THREE.id}"]`)).not.toBeNull();
+  expect(document.querySelector(`[data-bot="${BOT.id}"]`)).toHaveTextContent("Accounting bot"); // the refused name was dropped
   expect(sent("bots")).toHaveLength(1);
+});
+
+it("#369: closing an edit form while it saves still says a stale result on Home, and leaves a newer form open", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(sent("bots")).toHaveLength(1);
+});
+
+it("#369: an accepted edit whose form was closed meanwhile shows nothing and closes nothing", async () => {
+  const user = userEvent.setup();
+  const { sent, accept } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  await user.keyboard("{Escape}");
+  accept("bots", sent("bots")[0]!.request);
+  await openEdit(user); // a form opened after the close stays open
+  expect(dialog()).toBeVisible();
+  expect(screen.queryByText(en["bots.stale"])).toBeNull();
 });
 
 it("rejects a name that could spoof (an invisible character)", async () => {

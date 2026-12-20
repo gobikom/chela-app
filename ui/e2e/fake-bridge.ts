@@ -47,6 +47,13 @@ export type FakeBridge = {
   /** While true, a `managed_prompt`'s turn is not ended (queued, started, reply text only) until `releaseTurn()`. */
   holdTurn: boolean;
   releaseTurn: () => void;
+  /** While true, the next `preferences` write is applied by the host but its result (and snapshot) are held until `releasePreferences()`. */
+  holdPreferences: boolean;
+  releasePreferences: () => void;
+  /** How the host answered each `preferences` write, in order of receipt (`accepted` / `stale`). */
+  preferenceResults: string[];
+  /** The remembered choices the host holds now (what its file would say). */
+  hostPreferences: () => { language: string | null; theme: unknown; text_size: unknown };
 };
 type BotProfile = { id: string; name: string; emoji: string; folder: string; model: string | null };
 type Options = {
@@ -85,6 +92,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
     holdTurn: false, releaseTurn: () => {},
+    holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
+    hostPreferences: () => ({ language, theme: saved.theme, text_size: saved.text_size }),
   };
   const created: string[] = [];
   let language: PreferenceLanguage | null = null;
@@ -124,9 +133,16 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
           saved = { sandbox: command.sandbox ?? null, model: command.model ?? null, theme: command.theme ?? null, text_size: command.text_size ?? null };
           preferencesRevision += 1;
         }
-        ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: stale ? "stale" : "accepted" }));
-        preferencesShown = true;
-        ws.send(current());
+        bridge.preferenceResults.push(stale ? "stale" : "accepted");
+        const answer = () => {
+          ws.send(JSON.stringify({ type: "result", operation: "preferences", id: command.request, disposition: stale ? "stale" : "accepted" }));
+          preferencesShown = true;
+          ws.send(current());
+        };
+        if (bridge.holdPreferences) {
+          bridge.holdPreferences = false; // only the first write is held
+          bridge.releasePreferences = answer;
+        } else answer();
       }
       if (command.type === "bots" && command.request && Array.isArray(command.bots)) {
         const stale = command.base !== revision(botsRevision);
