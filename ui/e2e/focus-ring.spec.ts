@@ -80,3 +80,45 @@ test("forced colours keep the ring, whatever was used last", async ({ page }) =>
   await modality(page).toHaveAttribute("data-input", "pointer");
   await expect(log).not.toHaveCSS("outline-style", "none");
 });
+
+// #375 T3: both tab kinds (header task tab, Settings page tab) draw the ring from --ring (Light #0c7d94 = rgb(12, 125, 148))
+// and keep a visible system-colour outline in forced colors, where the box-shadow is dropped, even after a pointer press.
+async function tabsUnderTest(page: Page) {
+  await openTask(page);
+  const task = page.getByRole("tab", { name: /^Task 1/ });
+  await page.getByRole("button", { name: "Settings" }).click();
+  const pageTab = page.getByRole("tab", { selected: true }).filter({ hasNotText: /^Task/ });
+  await expect(pageTab).toBeVisible();
+  return [["task tab", task], ["page tab", pageTab]] as const;
+}
+const keyboardFocus = async (page: Page, tab: Locator) => {
+  await tab.focus();
+  await page.keyboard.press("Escape"); // any non-modifier key press switches to keyboard modality without moving focus
+  await modality(page).toHaveAttribute("data-input", "keyboard");
+};
+
+test("Light: a keyboard-focused task tab and page tab draw the ring in --ring, and a pointer press removes it", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  for (const [name, tab] of await tabsUnderTest(page)) {
+    await keyboardFocus(page, tab);
+    await expect.poll(() => tabRing(tab), { message: `${name} ring colour` }).toMatch(/^rgb\(12, 125, 148\) 0px 0px 0px 2px inset$/);
+    await pointerPress(page);
+    await expect(tab).toBeFocused();
+    await expect.poll(() => tabRing(tab), { message: `${name} ring after a pointer press` }).toBe("none");
+  }
+});
+
+test("forced colours: task and page tabs keep a visible outline, also after a pointer press", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  for (const [name, tab] of await tabsUnderTest(page)) {
+    await keyboardFocus(page, tab);
+    await expect(tab, name).toHaveCSS("outline-style", "solid");
+    await expect(tab, name).toHaveCSS("outline-width", "2px");
+    // The authored colour is transparent; forced colors repaint it with a system colour, never leaving it invisible.
+    await expect(tab, name).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await pointerPress(page);
+    await expect(tab).toBeFocused();
+    await expect(tab, `${name} after a pointer press`).toHaveCSS("outline-style", "solid");
+    await expect(tab, `${name} after a pointer press`).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  }
+});

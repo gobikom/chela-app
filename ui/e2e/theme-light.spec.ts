@@ -2,8 +2,9 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
 
-// #375: the chela cyan (#22d3ee) is a fill only; on a white surface it is 1.8:1, so any leftover accent text, border or
-// indicator fails here. Both themes are forced through the OS scheme; color-contrast must really run on each screen.
+// #375: the chela cyan (#22d3ee) is a fill only; on a white surface it is 1.8:1, so leftover accent TEXT fails axe's
+// color-contrast here. Axe does not measure borders or indicators (underlines, radio dots, rings): those are guarded by
+// contrast.test.ts (token pairs) and the focus-ring / segment e2e checks. Both themes are forced through the OS scheme.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 
 async function expectAxeClean(page: Page, step: string) {
