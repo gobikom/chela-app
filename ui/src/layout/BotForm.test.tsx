@@ -552,3 +552,16 @@ it("#402: when the stale result and the removal of the edited bot arrive togethe
   expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
   expect(screen.queryByText(en["bots.stale"])).toBeNull();
 });
+
+it("#393: an accepted New that another lease removed (no link drop) is dropped by the newer revision: no setup, writes unblocked", async () => {
+  const user = userEvent.setup();
+  const { management, sent, accept } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  accept("bots", sent("bots")[0]!.request);
+  // The interim snapshot after the result is at the revision the write was built from: not yet the host's answer.
+  expect(within(dialog()).getByText(en["tabs.reason.busy"])).toBeVisible();
+  listAt(management, [], R2); // the post-write list was changed again by another lease: the bot is gone
+  expect(within(dialog()).queryByText(en["tabs.reason.busy"])).toBeNull();
+  expect(sent("create")).toHaveLength(0);
+});

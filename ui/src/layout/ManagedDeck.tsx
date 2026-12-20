@@ -628,7 +628,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined };
-  type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
+  type Pending = { kind: "new"; bot: Bot; prompt: string; base: Revision | null | undefined; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -695,7 +695,10 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     }
     if (pending.kind === "new") {
       // After a link drop an accepted outcome reaches the page before its snapshot: the first snapshot after the drop decides whether the bot is there.
-      const authoritative = botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt;
+      // Or a snapshot at a revision other than the one the write was built from: the host's list moved on after the write,
+      // so it is not the pre-write list the fixture-style interim snapshot shows, and a missing bot was removed since.
+      const authoritative = (botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt)
+        || (botsRevision != null && pending.base != null && botsRevision !== pending.base);
       if (pending.detached) {
         if (bots?.some((bot) => bot.id === pending.bot.id)) { setBotPending(null); setHomeError("bots.saved_later"); }
         else if (botsOutcome !== null && botsOutcome !== "accepted") { setBotPending(null); if (botsOutcome === "stale") setHomeError("bots.stale"); }
@@ -744,7 +747,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     }
     const bot: Bot = { id: newBotId(), name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
     const prompt = buildBotSetupPrompt({ name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language });
-    writeBots([...bots, bot], { kind: "new", bot, prompt }, botsRevision, setBotFormError);
+    writeBots([...bots, bot], { kind: "new", bot, prompt, base: botsRevision }, botsRevision, setBotFormError);
   };
   // `base`: the revision the Remove confirmation opened on, so a list that moved meanwhile is refused (#397).
   const removeBot = (id: string, base: Revision | null | undefined) => {
