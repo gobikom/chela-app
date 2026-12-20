@@ -1030,6 +1030,7 @@ function Controls() {
   return <>
     <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>
     <button onClick={() => prefs.change({ textSize: "l" })}>Large fixture</button>
+    <button onClick={() => prefs.change({ theme: "system" })}>System fixture</button>
     <output data-testid="theme">{prefs.theme}</output>
   </>;
 }
@@ -1065,4 +1066,38 @@ it("a second save waits until the first save's result has been consumed (#400 ro
   rerender(tree({ ...hostPrefs, theme: "light" }, "accepted"));
   expect(save).toHaveBeenCalledTimes(2);
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "light", textSize: "l" }), undefined);
+});
+
+it("a queued edit goes out from the values the lost result's snapshot reconciled, not from the lost pick (#400 round 2)", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const tree = (outcome: PreferenceOutcome | null, snapshotSeq: number) => (
+    <PreferencesProvider preferences={hostPrefs} snapshotSeq={snapshotSeq} preferencesUnknownAt={outcome === "unknown" ? 1 : undefined} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(null, 1));
+  await go("Light fixture");
+  await go("Large fixture"); // queued behind the Light save
+  rerender(tree("unknown", 2)); // the result is lost; the snapshot with it still says Dark
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "dark", textSize: "l" }), undefined);
+  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
+});
+
+it("a failed edit rolls back to the accepted value that is being held, not to the stale snapshot (#400 round 2)", async () => {
+  const save = vi.fn<() => "sent" | "offline">().mockReturnValueOnce("sent").mockReturnValue("offline");
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number, resultAt?: number) => (
+    <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} preferencesResultAt={resultAt} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(hostPrefs, null, 1));
+  await go("Light fixture");
+  await go("System fixture"); // queued behind Light
+  rerender(tree(hostPrefs, "accepted", 1, 1)); // Light accepted, the link closed before its snapshot; System goes out offline and is undone
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  rerender(tree({ ...hostPrefs, theme: "light" }, "accepted", 2, 1)); // the reconnect snapshot releases the hold
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
 });

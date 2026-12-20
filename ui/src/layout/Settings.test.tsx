@@ -475,3 +475,25 @@ it("#411: a test notice belongs to the write that carries it: off then on before
     vi.unstubAllGlobals();
   }
 });
+
+it("#411: one ping for the queued enable, and none when another snapshot arrives on the same mount", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke } = notificationsHost({});
+  const sentTests = () => invoke.mock.calls.filter(([command]) => command === "notify_test").length;
+  const on: Preferences = { ...notificationPrefs, notifications: true };
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number) => (
+    <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>
+      <NotificationsRow />
+    </PreferencesProvider>
+  );
+  try {
+    const { rerender } = render(tree(notificationPrefs, null, 1));
+    await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
+    rerender(tree(on, "accepted", 2));
+    await screen.findByText(en["settings.notifications_test_attempted_settings"]);
+    rerender(tree({ ...on }, "accepted", 3)); // another snapshot, same outcome
+    expect(sentTests()).toBe(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -88,6 +88,10 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
   const { setPreset } = useSafetyChoice();
   const { select, reset, defaultModel, models } = useModelChoice();
   const touched = useRef(new Set<Control>());
+  // While held, a control's revert target is the value the host accepted (`values`), not the old snapshot still on the page.
+  const holding = useRef<{ controls: Set<Control>; at: number; values: Partial<Preferences> } | null>(null);
+  // What the write in flight carried for each of its controls (a later edit overwrites `values.current` before the result arrives).
+  const sentValues = useRef<Partial<Preferences>>({});
   const values = useRef<Omit<Change, "model"> & { model?: string | null }>({});
   // Values and their revision are read together from one render, so a write is stamped with the token of the
   // snapshot it was built from.
@@ -107,7 +111,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
   const [theme, setTheme] = useState(currentTheme);
   const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
-  const notifications = localNotifications ?? (preferences?.notifications === true);
+  const notifications = localNotifications ?? ((holding.current?.values.notifications ?? preferences?.notifications) === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [stale, setStale] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -123,7 +127,6 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
   // bookkeeping.
   const writing = useRef(false);
   // An accepted save whose snapshot has not arrived: its controls keep the accepted value until the first snapshot newer than `at`.
-  const holding = useRef<{ controls: Set<Control>; at: number } | null>(null);
   // Bumped when a refused write's controls stop being pending edits, so the snapshot fills them in again.
   const [resync, setResync] = useState(0);
   const [seen, setSeen] = useState(false);
@@ -137,21 +140,22 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
   useEffect(() => {
     if (!preferences || signature === applied.current) return;
     applied.current = signature;
+    const host = holding.current ? { ...preferences, ...holding.current.values } : preferences; // an accepted value being held stands in for the old snapshot
     // The wire can carry languages that are not offered in the UI yet.
-    const language = preferences.language;
+    const language = host.language;
     if (!touched.current.has("language") && isOffered(language)) {
       void i18n.changeLanguage(language).catch(() => console.warn("language change failed"));
       // The in-session cache follows a snapshot (the host's saved value) unless a write is in flight or its result is unknown (#395).
       if (!sent.current && !unknownOutstanding.current) rememberLanguage(language);
     }
     // Safety is only used when the host lets a new task choose it.
-    if (!touched.current.has("sandbox") && mode === "choose") setPreset(preferences.sandbox ?? DEFAULT_SAFETY);
+    if (!touched.current.has("sandbox") && mode === "choose") setPreset(host.sandbox ?? DEFAULT_SAFETY);
     if (!touched.current.has("model")) {
-      if (preferences.model) select(preferences.model);
+      if (host.model) select(host.model);
       else reset();
     }
-    const theme = touched.current.has("theme") ? undefined : preferences.theme ?? "dark";
-    const size = touched.current.has("textSize") ? undefined : preferences.textSize;
+    const theme = touched.current.has("theme") ? undefined : host.theme ?? "dark";
+    const size = touched.current.has("textSize") ? undefined : host.textSize;
     if (theme !== undefined) setTheme(theme);
     if (size !== undefined) setTextSize(size ?? "m");
     applyAppearance({ theme, size });
@@ -214,6 +218,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
     if (controls.has("notifications")) pingNext.current = undefined;
     if (result === "sent") {
       sent.current = controls;
+      sentValues.current = Object.fromEntries([...controls].map((control) => [control, control === "notifications" ? notifications : values.current[control] ?? null]));
       writing.current = true;
       pingSent.current = notifications === true ? ping : undefined;
       sentLanguage.current = language === null ? null : isOffered(language) ? language : undefined; // an unoffered one is left alone
@@ -259,7 +264,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       // A control edited again since the send is queued and keeps its value.
       const resultAt = preferencesResultAt;
       if (resultAt === undefined || (latest.current.snapshotSeq ?? 0) > resultAt) release(controls, false);
-      else holding.current = { controls: new Set([...(holding.current?.controls ?? []), ...controls]), at: Math.min(resultAt, holding.current?.at ?? resultAt) };
+      else holding.current = { controls: new Set([...(holding.current?.controls ?? []), ...controls]), at: Math.min(resultAt, holding.current?.at ?? resultAt), values: { ...holding.current?.values, ...sentValues.current } };
       ping?.();
     } else {
       setFailed((all) => [...new Set([...all, ...controls])]);
@@ -267,7 +272,8 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       undo(controls);
     }
     writing.current = false;
-    flush(); // what waited behind this write
+    // A lost result is reconciled with its snapshot first (below); the queue is built from the reconciled values.
+    if (outcome !== "unknown") flush(); // what waited behind this write
   }, [saving, outcome, undo, release, flush, preferencesUnknownAt, preferencesResultAt]);
 
   // An accepted save's controls follow the first snapshot after its result (#400).
@@ -290,7 +296,8 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
     // Re-check the cache now the gate is open: the fill only runs again when the snapshot signature changes.
     if (!sent.current && !touched.current.has("language") && isOffered(preferences.language)) rememberLanguage(preferences.language);
     undo(held.controls);
-  }, [snapshots, preferences, undo]);
+    flush();
+  }, [snapshots, preferences, undo, flush]);
   // Send what waited behind a create, close or earlier save (latest wins).
   const hasPreferences = preferences !== null && preferences !== undefined;
   useEffect(() => { flush(); }, [saving, savingBots, inFlight, hasPreferences, flush]);
