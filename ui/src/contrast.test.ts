@@ -182,6 +182,15 @@ const CHIPS = [
   "u|switch-on-thumb|switch-on|switch on thumb/track",
   "u|ring|card|radio dot/card",
   "t|accent-t|raised>accent@.12|accent badge on raised",
+  // PR2 additions: Button / IconButton focus on hover and on tinted notices.
+  "u|accent-fg|accent-h|primary focus inner ring on hover",
+  "u|ring|card>ctl-h|ghost / icon focus inset on its hover fill",
+  "u|ring|card>ctl|secondary focus border vs its own fill",
+  "u|ring|card>warn@tint|focus on a warn notice",
+  "u|ring|bg>warn@.12|focus on the prefs-reset warn strip (bg-warn/[.12])",
+  "u|ring|bg>warn@.08|focus on the not-sent card",
+  "t|muted|card>warn@tint|ghost label on a warn notice",
+  "thin|line-subtle|card>ctl|secondary border vs its own fill",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 
