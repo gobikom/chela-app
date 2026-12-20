@@ -61,7 +61,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
       <PrefsResetNotice />
       {state.status === "failed" && (
         <div className="shrink-0 px-5 pb-1">
-          <Button variant="ghost" onClick={() => {
+          <Button variant="secondary" onClick={() => {
             status.current?.focus();
             manager?.retry();
           }}>{t("status.retry")}</Button>

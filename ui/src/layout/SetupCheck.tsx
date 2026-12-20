@@ -70,7 +70,7 @@ export function SetupCheck({ check, status, pending, onOpenAi }: {
       <p className={NOTE}>{t(check ? "setup_check.intro" : pending ? "setup_check.checking" : "setup_check.unavailable")}</p>
       {check && hasNativePicker() && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Button variant="ghost" aria-disabled={again === "busy"} onClick={checkAgain}>
+          <Button variant="secondary" aria-disabled={again === "busy"} onClick={checkAgain}>
             {t(again === "busy" ? "setup_check.checking_again" : "setup_check.check_again")}
           </Button>
           {/* In the accessibility tree from the first render (hidden by sight only while empty), so the result is announced. */}
@@ -96,7 +96,7 @@ export function SetupCheck({ check, status, pending, onOpenAi }: {
               <CheckRow title={t("setup_check.sign_in.title")} state={needsSignIn ? "warn" : signIn.code === "no_problem_seen" ? "info" : signIn.state}
                 label={t(`setup_check.sign_in.${needsSignIn ? "last_task_needs_sign_in" : signIn.code}`)}
                 hint={needsSignIn ? t("setup_check.sign_in.last_task_needs_sign_in_fix") : undefined}>
-                {needsSignIn && <Button variant="ghost" className="mt-2" onClick={onOpenAi}>{t("setup_check.sign_in.open_ai")}</Button>}
+                {needsSignIn && <Button variant="secondary" className="mt-2" onClick={onOpenAi}>{t("setup_check.sign_in.open_ai")}</Button>}
               </CheckRow>
               <CheckRow title={t("setup_check.folder.title")} state={folder.state}
                 label={t(`setup_check.folder.${folder.code}`)}

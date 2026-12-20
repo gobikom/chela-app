@@ -70,7 +70,7 @@ export function NotificationsRow() {
         <p id={lineId} role="status" className="m-0 text-13 text-muted empty:sr-only">
           {line && t(line.kind === "attempted" ? (line.settings ? "settings.notifications_test_attempted_settings" : "settings.notifications_test_attempted") : line.kind === "unavailable" ? "settings.notifications_test_failed" : "settings.notifications_open_failed")}
         </p>
-        {line?.settings && <div className="mt-1.5"><Button variant="ghost" size="sm" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
+        {line?.settings && <div className="mt-1.5"><Button variant="secondary" size="sm" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
       </div>
       <label className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
         <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
@@ -141,7 +141,7 @@ export function Settings() {
               {/* Only where the Welcome can show (the desktop app, which can save). It reopens the overlay and starts nothing. */}
               {preferences?.available && (
                 <Row label={t("settings.replay")} hint={t("settings.replay_hint")}>
-                  <Button ref={replayButton} variant="ghost" onClick={() => preferences.replay(replayButton.current)}>{t("settings.replay_button")}</Button>
+                  <Button ref={replayButton} variant="secondary" onClick={() => preferences.replay(replayButton.current)}>{t("settings.replay_button")}</Button>
                 </Row>
               )}
             </div>

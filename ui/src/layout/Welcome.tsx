@@ -86,7 +86,7 @@ function ChooseFolder({ chosen, onPicked }: { chosen: boolean; onPicked: (folder
       <div className="mt-3">
         <p id={`${id}-hint`} className="text-sm text-muted">{t("welcome.choose_hint")}</p>
         <Button
-          variant="ghost"
+          variant="secondary"
           className="mt-2"
           aria-describedby={describedBy}
           disabled={picking || waiting}

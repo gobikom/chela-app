@@ -443,7 +443,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </p>
         {interactive && connection === "failed" && stopped === null && (
           <div className="px-4 pb-2">
-            <Button variant="ghost" onClick={(event) => {
+            <Button variant="secondary" onClick={(event) => {
               if (document.activeElement === event.currentTarget) conversation.current?.focus();
               client.retry();
             }}>
@@ -478,7 +478,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             {busy ? (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
-                  <Button variant="ghost" shape="round">
+                  <Button variant="secondary" shape="round">
                     <span className="sr-only">{t("chat.interrupt")}</span>
                     <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
                   </Button>
