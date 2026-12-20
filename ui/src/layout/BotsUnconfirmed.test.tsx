@@ -267,7 +267,7 @@ it("#393: an accepted retry whose stored entry matches it succeeds and starts se
 });
 
 
-// Nothing after a link drop can prove a write landed or failed (the host moves its list before the disk write), so every
+// Nothing after a link drop can prove a write landed or failed (the host commits only after the disk write, but the page never trusts a snapshot after a lost outcome), so every
 // unknown outcome ends at the first newer snapshot as "couldn't confirm", never saved, never failed, never a setup.
 const unknown: [string, "new" | "edit" | "remove", boolean][] = [
   ["New, form open", "new", true], ["New, form closed", "new", false], ["Edit, form open", "edit", true], ["Edit, form closed", "edit", false], ["Remove", "remove", false],
@@ -353,4 +353,48 @@ it("#402: a later New's outcome clears the earlier bots notices from Home", asyn
   await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
   await user.click(screen.getByRole("button", { name: "Remove bot" }));
   expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
+});
+
+it("#390: a New whose result was lost, then Create again after the reconnect snapshot lists it, reuses the id and sends one list with one entry", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const R1 = "0000000000000001" as never;
+  const R2 = "0000000000000002" as never;
+  const view = render(<ManagedDeck {...base({ saveBots, create, botsRevision: R1 })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  const id = list!.at(-1)!.id;
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: R1, connected: false, botsOutcome: "unknown", botsUnknownAt: 1 })} />);
+  // The reconnect snapshot lists it (the write did land): the wait ends as unconfirmed, the form stays open.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: R2, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: list })} />);
+  expect(await within(dialog()).findByText(en["bots.unconfirmed"])).toBeVisible();
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  expect(saveBots).toHaveBeenCalledTimes(2);
+  const [again, base2] = vi.mocked(saveBots).mock.calls[1] as unknown as [{ id: string }[], string];
+  expect(again.filter((bot) => bot.id === id)).toHaveLength(1);
+  expect(again).toHaveLength(list!.length);
+  expect(base2).toBe(R2);
+});
+
+it("#414: a pre-write snapshot after a lost Remove says unconfirmed, then the post-write snapshot updates the list with no extra notice", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const R1 = "0000000000000001" as never;
+  const R2 = "0000000000000002" as never;
+  const view = render(<ManagedDeck {...base({ saveBots, botsRevision: R1 })} />);
+  await remove(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R1, connected: false, botsOutcome: "unknown", botsUnknownAt: 1 })} />);
+  // The first snapshot after the reconnect still carries the old list at the old revision.
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R1, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2 })} />);
+  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
+  expect(document.querySelector(`[data-bot="${BOT.id}"]`)).not.toBeNull();
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+  // The write's own snapshot follows: the list updates and nothing else is said.
+  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 3, bots: [BOT_TWO] })} />);
+  await waitFor(() => expect(document.querySelector(`[data-bot="${BOT.id}"]`)).toBeNull());
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+  expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled");
 });

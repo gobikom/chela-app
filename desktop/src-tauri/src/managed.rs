@@ -198,11 +198,8 @@ fn restore(
 pub(crate) enum Save {
     /// In memory and on disk.
     Written,
-    /// In memory for this session only: the disk write failed. Only bots still end this way;
-    /// a failed preferences write changes nothing (`Refused`, #395).
-    MemoryOnly,
-    /// Nothing changed: the defence-in-depth check refused it, there is no store, or (preferences
-    /// only, #395) the disk write failed, so memory and revision are what they were.
+    /// Nothing changed: the defence-in-depth check refused it, there is no store, or the disk
+    /// write failed (#395, #392), so memory and revision are what they were.
     Refused,
     /// Nothing changed: the write was built from an older revision (#369).
     Stale,
@@ -462,18 +459,20 @@ impl Managed {
         Save::Written
     }
 
-    /// Replaces the stored bots (#356) and saves. Every entry is re-checked (defence in depth after
+    /// Replaces the stored bots (#356). Every entry is re-checked (defence in depth after
     /// the carrier): one invalid entry, a repeated id or more than `MAX_BOTS` refuses the whole
     /// list and changes nothing. Preferences are never touched, and `set_preferences` never
     /// touches bots, so a theme flush cannot clobber a bot edit. The log line is fixed text (#21).
+    ///
+    /// Disk first, then memory: a failed write changes nothing (`Refused`), like `set_preferences`.
     ///
     /// Applies only if `base` equals the current bots revision (#369), compared under the saving
     /// lock; otherwise nothing changes (`Stale`).
     pub(crate) fn set_bots(&self, base: Revision, list: &[Bot]) -> Save {
         let _saving = self.lock_saving();
-        {
-            let mut session = self.session();
-            let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
+        let prepared = {
+            let session = self.session();
+            let Some(session) = session.as_ref().filter(|s| s.store.is_some()) else {
                 return Save::Refused;
             };
             if base.value() != session.bots_revision {
@@ -484,18 +483,27 @@ impl Managed {
                 crate::stop_log::warning(preferences::BOTS_REFUSED.into());
                 return Save::Refused;
             }
+            // Preferences and recents as they are now; only the bots differ.
+            let mut record = session.record();
+            record.bots = list.to_vec();
+            (session.store.clone(), record)
+        };
+        let (Some(store), record) = prepared else {
+            return Save::Refused;
+        };
+        // Disk first, outside the session lock; memory and the revision move only after it worked.
+        if !Self::write(&store, &record) {
+            return Save::Refused;
+        }
+        if let Some(session) = self.session().as_mut() {
             session.bots = list.to_vec();
             session.bots_revision += 1;
         }
-        if self.save_locked() {
-            Save::Written
-        } else {
-            Save::MemoryOnly
-        }
+        Save::Written
     }
 
     /// `TaskCommand::Bots` on the acting thread: apply, publish what memory now holds, and map the
-    /// outcome like [`Self::apply_preferences`] (a failed disk write is `Denied`, memory keeps it).
+    /// outcome like [`Self::apply_preferences`] (a failed disk write is `Denied` and changed nothing, #392).
     pub(crate) fn apply_bots(
         &self,
         life: &Life<Startup, TaskDriver, ChildObservation>,
@@ -508,7 +516,7 @@ impl Managed {
         }
         match saved {
             Save::Written => Disposition::Accepted,
-            Save::MemoryOnly | Save::Refused => Disposition::Denied,
+            Save::Refused => Disposition::Denied,
             Save::Stale => Disposition::Stale,
         }
     }
@@ -572,7 +580,7 @@ impl Managed {
         }
         match saved {
             Save::Written => Disposition::Accepted,
-            Save::MemoryOnly | Save::Refused => Disposition::Denied,
+            Save::Refused => Disposition::Denied,
             Save::Stale => Disposition::Stale,
         }
     }

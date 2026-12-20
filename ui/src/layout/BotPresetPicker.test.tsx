@@ -7,6 +7,7 @@ import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { plainText } from "../i18n/plain";
 import { plusButton } from "../test/header";
+import { BOT_PRESET_IDS } from "../bots/presets";
 import { FIRST, managedBots } from "../test/bots-app";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
@@ -14,6 +15,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const dialog = () => screen.getByRole("dialog");
 const newBot = () => document.querySelector<HTMLElement>("[data-bot-new]")!;
+const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const card = (name: string | RegExp) => within(dialog()).getByRole("button", { name });
 const field = (name: string | RegExp) => within(dialog()).getByRole("textbox", { name });
 
@@ -48,7 +50,7 @@ it("G2: picking Accounting pre-fills the form, in Thai too, and sends nothing", 
   const thai = userEvent.setup();
   managedBots({ bots: [] });
   await thai.click(newBot());
-  await thai.click(card(plainText(th["bots.preset.accounting.title"])));
+  await thai.click(card(new RegExp(`^${escapeRe(plainText(th["bots.preset.accounting.title"]))}`)));
   expect(within(dialog()).getByDisplayValue(th["bots.preset.accounting.role"])).toBeVisible();
   expect(within(dialog()).getByDisplayValue(th["bots.preset.accounting.rules"])).toBeVisible();
 });
@@ -222,12 +224,13 @@ it("G11: when New bot is blocked the gallery says why and the cards still work",
   expect(dialog()).toHaveAccessibleName(en["bots.form_title_new"]);
 });
 
-it("G12: each card is named by its title alone and described by its description and example", async () => {
+it("G12: each card is named by its title, description and example together (#413)", async () => {
   const user = userEvent.setup();
   managedBots({ bots: [] });
   await user.click(newBot());
-  const button = card(en["bots.preset.accounting.title"]);
-  expect(button).toHaveAccessibleDescription(`${en["bots.preset.accounting.desc"]} ${en["bots.preset.accounting.example"]}`);
+  const button = card(new RegExp(`^${en["bots.preset.accounting.title"]}`));
+  expect(button).toHaveAccessibleName(`${en["bots.preset.accounting.title"]} ${en["bots.preset.accounting.desc"]} ${en["bots.preset.accounting.example"]}`);
+  expect(button).not.toHaveAccessibleDescription();
 });
 
 it("Thai: the gallery, its cards and the form have plain accessible names, without U+200B (#407)", async () => {
@@ -239,9 +242,9 @@ it("Thai: the gallery, its cards and the form have plain accessible names, witho
   for (const id of ["accounting", "documents", "translation", "tidy", "drafting"]) {
     const name = plainText(th[`bots.preset.${id}.title` as keyof typeof th]);
     expect(name).not.toContain("\u200b");
-    expect(card(name)).toHaveAccessibleName(name);
+    expect(card(new RegExp(`^${escapeRe(name)}`))).toHaveAccessibleName(expect.stringContaining(name));
   }
-  await user.click(card(plainText(th["bots.preset.accounting.title"])));
+  await user.click(card(new RegExp(`^${escapeRe(plainText(th["bots.preset.accounting.title"]))}`)));
   expect(dialog()).toHaveAccessibleName(plainText(th["bots.form_title_new"]));
   expect(field(plainText(th["bots.name"]))).toHaveValue(th["bots.preset.accounting.name"]);
   expect(th["bots.preset.accounting.name"]).not.toContain("\u200b");
@@ -253,4 +256,18 @@ it("Thai: the gallery, its cards and the form have plain accessible names, witho
   const callMe = within(dialog()).getByRole("textbox", { name: callMeName });
   expect(callMe).toHaveAccessibleName(callMeName);
   expect(dialog().textContent).not.toContain("\u200b");
+});
+
+it.each([["en", en], ["th", th]] as const)("#413: each gallery card's accessible name contains its title, description and example (%s)", async (lang, strings) => {
+  await i18n.changeLanguage(lang);
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  await user.click(newBot());
+  const text = (key: string) => plainText((strings as Record<string, string>)[key]!);
+  for (const preset of BOT_PRESET_IDS) {
+    const el = dialog().querySelector<HTMLElement>(`[data-preset="${preset}"]`);
+    expect(el).not.toBeNull();
+    expect(el).toHaveAccessibleName(`${text(`bots.preset.${preset}.title`)} ${text(`bots.preset.${preset}.desc`)} ${text(`bots.preset.${preset}.example`)}`);
+  }
+  expect(dialog().querySelector<HTMLElement>("[data-preset=blank]")).toHaveAccessibleName(`${text("bots.preset.blank.title")} ${text("bots.preset.blank.desc")}`);
 });
