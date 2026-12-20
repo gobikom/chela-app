@@ -10,11 +10,11 @@ import { PopoverPanel } from "./PopoverPanel";
 import { usePickerWait } from "./usePickerWait";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
-import { Button } from "../ui/Button";
+import { Button, CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { Field } from "../ui/Field";
 
-export const CHIP_GROUP = "inline-flex min-h-[30px] max-w-full items-center rounded-md border border-line-subtle bg-bg";
-const CHIP_BUTTON = "inline-flex min-h-[28px] max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-lg px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed";
+export const CHIP_GROUP = "inline-flex max-w-full items-center rounded-md border border-line-subtle bg-bg";
+const CHIP_BUTTON = `inline-flex min-h-8 max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-md px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
 const OPTION = "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-13 text-fg hover:bg-ctl-h focus-visible:-outline-offset-2";
 const NOTE = "px-2.5 py-1 text-xs text-muted";
 const HEADING = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";

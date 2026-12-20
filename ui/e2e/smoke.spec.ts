@@ -835,11 +835,18 @@ for (const lang of ["en", "th"] as const) {
       await expect(note.getByRole("button", { name: lang === "en" ? "Copy" : "คัดลอก" })).toHaveCount(2);
       await expect(note).toContainText("chela login codex");
       await expect(note).toContainText("chela login grok");
-      // The Copy buttons' border is a control boundary: 3:1 against what it sits on, computed in the real page.
-      const copy = note.getByRole("button").first();
-      expect(await borderContrast(copy), "Copy border vs its own fill").toBeGreaterThanOrEqual(3);
+      // Copy is a labelled secondary button: the label identifies it (#375 PR4a), 4.5:1 on its own fill, and it is 32px tall.
       for (const button of await note.getByRole("button").all()) {
-        expect(await edgeContrast(button, "border", "behind"), "Copy outer edge vs the warning surface behind it").toBeGreaterThanOrEqual(3);
+        const label = await button.evaluate((el) => {
+          const parse = (c: string) => (c.match(/[\d.]+/g) ?? []).map(Number);
+          const lin = (v: number) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+          const lum = (c: number[]) => 0.2126 * lin(c[0]!) + 0.7152 * lin(c[1]!) + 0.0722 * lin(c[2]!);
+          const style = getComputedStyle(el);
+          const [hi, lo] = [lum(parse(style.color)), lum(parse(style.backgroundColor))].sort((a, b) => b - a);
+          return (hi! + 0.05) / (lo! + 0.05);
+        });
+        expect(label, "Copy label vs its own fill").toBeGreaterThanOrEqual(4.5);
+        await expect(button).toHaveCSS("height", "32px");
       }
     });
   }

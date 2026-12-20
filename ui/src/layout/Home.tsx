@@ -12,7 +12,7 @@ import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
 import { useSendReason } from "./send-reason";
-import { Button } from "../ui/Button";
+import { Button, FOCUS_EDGE, FOCUS_INSET } from "../ui/Button";
 import { Field } from "../ui/Field";
 
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
@@ -74,10 +74,13 @@ export type HomeProps = {
   botsUsable?: boolean;
   selectedBotId?: string | null;
   onSelectBot?: (id: string | null) => void;
-  onNewBot?: () => void;
-  onEditBot?: (id: string) => void;
+  onNewBot?: (opener: HTMLElement) => void;
+  onEditBot?: (id: string, opener: HTMLElement) => void;
   onRemoveBot?: (id: string) => void;
 };
+
+// An open or closed task row: a rounded fill on hover and a rounded inset ring on focus (never clipped by the list).
+const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl ${FOCUS_INSET}`;
 
 /**
  * Home (v6 `05-home`, D2): the title, the composer (message, folder + Safety chip, model picker, Send) and the four
@@ -136,7 +139,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           {SUGGESTIONS.map(({ key, icon }) => (
             <button key={key} type="button" data-suggest={key} aria-disabled={holding || undefined} aria-describedby={holding ? "home-error" : undefined}
               onClick={() => { if (holding) return; onDraft(t(`home.suggest.${key}.prompt`)); document.getElementById("home-input")?.focus(); }}
-              className="flex flex-col gap-1 rounded-2xl border border-card-line bg-card p-3.5 text-start text-fg motion-safe:transition-colors hover:border-ring/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+              className={`flex flex-col gap-1 rounded-2xl border border-card-line bg-card p-3.5 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE}`}>
               <span className="text-accent-t"><Icon name={icon} size={18} /></span>
               <span className="text-13.5 font-semibold">{t(`home.suggest.${key}.title`)}</span>
               <span className="text-xs leading-[1.45] text-muted">{t(`home.suggest.${key}.desc`)}</span>
@@ -207,7 +210,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
           {shown.map((row) => (
             <li key={row.id} className="flex min-w-0 items-center">
               <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
-                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                className={ROW}>
                 {showPinSlot && (
                   <span className="inline-flex w-[14px] shrink-0 text-muted">
                     {row.pinned && <><Icon name="pin" size={14} /><span className="sr-only">{t("tasks.pinned")}</span></>}
@@ -257,7 +260,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
           return (
             <li key={task.id} className="flex min-w-0 items-center">
               <button type="button" data-closed-task={task.id} onClick={() => onOpen(task.id)}
-                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                className={ROW}>
                 <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium">
                   {task.source !== "closed" ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code")
                     : name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>

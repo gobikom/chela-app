@@ -29,7 +29,7 @@ async function noHorizontalScroll(page: Page, step: string) {
   expect(Math.max(main, page_, column), `horizontal scroll at: ${step}`).toBeLessThanOrEqual(0);
 }
 
-/** WCAG 1.4.11: the border of every bare control (select, Copy) against the surface behind it is at least 3:1. */
+/** WCAG 1.4.11: the border of every bare control (select) against the surface behind it is at least 3:1; a labelled button (Copy) is identified by its label, 4.5:1 on its own fill (#375 PR4a). */
 async function expectControlBorderContrast(page: Page, step: string) {
   const rows = await page.getByRole("tabpanel").evaluate((panel) => {
     const lum = (rgb: number[]) => {
@@ -51,13 +51,16 @@ async function expectControlBorderContrast(page: Page, step: string) {
       const a = border.length === 4 ? border[3]! : 1;
       const mixed = border.slice(0, 3).map((v, i) => v * a + back[i]! * (1 - a));
       const [hi, lo] = [lum(mixed), lum(back)].sort((x, y) => y - x);
-      return { name: (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).trim().slice(0, 30), width: style.borderTopWidth, ratio: (hi! + 0.05) / (lo! + 0.05) };
+      const text = parse(style.color), fill = parse(style.backgroundColor);
+      const [lh, ll] = [lum(text), lum(fill)].sort((x, y) => y - x);
+      const labelled = el.tagName === "BUTTON" && (el.textContent ?? "").trim() !== "";
+      return { name: (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).trim().slice(0, 30), width: style.borderTopWidth, ratio: (hi! + 0.05) / (lo! + 0.05), label: labelled ? (lh! + 0.05) / (ll! + 0.05) : 0 };
     });
   });
   expect(rows.length, `controls found at: ${step}`).toBeGreaterThan(1);
   for (const row of rows) {
     expect(parseFloat(row.width), `${row.name} has a border at: ${step}`).toBeGreaterThan(0);
-    expect(row.ratio, `${row.name} border contrast at: ${step}`).toBeGreaterThanOrEqual(3);
+    expect(Math.max(row.ratio >= 3 ? 3 : 0, row.label >= 4.5 ? 3 : 0), `${row.name} border ${row.ratio.toFixed(2)} or label ${row.label.toFixed(2)} at: ${step}`).toBeGreaterThanOrEqual(3);
   }
 }
 

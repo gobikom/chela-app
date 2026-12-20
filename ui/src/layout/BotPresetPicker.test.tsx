@@ -159,6 +159,38 @@ it("G10: focus returns to New bot after Escape and after Cancel", async () => {
   expect(newBot()).toHaveFocus();
 });
 
+it("G10b: focus returns to New bot when the click did not focus it (WebKit), by Escape, Cancel and Start blank", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  const cardButton = () => document.querySelector<HTMLElement>("[data-bot-new-card]")!;
+  for (const opener of [newBot, cardButton]) {
+    document.getElementById("home-input")!.focus();
+    // jsdom's fireEvent.click moves no focus, like a WebKit click.
+    fireEvent.click(opener());
+    expect(dialog()).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(opener()).toHaveFocus();
+    document.getElementById("home-input")!.focus();
+    fireEvent.click(opener());
+    await user.click(card(new RegExp(en["bots.preset.blank.title"])));
+    await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
+    expect(opener()).toHaveFocus();
+  }
+});
+
+it("G10c: Edit from the ⋯ menu returns focus to the ⋯ button on Escape, although the menu item unmounted", async () => {
+  const user = userEvent.setup();
+  managedBots();
+  const menu = document.querySelector<HTMLElement>("[data-bot-menu]")!;
+  menu.focus();
+  await user.keyboard("{Enter}");
+  await user.keyboard("{Enter}");
+  expect(dialog()).toHaveAccessibleName(en["bots.form_title_edit"]);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(menu).toHaveFocus();
+});
+
 it("G11: when New bot is blocked the gallery says why and the cards still work", async () => {
   const user = userEvent.setup();
   const tasks = [{ task: FIRST, request: null, phase: "ready" }, { task: "0000000000000002", request: "001122aabbccddee", phase: "ready" }];

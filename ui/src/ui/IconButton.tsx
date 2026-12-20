@@ -8,9 +8,14 @@ const CLASSES =
   "disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed " +
   "aria-disabled:text-dim aria-disabled:hover:bg-transparent aria-disabled:hover:text-dim";
 
+/** The class list of an IconButton, for a control that owns its element (`TipButton`). `className` is layout only. */
+export function iconButtonClasses(className = ""): string {
+  return `${CLASSES} ${className}`;
+}
+
 export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { "aria-label": string }>(function IconButton(
   { className = "", type = "button", ...rest },
   ref,
 ) {
-  return <button ref={ref} type={type} className={`${CLASSES} ${className}`} {...rest} />;
+  return <button ref={ref} type={type} className={iconButtonClasses(className)} {...rest} />;
 });

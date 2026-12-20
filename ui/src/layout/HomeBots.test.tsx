@@ -1,7 +1,9 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { render } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { HomeBots } from "./HomeBots";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -237,4 +239,21 @@ it("the bot stays selected after a send", async () => {
   await user.click(plusButton());
   expect(chip()).toHaveTextContent("Accounting bot");
   expect(select(BOT.id)).toHaveAttribute("aria-pressed", "true");
+});
+
+it("H-opener: New and Edit hand the clicked control to the caller as the focus-return target (#410)", async () => {
+  const user = userEvent.setup();
+  const onNew = vi.fn();
+  const onEdit = vi.fn();
+  render(<HomeBots bots={[BOT]} selectedId={null} usable busy={false} onSelect={vi.fn()} onNew={onNew} onEdit={onEdit} onRemove={vi.fn()} />);
+  const newButton = document.querySelector<HTMLElement>("[data-bot-new]")!;
+  await user.click(newButton);
+  expect(onNew).toHaveBeenLastCalledWith(newButton);
+  const newCard = document.querySelector<HTMLElement>("[data-bot-new-card]")!;
+  await user.click(newCard);
+  expect(onNew).toHaveBeenLastCalledWith(newCard);
+  const menu = document.querySelector<HTMLElement>(`[data-bot-menu="${BOT.id}"]`)!;
+  await user.click(menu);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+  expect(onEdit).toHaveBeenCalledWith(BOT.id, menu);
 });

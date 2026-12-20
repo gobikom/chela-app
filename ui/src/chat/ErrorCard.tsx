@@ -2,6 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { LOGIN_COMMAND } from "../layout/login-command";
 import type { Provider, TurnFailureReason } from "../protocol";
+import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 
@@ -69,12 +70,11 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
       </dl>
       {showAction && (
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" data-error-action="new-task" aria-disabled={startingReason !== null || undefined}
+          <Button variant="secondary" size="sm" data-error-action="new-task" aria-disabled={startingReason !== null || undefined}
             aria-describedby={startingReason !== null ? `${id}-starting` : undefined}
-            onClick={() => { if (startingReason === null) onNewTask?.(); }}
-            className="min-h-[32px] rounded-lg border border-control bg-ctl px-3 text-13 font-semibold text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
+            onClick={() => { if (startingReason === null) onNewTask?.(); }}>
             {t("err.new_task")}
-          </button>
+          </Button>
           {startingReason !== null && <span id={`${id}-starting`} className="text-xs text-muted">{startingReason}</span>}
         </div>
       )}
