@@ -122,3 +122,73 @@ test("forced colours: task and page tabs keep a visible outline, also after a po
     await expect(tab, `${name} after a pointer press`).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
   }
 });
+
+// #375 PR2: Button / IconButton draw their focus on the control (no gap) and keep a visible outline in forced colors.
+// A dialog closes on Escape, so keyboard modality comes from a Shift+Tab / Tab round trip, which also lands on the control.
+const tabTo = async (page: Page, control: Locator) => {
+  await control.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(control).toBeFocused();
+};
+const shadow = (control: Locator) => control.evaluate((el) => getComputedStyle(el).boxShadow);
+// The ring colour of the current theme (--ring), read through a probe so the assertions hold in Light and Dark alike.
+const ringColour = (page: Page) => page.evaluate(() => {
+  const probe = document.body.appendChild(document.createElement("span"));
+  probe.style.color = "hsl(var(--ring))";
+  const colour = getComputedStyle(probe).color;
+  probe.remove();
+  return colour;
+});
+const esc = (value: string) => value.replace(/[()]/g, "\\$&");
+async function openBotForm(page: Page) {
+  await installFakeBridge(page, { savedBots: [], savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator("[data-home-bots] [data-bot-new]").click();
+  await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
+  const form = page.getByRole("dialog", { name: "New bot" });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+test("a primary and a ghost button draw their focus inside the control, with no outside outline", async ({ page }) => {
+  await installFakeBridge(page, { firstRun: true, catalog: true });
+  await page.goto(MANAGED_ROUTE);
+  const dialog = page.getByRole("dialog");
+  const primary = dialog.getByRole("button", { name: "Continue" });
+  const ghost = dialog.getByRole("button", { name: "Skip" });
+  await tabTo(page, primary);
+  await expect.poll(() => shadow(primary), { message: "primary inner ring" }).toMatch(new RegExp(`${esc(await primary.evaluate((el) => getComputedStyle(el).color))} 0px 0px 0px 2px inset`));
+  await expect(primary).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  await tabTo(page, ghost);
+  await expect.poll(() => shadow(ghost), { message: "ghost inset ring" }).toMatch(new RegExp(`${esc(await ringColour(page))} 0px 0px 0px 2px inset`));
+  await expect(ghost).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+});
+
+test("a secondary button turns its border to the ring plus 1px, and an icon button draws an inset ring", async ({ page }) => {
+  const form = await openBotForm(page);
+  const secondary = form.getByRole("button", { name: "Cancel" });
+  const icon = form.getByRole("button", { name: "Close", exact: true });
+  await tabTo(page, secondary);
+  await expect.poll(() => shadow(secondary), { message: "secondary edge" }).toMatch(new RegExp(`${esc(await ringColour(page))} 0px 0px 0px 1px(?! inset)`));
+  await expect(secondary).toHaveCSS("border-top-color", await ringColour(page));
+  await expect(secondary).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  await tabTo(page, icon);
+  await expect.poll(() => shadow(icon), { message: "icon inset ring" }).toMatch(new RegExp(`${esc(await ringColour(page))} 0px 0px 0px 2px inset`));
+  await expect(icon).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+});
+
+test("forced colours: buttons keep a visible outline", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  const form = await openBotForm(page);
+  for (const [name, control] of [
+    ["secondary", form.getByRole("button", { name: "Cancel" })],
+    ["primary", form.getByRole("button", { name: "Create and start first task" })],
+    ["icon", form.getByRole("button", { name: "Close", exact: true })],
+  ] as const) {
+    await tabTo(page, control);
+    await expect(control, name).toHaveCSS("outline-style", "solid");
+    await expect(control, name).toHaveCSS("outline-width", "2px");
+    await expect(control, name).not.toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+  }
+});
