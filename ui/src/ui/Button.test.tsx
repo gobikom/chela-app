@@ -82,6 +82,14 @@ describe("Button", () => {
       unmount();
     }
   });
+  it("primary has no colour transition (its ring switches instantly, so the fill must too); secondary and ghost keep theirs", () => {
+    const { rerender } = render(<Button>Go</Button>);
+    expect(button().className).not.toMatch(/transition/);
+    rerender(<Button variant="secondary">Go</Button>);
+    expect(button()).toHaveClass("motion-safe:transition-colors");
+    rerender(<Button variant="ghost">Go</Button>);
+    expect(button()).toHaveClass("motion-safe:transition-colors");
+  });
   it("never carries two weights or two text colours", () => {
     for (const variant of ["primary", "secondary", "ghost"] as const) {
       for (const size of ["sm", "md"] as const) {
