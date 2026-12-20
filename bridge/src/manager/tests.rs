@@ -1351,6 +1351,36 @@ async fn a_snapshot_with_an_invalid_bots_list_is_never_written() {
     }
 }
 
+#[tokio::test]
+async fn a_reconnect_gets_no_snapshot_until_the_write_that_outlived_its_link_has_published() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut old = transport.connect().unwrap();
+    old.submit(
+        Command::Bots {
+            request: WireId::from(7),
+            base: Revision::from(1),
+            bots: Vec::new(),
+        },
+        Instant::now() + Duration::from_secs(60),
+    )
+    .unwrap();
+    let write = owner.try_dispatch().unwrap();
+    drop(old);
+    let mut client = Client::start(&transport, false);
+    // Let the carrier run until it blocks: it must not have written the pre-write snapshot.
+    tokio::task::yield_now().await;
+    assert!(client.output.try_recv().is_err());
+    drop(write);
+    assert!(owner.publish(with_bots(Vec::new())));
+    // The first frame is the one the finished write published, never the earlier snapshot.
+    let mut expected = empty();
+    expected["bots"] = json!([]);
+    expected["bots_revision"] = json!("0000000000000001");
+    assert_eq!(client.next().await, expected);
+    owner.close();
+    client.closed().await;
+}
+
 fn fixture(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../contract/fixtures")

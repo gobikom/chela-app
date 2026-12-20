@@ -565,7 +565,9 @@ where
         } else {
             None
         };
+        // A bots write that outlived the previous link has not published its state yet (#393).
         if ready_input.is_none()
+            && !view.held
             && seen
                 .as_ref()
                 .is_none_or(|old| !Arc::ptr_eq(old, &view.snapshot))

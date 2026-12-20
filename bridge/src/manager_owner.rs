@@ -224,6 +224,9 @@ pub struct Snapshot {
 pub struct View {
     pub closed: bool,
     pub snapshot: Arc<Snapshot>,
+    /// A bots write dispatched for a lease that has since gone is still running: the snapshot
+    /// is not final yet and must not be written to a reconnected peer (#393).
+    pub held: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -256,8 +259,20 @@ struct Pending {
     result: Option<Disposition>,
 }
 
+/// Whether the snapshot is withheld from a reconnected peer because a bots write outlived its lease.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    None,
+    /// The write is still dispatched: its result is not in any snapshot.
+    Dispatched,
+    /// The write is done; the owner has yet to publish the state it produced.
+    Unpublished,
+}
+
 struct State {
     closed: bool,
+    hold: Hold,
+    dispatched_bots: bool,
     leased: bool,
     last_ticket: u64,
     queued: Option<(Ticket, Command)>,
@@ -287,6 +302,8 @@ pub struct Dispatch {
 pub fn channel(initial: Snapshot) -> (Owner, Transport) {
     let state = Arc::new(Mutex::new(State {
         closed: false,
+        hold: Hold::None,
+        dispatched_bots: false,
         leased: false,
         last_ticket: 0,
         queued: None,
@@ -302,6 +319,7 @@ impl State {
         View {
             closed: self.closed,
             snapshot: self.snapshot.clone(),
+            held: self.hold != Hold::None,
         }
     }
 
@@ -359,6 +377,7 @@ impl Owner {
         state.expire(Instant::now());
         let (ticket, command) = state.queued.take()?;
         state.dispatched = Some(ticket);
+        state.dispatched_bots = matches!(command, Command::Bots { .. });
         Some(Dispatch {
             state: self.0.clone(),
             ticket,
@@ -384,6 +403,9 @@ impl Owner {
             return false;
         }
         state.snapshot = Arc::new(snapshot);
+        if state.hold == Hold::Unpublished {
+            state.hold = Hold::None;
+        }
         true
     }
 
@@ -470,6 +492,9 @@ impl Drop for Lease {
         state.queued = None;
         state.pending = None;
         state.leased = false;
+        if state.dispatched.is_some() && state.dispatched_bots {
+            state.hold = Hold::Dispatched;
+        }
     }
 }
 
@@ -505,6 +530,9 @@ impl Drop for Dispatch {
         let mut state = self.state.lock().unwrap();
         if state.dispatched == Some(self.ticket) {
             state.dispatched = None;
+            if state.hold == Hold::Dispatched {
+                state.hold = Hold::Unpublished;
+            }
             if let Some(pending) = &mut state.pending
                 && pending.ticket == self.ticket
             {
@@ -726,6 +754,50 @@ mod tests {
         drop(next);
         assert_eq!(lease.take_result(), Some(Disposition::Unknown));
         assert_eq!(lease.observe().1, Receipt::Idle);
+    }
+
+    fn bots_command() -> Command {
+        Command::Bots {
+            request: WireId::from(7),
+            base: Revision::from(1),
+            bots: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_reconnect_waits_for_the_bots_write_still_in_flight_to_finish_and_publish() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        lease.submit(bots_command(), deadline()).unwrap();
+        let write = owner.try_dispatch().unwrap();
+        drop(lease); // the link dropped; the write keeps running
+        let replacement = transport.connect().unwrap();
+        assert!(replacement.observe().0.held);
+        assert!(!write.complete(Disposition::Accepted), "its lease is gone");
+        assert!(owner.publish(Snapshot::default()));
+        assert!(
+            replacement.observe().0.held,
+            "a publish while dispatched is not its state"
+        );
+        drop(write);
+        assert!(
+            replacement.observe().0.held,
+            "released, but its state is not published"
+        );
+        assert!(owner.publish(Snapshot::default()));
+        assert!(!replacement.observe().0.held);
+    }
+
+    #[test]
+    fn only_a_bots_write_holds_the_reconnect_snapshot() {
+        let (owner, transport) = channel(Snapshot::default());
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(1), deadline()).unwrap();
+        let task = owner.try_dispatch().unwrap();
+        drop(lease);
+        assert!(!transport.connect().unwrap().observe().0.held);
+        drop(task);
+        assert!(!transport.view().held);
     }
 
     #[test]

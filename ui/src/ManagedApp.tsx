@@ -99,6 +99,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         botsOutcome={state.botsOutcome}
         botsRevision={state.botsRevision}
         snapshotSeq={state.snapshotSeq}
+        botsUnknownAt={state.botsUnknownAt}
         saveBots={(bots, base) => manager?.saveBots(bots, base) ?? "offline"}
         create={(options) => manager?.create(options) ?? false}
         close={(task) => { manager?.closeTask(task); }}

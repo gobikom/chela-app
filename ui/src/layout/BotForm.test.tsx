@@ -219,7 +219,7 @@ it("#369: a stale edit is pinned to the list the form opened on, closes the form
   expect(sent("bots")).toHaveLength(1);
 });
 
-it("#369: closing an edit form while it saves still says a stale result on Home, and leaves a newer form open", async () => {
+it("#369: closing an edit form while it saves settles a stale result silently, and leaves a newer form open", async () => {
   const user = userEvent.setup();
   const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
   await openEdit(user);
@@ -230,7 +230,7 @@ it("#369: closing an edit form while it saves still says a stale result on Home,
   await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
   await user.click(screen.getByRole("menuitem", { name: "Edit…" })); // a replacement form is open when the result arrives
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
-  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(screen.queryByText(en["bots.stale"])).toBeNull(); // the owner's decision: a closed edit says nothing
   expect(dialog()).toBeVisible();
   expect(field(/^Name/)).toHaveValue("Social bot");
   expect(sent("bots")).toHaveLength(1);
@@ -249,7 +249,8 @@ it("#369: a stale edit whose form closed because its bot was removed does not cl
   await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
   await user.type(field(/^Name/), " draft");
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
-  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible(); // said once, when the bot went; the stale result adds nothing
+  expect(screen.queryByText(en["bots.stale"])).toBeNull();
   expect(dialog()).toBeVisible();
   expect(field(/^Name/)).toHaveValue("Social bot draft"); // the draft survives
 });
@@ -526,4 +527,28 @@ it("#402: when the bot being edited disappears, Home says why the form closed", 
   listAt(management, [BOT_TWO], R2);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+});
+
+it("#389: an untouched form sends nothing even after the bot was renamed elsewhere while it was open", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT] });
+  await openEdit(user);
+  listAt(management, [{ ...BOT, name: "Renamed elsewhere" }], R2);
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(0);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("#402: when the stale result and the removal of the edited bot arrive together, Home says the bot is gone", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  management.manual = true;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  listAt(management, [BOT_TWO], R2);
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+  expect(screen.queryByText(en["bots.stale"])).toBeNull();
 });
