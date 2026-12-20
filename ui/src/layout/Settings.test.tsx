@@ -511,8 +511,8 @@ it("#427: a failed save is said on the tab of its control (display, safety, AI s
     render(<PreferencesContext.Provider value={{ ...api, notSavedSettings: !controls.includes("model" as never), notSavedModel: controls.includes("model" as never), notSavedControls: controls } as never}><AppShell><Settings /></AppShell></PreferencesContext.Provider>);
     for (const name of ["AI services", "Safety", "Language & display", "About"]) {
       await tab(name);
-      if (name === shown) expect(notice(), `${controls[0]} on ${name}`).toBeVisible();
-      else expect(notice(), `${controls[0]} on ${name}`).toBeNull();
+      if (name === shown) expect(notice(), `${controls[0]} on ${name}`).not.toHaveClass("sr-only");
+      else expect(notice(), `${controls[0]} on ${name}`).toHaveClass("sr-only"); // announced, not shown
     }
     cleanup();
   }

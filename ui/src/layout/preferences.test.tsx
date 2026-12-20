@@ -126,15 +126,15 @@ it("#427: the not-saved notice in Settings shows only on the tab whose control f
   await tab("Language & display");
   await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
   answer(management, "denied");
-  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
+  expect(screen.getByText(en["settings.not_saved"])).not.toHaveClass("sr-only");
   await tab("Safety");
-  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByText(en["settings.not_saved"])).toHaveClass("sr-only"); // announced once, not shown
   await tab("AI services");
-  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByText(en["settings.not_saved"])).toHaveClass("sr-only"); // announced once, not shown
   await tab("About");
-  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByText(en["settings.not_saved"])).toHaveClass("sr-only"); // announced once, not shown
   await tab("Language & display");
-  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
+  expect(screen.getByText(en["settings.not_saved"])).not.toHaveClass("sr-only");
 });
 
 it("queues the latest notifications choice and undoes it after a denial (#395)", async () => {
@@ -581,7 +581,7 @@ it("shows not_saved in AI services when the model was the change", async () => {
   answer(management, "denied");
   expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
   await tab("Safety");
-  expect(screen.queryByText(en["settings.not_saved"])).toBeNull(); // the Settings line is on the tab of the control that failed (#427)
+  expect(screen.getByText(en["settings.not_saved"])).toHaveClass("sr-only"); // shown on the tab of the control that failed, announced once (#427)
 });
 
 it("a stale model save is said on the AI services tab, wherever the person was when the result arrived (#369, #427)", async () => {
@@ -591,9 +591,11 @@ it("a stale model save is said on the AI services tab, wherever the person was w
   await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
   await tab("Safety"); // left the AI tab before the result
   answer(management, "stale");
-  expect(screen.queryByText(en["settings.stale"])).toBeNull(); // not on Safety: the model lives on AI services
-  await tab("AI services");
+  // Not shown on Safety (the model lives on AI services), but announced there: the failure is never silent.
   expect(screen.getByText(en["settings.stale"])).toHaveAttribute("role", "status");
+  expect(screen.getByText(en["settings.stale"])).toHaveClass("sr-only");
+  await tab("AI services");
+  expect(screen.getByText(en["settings.stale"])).not.toHaveClass("sr-only");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
   expect(saves(management)).toHaveLength(1);
 });

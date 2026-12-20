@@ -109,9 +109,9 @@ export function Settings() {
     ...(showSetup ? [{ id: "setup" as const, label: t("settings.tab.setup") }] : []),
     { id: "about", label: t("settings.tab.about") },
   ];
-  const failedHere = preferences?.available === true
-    && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true)
-    && (preferences.notSavedControls === undefined || preferences.notSavedControls.some((control) => TAB_OF[control] === active));
+  const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
+  const failedHere = failed
+    && (preferences?.notSavedControls === undefined || preferences.notSavedControls.some((control) => TAB_OF[control] === active));
   return (
     <Page title={t("settings.title")} heading={heading}>
       <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>
@@ -159,9 +159,10 @@ export function Settings() {
         )}
       </PageTabs>
       {preferences?.available && (
-        // Always in the page once saving exists, so a screen reader announces the text when it appears. It says something only on
-        // the tab of the control that failed (#427); the Home strip still covers every other screen.
-        <p role="status" className="text-sm text-warn">{failedHere ? t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved") : ""}</p>
+        // Always in the page once saving exists, so a screen reader announces the text when it appears. The text is there on every tab
+        // (so a failure is announced once, wherever the person is, and never silent), but shown only on the tab of the control that
+        // failed (#427); the Home strip still covers every other screen.
+        <p role="status" className={failedHere ? "text-sm text-warn" : "sr-only"}>{failed ? t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved") : ""}</p>
       )}
     </Page>
   );
