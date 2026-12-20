@@ -132,3 +132,47 @@ test("EN: closing a bot task asks it to save notes first, then closes it after t
   await expect.poll(() => bridge.managed.filter((c) => c.type === "close").length).toBe(1);
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toHaveCount(0);
 });
+
+// #407: Thai has no spaces, and the line breaker's dictionary reads "ของบอท" as "ของบ" + "อท". The catalogue isolates "บอท"
+// with U+200B; this measures the real confirm text at every panel width and fails if a line break lands inside a word.
+test("TH: the Remove confirm never breaks inside บอท (or ของ), at any panel width", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("lang", "th"));
+  await installFakeBridge(page, OPTIONS);
+  await page.goto(MANAGED_ROUTE);
+  await page.locator("[data-bot-menu]").click();
+  await page.getByRole("menuitem").nth(1).click(); // Remove… (the second item; the first is Edit)
+  const alert = page.getByRole("alert");
+  await expect(alert).toBeVisible();
+
+  const css = await alert.evaluate((el) => ({ lang: document.documentElement.lang, wordBreak: getComputedStyle(el).wordBreak, overflowWrap: getComputedStyle(el).overflowWrap }));
+  expect(css).toEqual({ lang: "th", wordBreak: "normal", overflowWrap: "normal" });
+
+  const sweep = await alert.evaluate((el) => {
+    const panel = el.parentElement as HTMLElement;
+    const text = el.firstChild as Text;
+    const bad: { width: number; text: string }[] = [];
+    let widths = 0;
+    for (let width = 120; width <= 260; width++) {
+      panel.style.width = `${width}px`;
+      panel.style.maxWidth = `${width}px`;
+      const range = document.createRange();
+      const lines: string[] = [];
+      let top: number | null = null;
+      for (let i = 0; i < text.length; i++) {
+        if (text.data.charAt(i) === "\u200b") continue;
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        const rect = range.getClientRects()[0];
+        if (rect === undefined) continue;
+        if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
+        lines[lines.length - 1] += text.data.charAt(i);
+      }
+      widths++;
+      const joined = lines.join("\n");
+      if (/ข\nอง|ขอ\nง|บ\nอท|บอ\nท/.test(joined)) bad.push({ width, text: joined });
+    }
+    return { widths, bad };
+  });
+  expect(sweep.widths).toBe(141);
+  expect(sweep.bad).toEqual([]);
+});

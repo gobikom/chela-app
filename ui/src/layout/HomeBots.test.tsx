@@ -193,6 +193,18 @@ it("Thai: the Bots section uses บอท", async () => {
   expect(th["bots.title"]).toBe("บอท");
 });
 
+it("Thai: the Remove confirm sits under lang=th and keeps บอท isolated from its neighbours (#407)", async () => {
+  const user = userEvent.setup();
+  await i18n.changeLanguage("th");
+  managedBots();
+  expect(document.documentElement.lang).toBe("th");
+  await user.click(card(BOT.id).querySelector<HTMLElement>("[data-bot-menu]")!);
+  await user.click(screen.getByRole("menuitem", { name: th["bots.remove"] }));
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toBe(th["bots.remove_confirm"]);
+  expect(alert.textContent).toContain("ของ\u200bบอท\u200bยัง");
+});
+
 it("at 6 bots the New buttons are hidden and the limit is said", () => {
   const bots = Array.from({ length: 6 }, (_, i) => ({ ...BOT, id: `b0000000-0000-4000-8000-00000000000${i + 1}`, name: `Bot ${i + 1}` }));
   managedBots({ bots });
