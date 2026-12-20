@@ -846,3 +846,23 @@ it("#393: sending a new preferences write clears the previous unknown marker", (
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, preferenceOutcome: null, preferencesUnknownAt: undefined }));
   manager.close();
 });
+
+// ---- #400: an accepted result says which snapshot count it was reached at ----
+
+it("#400: an accepted preferences result whose snapshot never came is published as of the snapshot count it was reached at", () => {
+  const { manager, socket, update } = fenced();
+  manager.savePreferences(CHOICE, at(1));
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
+  socket.close(); // the link drops between the result and its snapshot
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferenceOutcome: "accepted", snapshotSeq: 1, preferencesResultAt: 1 }));
+  manager.close();
+});
+
+it("#400: an accepted preferences result is published with the snapshot after it, and says it was reached before that snapshot", () => {
+  const { manager, socket, update } = fenced();
+  manager.savePreferences(CHOICE, at(1));
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "accepted" });
+  socket.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferenceOutcome: "accepted", snapshotSeq: 2, preferencesResultAt: 1 }));
+  manager.close();
+});

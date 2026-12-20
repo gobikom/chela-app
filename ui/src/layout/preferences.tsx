@@ -18,6 +18,7 @@ type Api = {
   /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
   available: boolean;
   /** Tell the host about a change the person just made. Saves the full set, one at a time. */
+  /** `onAccepted` runs once, and only when the very write that carries this change is accepted (#411). */
   change: (change: Change, onAccepted?: () => void) => void;
   /** The last save of a Display or Safety change did not save: the controls it carried show the saved value again (#395). */
   notSavedSettings: boolean;
@@ -66,6 +67,8 @@ type Props = {
   snapshotSeq?: number;
   /** The `snapshotSeq` at which the last save's `unknown` was reached, captured before the snapshot published with it advanced the count (#393). */
   preferencesUnknownAt?: number;
+  /** The `snapshotSeq` when the last result arrived; an accepted save's controls follow the first snapshot newer than it (#400). */
+  preferencesResultAt?: number;
   /** `base` is the revision of the snapshot the values were built from, never a newer one. */
   save: (preferences: SavedPreferences, base: Revision | null | undefined) => SaveResult;
   children: ReactNode;
@@ -76,7 +79,7 @@ type Props = {
  * The snapshot is the source of truth, except for a control the person changed on this page: that one keeps its
  * local value. Shows nothing itself; a failed save reaches the Settings and AI services pages through the Api.
  */
-export function PreferencesProvider({ preferences, revision, inFlight, saving, savingBots, outcome, snapshotSeq, preferencesUnknownAt, save, children }: Props) {
+export function PreferencesProvider({ preferences, revision, inFlight, saving, savingBots, outcome, snapshotSeq, preferencesUnknownAt, preferencesResultAt, save, children }: Props) {
   const { i18n } = useTranslation();
   // `i18n` changes identity when the language changes; the callbacks below must not, or their effects would run again.
   const i18nRef = useRef(i18n);
@@ -111,8 +114,16 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
   const [modelPicked, setModelPicked] = useState(false);
   // A model the person picked left the catalog before it was saved (#394): said with the existing model-gone line.
   const [modelDropped, setModelDropped] = useState(false);
-  // What to do once the host accepted the save that carried a control (#411). A later edit of the control replaces it.
-  const afterAccepted = useRef(new Map<Control, () => void>());
+  // What to do once the host accepted a notifications write (#411): `pingNext` belongs to the next write, `pingSent` to the one in
+  // flight. It is bound when the write is sent and never moves to a later one.
+  const pingNext = useRef<(() => void) | undefined>(undefined);
+  const pingSent = useRef<(() => void) | undefined>(undefined);
+  // The provider's own send gate: closed from the moment a write is sent until its result has been handled, so a second write
+  // (the manager allows one once it has the snapshot, possibly before this page handled the result) cannot replace the first's
+  // bookkeeping.
+  const writing = useRef(false);
+  // An accepted save whose snapshot has not arrived: its controls keep the accepted value until the first snapshot newer than `at`.
+  const holding = useRef<{ controls: Set<Control>; at: number } | null>(null);
   // Bumped when a refused write's controls stop being pending edits, so the snapshot fills them in again.
   const [resync, setResync] = useState(0);
   const [seen, setSeen] = useState(false);
@@ -155,7 +166,6 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       values.current.model = undefined;
       // Nothing is left to send for it: an unsent pick is replaced by the saved model in the payload (flush reads `held.model`).
       queued.current?.delete("model");
-      afterAccepted.current.delete("model");
       setModelPicked(false);
       setModelDropped(true);
     }
@@ -180,30 +190,32 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
     setResync((n) => n + 1);
   }, []);
   const undo = useCallback((controls: Iterable<Control>) => {
-    const list = [...controls];
-    // A save that did not happen (or is not known to have) never triggers what waited for its acceptance.
-    for (const control of list) afterAccepted.current.delete(control);
-    release(list, true);
+    release(controls, true);
   }, [release]);
 
   const flush = useCallback(() => {
     const controls = queued.current;
     const { preferences: held, revision: base, mode: safetyMode, save: send } = latest.current;
-    if (!controls || !held) return;
+    if (!controls || !held || writing.current) return;
     // Only offered choices enter values.current; every untouched field is the current snapshot's.
     const language = touched.current.has("language") ? values.current.language ?? null : held.language;
+    const notifications = values.current.notifications ?? held.notifications;
     const result = send({
       language,
       sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
       model: touched.current.has("model") ? values.current.model ?? null : held.model,
       theme: touched.current.has("theme") ? values.current.theme ?? null : held.theme,
       textSize: touched.current.has("textSize") ? values.current.textSize ?? null : held.textSize,
-      notifications: values.current.notifications ?? held.notifications,
+      notifications,
     }, base);
     if (result === "busy") return; // another command is pending: try again when it ends
     queued.current = null;
+    const ping = controls.has("notifications") ? pingNext.current : undefined;
+    if (controls.has("notifications")) pingNext.current = undefined;
     if (result === "sent") {
       sent.current = controls;
+      writing.current = true;
+      pingSent.current = notifications === true ? ping : undefined;
       sentLanguage.current = language === null ? null : isOffered(language) ? language : undefined; // an unoffered one is left alone
       return;
     }
@@ -221,6 +233,8 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
     const controls = sent.current;
     if (saving || !controls || outcome === null || outcome === undefined) return;
     sent.current = null;
+    const ping = pingSent.current;
+    pingSent.current = undefined;
     const language = sentLanguage.current;
     sentLanguage.current = undefined;
     // A page-side signal that the provider handled a save's result (read by the e2e suite; nothing else uses it).
@@ -229,11 +243,8 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       const at = preferencesUnknownAt ?? latest.current.snapshotSeq ?? 0;
       lost.current = { controls: new Set([...(lost.current?.controls ?? []), ...controls]), at: Math.min(at, lost.current?.at ?? at) };
       unknownOutstanding.current = true;
-      for (const control of controls) afterAccepted.current.delete(control);
       setUnconfirmed(true);
-      return;
-    }
-    if (outcome === "accepted") {
+    } else if (outcome === "accepted") {
       lost.current = null;
       unknownOutstanding.current = false;
       setFailed([]);
@@ -241,21 +252,32 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       setUnconfirmed(false);
       if (language) rememberLanguage(language);
       else if (language === null) forgetLanguage();
-      // The host holds these values now (#400): the controls follow it again, so a later save does not resend an old pick over
-      // what changed elsewhere. The result and its snapshot are published together (manager-client), so nothing flickers.
+      // The host holds these values now (#400): once its snapshot is here the controls follow it again, so a later save does
+      // not resend an old pick over what changed elsewhere. The result and its snapshot are normally published together; if the
+      // link dropped between them the page still shows the OLD snapshot, and releasing now would roll the accepted values back
+      // (and the fill would put an older language in the cache): the controls wait for the first snapshot after the result.
       // A control edited again since the send is queued and keeps its value.
-      release(controls, false);
-      for (const control of controls) {
-        const done = afterAccepted.current.get(control);
-        afterAccepted.current.delete(control);
-        done?.();
-      }
-      return;
+      const resultAt = preferencesResultAt;
+      if (resultAt === undefined || (latest.current.snapshotSeq ?? 0) > resultAt) release(controls, false);
+      else holding.current = { controls: new Set([...(holding.current?.controls ?? []), ...controls]), at: Math.min(resultAt, holding.current?.at ?? resultAt) };
+      ping?.();
+    } else {
+      setFailed((all) => [...new Set([...all, ...controls])]);
+      setStale(outcome === "stale");
+      undo(controls);
     }
-    setFailed((all) => [...new Set([...all, ...controls])]);
-    setStale(outcome === "stale");
-    undo(controls);
-  }, [saving, outcome, undo, release, preferencesUnknownAt]);
+    writing.current = false;
+    flush(); // what waited behind this write
+  }, [saving, outcome, undo, release, flush, preferencesUnknownAt, preferencesResultAt]);
+
+  // An accepted save's controls follow the first snapshot after its result (#400).
+  const arrived = snapshotSeq ?? 0;
+  useEffect(() => {
+    const held = holding.current;
+    if (!held || arrived <= held.at) return;
+    holding.current = null;
+    release(held.controls, false);
+  }, [arrived, release]);
 
   // #393: the first snapshot after a lost result is the host's word on the controls it carried, whatever it says: they follow
   // it. The line stays (never "saved", never "failed"): that snapshot cannot prove the write landed.
@@ -311,11 +333,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, s
       values.current.notifications = next.notifications;
       setLocalNotifications(next.notifications);
     }
-    for (const control of Object.keys(next) as Control[]) {
-      if (next[control] === undefined) continue;
-      if (onAccepted) afterAccepted.current.set(control, onAccepted);
-      else afterAccepted.current.delete(control);
-    }
+    if (next.notifications !== undefined) pingNext.current = onAccepted;
     applyAppearance({ theme: next.theme, size: next.textSize });
     queued.current = controls;
     flush();

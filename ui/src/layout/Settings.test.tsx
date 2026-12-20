@@ -67,9 +67,12 @@ it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has 
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
   try {
     const save = vi.fn(() => "sent" as const);
-    render(<PreferencesProvider preferences={notificationPrefs} inFlight={false} saving={false} outcome={null} save={save}>
-      <NotificationsRow />
-    </PreferencesProvider>);
+    const tree = (preferences: Preferences, outcome: PreferenceOutcome | null) => (
+      <PreferencesProvider preferences={preferences} inFlight={false} saving={false} outcome={outcome} save={save}>
+        <NotificationsRow />
+      </PreferencesProvider>
+    );
+    const { rerender } = render(tree(notificationPrefs, null));
     const toggle = screen.getByRole("switch", { name: copy["settings.notifications"] });
     expect(toggle).not.toBeChecked();
     expect(toggle).toHaveAccessibleDescription(copy["settings.notifications_hint"]);
@@ -78,6 +81,7 @@ it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has 
     expect(toggle).toHaveFocus();
     await user.keyboard("[Space]");
     expect(toggle).toBeChecked();
+    rerender(tree({ ...notificationPrefs, notifications: true }, "accepted")); // the first write is settled before the next goes out
     await user.click(toggle);
     expect(toggle).not.toBeChecked();
     expect(save.mock.calls).toEqual([true, false].map((notifications) => [{
@@ -436,6 +440,37 @@ it("#411: the test notice waits for the result and goes out once after an accept
     await userEvent.setup().click(screen.getByRole("switch", { name: en["settings.notifications"] }));
     await screen.findByText(en["settings.notifications_test_attempted_settings"]);
     expect(sentTests()).toBe(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("#411: a test notice belongs to the write that carries it: off then on before the first result pings only after the second is accepted", async () => {
+  await i18n.changeLanguage("en");
+  const { invoke } = notificationsHost({});
+  const sentTests = () => invoke.mock.calls.filter(([command]) => command === "notify_test").length;
+  const on: Preferences = { ...notificationPrefs, notifications: true };
+  const off: Preferences = { ...notificationPrefs, notifications: false };
+  const save = vi.fn(() => "sent" as const);
+  const tree = (preferences: Preferences, saving: boolean, outcome: PreferenceOutcome | null) => (
+    <PreferencesProvider preferences={preferences} saving={saving} inFlight={false} outcome={outcome} save={save}>
+      <NotificationsRow />
+    </PreferencesProvider>
+  );
+  try {
+    const { rerender } = render(tree(on, false, null)); // one mounted row for every step
+    const user = userEvent.setup();
+    const toggle = () => screen.getByRole("switch", { name: en["settings.notifications"] });
+    await user.click(toggle()); // write 1: off
+    await user.click(toggle()); // on again before write 1 settles
+    expect(save).toHaveBeenCalledTimes(1);
+    rerender(tree(off, false, "accepted")); // write 1 accepted; write 2 (on) goes out
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(sentTests()).toBe(0); // write 1 carried no ping
+    rerender(tree(off, true, null));
+    rerender(tree(off, false, "denied")); // write 2 refused: still no ping, the switch is back off
+    expect(sentTests()).toBe(0);
+    await waitFor(() => expect(toggle()).not.toBeChecked());
   } finally {
     vi.unstubAllGlobals();
   }

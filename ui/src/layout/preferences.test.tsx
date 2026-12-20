@@ -797,7 +797,7 @@ it("round 3: an accepted save caches the language its payload carried, whichever
   save.mockReturnValue("sent");
   // The language save's result is lost, and the snapshot after it already holds the language.
   rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
-  await waitFor(() => expect(save).toHaveBeenCalledTimes(4)); // the queued size edit goes out, carrying the snapshot's language
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2)); // the queued size edit waited for the first result, then goes out carrying the snapshot's language
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ language: "th", textSize: "l" }), undefined);
   localStorage.clear(); // whatever the snapshot fill did meanwhile: the accepted save below is what must leave the cache right
   rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: null, snapshotSeq: 2, saving: true }));
@@ -1021,4 +1021,48 @@ it("pin (#396): a save queued behind a create is undone with the not-saved line 
   expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
   expect(saves(management)).toHaveLength(0);
+});
+
+// ---- Round 1 review: effects bound to the write that carries them (#400) ----
+
+function Controls() {
+  const prefs = usePreferences()!;
+  return <>
+    <button onClick={() => prefs.change({ theme: "light" })}>Light fixture</button>
+    <button onClick={() => prefs.change({ textSize: "l" })}>Large fixture</button>
+    <output data-testid="theme">{prefs.theme}</output>
+  </>;
+}
+const hostPrefs: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: "m", notifications: null, modelReset: false, firstRun: false };
+
+it("an accepted save does not roll back when the link drops before its snapshot; the reconnect snapshot releases it (#400)", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number, resultAt?: number) => (
+    <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} preferencesResultAt={resultAt} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(hostPrefs, null, 1));
+  await go("Light fixture");
+  rerender(tree(hostPrefs, "accepted", 1, 1)); // accepted, published on the close with the OLD snapshot
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  rerender(tree({ ...hostPrefs, theme: "system" }, "accepted", 2, 1)); // the reconnect snapshot is the fresh one
+  expect(screen.getByTestId("theme")).toHaveTextContent("system");
+});
+
+it("a second save waits until the first save's result has been consumed (#400 round 1)", async () => {
+  const save = vi.fn(() => "sent" as const);
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null) => (
+    <PreferencesProvider preferences={preferences} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Controls />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(hostPrefs, null));
+  await go("Light fixture");
+  await go("Large fixture"); // the manager would allow it, but the first result has not been handled yet
+  expect(save).toHaveBeenCalledTimes(1);
+  rerender(tree({ ...hostPrefs, theme: "light" }, "accepted"));
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "light", textSize: "l" }), undefined);
 });
