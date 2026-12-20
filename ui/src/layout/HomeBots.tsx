@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BreakHints } from "../i18n/BreakHints";
-import { BOT_LIMIT, spoofable, type Bot } from "../bridge/management";
+import { BOT_LIMIT, spoofable, type Bot, type Revision } from "../bridge/management";
 import { unsafeName } from "./drawable";
 import { basename } from "./folder";
-import { Button } from "../ui/Button";
+import { Button, FOCUS_EDGE } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 
 const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
@@ -20,16 +20,20 @@ type Props = {
   /** A command or a create is waiting for the bridge. */
   busy: boolean;
   onSelect: (id: string | null) => void;
-  onNew: () => void;
-  onEdit: (id: string) => void;
-  onRemove: (id: string) => void;
+  onNew: (opener: HTMLElement) => void;
+  onEdit: (id: string, opener: HTMLElement) => void;
+  onRemove: (id: string, base: Revision | null | undefined) => void;
+  /** The revision of the list shown; a Remove confirmation pins it when it opens (#397). */
+  revision?: Revision | null;
+  /** Why Remove cannot run now, as an i18n key (#391). */
+  blocked?: string | null;
 };
 
 /**
  * Home's Bots section (#356): a card per bot (emoji, name, the folder's name), a ⋯ menu (Edit / Remove) and a dashed
  * "New bot" card. Only a folder's last segment is drawn; the full path is never text here.
  */
-export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEdit, onRemove }: Props) {
+export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEdit, onRemove, revision, blocked = null }: Props) {
   const { t } = useTranslation();
   const full = bots.length >= BOT_LIMIT;
   const canNew = usable && !busy && !full;
@@ -38,7 +42,7 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
       <div className="flex flex-wrap items-center gap-2.5">
         <h2 id="home-bots-title" className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("bots.title")}</h2>
         {!full && (
-          <Button variant="secondary" size="sm" data-bot-new aria-disabled={!canNew || undefined} onClick={() => { if (canNew) onNew(); }}>
+          <Button variant="secondary" size="sm" data-bot-new aria-disabled={!canNew || undefined} onClick={(event) => { if (canNew) onNew(event.currentTarget); }}>
             <BreakHints text={t("bots.new")} />
           </Button>
         )}
@@ -48,12 +52,12 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
       <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-2.5 p-0">
         {bots.map((bot) => (
           <BotCard key={bot.id} bot={bot} selected={bot.id === selectedId} usable={usable} busy={busy}
-            onSelect={() => onSelect(bot.id === selectedId ? null : bot.id)} onEdit={() => onEdit(bot.id)} onRemove={() => onRemove(bot.id)} />
+            onSelect={() => onSelect(bot.id === selectedId ? null : bot.id)} onEdit={(opener) => onEdit(bot.id, opener)} onRemove={(base) => onRemove(bot.id, base)} revision={revision} blocked={blocked} />
         ))}
         {!full && (
           <li className="flex">
-            <button type="button" data-bot-new-card aria-disabled={!canNew || undefined} onClick={() => { if (canNew) onNew(); }}
-              className="flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line-subtle bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+            <button type="button" data-bot-new-card aria-disabled={!canNew || undefined} onClick={(event) => { if (canNew) onNew(event.currentTarget); }}
+              className={`flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line-subtle bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:text-dim focus-visible:border-solid ${FOCUS_EDGE}`}>
               + <BreakHints text={t("bots.new_card")} />
             </button>
           </li>
@@ -63,8 +67,9 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
   );
 }
 
-function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
-  bot: Bot; selected: boolean; usable: boolean; busy: boolean; onSelect: () => void; onEdit: () => void; onRemove: () => void;
+function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revision, blocked }: {
+  bot: Bot; selected: boolean; usable: boolean; busy: boolean; onSelect: () => void; onEdit: (opener: HTMLElement) => void;
+  onRemove: (base: Revision | null | undefined) => void; revision?: Revision | null; blocked: string | null;
 }) {
   const { t } = useTranslation();
   const [panel, setPanel] = useState<"menu" | "confirm" | null>(null);
@@ -72,6 +77,9 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const reasonId = useId();
+  // The list revision when the confirmation opened: what the removal is fenced by.
+  const base = useRef<Revision | null | undefined>(undefined);
   const name = botName(bot, t("bots.unshown"));
   const hidden = spoofable(bot.folder);
   const folder = hidden ? t("ctx.folder_unshown") : basename(bot.folder);
@@ -93,7 +101,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
     <li ref={root} data-bot={bot.id} className="relative flex">
       <button type="button" data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
         aria-describedby={usable ? undefined : "home-bots-unavailable"} onClick={() => { if (usable && !busy) onSelect(); }}
-        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-2xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg motion-safe:transition-colors hover:border-ring/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${selected ? "border-ring bg-accent/[.08]" : "border-card-line"}`}>
+        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-2xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE} ${selected ? "border-ring" : "border-card-line"}`}>
         <span className="flex min-w-0 items-center gap-2 text-14 font-semibold">
           <span aria-hidden="true">{bot.emoji}</span>
           <bdi dir="auto" className="block min-w-0 truncate" data-bot-name>{name}</bdi>
@@ -123,13 +131,16 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove }: {
             }}>
             {panel === "menu" ? (
               <>
-                {item(t("bots.edit"), () => { setPanel(null); onEdit(); })}
-                {item(t("bots.remove"), () => setPanel("confirm"))}
+                {item(t("bots.edit"), () => { const opener = button.current; setPanel(null); if (opener) onEdit(opener); })}
+                {item(t("bots.remove"), () => { base.current = revision; setPanel("confirm"); })}
               </>
             ) : (
               <>
                 <p role="alert" className="m-0 px-3 py-2 text-13"><BreakHints text={t("bots.remove_confirm")} /></p>
-                <button type="button" data-bot-remove-yes className={`${control} px-3 py-2 text-start text-warn`} onClick={() => { setPanel(null); onRemove(); }}><BreakHints text={t("bots.remove_yes")} /></button>
+                {blocked !== null && <p id={reasonId} className="m-0 px-3 py-2 text-13 text-warn" data-bot-remove-blocked><BreakHints text={t(blocked)} /></p>}
+                <button type="button" data-bot-remove-yes aria-disabled={blocked !== null || undefined} aria-describedby={blocked !== null ? reasonId : undefined}
+                  className={`${control} px-3 py-2 text-start text-warn aria-disabled:cursor-not-allowed aria-disabled:opacity-60`}
+                  onClick={() => { if (blocked !== null) return; setPanel(null); onRemove(base.current); }}><BreakHints text={t("bots.remove_yes")} /></button>
                 <button type="button" className={`${control} px-3 py-2 text-start`} onClick={close}>{t("bots.cancel")}</button>
               </>
             )}

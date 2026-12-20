@@ -8,6 +8,7 @@ import { BOT_CAPS, type BotLanguage } from "../bots/setup-prompt";
 import { Icon } from "../ui/icons";
 import { basename, tabStops } from "./folder";
 import { modelLabel, useModelChoice } from "./model-choice";
+import { Field as TextField, FieldArea } from "../ui/Field";
 import { Select } from "../ui/Select";
 import { isTypingIme } from "./shortcuts";
 import { usePickerWait } from "./usePickerWait";
@@ -24,7 +25,6 @@ export type BotPresetDraft = Partial<Pick<BotDraft, "name" | "emoji" | "role" | 
 
 /** The bridge counts a folder in UTF-8 bytes (a Thai path is 3 bytes a character). */
 const FOLDER_LIMIT = 1024;
-const FIELD = "min-h-[36px] w-full rounded-lg border border-control bg-ctl px-2.5 py-1.5 text-14 text-fg placeholder:text-dim";
 const LABEL = "text-13 font-semibold text-fg";
 
 type Field = "name" | "role" | "personality" | "rules" | "callMe" | "folder";
@@ -70,6 +70,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   // Layout cleanup runs during unmount itself, before any later picker reply can land.
   useLayoutEffect(() => () => { epoch.current += 1; }, []);
   const cancel = () => { epoch.current += 1; onCancel(); };
+  // The stored values the form opened with: a folder the person did not touch goes back byte-identical, never trimmed (#389).
+  const opened = useRef(bot);
   const [name, setName] = useState(bot?.name ?? preset?.name ?? "");
   const [emoji, setEmoji] = useState(bot?.emoji ?? preset?.emoji ?? BOT_EMOJI[0]);
   const [role, setRole] = useState(preset?.role ?? "");
@@ -153,7 +155,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
 
   function finish(path: string) {
     onSubmit({
-      name: name.trim(), emoji, folder: path.trim(), model: model === "" ? null : model,
+      name: name.trim(), emoji, folder: mode === "edit" && path === opened.current?.folder ? path : path.trim(), model: model === "" ? null : model,
       role: role.trim(), personality: personality.trim(), rules: rules.trim(), callMe: callMe.trim(), language,
     });
   }
@@ -207,7 +209,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const text = (field: "name" | "personality" | "callMe", value: string, set: (value: string) => void, label: string, optional = false) => (
     <div className="flex flex-col gap-1">
       <label htmlFor={`${id}-${field}`} className={LABEL}><BreakHints text={label} />{optional && <span className="font-normal text-muted"> ({t("bots.optional")})</span>}</label>
-      <input id={`${id}-${field}`} data-field={field} dir="auto" value={value} autoComplete="off" spellCheck={false}
+      <TextField id={`${id}-${field}`} data-field={field} dir="auto" value={value} autoComplete="off" spellCheck={false}
         aria-invalid={errors[field] ? true : undefined} aria-describedby={describe(field)} aria-required={optional ? undefined : true}
         onChange={(event) => { set(event.target.value); setErrors((all) => ({ ...all, [field]: undefined })); }}
         onKeyDown={(event) => {
@@ -215,17 +217,17 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
           event.preventDefault();
           submit();
         }}
-        className={FIELD} />
+        className="w-full" />
       {message(field)}
     </div>
   );
   const area = (field: "role" | "rules", value: string, set: (value: string) => void, label: string, required: boolean) => (
     <div className="flex flex-col gap-1">
       <label htmlFor={`${id}-${field}`} className={LABEL}><BreakHints text={label} />{!required && <span className="font-normal text-muted"> ({t("bots.optional")})</span>}</label>
-      <textarea id={`${id}-${field}`} data-field={field} dir="auto" rows={3} value={value} spellCheck={false}
+      <FieldArea id={`${id}-${field}`} data-field={field} dir="auto" rows={3} value={value} spellCheck={false}
         aria-invalid={errors[field] ? true : undefined} aria-describedby={describe(field)} aria-required={required ? true : undefined}
         onChange={(event) => { set(event.target.value); setErrors((all) => ({ ...all, [field]: undefined })); }}
-        className={`${FIELD} resize-y`} />
+        className="w-full" />
       {message(field)}
     </div>
   );
@@ -281,7 +283,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
                 {shownFolder !== null && <span className="min-w-0 truncate text-13 text-text2" title={spoofable(folder) ? undefined : folder}><bdi dir="ltr" data-bot-folder>{shownFolder}</bdi></span>}
               </div>
             ) : (
-              <input type="text" data-field="folder" aria-labelledby={`${id}-folder-label`} dir="ltr" value={folder} autoComplete="off" autoCapitalize="off" spellCheck={false}
+              <TextField type="text" data-field="folder" aria-labelledby={`${id}-folder-label`} dir="ltr" value={folder} autoComplete="off" autoCapitalize="off" spellCheck={false}
                 placeholder="~/Documents/my-bot" aria-invalid={errors.folder ? true : undefined} aria-describedby={describe("folder")}
                 onChange={(event) => { setFolder(event.target.value); setErrors((all) => ({ ...all, folder: undefined })); }}
                 onKeyDown={(event) => {
@@ -289,7 +291,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
                   event.preventDefault();
                   submit();
                 }}
-                className={FIELD} />
+                className="w-full" />
             )}
             <p className="text-xs text-muted"><BreakHints text={t("bots.folder_hint")} /></p>
             {pickError && <p role="alert" className="text-13 text-warn"><BreakHints text={t(pickError)} /></p>}

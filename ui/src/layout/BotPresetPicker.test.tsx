@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -158,6 +158,57 @@ it("G10: focus returns to New bot after Escape and after Cancel", async () => {
   await user.click(newBot());
   await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
   expect(newBot()).toHaveFocus();
+});
+
+it("G10b: focus returns to New bot when the click did not focus it (WebKit), by Escape, Cancel and Start blank", async () => {
+  const user = userEvent.setup();
+  managedBots({ bots: [] });
+  const cardButton = () => document.querySelector<HTMLElement>("[data-bot-new-card]")!;
+  for (const opener of [newBot, cardButton]) {
+    document.getElementById("home-input")!.focus();
+    // jsdom's fireEvent.click moves no focus, like a WebKit click.
+    fireEvent.click(opener());
+    expect(dialog()).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(opener()).toHaveFocus();
+    document.getElementById("home-input")!.focus();
+    fireEvent.click(opener());
+    await user.click(card(new RegExp(en["bots.preset.blank.title"])));
+    await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
+    expect(opener()).toHaveFocus();
+  }
+});
+
+it("G10c: Edit from the ⋯ menu returns focus to the ⋯ button on Escape, although the menu item unmounted", async () => {
+  const user = userEvent.setup();
+  managedBots();
+  const menu = document.querySelector<HTMLElement>("[data-bot-menu]")!;
+  menu.focus();
+  await user.keyboard("{Enter}");
+  await user.keyboard("{Enter}");
+  expect(dialog()).toHaveAccessibleName(en["bots.form_title_edit"]);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(menu).toHaveFocus();
+});
+
+it("G10d: if the edited bot is removed while its form is open, the dialog closes and focus lands on a visible control, not on body", async () => {
+  const user = userEvent.setup();
+  const { snapshot } = managedBots();
+  const menu = document.querySelector<HTMLElement>("[data-bot-menu]")!;
+  menu.focus();
+  await user.keyboard("{Enter}");
+  await user.keyboard("{Enter}");
+  expect(dialog()).toHaveAccessibleName(en["bots.form_title_edit"]);
+  snapshot({ bots: [] });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // The opener (the ⋯ button) went away with the bot: focus falls back to the current tab, never to body.
+  expect(menu.isConnected).toBe(false);
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  const target = document.activeElement as HTMLElement;
+  expect(target.isConnected).toBe(true);
+  expect(target.closest("[inert]")).toBeNull();
+  expect(["tab", "button"]).toContain(target.getAttribute("role") ?? target.tagName.toLowerCase());
 });
 
 it("G11: when New bot is blocked the gallery says why and the cards still work", async () => {

@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useDeferredValue, useEffect, us
 import { useTranslation } from "react-i18next";
 import { otherModalOpen, usePalette } from "../layout/Palette";
 import { matchKey, resolveGlobalChord, shortcut } from "../layout/shortcuts";
+import { Field } from "../ui/Field";
+import { IconButton } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
 
 type Location = { messageId: string; index: number };
@@ -121,19 +123,18 @@ export function FindProvider({ children, rootRef, composerId, visible, messageId
   }
   // Nothing typed yet is not "no matches": say nothing until there is a query (the raw one, so clearing blanks it at once).
   const countText = query.trim() === "" ? "" : total ? t("find.count", { current: position + 1, total }) : t("find.none");
-  const control = "grid h-7 min-w-7 place-items-center rounded-md text-fg hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60";
   const bar = (
     <>
       {searching && (
         <div role="search" aria-label={t("find.label")} className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-3 py-2 text-xs">
           <span className="text-muted"><Icon name="search" /></span>
-          <input ref={field} type="search" aria-label={t("find.input")} placeholder={t("find.placeholder")}
+          <Field ref={field} type="search" size="sm" aria-label={t("find.input")} placeholder={t("find.placeholder")}
             value={query} onChange={(event) => { setSelection(undefined); setQuery(event.target.value); }} onKeyDown={onFieldKey}
-            className="min-w-24 flex-1 rounded-md border border-control bg-raised px-2 py-1 text-fg placeholder:text-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring" />
+            className="min-w-24 flex-1" />
           <span aria-hidden="true" className="text-muted">{countText}</span>
-          <button type="button" className={control} aria-label={t("find.prev")} aria-controls={logId} disabled={!total} onClick={() => move(-1)}><span aria-hidden="true">↑</span></button>
-          <button type="button" className={control} aria-label={t("find.next")} aria-controls={logId} disabled={!total} onClick={() => move(1)}><span aria-hidden="true">↓</span></button>
-          <button type="button" className={control} aria-label={t("find.close")} onClick={close}><Icon name="x" /></button>
+          <IconButton aria-label={t("find.prev")} aria-controls={logId} disabled={!total} onClick={() => move(-1)}><span aria-hidden="true">↑</span></IconButton>
+          <IconButton aria-label={t("find.next")} aria-controls={logId} disabled={!total} onClick={() => move(1)}><span aria-hidden="true">↓</span></IconButton>
+          <IconButton aria-label={t("find.close")} onClick={close}><Icon name="x" /></IconButton>
         </div>
       )}
     </>

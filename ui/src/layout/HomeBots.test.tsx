@@ -1,13 +1,15 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { render } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { HomeBots } from "./HomeBots";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { plainText } from "../i18n/plain";
 import { plusButton } from "../test/header";
-import { BOT, BOT_TWO, DEFAULT_MODEL, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
+import { BOT, BOT_TWO, DEFAULT_MODEL, FIRST, managedBots, OTHER_MODEL, SECOND } from "../test/bots-app";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); });
@@ -271,4 +273,65 @@ it("the bot stays selected after a send", async () => {
   await user.click(plusButton());
   expect(chip()).toHaveTextContent("Accounting bot");
   expect(select(BOT.id)).toHaveAttribute("aria-pressed", "true");
+});
+
+const openRemove = async (user: ReturnType<typeof userEvent.setup>, id = BOT.id) => {
+  await user.click(card(id).querySelector<HTMLElement>("[data-bot-menu]")!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+};
+
+it("#391: while offline the Remove confirmation is disabled with the offline reason and sends nothing", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openRemove(user);
+  act(() => management.close());
+  const yes = screen.getByRole("button", { name: "Remove bot" });
+  expect(yes).toHaveAttribute("aria-disabled", "true");
+  expect(document.getElementById(yes.getAttribute("aria-describedby")!)).toHaveTextContent(en["tabs.reason.offline"]);
+  await user.click(yes);
+  expect(sent("bots")).toHaveLength(0);
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});
+
+it("#391: a wire busy answer to Remove says busy, never that the save failed", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openRemove(user);
+  await user.click(screen.getByRole("button", { name: "Remove bot" }));
+  expect(sent("bots")).toHaveLength(1);
+  act(() => management.frame({ type: "rejected", reason: "busy" }));
+  expect(await screen.findByText(en["tabs.reason.busy"])).toBeVisible();
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});
+
+it("#397: Remove writes against the revision the confirmation opened on, so a list that moved meanwhile is refused as stale", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openRemove(user);
+  act(() => management.frame({
+    type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/Downloads"], models: [], default_model: null,
+    bots: [{ ...BOT, name: "Renamed elsewhere" }, BOT_TWO], bots_revision: SECOND,
+  }));
+  await user.click(screen.getByRole("button", { name: "Remove bot" }));
+  expect(sent("bots")).toHaveLength(1);
+  expect(sent("bots")[0]!.base).toBe(FIRST);
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+});
+
+it("H-opener: New and Edit hand the clicked control to the caller as the focus-return target (#410)", async () => {
+  const user = userEvent.setup();
+  const onNew = vi.fn();
+  const onEdit = vi.fn();
+  render(<HomeBots bots={[BOT]} selectedId={null} usable busy={false} onSelect={vi.fn()} onNew={onNew} onEdit={onEdit} onRemove={vi.fn()} />);
+  const newButton = document.querySelector<HTMLElement>("[data-bot-new]")!;
+  await user.click(newButton);
+  expect(onNew).toHaveBeenLastCalledWith(newButton);
+  const newCard = document.querySelector<HTMLElement>("[data-bot-new-card]")!;
+  await user.click(newCard);
+  expect(onNew).toHaveBeenLastCalledWith(newCard);
+  const menu = document.querySelector<HTMLElement>(`[data-bot-menu="${BOT.id}"]`)!;
+  await user.click(menu);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+  expect(onEdit).toHaveBeenCalledWith(BOT.id, menu);
 });

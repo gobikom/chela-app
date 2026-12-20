@@ -71,6 +71,8 @@ export type ManagementState = {
   preferenceOutcome?: PreferenceOutcome | null;
   /** The last bots save's outcome; null while one is in flight or before any. */
   botsOutcome?: BotsOutcome | null;
+  /** The `snapshotSeq` when the bots outcome became `unknown`; a later snapshot settles it (#393). */
+  botsUnknownAt?: number;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
@@ -164,11 +166,15 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     // A result that was already received stands: only an unanswered write is unknown.
     const preferenceOutcome = saving ? "unknown" : awaiting.preferences ?? state.preferenceOutcome;
     const botsOutcome = savingBots ? "unknown" : awaiting.bots ?? state.botsOutcome;
+    // Read before `unsettle` clears `awaiting`: an outcome that reached the page without its snapshot is as of now (#393).
+    const unsnapshotted = savingBots || awaiting.bots !== undefined;
     pending = null;
     unsettle();
     const closed = {
       firstSnapshotPending: false, inFlight: false, saving: false, savingBots: false, pendingClose: undefined, outcome,
       preferenceOutcome, botsOutcome, ...failure,
+      // The unknown is as of the snapshots seen so far; the reconnect's first one settles it (#393).
+      ...(unsnapshotted && { botsUnknownAt: state.snapshotSeq ?? 0 }),
     };
     if (attempts >= MAX_ATTEMPTS) {
       publish({ status: "failed", ...closed });
@@ -245,6 +251,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         const released: Partial<ManagementState> = {
           ...(awaiting.preferences !== undefined && { saving: false, preferenceOutcome: awaiting.preferences }),
           ...(awaiting.bots !== undefined && { savingBots: false, botsOutcome: awaiting.bots }),
+          ...(awaiting.bots === "unknown" && { botsUnknownAt: state.snapshotSeq ?? 0 }),
         };
         unsettle(); // `response` belongs to the command in flight, if any, and keeps running
         publish({
@@ -309,7 +316,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
     pending = command;
     awaitResponse(socket);
     if (savingBots) {
-      publish({ savingBots: true, botsOutcome: null });
+      publish({ savingBots: true, botsOutcome: null, botsUnknownAt: undefined });
     } else if (saving) {
       publish({ saving: true, preferenceOutcome: null });
     } else {
