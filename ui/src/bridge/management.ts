@@ -18,6 +18,15 @@ const BOT_ID = /^[a-z0-9-]{1,40}$/;
 /** The emoji a bot may carry: the same 12 strings, in the same order, as bridge/src/bots.rs `BOT_EMOJI`. */
 export const BOT_EMOJI = ["🧾", "📄", "🌐", "🗂️", "✍️", "📣", "📊", "🛒", "🧮", "📅", "💬", "🤖"] as const;
 const ID = /^[a-f0-9]{16}$/;
+const REVISION = /^[a-f0-9]{16}$/;
+
+declare const revisionBrand: unique symbol;
+/**
+ * An opaque token of one host value (the preference fields, or the bot list), compared for equality only (#369).
+ * A full `preferences` / `bots` command carries the token of the snapshot it was built from; the host refuses it
+ * (`stale`) if the value changed since.
+ */
+export type Revision = string & { readonly [revisionBrand]: true };
 
 declare const taskIdBrand: unique symbol;
 export type TaskId = string & { readonly [taskIdBrand]: true };
@@ -86,16 +95,25 @@ export type ManagementEvent =
     defaultModel: string | null;
     /** The host's remembered choices; null when the host cannot save them (CLI, an older desktop app). */
     preferences: Preferences | null;
+    /** The token of `preferences`; null exactly when `preferences` is. Equality only. */
+    preferencesRevision: Revision | null;
     /** The stored bot profiles; null when the host cannot save them (no bots UI then). */
     bots: Bot[] | null;
+    /** The token of `bots`; null exactly when `bots` is. Equality only. */
+    botsRevision: Revision | null;
     /** Launch diagnostics, or null when the host did not publish them. */
     setupCheck: SetupCheck | null;
   }
   | { type: "result"; operation: ManagementOperation; id: TaskId; disposition: Disposition }
   | { type: "rejected"; reason: RejectedReason };
 
-const dispositions = ["accepted", "duplicate", "denied", "unknown"] as const;
+const dispositions = ["accepted", "duplicate", "denied", "stale", "unknown"] as const;
+/** `stale`: a full write built from an older revision; nothing changed. Only for `preferences` and `bots`. */
 type Disposition = typeof dispositions[number];
+
+function toRevision(value: unknown): Revision | null {
+  return typeof value === "string" && REVISION.test(value) ? (value as Revision) : null;
+}
 
 function toId(value: unknown): TaskId | null {
   return typeof value === "string" && value.length === 16 && ID.test(value)
@@ -271,6 +289,8 @@ export function managementEvent(raw: string): ManagementEvent | null {
     const id = toId(input.id);
     const disposition = dispositions.find((value) => value === input.disposition);
     if ((operation === "create" || operation === "close" || operation === "preferences" || operation === "bots") && id && disposition) {
+      // A create or a close has no revision to be stale against.
+      if (disposition === "stale" && operation !== "preferences" && operation !== "bots") return null;
       return { type: "result", operation, id, disposition };
     }
     return null;
@@ -298,15 +318,23 @@ export function managementEvent(raw: string): ManagementEvent | null {
   const hasPreferences = Object.hasOwn(input, "preferences");
   const preferences = hasPreferences ? preferencesOf(input.preferences, models) : null;
   if (hasPreferences && !preferences) return null;
+  // The token comes with its value or not at all (the host cannot be written to without one).
+  const hasPreferencesRevision = Object.hasOwn(input, "preferences_revision");
+  const preferencesRevision = hasPreferencesRevision ? toRevision(input.preferences_revision) : null;
+  if (hasPreferences !== hasPreferencesRevision || (hasPreferencesRevision && !preferencesRevision)) return null;
   // `bots` only from a host that can save them; absent reads as no bots UI.
   const hasBots = Object.hasOwn(input, "bots");
   const bots = hasBots ? botsOf(input.bots) : null;
   if (bots === "bad") return null;
+  const hasBotsRevision = Object.hasOwn(input, "bots_revision");
+  const botsRevision = hasBotsRevision ? toRevision(input.bots_revision) : null;
+  // `bots: null` reads as no store (older publishers), so it carries no token either.
+  if ((bots !== null) !== hasBotsRevision || (hasBotsRevision && !botsRevision)) return null;
   const hasSetupCheck = Object.hasOwn(input, "setup_check");
   const setupCheck = hasSetupCheck ? setupCheckOf(input.setup_check) : null;
   if (hasSetupCheck && !setupCheck) return null;
   const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
-    + Number(hasPreferences) + Number(hasBots) + Number(hasSetupCheck);
+    + 2 * Number(hasPreferences) + Number(hasBots) + Number(hasBotsRevision) + Number(hasSetupCheck);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
   for (const value of input.tasks as unknown[]) {
@@ -318,7 +346,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
   }
   return {
     type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true,
-    models, defaultModel: models[0]?.id ?? null, preferences, bots, setupCheck,
+    models, defaultModel: models[0]?.id ?? null, preferences, preferencesRevision, bots, botsRevision, setupCheck,
   };
 }
 

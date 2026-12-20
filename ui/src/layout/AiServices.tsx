@@ -189,9 +189,6 @@ function ModelDefault() {
         </div>
       </div>
       {preferences?.modelGone && <p className="text-sm text-muted">{t("ai.saved_model_gone")}</p>}
-      {preferences?.available && (
-        <p role="status" className="text-sm text-warn">{preferences.notSavedModel ? t("settings.not_saved") : ""}</p>
-      )}
     </section>
   );
 }

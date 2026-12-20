@@ -43,6 +43,15 @@ while read -r _; do :; done
     (exe, record)
 }
 
+/// The current revisions, read as a caller that just received a snapshot would hold them.
+fn pbase(managed: &Managed) -> Revision {
+    managed.revisions().0
+}
+
+fn bbase(managed: &Managed) -> Revision {
+    managed.revisions().1
+}
+
 fn saved(dir: &Path) -> Value {
     serde_json::from_slice(&fs::read(dir.join(FILE_NAME)).unwrap()).unwrap()
 }
@@ -166,7 +175,16 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     // A save that leaves the model at the default keeps the note; picking a model clears it (D4).
     let catalog = catalog();
     assert_eq!(
-        managed.apply_preferences(&life, Some(Language::En), None, None, None, None, None),
+        managed.apply_preferences(
+            &life,
+            pbase(&managed),
+            Some(Language::En),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Disposition::Accepted
     );
     let snapshot = receive(&mut socket, |v| {
@@ -177,6 +195,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     assert_eq!(
         managed.apply_preferences(
             &life,
+            pbase(&managed),
             Some(Language::En),
             None,
             catalog.get(OTHER),
@@ -212,11 +231,19 @@ async fn without_a_store_the_snapshot_has_no_preferences_and_nothing_is_written(
     assert!(snapshot.get("preferences").is_none(), "{snapshot}");
     assert!(snapshot.get("bots").is_none(), "{snapshot}");
     assert_eq!(
-        managed.set_preferences(Some(Language::Th), None, None, None, None, None),
+        managed.set_preferences(
+            pbase(&managed),
+            Some(Language::Th),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Save::Refused
     );
     let command = json!({"type":"preferences","request":"0000000000000001",
-        "language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null});
+        "base":"0000000000000001","language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null});
     socket
         .send(Message::text(command.to_string()))
         .await
@@ -264,7 +291,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
     );
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     let command = json!({"type":"preferences","request":"0000000000000009",
-        "language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true});
+        "base":first["preferences_revision"],"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true});
     socket
         .send(Message::text(command.to_string()))
         .await
@@ -278,6 +305,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
     assert_eq!(busy["reason"], "busy");
     let dispatch = managed.take_command().unwrap();
     let TaskCommand::Preferences {
+        base,
         language,
         sandbox: chosen,
         model,
@@ -291,6 +319,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
     };
     let disposition = managed.apply_preferences(
         &life,
+        *base,
         *language,
         *chosen,
         model.as_ref(),
@@ -355,7 +384,16 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     // A model from another catalog fails the re-check: nothing changes.
     let foreign = Catalog::new("glm-6", &[]).unwrap();
     assert_eq!(
-        managed.apply_preferences(&life, None, None, foreign.default_model(), None, None, None),
+        managed.apply_preferences(
+            &life,
+            pbase(&managed),
+            None,
+            None,
+            foreign.default_model(),
+            None,
+            None,
+            None
+        ),
         Disposition::Denied
     );
     assert_eq!(managed.launch_start(), TaskStart::default());
@@ -363,6 +401,7 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     if !SANDBOX_CHOICE {
         assert_eq!(
             managed.set_preferences(
+                pbase(&managed),
                 None,
                 Some(SafetyPreference::ReadOnly),
                 None,
@@ -377,6 +416,7 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     let sandbox = SANDBOX_CHOICE.then_some(SafetyPreference::ReadOnly);
     assert_eq!(
         managed.set_preferences(
+            pbase(&managed),
             Some(Language::Th),
             sandbox,
             Some(other),
@@ -389,6 +429,7 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     assert_eq!(
         managed.apply_preferences(
             &life,
+            pbase(&managed),
             Some(Language::Th),
             sandbox,
             Some(other),
@@ -420,7 +461,15 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
     );
     // The default model is stored as null.
     assert_eq!(
-        managed.set_preferences(None, None, catalog.default_model(), None, None, None),
+        managed.set_preferences(
+            pbase(&managed),
+            None,
+            None,
+            catalog.default_model(),
+            None,
+            None,
+            None
+        ),
         Save::MemoryOnly
     );
     assert_eq!(managed.launch_start(), TaskStart::default());
@@ -580,6 +629,12 @@ async fn accepted_folders_are_saved() {
 /// A fresh session on `prefs`, its management socket, and the snapshot `preferences` after one
 /// publish. The socket is kept: the tests use one management connection per session.
 async fn first_preferences(dir: &Path, prefs: &Path) -> (Managed, Socket, Value) {
+    let (managed, socket, snapshot) = first_frame(dir, prefs).await;
+    (managed, socket, snapshot["preferences"].clone())
+}
+
+/// [`first_preferences`] with the whole snapshot frame (revisions included).
+async fn first_frame(dir: &Path, prefs: &Path) -> (Managed, Socket, Value) {
     let (exe, _) = fixture(dir);
     let managed = Managed::default();
     managed
@@ -595,7 +650,7 @@ async fn first_preferences(dir: &Path, prefs: &Path) -> (Managed, Socket, Value)
         v["type"] == "snapshot" && v.get("preferences").is_some()
     })
     .await;
-    (managed, socket, snapshot["preferences"].clone())
+    (managed, socket, snapshot)
 }
 
 /// Item 7 AC3/T5: only a missing file is a first run. A present file, valid, corrupt, too large
@@ -661,10 +716,21 @@ async fn an_unreadable_file_that_cannot_be_kept_means_no_store_and_no_write() {
     assert!(snapshot.get("preferences").is_none(), "{snapshot}");
     assert!(snapshot.get("bots").is_none(), "{snapshot}");
     assert_eq!(
-        managed.set_preferences(Some(Language::Th), None, None, None, None, None),
+        managed.set_preferences(
+            pbase(&managed),
+            Some(Language::Th),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Save::Refused
     );
-    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Refused);
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one")]),
+        Save::Refused
+    );
     assert!(taken.join(FILE_NAME).is_dir());
     assert!(!taken.join(crate::preferences::BAD_FILE_NAME).exists());
     managed.close_listener();
@@ -691,12 +757,20 @@ async fn a_save_after_an_unreadable_file_keeps_the_old_bytes_in_the_backup() {
         let bad = prefs.join(crate::preferences::BAD_FILE_NAME);
         assert_eq!(fs::read(&bad).unwrap(), original, "{name}");
         assert_eq!(
-            managed.set_preferences(Some(Language::Th), None, None, None, None, None),
+            managed.set_preferences(
+                pbase(&managed),
+                Some(Language::Th),
+                None,
+                None,
+                None,
+                None,
+                None
+            ),
             Save::Written,
             "{name}"
         );
         assert_eq!(
-            managed.set_bots(&[sample_bot("one")]),
+            managed.set_bots(bbase(&managed), &[sample_bot("one")]),
             Save::Written,
             "{name}"
         );
@@ -727,7 +801,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     let life = life();
     // The defaults, exactly what the snapshot shows.
     assert_eq!(
-        managed.apply_preferences(&life, None, None, None, None, None, None),
+        managed.apply_preferences(&life, pbase(&managed), None, None, None, None, None, None),
         Disposition::Accepted
     );
     let snapshot = receive(&mut socket, |v| {
@@ -759,7 +833,15 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
     assert_eq!(shown["first_run"], false);
     assert_eq!(
-        managed.set_preferences(Some(Language::Th), None, None, None, None, None),
+        managed.set_preferences(
+            pbase(&managed),
+            Some(Language::Th),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Save::Written
     );
     assert_eq!(
@@ -784,7 +866,16 @@ async fn a_refused_save_keeps_the_first_run() {
     let life = life();
     let foreign = Catalog::new("glm-6", &[]).unwrap();
     assert_eq!(
-        managed.apply_preferences(&life, None, None, foreign.default_model(), None, None, None),
+        managed.apply_preferences(
+            &life,
+            pbase(&managed),
+            None,
+            None,
+            foreign.default_model(),
+            None,
+            None,
+            None
+        ),
         Disposition::Denied
     );
     assert!(!prefs.join(FILE_NAME).exists());
@@ -809,7 +900,16 @@ async fn a_failed_write_ends_the_first_run_for_this_session_only() {
     fs::write(&prefs, b"").unwrap();
     let life = life();
     assert_eq!(
-        managed.apply_preferences(&life, Some(Language::Th), None, None, None, None, None),
+        managed.apply_preferences(
+            &life,
+            pbase(&managed),
+            Some(Language::Th),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Disposition::Denied
     );
     let snapshot = receive(&mut socket, |v| {
@@ -925,7 +1025,8 @@ async fn a_bots_command_is_saved_published_and_restored() {
     assert_eq!(first["bots"], json!([]));
     let bot =
         json!({"id":"one","name":"Accounting bot","emoji":"🧾","folder":"~/Accounts","model":null});
-    let command = json!({"type":"bots","request":"000000000000000b","bots":[bot]});
+    let command = json!({"type":"bots","request":"000000000000000b",
+        "base":first["bots_revision"],"bots":[bot]});
     socket
         .send(Message::text(command.to_string()))
         .await
@@ -938,10 +1039,10 @@ async fn a_bots_command_is_saved_published_and_restored() {
     let busy = receive(&mut socket, |v| v["type"] == "rejected").await;
     assert_eq!(busy["reason"], "busy");
     let dispatch = managed.take_command().unwrap();
-    let TaskCommand::Bots { bots, .. } = dispatch.command() else {
+    let TaskCommand::Bots { base, bots, .. } = dispatch.command() else {
         panic!("bots expected")
     };
-    let disposition = managed.apply_bots(&life, bots);
+    let disposition = managed.apply_bots(&life, *base, bots);
     assert_eq!(disposition, Disposition::Accepted);
     assert!(dispatch.complete(disposition));
     let result = receive(&mut socket, |v| v["type"] == "result").await;
@@ -979,9 +1080,13 @@ async fn preferences_save_keeps_bots_and_bots_save_keeps_preferences() {
             Some(PreferencesStore::in_dir(&prefs)),
         )
         .unwrap();
-    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Written);
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one")]),
+        Save::Written
+    );
     assert_eq!(
         managed.set_preferences(
+            pbase(&managed),
             Some(Language::Th),
             None,
             None,
@@ -994,7 +1099,7 @@ async fn preferences_save_keeps_bots_and_bots_save_keeps_preferences() {
     assert_eq!(saved(&prefs)["bots"][0]["id"], "one");
     assert_eq!(saved(&prefs)["theme"], "light");
     assert_eq!(
-        managed.set_bots(&[sample_bot("one"), sample_bot("two")]),
+        managed.set_bots(bbase(&managed), &[sample_bot("one"), sample_bot("two")]),
         Save::Written
     );
     assert_eq!(saved(&prefs)["language"], "th");
@@ -1018,7 +1123,10 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
             Some(PreferencesStore::in_dir(&prefs)),
         )
         .unwrap();
-    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Written);
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one")]),
+        Save::Written
+    );
     let mut bad = sample_bot("two");
     bad.emoji = "😀".into();
     let seven: Vec<Bot> = (0..7).map(|i| sample_bot(&format!("b{i}"))).collect();
@@ -1027,7 +1135,7 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
         vec![sample_bot("x"), sample_bot("x")],
         seven,
     ] {
-        assert_eq!(managed.set_bots(&list), Save::Refused);
+        assert_eq!(managed.set_bots(bbase(&managed), &list), Save::Refused);
     }
     assert_eq!(
         managed.session().as_ref().unwrap().bots,
@@ -1048,7 +1156,10 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
         )
         .unwrap();
     fs::write(&blocked, b"x").unwrap();
-    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::MemoryOnly);
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one")]),
+        Save::MemoryOnly
+    );
     assert_eq!(
         managed.session().as_ref().unwrap().bots,
         [sample_bot("one")]
@@ -1056,7 +1167,11 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
     // `apply_bots` on a failed write: Denied, yet memory and the snapshot carry the list.
     let life = life();
     assert_eq!(
-        managed.apply_bots(&life, &[sample_bot("one"), sample_bot("two")]),
+        managed.apply_bots(
+            &life,
+            bbase(&managed),
+            &[sample_bot("one"), sample_bot("two")]
+        ),
         Disposition::Denied
     );
     let mut socket = manage(&managed).await;
@@ -1068,7 +1183,7 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
     assert_eq!(snapshot["bots"][1]["id"], "two");
     // A refused list is Denied and changes nothing.
     assert_eq!(
-        managed.apply_bots(&life, &[sample_bot("x"), sample_bot("x")]),
+        managed.apply_bots(&life, bbase(&managed), &[sample_bot("x"), sample_bot("x")]),
         Disposition::Denied
     );
     assert_eq!(managed.session().as_ref().unwrap().bots.len(), 2);
@@ -1079,7 +1194,10 @@ async fn set_bots_refuses_a_bad_list_whole_and_a_failed_write_keeps_memory() {
     managed
         .start(config(dir.path(), &exe, DEFAULT), &extras(), None)
         .unwrap();
-    assert_eq!(managed.set_bots(&[sample_bot("one")]), Save::Refused);
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("one")]),
+        Save::Refused
+    );
     managed.close_listener();
 }
 
@@ -1176,5 +1294,345 @@ async fn an_unreadable_file_that_cannot_be_kept_gives_the_not_saved_notice() {
     // No store: nothing can be saved, so Dismiss fails and the notice stays (it would return next launch).
     assert_eq!(managed.dismiss_reset_notice(), Dismiss::Failed);
     assert_eq!(managed.reset_notice(), Some(ResetNotice::NotSaved));
+    managed.close_listener();
+}
+
+// ---- #369 PR 1: the revision fence ----
+
+fn preferences_command(request: &str, base: &Value, language: &str) -> Value {
+    json!({"type":"preferences","request":request,"base":base,"language":language,"sandbox":null,
+        "model":null,"theme":null,"text_size":null,"notifications":null})
+}
+
+fn bots_command(request: &str, base: &Value, ids: &[&str]) -> Value {
+    let bots: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"id":id,"name":"Accounting bot","emoji":"🧾","folder":"~/Accounts","model":null}))
+        .collect();
+    json!({"type":"bots","request":request,"base":base,"bots":bots})
+}
+
+/// Sends `command` twice over the real `/manage` socket: the `busy` reply proves the first one
+/// reached the bridge's mailbox and is queued there (no sleep as a barrier).
+async fn queue(socket: &mut Socket, command: &Value) {
+    for _ in 0..2 {
+        socket
+            .send(Message::text(command.to_string()))
+            .await
+            .unwrap();
+    }
+    let busy = receive(socket, |v| v["type"] == "rejected").await;
+    assert_eq!(busy["reason"], "busy");
+}
+
+/// Claims the queued command on the acting thread's path and applies it exactly as `run.rs` does
+/// (its own `base`), completing the receipt. Returns what the host answered.
+fn dispatch(managed: &Managed, life: &Life<Startup, TaskDriver, ChildObservation>) -> Disposition {
+    let work = managed.take_command().expect("a queued command");
+    let disposition = match work.command() {
+        TaskCommand::Preferences {
+            base,
+            language,
+            sandbox,
+            model,
+            theme,
+            text_size,
+            notifications,
+            ..
+        } => managed.apply_preferences(
+            life,
+            *base,
+            *language,
+            *sandbox,
+            model.as_ref(),
+            *theme,
+            *text_size,
+            *notifications,
+        ),
+        TaskCommand::Bots { base, bots, .. } => managed.apply_bots(life, *base, bots),
+        _ => panic!("a preferences or bots command expected"),
+    };
+    assert!(work.complete(disposition));
+    disposition
+}
+
+fn language(managed: &Managed) -> Option<Language> {
+    managed.session().as_ref().unwrap().preferences.language
+}
+
+/// T-H1 (A1, A5): a full `preferences` write queued in the real bridge mailbox before another
+/// change of the same values, and dispatched after it, is refused `stale` and changes nothing:
+/// memory, the file and the snapshot keep what the other change wrote. (The Restore of PR 3 is
+/// one more such change; the fence does not care which.)
+#[tokio::test(flavor = "current_thread")]
+async fn a_preferences_write_queued_in_the_bridge_before_a_change_and_dispatched_after_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, first) = first_frame(dir.path(), &prefs).await;
+    let life = life();
+    let old = first["preferences_revision"].clone();
+    queue(
+        &mut socket,
+        &preferences_command("0000000000000001", &old, "th"),
+    )
+    .await;
+    // Another change lands while the write waits in the mailbox.
+    assert_eq!(
+        managed.set_preferences(
+            pbase(&managed),
+            Some(Language::En),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
+        Save::Written
+    );
+    managed.publish(&life);
+    let changed = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["language"] == "en"
+    })
+    .await;
+    let current = changed["preferences_revision"].clone();
+    assert_ne!(current, old, "the change moved the revision");
+    assert_eq!(dispatch(&managed, &life), Disposition::Stale);
+    let result = receive(&mut socket, |v| v["type"] == "result").await;
+    assert_eq!(
+        result,
+        json!({"type":"result","operation":"preferences","id":"0000000000000001","disposition":"stale"})
+    );
+    // The snapshot after the result shows the other change, with its unmoved revision.
+    let after = receive(&mut socket, |v| v["type"] == "snapshot").await;
+    assert_eq!(after["preferences"]["language"], "en");
+    assert_eq!(after["preferences_revision"], current);
+    assert_eq!(language(&managed), Some(Language::En));
+    assert_eq!(saved(&prefs)["language"], "en");
+    managed.close_listener();
+}
+
+/// T-H2 (A2): the same for a `bots` write.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bots_write_queued_in_the_bridge_before_a_change_and_dispatched_after_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, first) = first_frame(dir.path(), &prefs).await;
+    let life = life();
+    let old = first["bots_revision"].clone();
+    queue(
+        &mut socket,
+        &bots_command("000000000000000b", &old, &["late"]),
+    )
+    .await;
+    assert_eq!(
+        managed.set_bots(bbase(&managed), &[sample_bot("kept")]),
+        Save::Written
+    );
+    managed.publish(&life);
+    let changed = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["bots"].as_array().is_some_and(|b| !b.is_empty())
+    })
+    .await;
+    let current = changed["bots_revision"].clone();
+    assert_ne!(current, old);
+    assert_eq!(dispatch(&managed, &life), Disposition::Stale);
+    let result = receive(&mut socket, |v| v["type"] == "result").await;
+    assert_eq!(
+        result,
+        json!({"type":"result","operation":"bots","id":"000000000000000b","disposition":"stale"})
+    );
+    let after = receive(&mut socket, |v| v["type"] == "snapshot").await;
+    assert_eq!(after["bots"][0]["id"], "kept");
+    assert_eq!(after["bots_revision"], current);
+    assert_eq!(saved(&prefs)["bots"][0]["id"], "kept");
+    managed.close_listener();
+}
+
+/// T-H4' (A6, B19): a write built from an older revision is `stale` and changes nothing; a write
+/// whose dispatch came late (after a newer one landed) is the same case. The result frame is
+/// followed by a snapshot frame, so the sender can rebuild from the current state.
+#[tokio::test(flavor = "current_thread")]
+async fn a_write_built_from_an_older_revision_is_stale_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, first) = first_frame(dir.path(), &prefs).await;
+    let life = life();
+    let old = first["preferences_revision"].clone();
+    queue(
+        &mut socket,
+        &preferences_command("0000000000000001", &old, "th"),
+    )
+    .await;
+    assert_eq!(dispatch(&managed, &life), Disposition::Accepted);
+    receive(&mut socket, |v| v["type"] == "result").await;
+    let after = receive(&mut socket, |v| v["type"] == "snapshot").await;
+    let current = after["preferences_revision"].clone();
+    assert_ne!(current, old);
+    let file = saved(&prefs);
+    // A second write built from the same (older) snapshot.
+    queue(
+        &mut socket,
+        &preferences_command("0000000000000002", &old, "ja"),
+    )
+    .await;
+    assert_eq!(dispatch(&managed, &life), Disposition::Stale);
+    let result = receive(&mut socket, |v| v["type"] == "result").await;
+    assert_eq!(result["disposition"], "stale");
+    let next = receive(&mut socket, |v| v["type"] == "snapshot").await;
+    assert_eq!(next["preferences_revision"], current);
+    assert_eq!(next["preferences"]["language"], "th");
+    assert_eq!(saved(&prefs), file);
+    assert_eq!(language(&managed), Some(Language::Th));
+    managed.close_listener();
+}
+
+/// T-H4 (A4): a setter that waits for the saving lock compares only after it holds it, so a
+/// change that landed meanwhile makes it `stale` (no check-then-lock gap).
+#[tokio::test(flavor = "current_thread")]
+async fn a_setter_waiting_for_the_saving_lock_compares_after_it_has_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    let (signal, contended) = std::sync::mpsc::channel();
+    *managed.contended.lock().unwrap() = Some(signal);
+    let base = pbase(&managed);
+    let holding = managed.lock_saving();
+    let outcome = std::thread::scope(|scope| {
+        let setter = scope.spawn(|| {
+            managed.set_preferences(base, Some(Language::Th), None, None, None, None, None)
+        });
+        // The event, not a delay: the setter found the lock held and is about to wait.
+        contended
+            .recv_timeout(LIMIT)
+            .expect("the setter reached the saving lock");
+        // Another change lands under the lock the setter is waiting for.
+        managed.session().as_mut().unwrap().preferences_revision += 1;
+        drop(holding);
+        setter.join().unwrap()
+    });
+    assert_eq!(outcome, Save::Stale);
+    assert_eq!(language(&managed), None);
+    assert!(!prefs.join(FILE_NAME).exists());
+    managed.close_listener();
+}
+
+/// T-H5 (A6): a refused write (bad list, model not offered, no store) and a stale one leave both
+/// revisions where they were; only a change moves one.
+#[tokio::test(flavor = "current_thread")]
+async fn refused_and_stale_writes_do_not_bump_the_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let before = managed.revisions();
+    let foreign = Catalog::new("glm-6", &[]).unwrap();
+    let bad: Vec<Bot> = vec![sample_bot("x"), sample_bot("x")];
+    assert_eq!(
+        managed.set_preferences(
+            before.0,
+            None,
+            None,
+            foreign.default_model(),
+            None,
+            None,
+            None
+        ),
+        Save::Refused
+    );
+    assert_eq!(managed.set_bots(before.1, &bad), Save::Refused);
+    assert_eq!(managed.revisions(), before);
+    // Stale: a revision that is not the current one.
+    let wrong = Revision::from(before.0.value() + 7);
+    assert_eq!(
+        managed.set_preferences(wrong, Some(Language::Th), None, None, None, None, None),
+        Save::Stale
+    );
+    assert_eq!(managed.set_bots(wrong, &[sample_bot("one")]), Save::Stale);
+    assert_eq!(managed.revisions(), before);
+    assert!(!prefs.join(FILE_NAME).exists(), "nothing was written");
+    // A refused or stale write checks nothing it should not: the current revision still works.
+    assert_eq!(
+        managed.set_preferences(before.0, Some(Language::Th), None, None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(managed.revisions().0.value(), before.0.value() + 1);
+    assert_eq!(managed.revisions().1, before.1);
+    managed.close_listener();
+}
+
+/// T-H6 (A7, B21): the two kinds are independent: a bots change never makes a preferences write
+/// built before it stale, and the reverse.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bots_change_does_not_make_a_preferences_write_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, _, _) = first_preferences(dir.path(), &prefs).await;
+    let (preferences, bots) = managed.revisions();
+    assert_eq!(managed.set_bots(bots, &[sample_bot("one")]), Save::Written);
+    assert_eq!(
+        managed.set_preferences(
+            preferences,
+            Some(Language::Th),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
+        Save::Written,
+        "built before the bots change"
+    );
+    let (preferences, bots) = managed.revisions();
+    assert_eq!(
+        managed.set_preferences(
+            preferences,
+            Some(Language::En),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
+        Save::Written
+    );
+    assert_eq!(
+        managed.set_bots(bots, &[sample_bot("one"), sample_bot("two")]),
+        Save::Written,
+        "built before the preferences change"
+    );
+    managed.close_listener();
+}
+
+/// T-H13 (B20): without a store the snapshot carries no revisions (nothing to fence), and both
+/// full writes are refused.
+#[tokio::test(flavor = "current_thread")]
+async fn without_a_store_the_snapshot_has_no_revisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(config(dir.path(), &exe, DEFAULT), &extras(), None)
+        .unwrap();
+    let mut socket = manage(&managed).await;
+    managed.publish(&life());
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["default_model"].is_string()
+    })
+    .await;
+    assert!(snapshot.get("preferences_revision").is_none(), "{snapshot}");
+    assert!(snapshot.get("bots_revision").is_none(), "{snapshot}");
+    let one = Revision::from(1);
+    assert_eq!(
+        managed.set_preferences(one, None, None, None, None, None, None),
+        Save::Refused
+    );
+    assert_eq!(managed.set_bots(one, &[]), Save::Refused);
     managed.close_listener();
 }

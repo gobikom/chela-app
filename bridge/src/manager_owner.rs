@@ -46,6 +46,45 @@ impl<'de> Deserialize<'de> for WireId {
     }
 }
 
+/// An opaque revision token of one host value (the preference fields, or the bot list). The host
+/// increments it under its saving lock on every change; the UI only compares tokens for equality
+/// (#369). Fixed 16 lowercase hex digits on the wire. Never logged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Revision(u64);
+
+impl From<u64> for Revision {
+    fn from(value: u64) -> Self {
+        Self(value)
+    }
+}
+
+impl Revision {
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl Serialize for Revision {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(&format!("{:016x}", self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Revision {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(input)?;
+        if text.len() == 16
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            && let Ok(value) = u64::from_str_radix(&text, 16)
+        {
+            return Ok(Self(value));
+        }
+        Err(de::Error::custom("invalid revision"))
+    }
+}
+
 /// A `/manage` command as the UI sent it: closed set, unknown fields refused, folder text
 /// unchecked. The carrier turns it into a [`Command`] only after validation (plan PR7 D3).
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -70,6 +109,8 @@ pub enum WireCommand {
     /// (null = back to the default); the full set is always sent, so a retry is safe.
     Preferences {
         request: WireId,
+        /// The revision of the snapshot this full write was built from (required, not nullable).
+        base: Revision,
         #[serde(deserialize_with = "required")]
         language: Option<Language>,
         /// No Full access variant: `"danger-full-access"` fails here.
@@ -89,6 +130,8 @@ pub enum WireCommand {
     /// Every entry is validated by the carrier; one bad entry refuses the whole command.
     Bots {
         request: WireId,
+        /// The bots revision of the snapshot this full list was built from.
+        base: Revision,
         bots: Vec<Bot>,
     },
 }
@@ -115,6 +158,8 @@ pub enum Command {
     /// the host shows `Snapshot::preferences`.
     Preferences {
         request: WireId,
+        /// Applied only if it equals the host's current preferences revision.
+        base: Revision,
         language: Option<Language>,
         sandbox: Option<SafetyPreference>,
         model: Option<ModelId>,
@@ -126,6 +171,8 @@ pub enum Command {
     /// `Snapshot::bots`.
     Bots {
         request: WireId,
+        /// Applied only if it equals the host's current bots revision.
+        base: Revision,
         bots: Vec<Bot>,
     },
 }
@@ -163,9 +210,13 @@ pub struct Snapshot {
     /// does not support it yet), the key is left out of the frame and a `preferences` command is
     /// `invalid`. A `Some` model must be one of `models`.
     pub preferences: Option<Preferences>,
+    /// Present exactly when `preferences` is. Opaque: the UI compares it for equality only (#369).
+    pub preferences_revision: Option<Revision>,
     /// The stored bot profiles (#356). `None`: the host cannot save them; the `bots` key is
     /// left out of the frame (the UI reads absent as no bots) and a `bots` command is `invalid`.
     pub bots: Option<Vec<Bot>>,
+    /// Present exactly when `bots` is. Opaque, equality only.
+    pub bots_revision: Option<Revision>,
     /// Read-only desktop launch diagnostics. Absent on hosts that do not gather them.
     pub setup_check: Option<SetupCheck>,
 }
@@ -574,12 +625,13 @@ mod tests {
     #[test]
     fn preferences_keys_are_required_nullable_and_closed() {
         let decode = |json: &str| serde_json::from_str::<WireCommand>(json);
-        let defaults = serde_json::json!({"type":"preferences","request":"0000000000000001",
+        let defaults = serde_json::json!({"type":"preferences","request":"0000000000000001","base":"0000000000000001",
             "language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null});
         assert_eq!(
             decode(&defaults.to_string()).unwrap(),
             WireCommand::Preferences {
                 request: 1.into(),
+                base: Revision::from(1),
                 language: None,
                 sandbox: None,
                 model: None,
@@ -589,10 +641,11 @@ mod tests {
             }
         );
         assert_eq!(
-            decode(r#"{"type":"preferences","request":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2","theme":"light","text_size":"l","notifications":true}"#)
+            decode(r#"{"type":"preferences","request":"0000000000000001","base":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2","theme":"light","text_size":"l","notifications":true}"#)
                 .unwrap(),
             WireCommand::Preferences {
                 request: 1.into(),
+                base: Revision::from(1),
                 language: Some(Language::En),
                 sandbox: Some(SafetyPreference::WorkspaceWrite),
                 model: Some("glm-5.2".into()),
