@@ -51,7 +51,7 @@ type Arm = "radius" | "padding" | "colour" | "accent" | "important";
 /** The banned arm a class token falls under, if any. Primitives skip (a) to (c). */
 export function armOf(token: string, primitive: boolean): Arm | null {
   const all = parts(token);
-  if (/^![a-z-]/.test(all[all.length - 1]!)) return "important"; // (e) before the primitive exemption
+  if (/^!(?:[a-z-]|\[)/.test(all[all.length - 1]!)) return "important"; // (e) before the primitive exemption
   const utility = all[all.length - 1]!;
   const variants = all.slice(0, -1);
   if (ACCENT_UTILITY.test(utility)) return "accent";
@@ -172,6 +172,8 @@ describe("design guard matcher", () => {
     ['"before:!bg-accent"', ["before:!bg-accent"]],
     ['"!bg-accent !text-accent-fg"', ["!bg-accent", "!text-accent-fg"]],
     ['"!py-0.5"', ["!py-0.5"]],
+    ['"hover:![mask-type:luminance]"', ["hover:![mask-type:luminance]"]],
+    ['"![mask-type:luminance]"', ["![mask-type:luminance]"]],
     ['"hover:!bg-ctl md:!w-full"', ["hover:!bg-ctl", "md:!w-full"]],
   ])("bans the important modifier (e): %s", (text, tokens) => expect(flagged(text)).toEqual(tokens));
   it("reads multiline class strings and template text, and ignores apostrophes in JSX text", () => {
