@@ -135,8 +135,7 @@ describe("buttonClasses on a TipButton (the offline Send)", () => {
     const tip = button();
     expect(tip).toHaveAttribute("aria-disabled", "true");
     expect(tip.className).toContain(fromButton);
-    expect(tip).toHaveClass("size-9", "rounded-full", "aria-disabled:bg-ctl", "aria-disabled:text-muted", "aria-disabled:focus-visible:shadow-focus-inset", "focus-visible:outline-transparent");
-    expect(tip.className, "the ring must touch only the fill: no visible border").not.toContain("aria-disabled:border-");
+    expect(tip).toHaveClass("size-9", "rounded-full", "aria-disabled:bg-ctl", "aria-disabled:text-muted", "aria-disabled:border-line-subtle", "aria-disabled:focus-visible:border-ring", "aria-disabled:focus-visible:shadow-focus-edge", "focus-visible:shadow-focus-inset-fg", "focus-visible:outline-transparent");
     expect(tip.className).not.toMatch(/(^|\s)opacity-|aria-disabled:opacity|transition|outline-offset/);
   });
 });

@@ -178,7 +178,7 @@ for (const theme of SCHEMES) {
     await expect(icon).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
   });
 
-  test(`${theme}: an aria-disabled button keeps a full-strength focus ring (no whole-element dimming)`, async ({ page }) => {
+  test(`${theme}: an aria-disabled button keeps a full-strength focus ring (border + edge, no whole-element dimming)`, async ({ page }) => {
     const form = await openBotForm(page, theme);
     // The look is driven by the attribute alone, so set it on Save directly (the form only sets it while saving or blocked).
     const save = form.getByRole("button", { name: "Create and start first task" });
@@ -186,12 +186,15 @@ for (const theme of SCHEMES) {
     await expect(save).toHaveAttribute("aria-disabled", "true");
     await tabTo(page, save);
     await expect(save).toHaveCSS("opacity", "1");
-    await expect.poll(() => shadow(save), { message: "disabled primary focus ring" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 2px inset`));
+    // The secondary recipe: the border becomes the ring and a 1px ring shadow sits outside it; never the enabled primary's inset accent-fg.
+    await expect.poll(() => shadow(save), { message: "disabled primary focus edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(save).toHaveCSS("border-top-color", RING[theme]);
+    await expect(save).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
   });
 }
 
 for (const theme of SCHEMES) {
-  test(`${theme}: the offline Send looks and focuses like a disabled primary button: full opacity, inset ring`, async ({ page, context }) => {
+  test(`${theme}: the offline Send looks and focuses like a disabled primary button: full opacity, ring border plus edge`, async ({ page, context }) => {
     await installFakeBridge(page, { savedPreferences: true, theme });
     await page.goto(MANAGED_ROUTE);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -213,7 +216,8 @@ for (const theme of SCHEMES) {
     await tabTo(page, send);
     await expect(send).toHaveCSS("opacity", "1");
     await expect(send).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
-    await expect.poll(() => shadow(send), { message: "offline Send inset ring" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 2px inset`));
+    await expect.poll(() => shadow(send), { message: "offline Send focus edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(send).toHaveCSS("border-top-color", RING[theme]);
     await context.setOffline(false);
   });
 }

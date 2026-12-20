@@ -19,7 +19,8 @@ const base =
   "aria-disabled:cursor-not-allowed";
 const variants = {
   primary: "border-transparent bg-accent font-semibold text-accent-fg hover:bg-accent-h focus-visible:shadow-focus-inset-fg " +
-    "aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:hover:bg-ctl aria-disabled:focus-visible:shadow-focus-inset",
+    "aria-disabled:border-line-subtle aria-disabled:bg-ctl aria-disabled:text-muted aria-disabled:hover:bg-ctl " +
+    "aria-disabled:focus-visible:border-ring aria-disabled:focus-visible:shadow-focus-edge",
   secondary: "border-line-subtle bg-ctl font-medium text-fg hover:bg-ctl-h focus-visible:border-ring focus-visible:shadow-focus-edge " +
     "aria-disabled:text-muted aria-disabled:hover:bg-ctl",
   ghost: "border-transparent bg-transparent font-medium text-muted hover:bg-ctl-h hover:text-fg focus-visible:shadow-focus-inset " +
