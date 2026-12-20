@@ -1,24 +1,17 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreferenceLanguage } from "../bridge/management";
-import { OFFERED, isOffered } from "../i18n";
+import { OFFERED, isOffered, rememberLanguage } from "../i18n";
 import { usePreferences } from "./preferences";
 
 const LANGS = OFFERED;
 const ENDONYM = { en: "English", th: "ภาษาไทย", ja: "日本語", "zh-Hans": "简体中文" };
 const CARDS = LANGS.map((code) => ({ code, big: ENDONYM[code] }));
-/** The in-session cache read at start-up (i18n/index.ts). Storage can be blocked: the switch still works, it just is not remembered. */
-export function rememberLanguage(code: PreferenceLanguage) {
-  if (!isOffered(code)) return;
-  try {
-    localStorage.setItem("lang", code);
-  } catch {
-    // Not remembered.
-  }
-}
+export { rememberLanguage };
 
 /**
- * Changes the language the way the Language switch does: live, remembered, and saved to the host's preferences.
+ * Changes the language the way the Language switch does: live, and saved to the host's preferences. Inside the managed app the
+ * cache is written by the provider once the host accepted the language (#395); outside it there is no host, so it is written here.
  * `persist: false` (first-run step 0) switches live in memory only: the Welcome remembers and saves it with Get started or Skip.
  */
 export function useLanguageChange(persist = true) {
@@ -27,7 +20,7 @@ export function useLanguageChange(persist = true) {
   return (code: PreferenceLanguage) => {
     if (!isOffered(code)) return;
     i18n.changeLanguage(code).catch(() => console.warn("language change failed"));
-    if (persist) rememberLanguage(code);
+    if (persist && preferences === null) rememberLanguage(code);
     preferences?.change({ language: code });
   };
 }

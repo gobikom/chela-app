@@ -17,6 +17,16 @@ export const resources = {
 export const OFFERED: readonly PreferenceLanguage[] = ["en", "th", "ja", "zh-Hans"];
 export const isOffered = (value: unknown): value is PreferenceLanguage => OFFERED.some((lang) => lang === value);
 
+/** The in-session cache read at start-up. Storage can be blocked: the switch still works, it just is not remembered. */
+export function rememberLanguage(code: PreferenceLanguage) {
+  if (!isOffered(code)) return;
+  try {
+    localStorage.setItem("lang", code);
+  } catch {
+    // Not remembered.
+  }
+}
+
 const saved = (() => {
   try {
     return localStorage.getItem("lang");

@@ -11,7 +11,7 @@ import { Icon } from "../ui/icons";
 import { ServiceRow, serviceProviders } from "./AiServices";
 import { basename, tabStops } from "./folder";
 import { isOffered } from "../i18n";
-import { LanguageSwitch, rememberLanguage } from "./LanguageSwitch";
+import { LanguageSwitch } from "./LanguageSwitch";
 import { useModelChoice } from "./model-choice";
 import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
@@ -166,7 +166,6 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
     const code = language.current;
     const change = { ...(sandbox === undefined ? {} : { sandbox }), ...(isOffered(code) ? { language: code } : {}) };
     if (!replaying || Object.keys(change).length > 0) preferences.change(change);
-    if (isOffered(code)) rememberLanguage(code);
     preferences.markSeen();
   }, [preferences, setPreset, folderStart, replaying]);
   const skip = () => finish(false);

@@ -704,7 +704,8 @@ for (const size of WELCOME_SIZES) for (const lang of ["en", "th"] as const) {
     await expect(dialog).toBeHidden();
     await expect.poll(() => bridge.managed.filter((c) => c.type === "preferences").length).toBe(1);
     if (lang === "th") expect(bridge.managed.find((c) => c.type === "preferences")).toMatchObject({ language: "th" });
-    expect(await page.evaluate(() => localStorage.getItem("lang"))).toBe(lang === "th" ? "th" : null);
+    // The cache follows the host's accepted save, which lands after the dialog closes.
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("lang"))).toBe(lang === "th" ? "th" : null);
     await expect(dialog).toBeHidden();
   });
 }

@@ -17,6 +17,14 @@ describe("i18n", () => {
       expect((en as Record<string, string>)[key], key).not.toMatch(/Bridge|queue/i);
     }
   });
+  it.each(OFFERED)("words the preference-save lines for %s without promising the change works until you close (#395)", (lang) => {
+    const strings = resources[lang].translation as Record<string, string>;
+    expect(strings["settings.not_saved"]).toBeTruthy();
+    expect(strings["settings.unconfirmed"]).toBeTruthy();
+    expect(strings["settings.not_saved"]).not.toBe(strings["settings.unconfirmed"]);
+    expect(strings["settings.not_saved"]).not.toMatch(/until you close|จนกว่าคุณจะปิด|閉じるまで|关闭 chela 应用前/);
+    expect(strings["settings.unconfirmed"]).not.toMatch(/until you close|จนกว่าคุณจะปิด|閉じるまで|关闭 chela 应用前/);
+  });
   it("registers every wire language and offers only registered wire languages", () => {
     for (const lang of OFFERED) expect(PREFERENCE_LANGUAGES).toContain(lang);
     for (const lang of PREFERENCE_LANGUAGES) expect(resources).toHaveProperty(lang);
