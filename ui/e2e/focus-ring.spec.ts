@@ -190,6 +190,28 @@ for (const theme of SCHEMES) {
   });
 }
 
+for (const theme of SCHEMES) {
+  test(`${theme}: the offline Send looks and focuses like a disabled primary button: full opacity, inset ring`, async ({ page, context }) => {
+    await installFakeBridge(page, { savedPreferences: true, theme });
+    await page.goto(MANAGED_ROUTE);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.locator('[data-task-action="new"]').first().click();
+    const field = page.getByRole("textbox", { name: "Message to chela" });
+    await field.fill("Plan my folder");
+    await field.press("Enter");
+    await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+    await context.setOffline(true);
+    await expect(page.locator("[data-offline-chip]")).toBeVisible();
+    const send = page.getByRole("button", { name: "Send" });
+    await expect(send).toHaveAttribute("aria-disabled", "true");
+    await tabTo(page, send);
+    await expect(send).toHaveCSS("opacity", "1");
+    await expect(send).toHaveCSS("outline-color", "rgba(0, 0, 0, 0)");
+    await expect.poll(() => shadow(send), { message: "offline Send inset ring" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 2px inset`));
+    await context.setOffline(false);
+  });
+}
+
 test("forced colours: buttons keep a visible outline", async ({ page }) => {
   await page.emulateMedia({ forcedColors: "active" });
   const form = await openBotForm(page, "light");

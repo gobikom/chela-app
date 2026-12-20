@@ -31,10 +31,15 @@ const shapes = {
   round: { md: "size-9 shrink-0 rounded-full p-0 text-13.5" },
 };
 
+/** The class list of a Button, for a control that owns its element (`TipButton`) but must look and focus exactly like one. */
+export function buttonClasses({ variant = "primary", shape = "pill", size = "md", className = "" }: { variant?: Variant; shape?: "pill" | "round"; size?: "sm" | "md"; className?: string } = {}): string {
+  const shapeClass = shape === "round" ? shapes.round.md : shapes.pill[size];
+  return `${base} ${variants[variant]} ${shapeClass} ${className}`;
+}
+
 export const Button = forwardRef<HTMLButtonElement, Props>(function Button(
   { variant = "primary", shape = "pill", size = "md", className = "", type = "button", ...rest },
   ref,
 ) {
-  const shapeClass = shape === "round" ? shapes.round.md : shapes.pill[size as "sm" | "md"];
-  return <button ref={ref} type={type} className={`${base} ${variants[variant]} ${shapeClass} ${className}`} {...rest} />;
+  return <button ref={ref} type={type} className={buttonClasses({ variant, shape, size: size as "sm" | "md", className })} {...rest} />;
 });

@@ -2,7 +2,8 @@ import { createRef } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { Button } from "./Button";
+import { Button, buttonClasses } from "./Button";
+import { TipButton } from "./Tooltip";
 import { IconButton } from "./IconButton";
 
 const button = (name = "Go") => screen.getByRole("button", { name });
@@ -123,5 +124,18 @@ describe("IconButton", () => {
     render(<IconButton aria-label="Close" onClick={onClick} />);
     await userEvent.setup().click(screen.getByRole("button", { name: "Close" }));
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("buttonClasses on a TipButton (the offline Send)", () => {
+  it("is the same class list as the Button, so an inert Send looks and focuses like a primary aria-disabled button", () => {
+    const { rerender } = render(<Button shape="round">Go</Button>);
+    const fromButton = button().className;
+    rerender(<TipButton reason="Offline" className={buttonClasses({ shape: "round" })}>Go</TipButton>);
+    const tip = button();
+    expect(tip).toHaveAttribute("aria-disabled", "true");
+    expect(tip.className).toContain(fromButton);
+    expect(tip).toHaveClass("size-9", "rounded-full", "aria-disabled:bg-ctl", "aria-disabled:text-muted", "aria-disabled:border-line-subtle", "aria-disabled:focus-visible:shadow-focus-inset", "focus-visible:outline-transparent");
+    expect(tip.className).not.toMatch(/(^|\s)opacity-|aria-disabled:opacity|transition|outline-offset/);
   });
 });
