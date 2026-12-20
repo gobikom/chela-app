@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
+import { Notice } from "../ui/Notice";
 
 /**
  * The first message of a task Home started that no receipt will ever confirm. Two honest variants:
@@ -19,27 +20,27 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
   const cautionId = `${id}-caution`;
   const describedBy = [!boxEmpty && reasonId, written && cautionId].filter(Boolean).join(" ") || undefined;
   return (
-    <section data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2 flex flex-col gap-2 rounded-xl border border-warn/[var(--signal-border-opacity)] bg-warn/[.08] px-3.5 py-3 text-start">
-      <div className="flex items-start justify-between gap-2">
-        <h2 id={`${id}-title`} className="text-sm font-semibold text-warn"><span role="alert">{t(written ? "notsent.maybe_title" : "notsent.title")}</span></h2>
-        <IconButton aria-label={t("notsent.dismiss_label")} title={t("notsent.dismiss")} onClick={onDismiss} data-dismiss>
-          <span aria-hidden="true">×</span>
-        </IconButton>
-      </div>
-      <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
-      <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card px-3 py-2 text-13 text-fg">{text}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="secondary" size="sm" onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)); }}>
-          {t("notsent.copy")}
-        </Button>
-        <Button variant="secondary" size="sm" aria-disabled={!boxEmpty || undefined} aria-describedby={describedBy}
-          onClick={() => { if (boxEmpty) onPut(); }}>
-          {t("notsent.put")}
-        </Button>
-        {!boxEmpty && <span id={reasonId} className="text-xs text-muted">{t("notsent.put_reason")}</span>}
-        {written && <span id={cautionId} className="text-xs text-muted">{t("notsent.maybe_caution")}</span>}
-        <span role="status" className="sr-only">{copied ? t("notsent.copied") : ""}</span>
-      </div>
-    </section>
+    <Notice as="section" tone="warn" data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2"
+      title={<h2 id={`${id}-title`} className="text-sm font-semibold"><span role="alert">{t(written ? "notsent.maybe_title" : "notsent.title")}</span></h2>}
+      action={<IconButton aria-label={t("notsent.dismiss_label")} title={t("notsent.dismiss")} onClick={onDismiss} data-dismiss>
+        <span aria-hidden="true">×</span>
+      </IconButton>}>
+      <span className="flex flex-col gap-2">
+        <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
+        <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card px-3 py-2 text-13 text-fg">{text}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)); }}>
+            {t("notsent.copy")}
+          </Button>
+          <Button variant="secondary" size="sm" aria-disabled={!boxEmpty || undefined} aria-describedby={describedBy}
+            onClick={() => { if (boxEmpty) onPut(); }}>
+            {t("notsent.put")}
+          </Button>
+          {!boxEmpty && <span id={reasonId} className="text-xs text-muted">{t("notsent.put_reason")}</span>}
+          {written && <span id={cautionId} className="text-xs text-muted">{t("notsent.maybe_caution")}</span>}
+          <span role="status" className="sr-only">{copied ? t("notsent.copied") : ""}</span>
+        </div>
+      </span>
+    </Notice>
   );
 }

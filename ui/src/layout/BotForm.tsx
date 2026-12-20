@@ -13,6 +13,7 @@ import { isTypingIme } from "./shortcuts";
 import { usePickerWait } from "./usePickerWait";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
+import { Badge } from "../ui/Badge";
 
 /** What the form hands back. `role`..`language` are used once by the setup prompt and never stored. */
 export type BotDraft = {
@@ -299,7 +300,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
               <span className={LABEL}>{t("settings.safety")}</span>
               <p className="m-0 flex flex-wrap items-center gap-2 text-13">
                 <span>{t("bots.safety_required")}</span>
-                <span className="rounded-full bg-ctl-h px-2 py-0.5 text-xs text-text2">{t("bots.safety_required_chip")}</span>
+                <Badge>{t("bots.safety_required_chip")}</Badge>
               </p>
               <p className="text-xs text-muted">{t("bots.safety_hint")}</p>
             </div>

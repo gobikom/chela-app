@@ -8,6 +8,7 @@ import { modelLabel, useModelChoice } from "./model-choice";
 import { usePreferences } from "./preferences";
 import { CARD } from "./screen";
 import { Select } from "../ui/Select";
+import { Badge } from "../ui/Badge";
 
 
 /** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
@@ -107,7 +108,6 @@ const ACCOUNTS: readonly Provider[] = ["claude_code", "chatgpt", "grok"];
 const PAY_PER_USE: readonly Provider[] = ["anthropic", "openai", "deepseek"];
 /** Always shown in the pay-per-use group (the README's two API-key services). */
 const API_KEYS: readonly Provider[] = ["anthropic", "openai"];
-const CHIP = "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-[9px] py-0.5 text-xs font-semibold leading-normal";
 
 /**
  * One v6 row: mark, name and subtitle, and exactly one status chip. The chip states only what the app can know: how the
@@ -130,9 +130,9 @@ function AccountRow({ provider, failed, children }: { provider: Provider; failed
           <span className="text-13 text-muted">{t(`ai.sub.${provider}`)}</span>
         </div>
         {failed ? (
-          <span className={`${CHIP} bg-warn/[.12] text-warn`}><span aria-hidden="true" className="text-11">✕</span>{t("ai.chip.failed")}</span>
+          <Badge tone="warn"><span aria-hidden="true" className="text-11">✕</span>{t("ai.chip.failed")}</Badge>
         ) : (
-          <span className={`${CHIP} bg-ctl-h text-text2`}><span aria-hidden="true" className="text-11">–</span>{t(setup)}</span>
+          <Badge><span aria-hidden="true" className="text-11">–</span>{t(setup)}</Badge>
         )}
       </div>
       {children !== undefined && <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">{children}</div>}

@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+import { Badge } from "../ui/Badge";
 
 const KEYS: Record<SafetyChoice, { title: string; desc: string }> = {
   "read-only": { title: "safety.read_only", desc: "safety.read_only_desc" },
@@ -69,7 +70,7 @@ export function SafetyChoiceSection() {
                   {t(KEYS[choice].title)}
                   {choice === "workspace-write" && " "}
                   {choice === "workspace-write" && (
-                    <span className="rounded-full bg-accent/[.12] px-[9px] py-0.5 text-xs font-semibold text-accent-t">{t("safety.recommended")}</span>
+                    <Badge tone="accent">{t("safety.recommended")}</Badge>
                   )}
                 </span>
                 <span id={ids.desc} className="block text-muted">{t(KEYS[choice].desc)}</span>

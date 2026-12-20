@@ -12,6 +12,7 @@ import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { Button, CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { Field } from "../ui/Field";
+import { Badge } from "../ui/Badge";
 
 export const CHIP_GROUP = "inline-flex max-w-full items-center rounded-md border border-line-subtle bg-bg";
 const CHIP_BUTTON = `inline-flex min-h-8 max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-md px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
@@ -215,7 +216,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
                       <span id={`${id}-${choice}-t`} className="font-semibold">
                         {t(KEY_SAFETY[choice].title)}
                         {choice === "workspace-write" && (
-                          <span className="ms-1.5 rounded-full bg-accent/[.12] px-2 py-px text-xs font-semibold text-accent-t">{t("safety.recommended")}</span>
+                          <Badge tone="accent" className="ms-1.5">{t("safety.recommended")}</Badge>
                         )}
                       </span>
                       <span id={`${id}-${choice}-d`} className="block text-xs text-muted">{t(KEY_SAFETY[choice].desc)}</span>

@@ -7,6 +7,7 @@ import { byFolder, groupTotal, splitPath, totalOf, visible, type ChangesGroup, t
 import { StatusIcon, useStateLabel, useTabTitle } from "./TaskStatus";
 import { SHOW_PATHS } from "./Workspace";
 import { Select } from "../ui/Select";
+import { Badge } from "../ui/Badge";
 
 type View = "files" | "folders";
 const ALL = "all";
@@ -64,7 +65,7 @@ function FileRow({ path, selected, onOpen }: { path: string; selected: boolean; 
           <Path text={name} className="font-[550]" />
           {dir ? <Path text={dir} className="font-mono text-xs text-muted" /> : <span className="min-w-0 text-xs text-muted [overflow-wrap:anywhere]">{t("changes.folder_root")}</span>}
         </span>
-        <span className="shrink-0 whitespace-nowrap rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-semibold text-accent-t">{t("changes.changed")}</span>
+        <Badge tone="accent" className="shrink-0">{t("changes.changed")}</Badge>
       </button>
     </li>
   );

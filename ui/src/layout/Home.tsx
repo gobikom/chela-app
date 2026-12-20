@@ -14,6 +14,8 @@ import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskSta
 import { useSendReason } from "./send-reason";
 import { Button, FOCUS_EDGE, FOCUS_INSET } from "../ui/Button";
 import { Field } from "../ui/Field";
+import { Badge } from "../ui/Badge";
+import { Notice, noticeClasses, NoticeIcon } from "../ui/Notice";
 
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
 export const SUGGESTIONS = [
@@ -105,12 +107,12 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           <NotSentCard key={task} id={`home-notsent-${task}`} text={text} written={written} boxEmpty={draft === ""}
             onPut={() => onPutNotSent(task)} onDismiss={() => onDismissNotSent(task)} />
         ))}
-        <p role="status" className={full ? "rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13 text-warn" : "sr-only"} data-home-full={full ? "" : undefined}>
+        <p role="status" className={full ? noticeClasses({ tone: "warn", className: "[overflow-wrap:anywhere]" }) : "sr-only"} data-home-full={full ? "" : undefined}>
+          {full && <NoticeIcon tone="warn" />}
           {full ? (hiddenCount > 0 ? t("home.full_hidden", { count: hiddenCount }) : t("home.full")) : ""}
         </p>
         {noService && (
-          <div data-home-noservice className="flex flex-col gap-2 rounded-xl bg-warn/[.12] px-3.5 py-2.5 text-13">
-            <p role="status" className="flex gap-2 text-warn"><span aria-hidden="true">⚠</span><span>{t("home.noservice.text")}</span></p>
+          <Notice data-home-noservice tone="warn" title={<span role="status">{t("home.noservice.text")}</span>}>
             <p className="text-text2">{t("ai.signin.device_steps")}</p>
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
               {LOGIN_SERVICES.map(({ provider, command }) => (
@@ -121,7 +123,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
               ))}
             </ul>
             <p className="text-text2">{t("ai.keys.note")}</p>
-          </div>
+          </Notice>
         )}
         <HomeComposer value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
           onFolder={onFolder} busy={sending || busy} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
@@ -225,9 +227,9 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                   {row.name !== null ? <bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi>
                     : row.folder !== null ? <bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi> : null}
                 </span>
-                {row.hidden && <span className="shrink-0 rounded-full bg-ctl-h px-2 py-0.5 text-xs text-text2">{t("tasks.hidden_badge")}</span>}
+                {row.hidden && <Badge className="shrink-0">{t("tasks.hidden_badge")}</Badge>}
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{row.words}</span>
-                <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.tasks.open")}</span>
+                <Badge tone="accent" className="shrink-0">{t("home.tasks.open")}</Badge>
               </button>
               {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={tabTitle(row.number, row.folder, row.name, true, row.botText)} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
             </li>
@@ -267,7 +269,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
                     : folder === null ? t("tabs.named", { number: task.number }) : <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>}
                 </span>
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: time.format(task.closedAt) })}</span>
-                <span className="shrink-0 rounded-full bg-accent/[.12] px-2.5 py-0.5 text-xs font-medium text-accent-t">{t("home.closed.open")}</span>
+                <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>
               </button>
             </li>
           );

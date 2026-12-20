@@ -91,16 +91,13 @@ const DESIGN_GUARD_BASELINE: string[] = [
   "chat/ApprovalCard.tsx::px-[5px]",
   "chat/ApprovalCard.tsx::rounded-[12px]",
   "chat/ApprovalCard.tsx::rounded-[16px]",
-  "chat/ApprovalCard.tsx::px-[9px]",
   "chat/Markdown.tsx::rounded-[6px]",
-  "layout/AiServices.tsx::px-[9px]",
   "layout/AiServices.tsx::rounded-[10px]",
   "layout/AiServices.tsx::pl-[46px]",
   "layout/AppShell.tsx::before:rounded-r-[3px]",
   "layout/AppShell.tsx::px-[5px]",
   "layout/AppShell.tsx::rounded-[5px]",
   "layout/AppShell.tsx::px-[5px]",
-  "layout/AppShell.tsx::px-[9px]",
   "layout/Changes.tsx::rounded-[10px]",
   "layout/Changes.tsx::rounded-[10px]",
   "layout/Changes.tsx::rounded-[7px]",
@@ -110,7 +107,6 @@ const DESIGN_GUARD_BASELINE: string[] = [
   "layout/Palette.tsx::rounded-[10px]",
   "layout/Palette.tsx::rounded-[5px]",
   "layout/Palette.tsx::px-[5px]",
-  "layout/SafetyChoice.tsx::px-[9px]",
   "layout/TaskStatus.tsx::rounded-[5px]",
   "layout/Welcome.tsx::pb-[72px]",
 ];
@@ -177,6 +173,37 @@ describe("design guard: text fields use the Field / Select primitives", () => {
   });
 });
 
+// #375 PR5: a status tint or edge (warn / bad / info / ok with an opacity) outside the primitives is a hand-rolled notice or pill.
+// Use Notice / Badge (ui/src/ui/Notice.tsx, Badge.tsx). Text in a tone (text-warn) and solid tone borders stay allowed.
+const TONE_TINT = /^(?:bg|border(?:-[trblxyse])?|from|via|to)-(?:warn|bad|info|ok)\/.+$/;
+/** Tone tints and edges with an opacity modifier, read from class strings (variants included, the whole token returned). */
+export function toneTints(text: string): string[] {
+  return literals(text).flatMap(({ text: body }) => body.split(/\s+/).filter((t) => t && TONE_TINT.test(parts(t).at(-1)!)));
+}
+/** Leftovers that are not notices or pills (chat cards, status discs, highlights). Burn-down only. */
+const TONE_BASELINE: string[] = [
+  "chat/ApprovalCard.tsx::border-warn/35", "chat/ApprovalCard.tsx::from-warn/[.06]",
+  "chat/ErrorCard.tsx::border-bad/45", "chat/ErrorCard.tsx::from-bad/[.09]",
+  "chat/find-text.ts::bg-warn/30",
+  "layout/Changes.tsx::bg-warn/[.12]",
+  "layout/TaskStatus.tsx::bg-warn/[.12]", "layout/TaskStatus.tsx::bg-ok/[.12]", "layout/TaskStatus.tsx::bg-bad/[.14]", "layout/TaskStatus.tsx::bg-bad/[.14]",
+];
+/** The primitives (everything under ui/) are where the recipe lives, so they are not scanned. */
+const toneFound = files.filter((f) => !f.startsWith("ui/")).flatMap((f) => toneTints(readFileSync(resolve(src, f), "utf8")).map((tok) => `${f}::${tok}`));
+
+describe("design guard: notices and pills use Notice / Badge", () => {
+  it("has no hand-rolled tone tint outside the baseline (G-T1)", () => {
+    const have = tally(TONE_BASELINE);
+    const seen = tally(toneFound);
+    expect(Object.keys(seen).filter((e) => seen[e]! > (have[e] ?? 0)).map((e) => `new hand-rolled tint: ${e}`)).toEqual([]);
+  });
+  it("lists only tints still in the source (G-T2)", () => {
+    const have = tally(TONE_BASELINE);
+    const seen = tally(toneFound);
+    expect(Object.keys(have).filter((e) => (seen[e] ?? 0) < have[e]!).map((e) => `fixed, remove from the baseline: ${e}`)).toEqual([]);
+  });
+});
+
 describe("design guard matcher", () => {
   const flagged = (text: string, primitive = false) => guardMatches(text, primitive).map((m) => m.token);
   it.each([
@@ -216,6 +243,18 @@ describe("design guard matcher", () => {
     ['"![mask-type:luminance]"', ["![mask-type:luminance]"]],
     ['"hover:!bg-ctl md:!w-full"', ["hover:!bg-ctl", "md:!w-full"]],
   ])("bans the important modifier (e): %s", (text, tokens) => expect(flagged(text)).toEqual(tokens));
+  it.each([
+    ['"bg-warn/[.12]"', ["bg-warn/[.12]"]], // B1 (G-T3)
+    ['"hover:border-bad/45 md:from-warn/[.06] border-s-warn/30"', ["hover:border-bad/45", "md:from-warn/[.06]", "border-s-warn/30"]], // B2 (G-T4)
+    ['"text-warn bg-warn border-warn"', []], // B3 (G-T5)
+    ['// bg-warn/[.12] in a comment\nconst a = <p>bg-warn/[.12]</p>;', []], // B5
+    ['"bg-accent/[.12] bg-ctl-h"', []], // B6
+    ["`${x} bg-ok/[.12]`", ["bg-ok/[.12]"]], // B7
+  ])("reads tone tints: %s (G-T3..G-T7)", (text, tokens) => expect(toneTints(text)).toEqual(tokens));
+  it("exempts ui/ and scans layout files (G-T6)", () => {
+    expect(toneFound.some((e) => e.startsWith("ui/"))).toBe(false);
+    expect(toneFound.some((e) => e.startsWith("layout/"))).toBe(true);
+  });
   it("reads multiline class strings and template text, and ignores apostrophes in JSX text", () => {
     expect(flagged("const a = (\n  <p className={`flex\n    rounded-[7px]\n    ${x}`}>Don't px-[3px] // text-accent</p>\n);")).toEqual(["rounded-[7px]"]);
     expect(flagged('const b = <p title="it\'s">{x ? "p-[2px]" : "ok"} it\'s <b className="text-accent" /></p>;')).toEqual(["p-[2px]", "text-accent"]);
