@@ -227,22 +227,44 @@ it("#369: closing an edit form while it saves still says a stale result on Home,
   await user.type(field(/^Name/), "Books");
   await user.click(within(dialog()).getByRole("button", { name: "Save" }));
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" })); // a replacement form is open when the result arrives
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
   expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(dialog()).toBeVisible();
+  expect(field(/^Name/)).toHaveValue("Social bot");
   expect(sent("bots")).toHaveLength(1);
+});
+
+it("#369: a stale edit whose form closed because its bot was removed does not close a form opened since", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  listAt(management, [BOT_TWO], R2); // the bot being edited is gone: its form closes by itself
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
+  await user.type(field(/^Name/), " draft");
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(dialog()).toBeVisible();
+  expect(field(/^Name/)).toHaveValue("Social bot draft"); // the draft survives
 });
 
 it("#369: an accepted edit whose form was closed meanwhile shows nothing and closes nothing", async () => {
   const user = userEvent.setup();
-  const { sent, accept } = managedBots({ bots: [BOT, BOT_TWO] });
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
   await openEdit(user);
   await user.clear(field(/^Name/));
   await user.type(field(/^Name/), "Books");
   await user.click(within(dialog()).getByRole("button", { name: "Save" }));
   await user.keyboard("{Escape}");
-  accept("bots", sent("bots")[0]!.request);
-  await openEdit(user); // a form opened after the close stays open
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Edit…" })); // open before the result
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "accepted" }));
   expect(dialog()).toBeVisible();
   expect(screen.queryByText(en["bots.stale"])).toBeNull();
 });

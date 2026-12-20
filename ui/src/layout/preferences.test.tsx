@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Preferences, Revision } from "../bridge/management";
@@ -379,6 +379,19 @@ it("a refused language follows the host's language again, with one save (#369)",
   answer(management, "stale");
   await act(async () => {});
   expect(i18n.language).toBe("en");
+  expect(saves(management)).toHaveLength(1);
+});
+
+it("a refused language goes back to the language in effect before, and its cache, when the host holds none (#369)", async () => {
+  const { management } = setup(); // the host has no language
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  expect(i18n.language).toBe("th");
+  expect(localStorage.getItem("lang")).toBe("th");
+  answer(management, "stale");
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBe("en");
   expect(saves(management)).toHaveLength(1);
 });
 

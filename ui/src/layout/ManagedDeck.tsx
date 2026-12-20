@@ -655,7 +655,10 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (unfocused()) focusCurrent();
   }, [botForm]);
   useEffect(() => {
-    if (botForm?.mode === "edit" && bots !== null && !bots.some((bot) => bot.id === botForm.id)) setBotForm(null);
+    if (botForm?.mode !== "edit" || bots === null || bots.some((bot) => bot.id === botForm.id)) return;
+    // The edit target went away: the form closes, and a save still on its way is detached like a closed form's (#369).
+    setBotForm(null);
+    setBotPending((now) => (now?.kind === "edit" ? { ...now, detached: true } : now));
   }, [bots, botForm]);
   useEffect(() => {
     const pending = botPending;

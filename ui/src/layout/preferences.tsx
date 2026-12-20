@@ -82,6 +82,10 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
   const queued = useRef<Set<Control> | null>(null);
   const sent = useRef<Set<Control> | null>(null);
   const applied = useRef<string | null>(null);
+  // The language in effect before the person's own switch: what a refused switch goes back to when the host holds no language.
+  const settledLanguage = useRef(i18n.language);
+  const language = i18n.language;
+  useEffect(() => { if (!touched.current.has("language")) settledLanguage.current = language; }, [language]);
   const [theme, setTheme] = useState(currentTheme);
   const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
@@ -172,10 +176,20 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
       delete values.current[control];
       if (control === "notifications") setLocalNotifications(undefined);
       if (control === "model") setModelPicked(false);
+      if (control === "language" && !isOffered(latest.current.preferences?.language)) {
+        // The fill below skips a host with no language, so the refused one would stay on screen and in the cache.
+        const back = settledLanguage.current;
+        void i18n.changeLanguage(back).catch(() => console.warn("language change failed"));
+        try {
+          localStorage.setItem("lang", back);
+        } catch {
+          // Storage can be blocked: the language still applies.
+        }
+      }
     }
     applied.current = null; // the fill must run even though the host values did not change since
     setResync((n) => n + 1);
-  }, [saving, outcome]);
+  }, [saving, outcome, i18n]);
   // Send what waited behind a create, close or earlier save (latest wins).
   const hasPreferences = preferences !== null && preferences !== undefined;
   useEffect(() => { flush(); }, [saving, inFlight, hasPreferences, flush]);
