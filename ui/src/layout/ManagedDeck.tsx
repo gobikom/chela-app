@@ -10,7 +10,7 @@ import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/cl
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
 import { newBotId } from "../bots/bot-id";
-import { buildBotSetupPrompt } from "../bots/setup-prompt";
+import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
 import { buildContinuePrompt } from "../chat/continue-prompt";
 import { Chat } from "../chat/Chat";
@@ -49,6 +49,7 @@ type BotTarget = { folder: string; sandbox: "workspace-write"; model: string | n
 const targetOf = (bot: Bot): BotTarget => ({ folder: bot.folder, sandbox: "workspace-write", model: bot.model, botId: bot.id });
 /** A task that has not reported yet cannot be asked for a preview (its rows are not listed either). */
 const noPreview = () => {};
+const sameBot = (a: Bot | undefined, b: Bot) => a !== undefined && a.name === b.name && a.emoji === b.emoji && a.folder === b.folder && a.model === b.model;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
 
 /** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
@@ -241,6 +242,10 @@ type Props = {
   botsOutcome?: BotsOutcome | null;
   /** The revision of the snapshot `bots` came from: the `base` of a write built from it (#369). */
   botsRevision?: Revision | null;
+  /** Counts snapshot frames; a bots save that ended `unknown` is settled by the first one after `botsUnknownAt` (#393). */
+  snapshotSeq?: number;
+  /** The `snapshotSeq` at the moment the bots outcome became `unknown`, captured by the manager. */
+  botsUnknownAt?: number;
   /** Sends the full bot list (replace) fenced by `base`. Anything but "sent" means nothing went out. */
   saveBots?: (bots: Bot[], base: Revision | null | undefined) => SaveResult;
   close: (task: TaskId) => void;
@@ -254,7 +259,7 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
@@ -268,6 +273,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   const [draft, setDraft] = useState("");
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
+  // Remove's own line, so its outcome and another line (an edit closed because its bot went) can show together.
+  const [removeNotice, setRemoveNotice] = useState<string | null>(null);
   // The message Home sent with a create; once the new task appears it becomes that task's first prompt.
   const sending = useRef<string | null>(null);
   // With it, that message was started from an imported chat (Continue in chela): the sent text is long context and the bubble shows this instead.
@@ -623,11 +630,14 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     });
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
-  type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined };
-  type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit"; detached?: boolean } | { kind: "remove" };
+  type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined };
+  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
+  // The id a New draft was last submitted with, per draft (`presetPick`): a retry after a denial reuses it, so a copy the host
+  // kept in memory is replaced rather than duplicated.
+  const submittedId = useRef<{ pick: number; id: string } | null>(null);
   const [botFormError, setBotFormError] = useState<string | null>(null);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
   const [botPending, setBotPending] = useState<Pending | null>(null);
@@ -643,7 +653,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setBotForm(next);
   };
   // Closing while a new bot is still being saved: the save carries on, but no task starts; Home says so once it is saved.
-  const closeBotForm = () => { setBotForm(null); setBotPending((now) => (now?.kind === "new" || now?.kind === "edit" ? { ...now, detached: true } : null)); setBotFormError(null); };
+  const closeBotForm = () => { setBotForm(null); setBotPending((now) => (now?.kind === "new" || now?.kind === "edit" ? { ...now, detached: true } : now)); setBotFormError(null); };
   // The dialog has unmounted and removed inert from what was behind it: focus goes back to what opened it.
   useEffect(() => {
     if (botForm !== null || !formWasOpen.current) return;
@@ -660,41 +670,78 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (botForm?.mode !== "edit" || bots === null || bots.some((bot) => bot.id === botForm.id)) return;
     // The edit target went away: the form closes, and a save still on its way is detached like a closed form's (#369).
     setBotForm(null);
+    setHomeError("bots.edit_gone");
     setBotPending((now) => (now?.kind === "edit" ? { ...now, detached: true } : now));
   }, [bots, botForm]);
   useEffect(() => {
     const pending = botPending;
     if (pending === null || savingBots) return;
     // #369: a refused (stale) write is dropped and said so, never resent.
-    const key = botsOutcome === "stale" ? "bots.stale" : "bots.save_failed";
-    const fail = () => { if (pending.kind === "remove") setHomeError(key); else setBotFormError(key); };
+    const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
+    const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
+    // A retry's id was already listed before it was sent: the host's explicit accept plus that same id in the snapshot is enough.
+    const proven = (listed: Bot | undefined) => listed !== undefined && (pending.kind !== "new" || !pending.retry || botsOutcome === "accepted");
+    // #393: the link dropped before the result. The outcome is unknown, and no later snapshot can settle it (the host moves its list
+    // before the disk write), so it is never reported as saved or failed: the first snapshot after the drop only ends the wait.
+    if (botsOutcome === "unknown") {
+      const settled = botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt && bots !== null;
+      // The notice goes where the person is looking: the form while it is open, otherwise Home (beside any bots.edit_gone).
+      const hidden = pending.kind === "remove" || pending.detached || (pending.kind === "edit" && bots !== null && !bots.some((bot) => bot.id === pending.target.id));
+      if (!hidden) setBotFormError("bots.unconfirmed");
+      else if (pending.kind === "remove" || settled) setRemoveNotice("bots.unconfirmed");
+      if (settled) setBotPending(null);
+      return;
+    }
+    // Every explicit rejection of a New (stale, denied, busy, invalid, offline...) is settled before any list is looked at: the host
+    // may still hold the bot in memory (after a failed disk write, or a first attempt), and a listed id is no sign this write landed. It settles at once, whatever the link did, with no snapshot to wait for.
+    if (pending.kind === "new" && botsOutcome !== null && botsOutcome !== "accepted") {
+      setBotPending(null);
+      if (pending.detached) setHomeError(key); else setBotFormError(key);
+      return;
+    }
+    // The write's outcome reached the page before its snapshot (link drop): until a snapshot newer than that, a cached
+    // list says nothing about it, so neither the bot's presence nor its absence settles a New.
+    if (pending.kind === "new" && botsUnknownAt !== undefined && snapshotSeq <= botsUnknownAt) return;
     if (pending.kind === "new") {
+      // After a link drop an accepted outcome reaches the page before its snapshot: the first snapshot after the drop decides whether the bot is there.
+      // Or a snapshot at a revision other than the one the write was built from: the host's list moved on after the write,
+      // so it is not the pre-write list the fixture-style interim snapshot shows, and a missing bot was removed since.
+      const authoritative = (botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt)
+        || (botsRevision != null && pending.base != null && botsRevision !== pending.base);
       if (pending.detached) {
-        if (bots?.some((bot) => bot.id === pending.bot.id)) { setBotPending(null); setHomeError("bots.saved_later"); }
-        else if (botsOutcome !== null && botsOutcome !== "accepted") { setBotPending(null); if (botsOutcome === "stale") setHomeError("bots.stale"); }
+        const listed = bots?.find((bot) => bot.id === pending.bot.id);
+        if (proven(listed)) { setBotPending(null); setHomeError("bots.saved_later"); }
+        else if (botsOutcome === "accepted" && (authoritative || listed !== undefined)) setBotPending(null); // gone again, or not changed by this retry: nothing to start
+      } else if (bots?.some((bot) => bot.id === pending.bot.id) && !proven(bots.find((bot) => bot.id === pending.bot.id))) {
+        // A retry's listed row is the earlier attempt's until the host answers this one: nothing to judge yet.
       } else if (bots?.some((bot) => bot.id === pending.bot.id)) {
         setBotPending(null);
-        const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: pending.bot.name }) }, targetOf(pending.bot));
+        // Setup runs for the bot as the authoritative list has it (another client may have changed its folder), never the submission.
+        const listed = bots.find((bot) => bot.id === pending.bot.id) ?? pending.bot;
+        const started = startFromHome(buildBotSetupPrompt({ ...pending.answers, name: listed.name, emoji: listed.emoji }), { text: t("bots.setup_bubble", { name: listed.name }) }, targetOf(listed));
         setBotForm(null);
         // The bot is saved but the task could not start now (two tasks open, offline): Home says so.
         if (!started) setHomeError("home.not_started");
-      } else if (botsOutcome !== null && botsOutcome !== "accepted") {
-        setBotPending(null);
-        fail();
-      }
+      } else if (botsOutcome === "accepted" && authoritative) { setBotPending(null); setBotFormError("bots.setup_gone"); } // gone again (another lease): no setup, said inline
       return;
     }
     if (botsOutcome === null) return;
     setBotPending(null);
-    // #369: an edit whose form was closed while it saved still reports a refusal on Home, and never closes a form opened since.
-    if (pending.kind === "edit" && pending.detached) { if (botsOutcome === "stale") setHomeError("bots.stale"); return; }
+    // A closed form, or one whose bot is gone (said once, by `bots.edit_gone`), settles silently, a refusal included, and never closes a form opened since (#369).
+    if (pending.kind === "edit" && (pending.detached || (bots !== null && !bots.some((bot) => bot.id === pending.target.id)))) return;
     if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
     else if (botsOutcome !== "accepted") fail();
     else if (pending.kind === "edit") setBotForm(null);
-  }, [botPending, bots, botsOutcome, savingBots]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [botPending, bots, botsOutcome, savingBots, snapshotSeq, botsUnknownAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const writeBots = (next: Bot[], pending: Pending, base: Revision | null | undefined, onFail: (key: string) => void) => {
+    // One bot write at a time: a second action must not replace the one being tracked (#393).
+    if (botPending !== null) { onFail("tabs.reason.busy"); return; }
     const sent = saveBots?.(next, base);
-    if (sent !== "sent") { onFail("bots.save_failed"); return; }
+    // A busy or offline refusal says so; only a real failure says the save failed (#391).
+    if (sent !== "sent") { onFail(sent === "busy" ? "tabs.reason.busy" : sent === "offline" ? "tabs.reason.offline" : "bots.save_failed"); return; }
+    // Earlier bots notices on Home are out of date once a new write is under way; other Home errors stay.
+    setRemoveNotice(null);
+    setHomeError((now) => (now?.startsWith("bots.") ? null : now));
     setBotPending(pending);
   };
   const submitBot = (draft: BotDraft) => {
@@ -702,22 +749,33 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setBotFormError(null);
     if (botForm?.mode === "edit") {
       const id = botForm.id;
-      writeBots(bots.map((bot) => (bot.id === id ? { ...bot, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model } : bot)),
-        { kind: "edit" }, botForm.revision, setBotFormError);
+      const stored = bots.find((bot) => bot.id === id);
+      if (!stored) return;
+      const next = { ...stored, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
+      // Nothing changed from what the form opened with (not from a list that moved since): no command, the form closes (#389).
+      if (sameBot(botForm.original ?? stored, next)) { setBotForm(null); return; }
+      writeBots(bots.map((bot) => (bot.id === id ? next : bot)), { kind: "edit", target: next }, botForm.revision, setBotFormError);
       return;
     }
-    const bot: Bot = { id: newBotId(), name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
-    const prompt = buildBotSetupPrompt({ name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language });
-    writeBots([...bots, bot], { kind: "new", bot, prompt }, botsRevision, setBotFormError);
+    const id = submittedId.current?.pick === presetPick ? submittedId.current.id : newBotId();
+    submittedId.current = { pick: presetPick, id };
+    const bot: Bot = { id, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
+    // Kept as answers until launch: the prompt is built then, with the name and emoji the snapshot lists.
+    const answers: BotAnswers = { name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language };
+    writeBots(bots.some((listed) => listed.id === id) ? bots.map((listed) => (listed.id === id ? bot : listed)) : [...bots, bot],
+      { kind: "new", bot, answers, base: botsRevision, retry: bots.some((listed) => listed.id === id) }, botsRevision, setBotFormError);
   };
-  const removeBot = (id: string) => {
+  // `base`: the revision the Remove confirmation opened on, so a list that moved meanwhile is refused (#397).
+  const removeBot = (id: string, base: Revision | null | undefined) => {
     if (bots === null) return;
-    setHomeError(null);
-    writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove" }, botsRevision, setHomeError);
+    setRemoveNotice(removeBlocked);
+    if (removeBlocked !== null) return;
+    writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove", removed: id }, base, setRemoveNotice);
   };
+  const removeBlocked = !connected ? "tabs.reason.offline" : busy || botPending !== null ? "tabs.reason.busy" : null;
   const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
-  const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving ? "tabs.reason.busy"
-    : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
+  const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving || botPending !== null ? "tabs.reason.busy"
+    : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT && !(botForm?.mode === "new" && submittedId.current?.pick === presetPick && bots?.some((listed) => listed.id === submittedId.current?.id)) ? "bots.limit" : null;
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
@@ -989,7 +1047,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
-          onNewBot={(opener) => openBotForm({ mode: "pick" }, opener)} onEditBot={(id, opener) => openBotForm({ mode: "edit", id, revision: botsRevision }, opener)} onRemoveBot={removeBot}
+          onNewBot={(opener) => openBotForm({ mode: "pick" }, opener)} onEditBot={(id, opener) => openBotForm({ mode: "edit", id, revision: botsRevision, original: bots?.find((bot) => bot.id === id) }, opener)} removeNotice={removeNotice} onRemoveBot={removeBot} botsRevision={botsRevision} removeBlocked={removeBlocked}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}

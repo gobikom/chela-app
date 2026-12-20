@@ -70,6 +70,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   // Layout cleanup runs during unmount itself, before any later picker reply can land.
   useLayoutEffect(() => () => { epoch.current += 1; }, []);
   const cancel = () => { epoch.current += 1; onCancel(); };
+  // The stored values the form opened with: a folder the person did not touch goes back byte-identical, never trimmed (#389).
+  const opened = useRef(bot);
   const [name, setName] = useState(bot?.name ?? preset?.name ?? "");
   const [emoji, setEmoji] = useState(bot?.emoji ?? preset?.emoji ?? BOT_EMOJI[0]);
   const [role, setRole] = useState(preset?.role ?? "");
@@ -153,7 +155,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
 
   function finish(path: string) {
     onSubmit({
-      name: name.trim(), emoji, folder: path.trim(), model: model === "" ? null : model,
+      name: name.trim(), emoji, folder: mode === "edit" && path === opened.current?.folder ? path : path.trim(), model: model === "" ? null : model,
       role: role.trim(), personality: personality.trim(), rules: rules.trim(), callMe: callMe.trim(), language,
     });
   }
