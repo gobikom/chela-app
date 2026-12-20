@@ -242,3 +242,28 @@ it("#402: a failed Remove and bots.edit_gone for a different bot show together",
   expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
   expect(screen.getByText(en["bots.save_failed"])).toBeVisible();
 });
+
+const moved = (list: ComponentProps<typeof ManagedDeck>["bots"]) => list!.map((bot, index, all) => (index === all.length - 1 ? { ...bot, folder: "~/Elsewhere", name: "Renamed bot" } : bot));
+
+it("#393: after a reconnect, setup for a New uses the folder in the snapshot, not the one submitted", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "accepted", botsUnknownAt: 1 })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 2, bots: moved(list) })} />);
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ folder: "~/Elsewhere" }));
+});
+
+it("#393: on the normal path setup for a New also uses the bot as the snapshot lists it", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", bots: moved(list) })} />);
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ folder: "~/Elsewhere" }));
+});

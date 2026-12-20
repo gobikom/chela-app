@@ -709,7 +709,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         else if (botsOutcome === "accepted" && authoritative) setBotPending(null); // gone again (another lease): nothing to start
       } else if (bots?.some((bot) => bot.id === pending.bot.id)) {
         setBotPending(null);
-        const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: pending.bot.name }) }, targetOf(pending.bot));
+        // Setup runs for the bot as the authoritative list has it (another client may have changed its folder), never the submission.
+        const listed = bots.find((bot) => bot.id === pending.bot.id) ?? pending.bot;
+        const started = startFromHome(pending.prompt, { text: t("bots.setup_bubble", { name: listed.name }) }, targetOf(listed));
         setBotForm(null);
         // The bot is saved but the task could not start now (two tasks open, offline): Home says so.
         if (!started) setHomeError("home.not_started");
