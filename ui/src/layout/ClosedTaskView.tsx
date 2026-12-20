@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { BreakHints } from "../i18n/BreakHints";
 import type { ClosedMessage, ClosedTask } from "../bridge/closed-tasks";
 import { FindProvider, useFind } from "../chat/FindBar";
 import { findMarkClass, findMatches } from "../chat/find-text";
@@ -85,7 +86,7 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
         inputId={CONTINUE_ID} placeholder={t("closed.continue_placeholder")}
         folderErrorId={error?.startsWith("folder.error.") ? CONTINUE_ERROR : undefined} />
       <p id={CONTINUE_ERROR} role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : start.sending ? "text-sm text-muted" : "sr-only"}>
-        {error ? t(error) : start.sending ? t("home.sending") : ""}
+        {error ? <BreakHints text={t(error)} /> : start.sending ? t("home.sending") : ""}
       </p>
       <p className="m-0 text-xs leading-[1.45] text-muted" data-continue-note>{t("closed.continue_note")}</p>
     </section>

@@ -226,7 +226,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
               </div>
             </>
           )}
-          {mode === "choose" && <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t("ctx.never_outside")}</span>}
+          {mode === "choose" && <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t(preset === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>}
         </PopoverPanel>
       )}
     </>
@@ -300,7 +300,7 @@ export function TaskContextChip(): ReactNode {
           </button>
           {unavailable !== null && <p id={reasonId} className={NOTE}>{unavailable}</p>}
           {info.confined && info.sandbox !== null && info.sandbox !== "danger-full-access" && (
-            <span data-boundary className={`${NOTE} flex items-center gap-1.5`}><Icon name="shield" size={12} />{t("ctx.never_outside")}</span>
+            <span data-boundary className={`${NOTE} flex items-center gap-1.5`}><Icon name="shield" size={12} />{t(info.sandbox === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>
           )}
         </PopoverPanel>
       )}

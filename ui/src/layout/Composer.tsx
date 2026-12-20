@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { plainText } from "../i18n/plain";
 import { buttonClasses, FOCUS_INSET } from "../ui/Button";
 import { FIELD_FOCUS_WITHIN } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
@@ -73,7 +74,7 @@ function BotChip({ emoji, name, onClear, disabled }: { emoji: string; name: stri
         <bdi dir="auto" className="block min-w-0 max-w-[200px] truncate">{name}</bdi>
         <span className="sr-only">{t("bots.selected", { name })}</span>
       </span>
-      <IconButton data-bot-clear aria-label={t("bots.unselect")} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onClear(); }}>
+      <IconButton data-bot-clear aria-label={plainText(t("bots.unselect"))} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onClear(); }}>
         <span aria-hidden="true">×</span>
       </IconButton>
     </span>
