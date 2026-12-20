@@ -695,6 +695,8 @@ async fn ready(
 mod tests {
     use super::*;
     use crate::lifecycle::warnings;
+    #[cfg(unix)]
+    use crate::test_script::write_script;
     use std::ffi::OsStr;
 
     #[test]
@@ -845,16 +847,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_chela_planted_in_the_work_folder_never_runs() {
-        use std::os::unix::fs::PermissionsExt;
         let work = tempfile::tempdir().unwrap();
         let base = tempfile::tempdir().unwrap();
         let bin = tempfile::tempdir().unwrap();
-        let write = |file: PathBuf, body: &str| {
-            std::fs::write(&file, body).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
-        };
-        write(work.path().join("chela"), "#!/bin/sh\ntouch planted-ran\n");
-        write(bin.path().join("chela"), "#!/bin/sh\ntouch legit-ran\n");
+        write_script(&work.path().join("chela"), "#!/bin/sh\ntouch planted-ran\n");
+        write_script(&bin.path().join("chela"), "#!/bin/sh\ntouch legit-ran\n");
         let path = std::env::join_paths([".", "", bin.path().to_str().unwrap()]).unwrap();
         let resolved = program_path(Path::new("chela"), base.path(), Some(&path)).unwrap();
         assert_eq!(
@@ -897,19 +894,16 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn prepare_runs_a_relative_chela_from_the_bridges_working_directory() {
-        use std::os::unix::fs::PermissionsExt;
         let work = tempfile::tempdir().unwrap();
         // The test's working directory is the crate root; put the program under target/.
         let bin = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         let exe = bin.path().join("fake-chela");
-        std::fs::write(
+        write_script(
             &exe,
             "#!/bin/sh
 pwd -P > ran
 ",
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let base = std::env::current_dir().unwrap();
         let relative = exe.strip_prefix(&base).unwrap();
         assert!(relative.is_relative() && relative.components().count() > 1);
@@ -930,12 +924,10 @@ pwd -P > ran
     #[tokio::test]
     async fn a_folder_swapped_between_the_pin_and_the_spawn_starts_chela_in_the_checked_directory()
     {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let victim = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-chela");
-        std::fs::write(&exe, "#!/bin/sh\npwd -P >> ran\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_script(&exe, "#!/bin/sh\npwd -P >> ran\n");
         let base = std::fs::canonicalize(dir.path()).unwrap();
         let work = base.join("work");
         std::fs::create_dir(&work).unwrap();
@@ -957,11 +949,9 @@ pwd -P > ran
     #[cfg(unix)]
     #[tokio::test]
     async fn a_directory_with_another_identity_never_runs_chela() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-chela");
-        std::fs::write(&exe, "#!/bin/sh\ntouch ran\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_script(&exe, "#!/bin/sh\ntouch ran\n");
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap().with_other_identity();
@@ -977,16 +967,13 @@ pwd -P > ran
     #[cfg(unix)]
     #[tokio::test]
     async fn chela_does_not_inherit_the_pinned_directory_handle() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-chela");
         // No glob over /dev/fd: reading that directory would itself open a directory fd.
-        std::fs::write(
+        write_script(
             &exe,
             "#!/bin/sh\nn=3\nwhile [ $n -lt 256 ]; do\n  if [ -d /dev/fd/$n ]; then echo $n; fi\n  n=$((n+1))\ndone > dirfds\necho done >> dirfds\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap();
@@ -1030,14 +1017,12 @@ pwd -P > ran
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-chela");
         let (r, w) = (read.as_raw_fd(), write.as_raw_fd());
-        std::fs::write(
+        write_script(
             &exe,
-            format!(
+            &format!(
                 "#!/bin/sh\nfor n in {r} {w}; do\n  if [ -e /dev/fd/$n ]; then echo $n; fi\ndone > leaked\necho done >> leaked\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
         // Owner-only whatever the umask: `pin` refuses a group-writable folder or parent.
@@ -1120,19 +1105,16 @@ pwd -P > ran
     #[cfg(unix)]
     #[tokio::test]
     async fn prepare_passes_the_chosen_preset_and_cwd_to_chela() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-chela");
         let out = dir.path().join("argv");
-        std::fs::write(
+        write_script(
             &exe,
-            format!(
+            &format!(
                 "#!/bin/sh\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
                 out.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let work = dir.path().join("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
@@ -1163,19 +1145,16 @@ pwd -P > ran
     #[cfg(unix)]
     #[tokio::test]
     async fn the_stderr_drain_ends_with_the_driver_even_if_a_grandchild_holds_the_pipe() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("fake-chela");
         let grandchild = dir.path().join("grandchild.pid");
-        std::fs::write(
+        write_script(
             &exe,
-            format!(
+            &format!(
                 "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{{\"type\":\"process_start\",\"seq\":0,\"version\":\"1.50.0\"}}' '{{\"type\":\"input_ack\",\"input_id\":\"probe-0\",\"status\":\"rejected\",\"reason\":\"no_turn_running\"}}'\nexec cat > /dev/null\n",
                 grandchild.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let work = dir.path().join("work");
         std::fs::create_dir(&work).unwrap();
         let wire = start(&exe, &work, "m").await.unwrap();

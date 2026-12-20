@@ -917,7 +917,6 @@ mod tests {
     #[tokio::test]
     async fn activation_refuses_an_ended_chela_and_keeps_its_status() {
         use crate::child_owner::Terminal;
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("ended-chela");
         let body = concat!(
@@ -927,8 +926,7 @@ mod tests {
             r#"echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'"#,
             "\nexit 3\n",
         );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_script::write_script(&script, body);
         let config = || Config {
             chela: script.clone(),
             cwd: dir.path().to_owned(),
@@ -936,26 +934,9 @@ mod tests {
             port: 0,
             ui_dir: None,
         };
-        // Another test thread forking while the script was open for writing makes exec
-        // fail with ETXTBSY; that spawn failure is the owner's own record, so retry it.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let (startup, port, ready) = loop {
-            let (startup, pending) = prepare(config()).unwrap();
-            let port = pending.port();
-            match pending.ready().await {
-                Ok(ready) => break (startup, port, ready),
-                Err(e) => {
-                    let busy = Terminal::SpawnFailed(std::io::ErrorKind::ExecutableFileBusy);
-                    let state = startup.owner.observer().state();
-                    assert_eq!(state, State::Terminal(busy), "{e}");
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "script still busy after 10 s"
-                    );
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            }
-        };
+        let (startup, pending) = prepare(config()).unwrap();
+        let port = pending.port();
+        let ready = pending.ready().await.unwrap();
         let published = startup.owner.observer();
         let end = tokio::time::timeout(Duration::from_secs(10), published.terminal())
             .await
