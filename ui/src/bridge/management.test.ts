@@ -5,13 +5,16 @@ import { BOT_EMOJI, REJECTED_REASONS, managementEvent, managementSocket, modelId
 
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const next = { task: "0000000000000002", request: "001122aabbccddee", phase: "starting" };
+const golden = (name: string) =>
+  readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
+const REV = "0000000000000003";
 const origin = { protocol: "http:", hostname: "127.0.0.1", port: "44125" };
 
 describe("desktop management contract", () => {
   it("recognizes the server's bounded snapshot and rejection vocabulary", () => {
     const tasks = [initial, next];
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks }))).toEqual({
-      type: "snapshot", tasks, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, bots: null, setupCheck: null,
+      type: "snapshot", tasks, startupFailures: [], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, preferencesRevision: null, bots: null, botsRevision: null, setupCheck: null,
     });
     expect(managementEvent('{"type":"rejected","reason":"busy"}')).toEqual({
       type: "rejected", reason: "busy",
@@ -28,7 +31,7 @@ describe("desktop management contract", () => {
       failed: next.task,
     };
     expect(managementEvent(JSON.stringify(event))).toEqual({
-      type: "snapshot", tasks: event.tasks, startupFailures: [next.task], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, bots: null, setupCheck: null,
+      type: "snapshot", tasks: event.tasks, startupFailures: [next.task], recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, preferencesRevision: null, bots: null, botsRevision: null, setupCheck: null,
     });
   });
 
@@ -36,7 +39,7 @@ describe("desktop management contract", () => {
     const snapshot = { type: "snapshot", tasks: [] };
     const failed = [next.task, initial.task];
     expect(managementEvent(JSON.stringify({ ...snapshot, failed }))).toEqual({
-      ...snapshot, startupFailures: failed, recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, bots: null, setupCheck: null,
+      ...snapshot, startupFailures: failed, recentFolders: [], sandboxChoice: false, models: [], defaultModel: null, preferences: null, preferencesRevision: null, bots: null, botsRevision: null, setupCheck: null,
     });
     for (const invalid of [[], [next.task], [next.task, next.task], [...failed, "0000000000000003"],
       [next.task, "bad-id"], null]) {
@@ -120,13 +123,11 @@ describe("setup check in the management snapshot", () => {
 });
 
 describe("task start options in the management contract", () => {
-  const golden = (name: string) =>
-    readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
 
   it("reads the shared snapshot and rejection fixtures", () => {
     expect(managementEvent(golden("snapshot_options"))).toEqual({
       type: "snapshot", tasks: [initial], startupFailures: [],
-      recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true, models: [], defaultModel: null, preferences: null, bots: null, setupCheck: null,
+      recentFolders: ["~/Downloads", "~/Documents/shop"], sandboxChoice: true, models: [], defaultModel: null, preferences: null, preferencesRevision: null, bots: null, botsRevision: null, setupCheck: null,
     });
     expect(managementEvent(golden("rejected_folder"))).toEqual({ type: "rejected", reason: "folder_missing" });
     expect(managementEvent(golden("rejected_confirm_required"))).toEqual({ type: "rejected", reason: "confirm_required" });
@@ -135,7 +136,7 @@ describe("task start options in the management contract", () => {
     expect(managementEvent(golden("snapshot_models"))).toEqual({
       type: "snapshot", tasks: [], startupFailures: [], recentFolders: [], sandboxChoice: true,
       models: [{ id: "agent/claude-sonnet-5", provider: "claude_code" }, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }],
-      defaultModel: "agent/claude-sonnet-5", preferences: null, bots: null, setupCheck: null,
+      defaultModel: "agent/claude-sonnet-5", preferences: null, preferencesRevision: null, bots: null, botsRevision: null, setupCheck: null,
     });
   });
 
@@ -149,7 +150,7 @@ describe("task start options in the management contract", () => {
     expect(managementEvent(JSON.stringify({ ...base, recent_folders: [] }))).toMatchObject({ recentFolders: [] });
     expect(managementEvent(JSON.stringify({ ...base, sandbox_choice: false }))).toMatchObject({ sandboxChoice: false });
     expect(managementEvent(JSON.stringify({ ...base, failed: initial.task, recent_folders: ["/w"], sandbox_choice: true })))
-      .toEqual({ type: "snapshot", tasks: [initial], startupFailures: [initial.task], recentFolders: ["/w"], sandboxChoice: true, models: [], defaultModel: null, preferences: null, bots: null, setupCheck: null });
+      .toEqual({ type: "snapshot", tasks: [initial], startupFailures: [initial.task], recentFolders: ["/w"], sandboxChoice: true, models: [], defaultModel: null, preferences: null, preferencesRevision: null, bots: null, botsRevision: null, setupCheck: null });
   });
 
   it("rejects malformed recent folders or choice flags", () => {
@@ -239,6 +240,8 @@ describe("task start options in the management contract", () => {
       defaultModel: "agent/claude-sonnet-5",
       setupCheck: null,
       bots: null,
+      botsRevision: null,
+      preferencesRevision: "0000000000000003",
       preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, modelReset: false, firstRun: false },
     });
     expect(managementEvent(golden("result_preferences"))).toEqual({
@@ -255,14 +258,14 @@ describe("task start options in the management contract", () => {
 
   it("reads preferences only within closed sets, with an offered model or null", () => {
     const models = [{ id: "a", provider: "anthropic" }, { id: "b", provider: "zai" }];
-    const base = { type: "snapshot", tasks: [], models, default_model: "a" };
+    const base = { type: "snapshot", tasks: [], models, default_model: "a", preferences_revision: REV };
     const ok = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false };
     expect(managementEvent(JSON.stringify({ ...base, preferences: ok })))
       .toMatchObject({ preferences: { language: null, sandbox: null, model: null, notifications: null, modelReset: false, firstRun: false } });
     expect(managementEvent(JSON.stringify({ ...base, preferences: { language: "en", sandbox: "workspace-write", model: "b", theme: "system", text_size: "s", notifications: false, model_reset: true, first_run: true } })))
       .toEqual(expect.objectContaining({ preferences: { language: "en", sandbox: "workspace-write", model: "b", theme: "system", textSize: "s", notifications: false, modelReset: true, firstRun: true } }));
     // Without a catalog only the default model (null) can be remembered.
-    expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: ok }))).toMatchObject({ preferences: { model: null } });
+    expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: ok, preferences_revision: REV }))).toMatchObject({ preferences: { model: null } });
     for (const patch of [
       { sandbox: "danger-full-access" }, // Full access is never remembered
       { sandbox: "full" }, { sandbox: "read_only" }, { language: "fr" }, { language: "TH" }, { language: 1 },
@@ -288,7 +291,23 @@ describe("task start options in the management contract", () => {
       { language: null, sandbox: null, model: null, model_reset: false }]) {
       expect(managementEvent(JSON.stringify({ ...base, preferences })), JSON.stringify(preferences)).toBeNull();
     }
-    expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: { ...ok, model: "a" } }))).toBeNull();
+    expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: { ...ok, model: "a" }, preferences_revision: REV }))).toBeNull();
+  });
+
+  it("pairs preferences with their revision and reads the stale result for the two full writes only", () => {
+    const ok = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false };
+    const frame = { type: "snapshot", tasks: [], preferences: ok };
+    expect(managementEvent(JSON.stringify(frame))).toBeNull(); // values without a token
+    expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences_revision: REV }))).toBeNull(); // a token alone
+    for (const bad of ["", "000000000000000", "00000000000000003", "000000000000000G", "000000000000000A", 3, null]) {
+      expect(managementEvent(JSON.stringify({ ...frame, preferences_revision: bad })), String(bad)).toBeNull();
+    }
+    expect(managementEvent(golden("result_stale"))).toEqual({ type: "result", operation: "preferences", id: "00112233aabbccdd", disposition: "stale" });
+    const stale = { type: "result", id: initial.task, disposition: "stale" };
+    expect(managementEvent(JSON.stringify({ ...stale, operation: "bots" }))).toEqual({ ...stale, operation: "bots" });
+    for (const operation of ["create", "close"]) {
+      expect(managementEvent(JSON.stringify({ ...stale, operation })), operation).toBeNull();
+    }
   });
 
   it("knows the preferences result and no other new operation", () => {
@@ -303,7 +322,7 @@ describe("task start options in the management contract", () => {
     const recent_folders = Array.from({ length: 5 }, (_, i) => `/${i}${'\\"'.repeat(511)}`.slice(0, 1024));
     const models = Array.from({ length: 8 }, (_, i) => ({ id: `agent/${i}${"x".repeat(128)}`.slice(0, 128), provider: "claude_code" }));
     const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, theme: "system", text_size: "l", notifications: false, model_reset: true, first_run: false };
-    const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences });
+    const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences, preferences_revision: REV });
     expect(raw.length).toBeLessThanOrEqual(16384);
     expect(managementEvent(raw)).toMatchObject({ preferences: { model: models[7]!.id, modelReset: true } });
   });
@@ -314,9 +333,9 @@ describe("bot profiles in the management contract (#356)", () => {
   const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
 
   it("reads bots, and reads their absence or null as no bot store (U2)", () => {
-    expect(managementEvent(JSON.stringify({ ...base, bots: [bot, { ...bot, id: "b2", name: "บอทบัญชี", model: "glm-5.2" }] })))
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: [bot, { ...bot, id: "b2", name: "บอทบัญชี", model: "glm-5.2" }] })))
       .toMatchObject({ bots: [bot, { id: "b2", name: "บอทบัญชี", model: "glm-5.2" }] });
-    expect(managementEvent(JSON.stringify({ ...base, bots: [] }))).toMatchObject({ bots: [] });
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: [] }))).toMatchObject({ bots: [] });
     expect(managementEvent(JSON.stringify(base))).toMatchObject({ bots: null });
     expect(managementEvent(JSON.stringify({ ...base, bots: null }))).toMatchObject({ bots: null });
   });
@@ -331,22 +350,22 @@ describe("bot profiles in the management contract (#356)", () => {
       "text", null, [],
     ];
     for (const item of bad) {
-      expect(managementEvent(JSON.stringify({ ...base, bots: [bot, item] })), JSON.stringify(item)).toBeNull();
+      expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: [bot, item] })), JSON.stringify(item)).toBeNull();
     }
-    expect(managementEvent(JSON.stringify({ ...base, bots: [bot, bot] }))).toBeNull(); // a repeated id
-    expect(managementEvent(JSON.stringify({ ...base, bots: Array.from({ length: 7 }, (_, i) => ({ ...bot, id: `b${i}` })) }))).toBeNull();
-    expect(managementEvent(JSON.stringify({ ...base, bots: "x" }))).toBeNull();
-    expect(managementEvent(JSON.stringify({ ...base, bots: {} }))).toBeNull();
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: [bot, bot] }))).toBeNull(); // a repeated id
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: Array.from({ length: 7 }, (_, i) => ({ ...bot, id: `b${i}` })) }))).toBeNull();
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: "x" }))).toBeNull();
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: {} }))).toBeNull();
     // Forty characters is the limit, counted as characters, not UTF-16 units.
-    expect(managementEvent(JSON.stringify({ ...base, bots: [{ ...bot, name: "𝒜".repeat(40) }] }))).not.toBeNull();
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: [{ ...bot, name: "𝒜".repeat(40) }] }))).not.toBeNull();
     // A name with a no-break space is valid on the bridge, so it must not brick the snapshot.
-    expect(managementEvent(JSON.stringify({ ...base, bots: [{ ...bot, name: "a\u00a0b" }] }))).not.toBeNull();
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: [{ ...bot, name: "a\u00a0b" }] }))).not.toBeNull();
   });
 
   it("pins the emoji list to the bridge's twelve strings in order (U3)", () => {
     expect([...BOT_EMOJI]).toEqual(["🧾", "📄", "🌐", "🗂️", "✍️", "📣", "📊", "🛒", "🧮", "📅", "💬", "🤖"]);
     for (const emoji of BOT_EMOJI) {
-      expect(managementEvent(JSON.stringify({ ...base, bots: [{ ...bot, emoji }] })), emoji).not.toBeNull();
+      expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV, bots: [{ ...bot, emoji }] })), emoji).not.toBeNull();
     }
   });
 
@@ -356,10 +375,21 @@ describe("bot profiles in the management contract (#356)", () => {
     const models = Array.from({ length: 8 }, (_, i) => ({ id: `agent/${i}${"x".repeat(128)}`.slice(0, 128), provider: "claude_code" }));
     const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, theme: "system", text_size: "l", notifications: false, model_reset: true, first_run: false };
     const bots = Array.from({ length: 6 }, (_, i) => ({ id: `${i}${"a".repeat(39)}`, name: "𝒜".repeat(40), emoji: "🗂️", folder, model: models[7]!.id }));
-    const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences, bots });
+    const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences, preferences_revision: REV, bots, bots_revision: REV });
     expect(raw.length).toBeGreaterThan(16384);
     expect(raw.length).toBeLessThanOrEqual(32768);
     expect(managementEvent(raw)).toMatchObject({ bots: { length: 6 } });
+  });
+
+  it("pairs bots with their revision, as the bridge does", () => {
+    expect(managementEvent(golden("snapshot_bots"))).toMatchObject({ bots: [], botsRevision: "0000000000000002", preferences: null, preferencesRevision: null });
+    // Values without a token, or a token without values, are a protocol fault; null is "no store".
+    expect(managementEvent(JSON.stringify({ ...base, bots: [] }))).toBeNull();
+    expect(managementEvent(JSON.stringify({ ...base, bots_revision: REV }))).toBeNull();
+    expect(managementEvent(JSON.stringify({ ...base, bots: null, bots_revision: REV }))).toBeNull();
+    for (const bad of ["", "000000000000000", "00000000000000003", "000000000000000G", "000000000000000A", 3, null]) {
+      expect(managementEvent(JSON.stringify({ ...base, bots: [], bots_revision: bad })), String(bad)).toBeNull();
+    }
   });
 
   it("knows the bots result", () => {

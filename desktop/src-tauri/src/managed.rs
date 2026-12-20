@@ -13,11 +13,12 @@ use chela_bridge::{
         TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
     },
     bots::{self, Bot},
+    manager_owner::Revision,
 };
 use std::path::PathBuf;
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
 };
 use tokio::sync::watch;
 
@@ -69,6 +70,12 @@ struct Session {
     setup_inputs: Option<SetupInputs>,
     /// The one-time "settings were reset" notice; cleared by Dismiss (#366).
     reset_notice: Option<ResetNotice>,
+    /// Opaque token of the preference fields (#369): incremented under `Managed::saving` on every
+    /// change of them. A full `preferences` write applies only if its `base` equals it.
+    preferences_revision: u64,
+    /// The same for the bot list. Independent of the preference fields, so a theme save and a bot
+    /// edit never refuse each other.
+    bots_revision: u64,
 }
 
 impl Session {
@@ -190,6 +197,8 @@ pub(crate) enum Save {
     MemoryOnly,
     /// Nothing changed: the defence-in-depth check refused it, or there is no store.
     Refused,
+    /// Nothing changed: the write was built from an older revision (#369).
+    Stale,
 }
 
 #[derive(Default)]
@@ -198,6 +207,9 @@ pub(crate) struct Managed {
     /// Held from taking a record to its rename, so the file always ends with the latest memory.
     /// Taken before (never while holding) the session lock; disk I/O never holds the session lock.
     saving: Mutex<()>,
+    /// Test-only: signalled when a caller finds the saving lock held (see `lock_saving`).
+    #[cfg(test)]
+    contended: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl Managed {
@@ -208,7 +220,35 @@ impl Managed {
     /// Writes the session's current record, if there is a store. `false`: the write failed (one
     /// fixed log line) or there is no session or store.
     fn save(&self) -> bool {
-        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let _saving = self.lock_saving();
+        self.save_locked()
+    }
+
+    /// Takes the saving lock: every change of a revisioned value, its compare and its write happen
+    /// under it (#369).
+    fn lock_saving(&self) -> MutexGuard<'_, ()> {
+        match self.saving.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                self.signal_contended();
+                self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+        }
+    }
+
+    /// Test-only: tells a test that a caller is about to wait for the saving lock, so the test
+    /// can change state under the lock it holds without sleeping.
+    #[cfg(test)]
+    fn signal_contended(&self) {
+        if let Some(signal) = self.contended.lock().unwrap().as_ref() {
+            let _ = signal.send(());
+        }
+    }
+
+    /// [`Self::save`] for a caller that already holds the saving lock.
+    fn save_locked(&self) -> bool {
         let Some((store, record)) = self
             .session()
             .as_ref()
@@ -296,6 +336,8 @@ impl Managed {
             setup_check: None,
             setup_inputs: None,
             reset_notice,
+            preferences_revision: 1,
+            bots_revision: 1,
         });
         drop(session);
         if rewrite {
@@ -336,8 +378,13 @@ impl Managed {
     /// values to create the file (plan item 7, D3). Any save that passes the checks ends the first
     /// run for this session, even one whose write fails (memory keeps what the user chose, plan
     /// Q6); the file is still missing then, so the next launch asks again.
+    ///
+    /// Applies only if `base` equals the current preferences revision, compared under the saving
+    /// lock that every change of the fields takes (#369); otherwise nothing changes (`Stale`).
+    #[allow(clippy::too_many_arguments)] // The six fields of the full preferences command, plus base.
     pub(crate) fn set_preferences(
         &self,
+        base: Revision,
         language: Option<Language>,
         sandbox: Option<SafetyPreference>,
         model: Option<&ModelId>,
@@ -345,11 +392,18 @@ impl Managed {
         text_size: Option<TextSize>,
         notifications: Option<bool>,
     ) -> Save {
+        // Before the compare, never after it: a write that waited behind another change must see
+        // that change's revision.
+        let _saving = self.lock_saving();
         {
             let mut session = self.session();
             let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
                 return Save::Refused;
             };
+            if base.value() != session.preferences_revision {
+                crate::stop_log::warning(preferences::WRITE_STALE.into());
+                return Save::Stale;
+            }
             if sandbox.is_some() && !SANDBOX_CHOICE {
                 crate::stop_log::warning("chela-app: preferences Safety not offered\n".into());
                 return Save::Refused;
@@ -377,8 +431,9 @@ impl Managed {
                 model_reset,
                 first_run: false,
             };
+            session.preferences_revision += 1;
         }
-        if self.save() {
+        if self.save_locked() {
             Save::Written
         } else {
             Save::MemoryOnly
@@ -389,19 +444,28 @@ impl Managed {
     /// the carrier): one invalid entry, a repeated id or more than `MAX_BOTS` refuses the whole
     /// list and changes nothing. Preferences are never touched, and `set_preferences` never
     /// touches bots, so a theme flush cannot clobber a bot edit. The log line is fixed text (#21).
-    pub(crate) fn set_bots(&self, list: &[Bot]) -> Save {
+    ///
+    /// Applies only if `base` equals the current bots revision (#369), compared under the saving
+    /// lock; otherwise nothing changes (`Stale`).
+    pub(crate) fn set_bots(&self, base: Revision, list: &[Bot]) -> Save {
+        let _saving = self.lock_saving();
         {
             let mut session = self.session();
             let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
                 return Save::Refused;
             };
+            if base.value() != session.bots_revision {
+                crate::stop_log::warning(preferences::WRITE_STALE.into());
+                return Save::Stale;
+            }
             if !bots::list_ok(list) {
                 crate::stop_log::warning(preferences::BOTS_REFUSED.into());
                 return Save::Refused;
             }
             session.bots = list.to_vec();
+            session.bots_revision += 1;
         }
-        if self.save() {
+        if self.save_locked() {
             Save::Written
         } else {
             Save::MemoryOnly
@@ -413,15 +477,17 @@ impl Managed {
     pub(crate) fn apply_bots(
         &self,
         life: &Life<Startup, TaskDriver, ChildObservation>,
+        base: Revision,
         list: &[Bot],
     ) -> Disposition {
-        let saved = self.set_bots(list);
-        if saved != Save::Refused {
+        let saved = self.set_bots(base, list);
+        if !matches!(saved, Save::Refused | Save::Stale) {
             self.publish(life);
         }
         match saved {
             Save::Written => Disposition::Accepted,
             Save::MemoryOnly | Save::Refused => Disposition::Denied,
+            Save::Stale => Disposition::Stale,
         }
     }
 
@@ -458,10 +524,11 @@ impl Managed {
     /// `TaskCommand::Preferences` on the acting thread: apply, publish what memory now holds, and
     /// map the outcome. A failed disk write is `Denied`, but memory and the snapshot keep the new
     /// values, so the UI and the desktop agree for this session (plan Q6).
-    #[allow(clippy::too_many_arguments)] // The six fields of the full preferences command, plus life.
+    #[allow(clippy::too_many_arguments)] // The six fields of the full preferences command, plus life and base.
     pub(crate) fn apply_preferences(
         &self,
         life: &Life<Startup, TaskDriver, ChildObservation>,
+        base: Revision,
         language: Option<Language>,
         sandbox: Option<SafetyPreference>,
         model: Option<&ModelId>,
@@ -469,13 +536,22 @@ impl Managed {
         text_size: Option<TextSize>,
         notifications: Option<bool>,
     ) -> Disposition {
-        let saved = self.set_preferences(language, sandbox, model, theme, text_size, notifications);
-        if saved != Save::Refused {
+        let saved = self.set_preferences(
+            base,
+            language,
+            sandbox,
+            model,
+            theme,
+            text_size,
+            notifications,
+        );
+        if !matches!(saved, Save::Refused | Save::Stale) {
             self.publish(life);
         }
         match saved {
             Save::Written => Disposition::Accepted,
             Save::MemoryOnly | Save::Refused => Disposition::Denied,
+            Save::Stale => Disposition::Stale,
         }
     }
 
@@ -484,6 +560,9 @@ impl Managed {
     /// the file now exists, so the next launch would not be a first run either, and the snapshot
     /// says the same now. A failed write leaves it, since the file is still missing.
     pub(crate) fn note_accepted(&self, folder: &WorkFolder) {
+        // Mutation and write under one saving lock, so the file always ends with the latest memory.
+        // Recents are in no revision: no full write of them exists.
+        let _saving = self.lock_saving();
         let changed = self.session().as_mut().is_some_and(|session| {
             let before = session.recent.clone();
             remember(&mut session.recent, folder.display());
@@ -492,7 +571,7 @@ impl Managed {
         // Best effort on purpose: a recent folder is a convenience, so a failed save is only
         // logged (one fixed line). It stays in memory for this session.
         if changed
-            && self.save()
+            && self.save_locked()
             && let Some(session) = self.session().as_mut()
         {
             session.preferences.first_run = false;
@@ -530,6 +609,17 @@ impl Managed {
     #[cfg(test)]
     pub(crate) fn take_command(&self) -> Option<Dispatch> {
         self.session().as_ref()?.owner.try_dispatch()
+    }
+
+    /// Test-only: the current (preferences, bots) revisions.
+    #[cfg(test)]
+    pub(crate) fn revisions(&self) -> (Revision, Revision) {
+        let session = self.session();
+        let session = session.as_ref().expect("a started session");
+        (
+            Revision::from(session.preferences_revision),
+            Revision::from(session.bots_revision),
+        )
     }
 
     /// Claim, apply and complete the next intent on the calling (acting) thread.
@@ -590,6 +680,9 @@ impl Managed {
     /// (`preferences.json.bad` stays untouched) so the notice does not return at the next launch.
     /// `Failed` when the write did not work or there is nowhere to write: the notice stays.
     pub(crate) fn dismiss_reset_notice(&self) -> Dismiss {
+        // Takes the saving lock so a concurrent setter's write cannot interleave with this one.
+        // It writes the values already in memory, so it never moves a revision.
+        let _saving = self.lock_saving();
         let has_store = {
             let session = self.session();
             let Some(session) = session.as_ref().filter(|s| s.reset_notice.is_some()) else {
@@ -599,7 +692,7 @@ impl Managed {
         };
         // No store (`NotSaved`): nothing can be written, so the notice cannot end for good and the
         // banner would return at the next launch. Same answer as a failed write: the notice stays.
-        if !has_store || !self.save() {
+        if !has_store || !self.save_locked() {
             return Dismiss::Failed;
         }
         if let Some(session) = self.session().as_mut() {
@@ -660,7 +753,15 @@ impl Managed {
                             sandbox: session.preferences.sandbox.filter(|_| SANDBOX_CHOICE),
                             ..session.preferences.clone()
                         }),
+                        preferences_revision: session
+                            .store
+                            .as_ref()
+                            .map(|_| Revision::from(session.preferences_revision)),
                         bots: session.store.as_ref().map(|_| session.bots.clone()),
+                        bots_revision: session
+                            .store
+                            .as_ref()
+                            .map(|_| Revision::from(session.bots_revision)),
                         setup_check: session.setup_check,
                     });
                 }

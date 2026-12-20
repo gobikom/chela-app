@@ -46,6 +46,10 @@ pub(crate) fn read_failed(error: LoadError) -> &'static str {
 
 /// The fixed log line for a refused bots list: never a name, folder or id (#21).
 pub(crate) const BOTS_REFUSED: &str = "chela-app: bots refused\n";
+/// A full write built from an older revision was refused and changed nothing (#369). Fixed text:
+/// never a value, never the revisions (#21).
+pub(crate) const WRITE_STALE: &str =
+    "chela-app: a preferences write built from an older state was refused\n";
 
 /// One fixed log line per save failure: the step only, never a path or OS text (#21).
 pub(crate) fn save_failed(error: SaveError) -> &'static str {
