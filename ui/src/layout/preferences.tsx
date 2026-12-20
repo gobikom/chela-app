@@ -82,10 +82,13 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
   const queued = useRef<Set<Control> | null>(null);
   const sent = useRef<Set<Control> | null>(null);
   const applied = useRef<string | null>(null);
-  // The language in effect before the person's own switch: what a refused switch goes back to when the host holds no language.
-  const settledLanguage = useRef(i18n.language);
+  // What a refused language save goes back to when the host holds no language: the language in effect before that
+  // save's switch, taken per save. `rendered` is the language of the last render (a switch changes it only afterwards).
   const language = i18n.language;
-  useEffect(() => { if (!touched.current.has("language")) settledLanguage.current = language; }, [language]);
+  const rendered = useRef(language);
+  const priorQueued = useRef(language);
+  const priorSent = useRef(language);
+  useEffect(() => { rendered.current = language; }, [language]);
   const [theme, setTheme] = useState(currentTheme);
   const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
@@ -155,7 +158,10 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     }, base);
     if (result === "busy") return; // another command is pending: try again when it ends
     queued.current = null;
-    if (result === "sent") sent.current = controls;
+    if (result === "sent") {
+      sent.current = controls;
+      if (controls.has("language")) priorSent.current = priorQueued.current;
+    }
     else setFailed((all) => [...new Set([...all, ...controls])]);
   }, []);
 
@@ -178,7 +184,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
       if (control === "model") setModelPicked(false);
       if (control === "language" && !isOffered(latest.current.preferences?.language)) {
         // The fill below skips a host with no language, so the refused one would stay on screen and in the cache.
-        const back = settledLanguage.current;
+        const back = priorSent.current;
         void i18n.changeLanguage(back).catch(() => console.warn("language change failed"));
         try {
           localStorage.setItem("lang", back);
@@ -199,6 +205,7 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     // override them, and one save goes out when the preferences arrive.
     const controls = queued.current ?? new Set<Control>();
     if (isOffered(next.language)) {
+      if (!controls.has("language")) priorQueued.current = rendered.current; // a switch queued behind another keeps the first prior
       touched.current.add("language");
       controls.add("language");
       values.current.language = next.language;

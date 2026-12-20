@@ -395,6 +395,22 @@ it("a refused language goes back to the language in effect before, and its cache
   expect(saves(management)).toHaveLength(1);
 });
 
+it("a refused language goes back to the language before that save, not before the first switch (#369)", async () => {
+  const { management } = setup(); // the host has no language
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  answer(management, "denied"); // refused for another reason: Thai stays active and cached
+  expect(i18n.language).toBe("th");
+  await u.click(screen.getByRole("radio", { name: "日本語" }));
+  expect(i18n.language).toBe("ja");
+  expect(saves(management)).toHaveLength(2);
+  answer(management, "stale");
+  await waitFor(() => expect(i18n.language).toBe("th"));
+  expect(localStorage.getItem("lang")).toBe("th");
+});
+
 it("#369: the values and the base of a save come from the same render", () => {
   function Control() {
     const prefs = usePreferences()!;
