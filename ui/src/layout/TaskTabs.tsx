@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { useChangesRegistry, useSection } from "./AppShell";
+import { iconButtonClasses } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
 import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
@@ -41,7 +42,7 @@ export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
         </button>
       </div>
       <TipButton data-task-action="new" label={t("tabs.new")} reason={t("tabs.reason.single")} side="below-start"
-        className="grid h-[30px] w-[30px] shrink-0 cursor-not-allowed place-items-center rounded-lg text-dim">
+        className={iconButtonClasses("cursor-not-allowed")}>
         <Icon name="plus" size={16} />
         <span className="sr-only">{t("tabs.new")}</span>
       </TipButton>

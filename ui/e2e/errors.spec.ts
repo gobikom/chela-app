@@ -168,7 +168,7 @@ for (const lang of ["en", "th"] as const) {
       await expect(page.getByRole("tab", { name: /^(Task 1|งาน 1)/ })).toHaveAttribute("aria-selected", "true");
     });
 
-    test(`error card control borders reach 3:1 against what is behind them (${lang} ${width}x${height})`, async ({ page }) => {
+    test(`error card controls are identified: border 3:1 against what is behind them, or a label 4.5:1 on their own fill (#375 PR4a) (${lang} ${width}x${height})`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const bridge = await start(page, lang);
       for (const reason of ["sign_in_required", "usage_limit"] as const) {
@@ -181,7 +181,7 @@ for (const lang of ["en", "th"] as const) {
           return [...root.querySelectorAll("button")].map((b) => {
             const r = b.getBoundingClientRect();
             const cs = getComputedStyle(b);
-            return { name: b.textContent!.trim(), x: r.x - origin.x, y: r.y - origin.y, border: cs.borderTopColor, width: parseFloat(cs.borderTopWidth) };
+            return { name: b.textContent!.trim(), x: r.x - origin.x, y: r.y - origin.y, border: cs.borderTopColor, width: parseFloat(cs.borderTopWidth), color: cs.color, fill: cs.backgroundColor };
           });
         });
         expect(controls.length, `${reason} has controls`).toBeGreaterThan(0);
@@ -196,12 +196,15 @@ for (const lang of ["en", "th"] as const) {
             // The card's own background just outside the control's top-left corner.
             const d = g.getImageData(Math.max(0, Math.floor(c.x) - 3), Math.max(0, Math.floor(c.y) - 3), 1, 1).data;
             const a = lum(fg), b = lum([d[0]!, d[1]!, d[2]!]);
-            return { name: c.name, width: c.width, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+            // A labelled button is identified by its text: label vs its own (opaque) fill, 4.5:1 (WCAG 1.4.11 label exception).
+            const text = lum(c.color.match(/[\d.]+/g)!.slice(0, 3).map(Number)), own = lum(c.fill.match(/[\d.]+/g)!.slice(0, 3).map(Number));
+            const label = c.name !== "" ? (Math.max(text, own) + 0.05) / (Math.min(text, own) + 0.05) : 0;
+            return { name: c.name, width: c.width, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05), label };
           });
         }, { shot, controls });
         for (const r of ratios) {
           expect(r.width, `${reason} "${r.name}" has a visible border`).toBeGreaterThan(0);
-          expect(r.ratio, `${reason} "${r.name}" border contrast`).toBeGreaterThanOrEqual(3);
+          expect(Math.max(r.ratio >= 3 ? 3 : 0, r.label >= 4.5 ? 3 : 0), `${reason} "${r.name}" border ${r.ratio.toFixed(2)} or label ${r.label.toFixed(2)}`).toBeGreaterThanOrEqual(3);
         }
       }
     });

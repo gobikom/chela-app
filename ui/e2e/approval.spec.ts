@@ -31,8 +31,11 @@ async function expectNoHorizontalScroll(page: Page, step: string) {
 
 /**
  * Computed contrast inside the card: every control's boundary (its border, or its fill for the filled Allow) and its
- * keyboard focus outline against the card's own surface (the darkest and lightest point of its warn gradient over the
- * page), at least 3:1 (WCAG 1.4.11). axe only measures text.
+ * keyboard focus indicator against the card's own surface (the darkest and lightest point of its warn gradient over the
+ * page), at least 3:1 (WCAG 1.4.11). axe only measures text. Every labelled button is identified by its label (#375 PR4a,
+ * owner decision: thin line-subtle edge), so its boundary may be the label at 4.5:1 on its own fill. Focus is the drawn
+ * indicator: a border + 1px ring edge (secondary / danger) measured on the surfaces, or an inset shadow (Allow) measured
+ * on the control's own fill; the outline itself stays transparent (forced colors repaints it).
  */
 async function expectControlContrast(page: Page, step: string) {
   const card = page.locator("[data-approval-card]");
@@ -68,28 +71,54 @@ async function expectControlContrast(page: Page, step: string) {
         if (c && c[3] > 0) { base = over(c, [12, 12, 12]); break; }
         node = node.parentElement;
       }
-      // v6 r-low: the warn tint at 6% at the top, fading to transparent.
-      const surfaces = [base, over([255, 176, 32, 0.06], base)];
+      // v6 r-low: the warn tint at 6% at the top, fading to transparent. Read from the rendered card, so the colours are those of the current theme.
+      const tint = rgba(getComputedStyle(el.closest("[data-approval-card]")!).backgroundImage.match(/rgba?\([^)]+\)/)?.[0] ?? "");
+      if (!tint) throw new Error("the approval card has no gradient to measure against");
+      const surfaces = [base, over(tint, base)];
       const style = getComputedStyle(el);
       const fill = rgba(style.backgroundColor);
       const border = rgba(style.borderTopColor);
       // The boundary is whichever identifies the control best: its border (when drawn) or its own fill.
       const edges = [fill, border && Number.parseFloat(style.borderTopWidth) > 0 ? border : null].filter((c) => c !== null);
-      const outline = style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) >= 2 ? rgba(style.outlineColor) : null;
-      // Only the cyan Allow button (the one accent fill in the card) is identified by its label instead of its edge: cyan is
-      // 1.7:1 on a light card, but its #03242b label is 4.5:1 or more on the fill over BOTH card surfaces (WCAG 1.4.11 boundaries).
+      // Every labelled button is identified by its label instead of its edge: its label is 4.5:1 or more on its own fill over
+      // BOTH card surfaces (WCAG 1.4.11 boundaries), as the cyan Allow was before (cyan is 1.7:1 on a light card).
       const label = rgba(style.color);
-      const isAllow = el.classList.contains("bg-accent");
-      const filledLabel = isAllow && fill && label ? Math.min(...surfaces.map((s) => { const f = over(fill, s); return ratio(over(label, f), f); })) : 0;
+      const labelled = (el.textContent ?? "").trim() !== "";
+      const filledLabel = labelled && fill && label ? Math.min(...surfaces.map((s) => { const f = over(fill, s); return ratio(over(label, f), f); })) : 0;
+      // The drawn focus indicator: the outline is transparent, so read the shadow (non-inset 1px edge + ring border, or inset ring).
+      // Tailwind lists its (zero-width) ring-offset shadows first: the drawn one is the shadow with a spread of at least 1px.
+      const shadow = [...style.boxShadow.matchAll(/(rgba?\([^)]+\))\s+0px 0px 0px (\d+)px(\s+inset)?/g)].find((m) => Number(m[2]) >= 1) ?? null;
+      const inset = shadow?.[3] !== undefined;
+      const indicator = shadow ? rgba(shadow[1]!) : null;
+      // The shadow against what it touches: the control's own fill (inset) or the card behind it (the 1px outer edge).
+      const focus = !indicator ? 0 : inset
+        ? Math.min(...surfaces.map((s) => { const f = over(fill ?? [0, 0, 0, 0], s); return ratio(over(indicator, f), f); }))
+        : Math.min(...surfaces.map((s) => ratio(over(indicator, s), s)));
+      // An edge-style focus also turns the border to the ring: that border against the button's own fill.
+      // The edge style must really have a visible border and parseable colours: a missing one fails here, never passes as Infinity.
+      const problems: string[] = [];
+      if (!shadow || !indicator) problems.push("no drawn focus shadow");
+      if (!fill || fill[3] <= 0) problems.push("no parseable fill");
+      if (shadow && !inset) {
+        if (!border) problems.push("no parseable border colour");
+        if (!(Number.parseFloat(style.borderTopWidth) > 0) || style.borderTopStyle === "none") problems.push("no visible border");
+      }
+      const focusBorder = problems.length > 0 || inset || !border || !fill ? Infinity : Math.min(...surfaces.map((s) => { const f = over(fill, s); return ratio(over(border, f), f); }));
       return {
         name: el.textContent,
         filledLabel,
         boundary: Math.max(0, ...edges.map((edge) => Math.min(...surfaces.map((s) => ratio(over(edge, s), s))))),
-        focus: outline ? Math.min(...surfaces.map((s) => ratio(over(outline, s), s))) : 0,
+        focus,
+        focusBorder,
+        problems,
+        outline: style.outlineColor,
       };
     });
     expect(Math.max(result.boundary, result.filledLabel >= 4.5 ? 3 : 0), `boundary of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
-    expect(result.focus, `focus outline of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
+    expect(result.outline, `outline of "${result.name}" stays transparent at: ${step}`).toBe("rgba(0, 0, 0, 0)");
+    expect(result.problems, `focus measurement of "${result.name}" at: ${step}`).toEqual([]);
+    expect(result.focus, `focus indicator of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
+    expect(result.focusBorder, `focus border of "${result.name}" vs its own fill at: ${step}`).toBeGreaterThanOrEqual(3);
   }
 }
 
@@ -125,12 +154,13 @@ const WORDS = {
     tab: { need: "รอคุณอนุญาต", denied: "ไม่ได้ทำ", stopped: "คุณสั่งหยุด" }, sending: "กำลังส่งคำตอบ…" },
 } as const;
 
+for (const scheme of ["light", "dark"] as const) {
 for (const lang of ["en", "th"] as const) {
   for (const [width, height] of [[1280, 800], [960, 640]] as const) {
-    test(`approval card ${lang} ${width}x${height}: collapsed, expanded, keyboard, sending, Deny, Stop — axe clean, no horizontal scroll, controls ≥3:1`, async ({ page }) => {
+    test(`approval card ${scheme} ${lang} ${width}x${height}: collapsed, expanded, keyboard, sending, Deny, Stop — axe clean, no horizontal scroll, controls ≥3:1`, async ({ page }) => {
       const w = WORDS[lang];
-      const step = (s: string) => `${s} (${lang} ${width}x${height})`;
-      await page.emulateMedia({ colorScheme: "light" }); // the case the cyan fill needs the label exception for (#375)
+      const step = (s: string) => `${s} (${scheme} ${lang} ${width}x${height})`;
+      await page.emulateMedia({ colorScheme: scheme }); // light is the case the cyan fill needs the label exception for (#375); the card gradient is read per theme
       await page.setViewportSize({ width, height });
       const bridge = await installFakeBridge(page);
       await page.goto(MANAGED_ROUTE);
@@ -224,6 +254,7 @@ for (const lang of ["en", "th"] as const) {
       await expectNoHorizontalScroll(page, step("stopped"));
     });
   }
+}
 }
 
 test("the bridge's malformed approval id (#200) never gets a card or an Allow, and the auto-denial is said plainly", async ({ page }) => {

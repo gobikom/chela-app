@@ -8,6 +8,7 @@ import { useHasChat } from "./save-chat";
 import { checkName, hideable, nameLength, useTaskLabels } from "./task-labels";
 import type { TabState } from "./TaskStatus";
 import { Button } from "../ui/Button";
+import { Field } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 
 const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
@@ -116,9 +117,8 @@ function RenameDialog({ anchor, title, name, onClose, onSave }: {
       <div className="flex flex-col gap-2 p-2 text-sm">
         <p className="font-semibold">{t("tasks.rename.title", { title })}</p>
         <label htmlFor={id}>{t("tasks.rename.field")}</label>
-        <input id={id} dir="auto" value={draft} maxLength={200} autoComplete="off" spellCheck={false}
+        <Field id={id} dir="auto" value={draft} maxLength={200} autoComplete="off" spellCheck={false}
           aria-invalid={error !== null} aria-describedby={`${id}-count ${id}-error`}
-          className="rounded-lg border border-control bg-ctl px-2.5 py-2 text-fg"
           onChange={(event) => { setDraft(event.target.value); setError(null); }}
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;

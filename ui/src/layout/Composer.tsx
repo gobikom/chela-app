@@ -1,6 +1,8 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { buttonClasses } from "../ui/Button";
+import { buttonClasses, FOCUS_INSET } from "../ui/Button";
+import { FIELD_FOCUS_WITHIN } from "../ui/Field";
+import { IconButton } from "../ui/IconButton";
 import { TipButton } from "../ui/Tooltip";
 import { useSection } from "./AppShell";
 import { ContextChips } from "./FolderChip";
@@ -8,7 +10,7 @@ import { ModelChip } from "./ModelChip";
 
 /** The box both composers sit in (v6 `.box`): the Home one here, the task one in Chat. */
 export const COMPOSER_BOX =
-  "flex shrink-0 flex-col gap-1 rounded-2xl border border-line-subtle bg-ctl p-2 focus-within:border-ring/45 focus-within:outline focus-within:outline-2 focus-within:outline-ring";
+  `flex shrink-0 flex-col gap-1 rounded-2xl border border-line-subtle bg-ctl p-2 ${FIELD_FOCUS_WITHIN}`;
 export const COMPOSER_INPUT =
   "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-14.5 placeholder:text-muted focus:outline-none focus-visible:outline-none forced-colors:focus:[outline-style:none]";
 
@@ -29,7 +31,7 @@ export function SkillsChip() {
   const { show } = useSection();
   return (
     <TipButton label={t("home.skills_hint")} side="above-start" data-chip="skills" onActivate={() => show("skills", { focusHeading: true })}
-      className="inline-flex min-h-[30px] items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg">
+      className={`inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg ${FOCUS_INSET}`}>
       <span aria-hidden="true" className="font-mono text-accent-t">/</span>
       {t("home.skills")}
     </TipButton>
@@ -65,16 +67,15 @@ type Props = {
 function BotChip({ emoji, name, onClear, disabled }: { emoji: string; name: string; onClear: () => void; disabled: boolean }) {
   const { t } = useTranslation();
   return (
-    <span data-chip="bot" className="inline-flex min-h-[30px] max-w-full items-center rounded-md border border-ring/45 bg-accent/[.08]">
-      <span className="flex min-w-0 items-center gap-1.5 ps-2.5 text-12.5 font-semibold text-fg">
+    <span data-chip="bot" className="inline-flex max-w-full items-center rounded-md border border-ring/45 bg-accent/[.08]">
+      <span className="flex min-w-0 items-center gap-1.5 ps-2.5 pe-1 text-12.5 font-semibold text-fg">
         <span aria-hidden="true">{emoji}</span>
         <bdi dir="auto" className="block min-w-0 max-w-[200px] truncate">{name}</bdi>
         <span className="sr-only">{t("bots.selected", { name })}</span>
       </span>
-      <button type="button" data-bot-clear aria-label={t("bots.unselect")} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onClear(); }}
-        className="grid size-7 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+      <IconButton data-bot-clear aria-label={t("bots.unselect")} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onClear(); }}>
         <span aria-hidden="true">×</span>
-      </button>
+      </IconButton>
     </span>
   );
 }
