@@ -677,9 +677,10 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     // #369: a refused (stale) write is dropped and said so, never resent.
     const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
     const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
-    // A retry's id was already listed before it was sent: only a changed revision and a stored entry matching the retry show it landed.
+    // A retry's id was already listed before it was sent: its stored entry must match the retry, and the host must have accepted it
+    // (a write of identical data may not move the revision) or the revision must have changed (the unknown/reconnect path).
     const proven = (listed: Bot | undefined) => listed !== undefined
-      && (pending.kind !== "new" || !pending.retry || (botsRevision !== pending.base && sameBot(listed, pending.bot)));
+      && (pending.kind !== "new" || !pending.retry || sameBot(listed, pending.bot) && (botsOutcome === "accepted" || botsRevision !== pending.base));
     // #393: the link dropped before the result. Not a failure yet: the first snapshot after it shows whether the write landed.
     if (botsOutcome === "unknown") {
       if (botsUnknownAt === undefined || snapshotSeq <= botsUnknownAt || bots === null) {

@@ -375,3 +375,22 @@ it("#393: a retried New whose link dropped, and whose reconnect snapshot still s
   expect(create).not.toHaveBeenCalled();
   expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
 });
+
+it("#393: an accepted retry whose stored entry matches it succeeds and starts setup even though the revision did not change", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const rev = "0000000000000001" as never;
+  const view = render(<ManagedDeck {...base({ saveBots, create, botsRevision: rev })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "denied", bots: list })} />);
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, bots: list })} />);
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" })); // the same fields again
+  expect(saveBots).toHaveBeenCalledTimes(2);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, savingBots: true, bots: list })} />);
+  // A write of identical data may not move the revision; the host's explicit accept is the evidence.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "accepted", bots: list })} />);
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});
