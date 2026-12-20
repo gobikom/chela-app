@@ -694,10 +694,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       }
       setBotFormError(null);
     }
-    // A refused (stale) New changed nothing: it settles at once, whatever the link did, with no snapshot to wait for.
-    if (pending.kind === "new" && botsOutcome === "stale") {
+    // A refused New (stale, or denied: the host may still hold it in memory after a failed disk write) never starts setup, even if
+    // a later list shows the bot. It settles at once, whatever the link did, with no snapshot to wait for.
+    if (pending.kind === "new" && (botsOutcome === "stale" || botsOutcome === "denied")) {
       setBotPending(null);
-      if (pending.detached) setHomeError("bots.stale"); else setBotFormError("bots.stale");
+      if (pending.detached) setHomeError(key); else setBotFormError(key);
       return;
     }
     // The write's outcome reached the page before its snapshot (link drop): until a snapshot newer than that, a cached

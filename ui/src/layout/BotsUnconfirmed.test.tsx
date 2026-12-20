@@ -323,3 +323,27 @@ it("#393: a closed New refused as stale whose link dropped before the snapshot s
   view.rerender(<ManagedDeck {...base({ saveBots, create, connected: false, botsOutcome: "stale", botsUnknownAt: 1 })} />);
   expect(await screen.findByText(en["bots.stale"])).toBeVisible();
 });
+
+const denied: [string, boolean, boolean, boolean][] = [];
+for (const open of [true, false]) for (const afterSnapshot of [false, true]) for (const present of [true, false]) {
+  denied.push([`${open ? "form open" : "form closed"}, ${afterSnapshot ? "after" : "before"} the follow-up snapshot, bot ${present ? "listed" : "absent"}`, open, afterSnapshot, present]);
+}
+it.each(denied)("#393: a denied New (%s) clears, shows the failure, and never starts setup", async (_name, formOpen, afterSnapshot, present) => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const view = render(<ManagedDeck {...base({ saveBots, create })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  if (!formOpen) await user.keyboard("{Escape}");
+  // The host denied the write (it may still hold the bot in memory); the link dropped around the follow-up snapshot.
+  const props = { saveBots, create, botsOutcome: "denied" as const, botsUnknownAt: 1, snapshotSeq: afterSnapshot ? 2 : 1, bots: present ? list : [BOT, BOT_TWO] };
+  view.rerender(<ManagedDeck {...base({ ...props, connected: afterSnapshot })} />);
+  expect(await screen.findByText(en["bots.save_failed"])).toBeVisible();
+  if (formOpen) expect(within(dialog()).getByRole("textbox", { name: /^Name/ })).toHaveValue("Fresh bot");
+  view.rerender(<ManagedDeck {...base({ ...props, snapshotSeq: 3 })} />); // a later snapshot must not revive it
+  expect(create).not.toHaveBeenCalled();
+  if (formOpen) await user.keyboard("{Escape}");
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled");
+});
