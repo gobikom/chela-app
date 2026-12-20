@@ -514,7 +514,18 @@ test("a click that does not focus New bot (WebKit) still returns focus to it whe
   await expect(newCard).toBeFocused();
 });
 
-test("forced colours: Copy, a chip, a card, an icon button and an open-task row keep a visible outline", async ({ page }) => {
+test("forced colours: Copy keeps a visible outline", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await homeWith(page, "light");
+  await page.locator('[data-rail="home"]').click();
+  const copy = page.locator("[data-home-noservice] button").first();
+  await tabTo(page, copy);
+  await expect(copy).toHaveCSS("outline-style", "solid");
+  await expect(copy).toHaveCSS("outline-width", "2px");
+  await expect(copy).not.toHaveCSS("outline-color", TRANSPARENT);
+});
+
+test("forced colours: a chip, a card, an icon button and an open-task row keep a visible outline", async ({ page }) => {
   await page.emulateMedia({ forcedColors: "active" });
   await taskWith(page, "light", { savedBots: [BOT], models: TWO_MODELS });
   await page.locator('[data-rail="home"]').click();
@@ -547,4 +558,3 @@ test("forced colours: a lone closed row draws its outline inside the row, so the
   await expect(row).toHaveCSS("outline-offset", "-2px");
   await expect(row).not.toHaveCSS("outline-color", TRANSPARENT);
 });
-

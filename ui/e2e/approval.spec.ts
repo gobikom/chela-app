@@ -95,18 +95,28 @@ async function expectControlContrast(page: Page, step: string) {
         ? Math.min(...surfaces.map((s) => { const f = over(fill ?? [0, 0, 0, 0], s); return ratio(over(indicator, f), f); }))
         : Math.min(...surfaces.map((s) => ratio(over(indicator, s), s)));
       // An edge-style focus also turns the border to the ring: that border against the button's own fill.
-      const focusBorder = !shadow || inset || !border || !fill ? Infinity : Math.min(...surfaces.map((s) => { const f = over(fill, s); return ratio(over(border, f), f); }));
+      // The edge style must really have a visible border and parseable colours: a missing one fails here, never passes as Infinity.
+      const problems: string[] = [];
+      if (!shadow || !indicator) problems.push("no drawn focus shadow");
+      if (!fill || fill[3] <= 0) problems.push("no parseable fill");
+      if (shadow && !inset) {
+        if (!border) problems.push("no parseable border colour");
+        if (!(Number.parseFloat(style.borderTopWidth) > 0) || style.borderTopStyle === "none") problems.push("no visible border");
+      }
+      const focusBorder = problems.length > 0 || inset || !border || !fill ? Infinity : Math.min(...surfaces.map((s) => { const f = over(fill, s); return ratio(over(border, f), f); }));
       return {
         name: el.textContent,
         filledLabel,
         boundary: Math.max(0, ...edges.map((edge) => Math.min(...surfaces.map((s) => ratio(over(edge, s), s))))),
         focus,
         focusBorder,
+        problems,
         outline: style.outlineColor,
       };
     });
     expect(Math.max(result.boundary, result.filledLabel >= 4.5 ? 3 : 0), `boundary of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
     expect(result.outline, `outline of "${result.name}" stays transparent at: ${step}`).toBe("rgba(0, 0, 0, 0)");
+    expect(result.problems, `focus measurement of "${result.name}" at: ${step}`).toEqual([]);
     expect(result.focus, `focus indicator of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
     expect(result.focusBorder, `focus border of "${result.name}" vs its own fill at: ${step}`).toBeGreaterThanOrEqual(3);
   }
@@ -144,12 +154,13 @@ const WORDS = {
     tab: { need: "รอคุณอนุญาต", denied: "ไม่ได้ทำ", stopped: "คุณสั่งหยุด" }, sending: "กำลังส่งคำตอบ…" },
 } as const;
 
+for (const scheme of ["light", "dark"] as const) {
 for (const lang of ["en", "th"] as const) {
   for (const [width, height] of [[1280, 800], [960, 640]] as const) {
-    test(`approval card ${lang} ${width}x${height}: collapsed, expanded, keyboard, sending, Deny, Stop — axe clean, no horizontal scroll, controls ≥3:1`, async ({ page }) => {
+    test(`approval card ${scheme} ${lang} ${width}x${height}: collapsed, expanded, keyboard, sending, Deny, Stop — axe clean, no horizontal scroll, controls ≥3:1`, async ({ page }) => {
       const w = WORDS[lang];
-      const step = (s: string) => `${s} (${lang} ${width}x${height})`;
-      await page.emulateMedia({ colorScheme: "light" }); // the case the cyan fill needs the label exception for (#375)
+      const step = (s: string) => `${s} (${scheme} ${lang} ${width}x${height})`;
+      await page.emulateMedia({ colorScheme: scheme }); // light is the case the cyan fill needs the label exception for (#375); the card gradient is read per theme
       await page.setViewportSize({ width, height });
       const bridge = await installFakeBridge(page);
       await page.goto(MANAGED_ROUTE);
@@ -243,6 +254,7 @@ for (const lang of ["en", "th"] as const) {
       await expectNoHorizontalScroll(page, step("stopped"));
     });
   }
+}
 }
 
 test("the bridge's malformed approval id (#200) never gets a card or an Allow, and the auto-denial is said plainly", async ({ page }) => {
