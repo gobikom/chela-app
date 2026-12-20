@@ -34,7 +34,7 @@ const contrast = (a: Rgb, b: Rgb) => {
 };
 const blend = (fg: Rgb, bg: Rgb, a: number): Rgb => fg.map((v, i) => v * a + bg[i]! * (1 - a)) as Rgb;
 
-const css = read("ui/src/index.css");
+const css = read("desktop/setup/tokens.css");
 const block = (re: RegExp) => css.match(re)![1]!;
 const palettes = {
   dark: block(/:root\s*{([^}]*)}/),

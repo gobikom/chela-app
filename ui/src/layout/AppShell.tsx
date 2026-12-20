@@ -151,7 +151,7 @@ function RailButton({ slot, index, focus, setFocus, refs, current, count, reason
       aria-label={name}
       aria-current={current ? "page" : undefined}
       data-rail={slot.key}
-      className={`grid h-11 w-11 place-items-center rounded-xl p-0 motion-safe:transition-colors hover:bg-ctl hover:text-fg ${current ? "bg-accent/[.12] text-accent-t before:absolute before:-left-2.5 before:bottom-2.5 before:top-2.5 before:w-[3px] before:rounded-r-[3px] before:bg-accent before:content-['']" : reason ? "text-dim" : "text-muted"}`}
+      className={`grid h-11 w-11 place-items-center rounded-xl p-0 motion-safe:transition-colors hover:bg-ctl hover:text-fg ${current ? "bg-accent/[.12] text-accent-t before:absolute before:-left-2.5 before:bottom-2.5 before:top-2.5 before:w-[3px] before:rounded-r-[3px] before:bg-ring before:content-['']" : reason ? "text-dim" : "text-muted"}`}
     >
       <Icon name={slot.icon} size={20} />
       {slot.key === "changes" && count > 0 && (

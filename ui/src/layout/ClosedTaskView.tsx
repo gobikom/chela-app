@@ -138,7 +138,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, onRefresh, refr
       <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-16 pt-8">
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" data-closed-back onClick={onBack}
-            className="rounded-lg px-2.5 py-1.5 text-13 text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+            className="rounded-lg px-2.5 py-1.5 text-13 text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
             {t("closed.back")}
           </button>
         </div>
@@ -149,18 +149,18 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, onRefresh, refr
         <div className="flex flex-wrap gap-2">
           {task.messages !== null && (
             <button type="button" data-closed-save onClick={() => onSave(task)}
-              className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
               {t("closed.save")}
             </button>
           )}
           {imported && task.importId !== undefined && onRefresh && (
             <button type="button" data-closed-refresh aria-disabled={refreshing || undefined} onClick={() => { if (!refreshing) onRefresh(task); }}
-              className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
               {t("closed.refresh")}
             </button>
           )}
           <button type="button" data-closed-remove onClick={() => onRemove(task)}
-            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
             {t("closed.remove")}
           </button>
         </div>

@@ -1,0 +1,226 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// #375: the colour tokens (desktop/setup/tokens.css, shared with the setup window) against the owner-approved mockup:
+// every colour pinned to the mockup hex, then every mockup contrast chip measured in both themes with the mockup's own
+// recipe (`name@alpha` = token at an alpha, `a>b>c` = composited over an opaque first layer).
+// The mark-ink chips and pin arrive with the in-app logo change (PR1c); brand.test.ts covers the mark until then.
+const tokensCss = readFileSync(resolve(process.cwd(), "../desktop/setup/tokens.css"), "utf8");
+const BLOCKS = {
+  dark: tokensCss.match(/:root\s*{([^}]*)}/)![1]!,
+  light: tokensCss.match(/:root\[data-theme="light"\]\s*{([^}]*)}/)![1]!,
+};
+const THEMES = ["dark", "light"] as const;
+type Theme = (typeof THEMES)[number];
+type Rgba = [number, number, number, number];
+
+const CSS_NAME: Record<string, string> = { control: "control-border" };
+/** The one declaration of `--name` in a block; a second one would make the parsed value differ from what CSS applies (the last wins). */
+function declaration(theme: Theme, name: string, value: string): RegExpMatchArray {
+  const all = [...BLOCKS[theme].matchAll(new RegExp(`--${name}:\\s*${value}`, "g"))];
+  if (all.length !== 1) throw new Error(`token --${name} must be declared exactly once in ${theme}, found ${all.length}`);
+  return all[0]!;
+}
+/** Solid and alpha tokens (`H S% L%` with an optional `/ a`) as 0-255 rgb plus alpha. */
+function color(theme: Theme, name: string): Rgba {
+  const m = declaration(theme, CSS_NAME[name] ?? name, "([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%(?:\\s*/\\s*([\\d.]+))?");
+  const [h, s, l] = [Number(m[1]), Number(m[2]) / 100, Number(m[3]) / 100];
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12;
+    return (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255;
+  };
+  return [f(0), f(8), f(4), m[4] === undefined ? 1 : Number(m[4])];
+}
+const number = (theme: Theme, name: string) => Number(declaration(theme, name, "([\\d.]+);")[1]);
+const ALPHAS: Record<string, (theme: Theme) => number> = {
+  tint: (t) => number(t, "tint"),
+  sbo: (t) => number(t, "signal-border-opacity"),
+};
+
+const over = (top: Rgba, base: Rgba): Rgba => [0, 1, 2].map((i) => top[i]! * top[3] + base[i]! * (1 - top[3])).concat(1) as Rgba;
+function layer(theme: Theme, spec: string): Rgba {
+  const [name, alpha] = spec.split("@") as [string, string | undefined];
+  const c: Rgba = name.startsWith("#") ? ([1, 3, 5].map((i) => parseInt(name.slice(i, i + 2), 16)).concat(1) as Rgba) : color(theme, name);
+  if (alpha !== undefined) c[3] *= ALPHAS[alpha] ? ALPHAS[alpha]!(theme) : Number(alpha);
+  return c;
+}
+/** `a>b>c`: the first layer is opaque, each next one is composited over the result. */
+function flat(theme: Theme, chain: string): Rgba {
+  const [first, ...rest] = chain.split(">") as [string, ...string[]];
+  let base = layer(theme, first);
+  base[3] = 1;
+  for (const spec of rest) base = over(layer(theme, spec), base);
+  return base;
+}
+const luminance = (c: Rgba) => {
+  const lin = (v: number) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+};
+const ratio = (a: Rgba, b: Rgba) => {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x! + 0.05) / (y! + 0.05);
+};
+const measure = (theme: Theme, fg: string, bg: string) => {
+  const base = flat(theme, bg);
+  return ratio(over(layer(theme, fg), base), base);
+};
+
+// Mockup `T` colours (v5): hex, or [r, g, b, alpha] for the line tokens.
+const PIN: Record<Theme, Record<string, string | Rgba>> = {
+  dark: {
+    bg: "#0c0c0c", panel: "#121212", card: "#181818", raised: "#202020", ctl: "#1d1d1d", "ctl-h": "#262626",
+    fg: "#f5f5f2", text2: "#d2d2cc", muted: "#a8a8a1", dim: "#9c9c95",
+    line: [255, 255, 255, 0.08], "line-subtle": [255, 255, 255, 0.14], "line-card": [255, 255, 255, 0.05], "line-row": [255, 255, 255, 0.06], control: "#707070",
+    accent: "#22d3ee", "accent-h": "#4fdcf1", "accent-fg": "#03242b", ring: "#22d3ee", "accent-t": "#67e8f9",
+    "seg-track": [255, 255, 255, 0.07], "seg-pill": "#22d3ee", "seg-pill-fg": "#03242b",
+    warn: "#ffb020", bad: "#ff7a7f", ok: "#7ee08a", info: "#67e8f9", "mark-tile": "#0e1a22",
+  },
+  light: {
+    bg: "#fafaf8", panel: "#f3f3f0", card: "#ffffff", raised: "#ffffff", ctl: "#eeeeea", "ctl-h": "#e5e5e0",
+    fg: "#161614", text2: "#3b3b36", muted: "#494943", dim: "#63635c",
+    line: [0, 0, 0, 0.08], "line-subtle": [0, 0, 0, 0.16], "line-card": [0, 0, 0, 0.05], "line-row": [0, 0, 0, 0.06], control: "#82827b",
+    accent: "#22d3ee", "accent-h": "#4fdcf1", "accent-fg": "#03242b", ring: "#0c7d94", "accent-t": "#155e75",
+    "seg-track": [0, 0, 0, 0.06], "seg-pill": "#22d3ee", "seg-pill-fg": "#03242b",
+    warn: "#8c4300", bad: "#a01f25", ok: "#17652f", info: "#155e75", "mark-tile": "#e6f7fb",
+  },
+};
+const toRgba = (v: string | Rgba): Rgba => (typeof v === "string" ? [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16)).concat(1) as Rgba : v);
+
+describe.each(THEMES)("%s tokens match the mockup", (theme) => {
+  it.each(Object.entries(PIN[theme]))("--%s", (name, expected) => {
+    const [er, eg, eb, ea] = toRgba(expected);
+    const [r, g, b, a] = color(theme, name);
+    expect(Math.abs(r - er), "red").toBeLessThanOrEqual(1);
+    expect(Math.abs(g - eg), "green").toBeLessThanOrEqual(1);
+    expect(Math.abs(b - eb), "blue").toBeLessThanOrEqual(1);
+    expect(a).toBeCloseTo(ea, 5);
+  });
+  it("keeps the numeric tokens", () => {
+    expect(ALPHAS.tint!(theme)).toBe(theme === "dark" ? 0.12 : 0.1);
+    expect(ALPHAS.sbo!(theme)).toBe(theme === "dark" ? 0.4 : 0.6);
+  });
+});
+
+it.each(THEMES)("declares each %s token once", (theme) => {
+  const names = [...BLOCKS[theme].matchAll(/^\s*--([\w-]+):/gm)].map((m) => m[1]!);
+  expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
+});
+
+it("uses the same cyan accent fill and fill text in both themes", () => {
+  for (const name of ["accent", "accent-h", "accent-fg", "seg-pill", "seg-pill-fg"]) expect(color("dark", name)).toEqual(color("light", name));
+  expect(color("dark", "ring")).not.toEqual(color("light", "ring"));
+});
+
+// kind|fg|bg|label. t = text 4.5:1, u = non-text / focus 3:1; thin (hairline), d (decorative) and x (disabled) are measured, not gated.
+const CHIPS = [
+  "t|accent-fg|card>accent|primary label",
+  "t|accent-fg|card>accent-h|primary hover",
+  "t|fg|card>ctl|secondary label",
+  "t|fg|card>ctl-h|secondary hover",
+  "thin|line-subtle|card|secondary border",
+  "t|muted|card|ghost label",
+  "t|fg|card>ctl-h|ghost hover",
+  "t|bad|card>ctl|danger label",
+  "t|bad|card>ctl>bad@tint|danger hover",
+  "u|ring|card|focus ring/card",
+  "u|ring|bg|focus ring/bg",
+  "u|ring|raised|focus ring/raised",
+  "u|ring|panel|focus ring/panel",
+  "u|accent-fg|accent|primary focus (inner ring)",
+  "u|ring|card|ghost focus (inset)",
+  "x|accent-fg@.5|card>accent@.5|disabled primary",
+  "u|control|card|control border/card",
+  "thin|line-subtle|bg|line-subtle/bg",
+  "t|muted|card>ctl|muted label on ctl",
+  "u|muted|card|icon/card",
+  "u|fg|card>ctl-h|icon hover",
+  "t|fg|card>ctl|field text",
+  "t|dim|card>ctl|placeholder",
+  "t|dim|card>ctl-h|placeholder hover",
+  "u|control|bg|field border/bg",
+  "u|control|card>ctl|field border/own fill",
+  "u|muted|card>ctl|chevron",
+  "u|ring|bg>seg-track|pill edge vs track",
+  "t|seg-pill-fg|seg-pill|pill label",
+  "t|muted|bg>seg-track|unselected seg label",
+  "t|fg|bg>seg-track|seg hover label",
+  "t|warn|card>warn@tint|warn title",
+  "u|warn|card>warn@tint|warn icon",
+  "t|fg|card>warn@tint|warn body",
+  "t|bad|card>bad@tint|bad title",
+  "t|fg|card>bad@tint|bad body",
+  "t|info|card>info@tint|info text/icon",
+  "t|fg|card>info@tint|info body",
+  "d|warn@sbo|card|warn border",
+  "t|warn|bg>warn@tint|warn on bg (strip)",
+  "t|accent-t|card>accent@.12|accent badge",
+  "t|text2|card>ctl-h|neutral badge",
+  "t|ok|card>ok@tint|ok badge",
+  "t|accent-fg|accent|count badge",
+  "t|accent-t|bg>accent@.12|accent badge on bg",
+  "t|fg|bg|selected tab label",
+  "t|muted|bg|unselected tab",
+  "u|ring|bg|underline/bg",
+  "u|ring|panel|underline/panel",
+  "t|muted|panel|task tab unselected",
+  "t|fg|panel|task tab hover",
+  "t|dim|panel|task # (dim)",
+  "t|fg|raised|menu item",
+  "t|fg|raised>ctl-h|menu hover",
+  "t|bad|raised|menu danger item",
+  "t|muted|raised|dialog body",
+  "d|line-subtle|bg|menu edge",
+  "t|muted|card|path/card",
+  "t|muted|bg|subtitle / lang ghost",
+  // PR1 additions (not in the mockup): the on-switch (ASSUME-2), the radio dot, and a tinted badge on a raised surface.
+  "u|switch-on|card|switch on track/card",
+  "u|switch-on-thumb|switch-on|switch on thumb/track",
+  "u|ring|card|radio dot/card",
+  "t|accent-t|raised>accent@.12|accent badge on raised",
+];
+const NEED: Record<string, number> = { t: 4.5, u: 3 };
+
+describe.each(THEMES)("%s contrast chips", (theme) => {
+  it.each(CHIPS.map((row) => row.split("|") as [string, string, string, string]))("%s %s on %s (%s)", (kind, fg, bg) => {
+    const r = measure(theme, fg, bg);
+    if (NEED[kind] === undefined) expect(r, `${kind} chip is only reported`).toBeGreaterThan(1);
+    else expect(r).toBeGreaterThanOrEqual(NEED[kind]!);
+  });
+
+  // Checks the retired theme.test.ts block made that no chip repeats: every text colour on every surface, the off switch and
+  // pill track, the signal borders and the disabled rail item.
+  const SURFACES = ["bg", "panel", "raised", "card", "ctl", "ctl-h"];
+  it("meets 4.5:1 for body and secondary text on every surface", () => {
+    for (const text of ["fg", "text2", "dim", "accent-t", "ok", "bad"]) {
+      for (const surface of SURFACES) expect(measure(theme, text, surface), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const text of ["muted", "warn"]) for (const surface of ["bg", "panel", "raised"]) expect(measure(theme, text, surface), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    expect(measure(theme, "muted", "ctl-h")).toBeGreaterThanOrEqual(4.5);
+    expect(measure(theme, "accent-fg", "accent")).toBeGreaterThanOrEqual(4.5);
+  });
+  it("meets 4.5:1 for status text on its own tint and 3:1 for control borders", () => {
+    for (const tone of ["warn", "accent-t", "ok", "bad"]) expect(measure(theme, tone, `ctl-h>${tone}@.12`), `${tone} on tint`).toBeGreaterThanOrEqual(4.5);
+    for (const surface of ["bg", "panel", "raised"]) {
+      expect(measure(theme, "control", surface), `control on ${surface}`).toBeGreaterThanOrEqual(3);
+      expect(measure(theme, "warn", `${surface}>warn@tint`), `warn on tint over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(measure(theme, "accent-t", `${surface}>accent@.12`), `accent-t on tint over ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(measure(theme, "fg", `${surface}>warn@.3`), `find mark on ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(measure(theme, "control", "bg>warn@.12")).toBeGreaterThanOrEqual(3);
+  });
+  it("keeps the off switch at 3:1 with a white thumb readable, and the pill's ring edge distinct from its track (#368)", () => {
+    expect(measure(theme, "switch-off", "card")).toBeGreaterThanOrEqual(3);
+    expect(measure(theme, "#ffffff", "card>switch-off")).toBeGreaterThanOrEqual(3);
+    for (const surface of [...SURFACES.slice(0, 3), "ctl"]) expect(measure(theme, "ring", `${surface}>seg-track`), `pill edge vs track on ${surface}`).toBeGreaterThanOrEqual(3);
+  });
+  it("keeps the ring at 3:1 on every surface and the selected-tab cue distinct from the tab surface (F1)", () => {
+    for (const surface of SURFACES) expect(measure(theme, "ring", surface), `ring on ${surface}`).toBeGreaterThanOrEqual(3);
+    expect(measure(theme, "raised", "bg")).toBeLessThan(3);
+  });
+  it("keeps decorative signal borders and the disabled rail item as measured (AC3)", () => {
+    for (const tone of ["warn", "ring"]) expect(measure(theme, `${tone}@sbo`, "raised"), `${tone} border`).toBeGreaterThanOrEqual(1.8);
+    expect(measure(theme, "muted@.6", "bg")).toBeGreaterThanOrEqual(3);
+  });
+});

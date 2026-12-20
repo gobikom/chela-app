@@ -134,8 +134,8 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           {SUGGESTIONS.map(({ key, icon }) => (
             <button key={key} type="button" data-suggest={key} aria-disabled={holding || undefined} aria-describedby={holding ? "home-error" : undefined}
               onClick={() => { if (holding) return; onDraft(t(`home.suggest.${key}.prompt`)); document.getElementById("home-input")?.focus(); }}
-              className="flex flex-col gap-1 rounded-2xl border border-card-line bg-card p-3.5 text-start text-fg motion-safe:transition-colors hover:border-accent/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-              <span className="text-accent"><Icon name={icon} size={18} /></span>
+              className="flex flex-col gap-1 rounded-2xl border border-card-line bg-card p-3.5 text-start text-fg motion-safe:transition-colors hover:border-ring/45 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+              <span className="text-accent-t"><Icon name={icon} size={18} /></span>
               <span className="text-13.5 font-semibold">{t(`home.suggest.${key}.title`)}</span>
               <span className="text-xs leading-[1.45] text-muted">{t(`home.suggest.${key}.desc`)}</span>
             </button>
@@ -205,7 +205,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
           {shown.map((row) => (
             <li key={row.id} className="flex min-w-0 items-center">
               <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
-                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                 {showPinSlot && (
                   <span className="inline-flex w-[14px] shrink-0 text-muted">
                     {row.pinned && <><Icon name="pin" size={14} /><span className="sr-only">{t("tasks.pinned")}</span></>}
@@ -243,7 +243,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
         <h2 id="closed-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted outline-none focus:[outline-style:none]">{t("home.closed.title")}</h2>
         {onImport && (
           <button type="button" data-import-chat aria-disabled={importing || undefined} onClick={() => { if (!importing) onImport(); }}
-            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+            className="rounded-lg border border-control bg-ctl px-3 py-1.5 text-13 text-fg hover:bg-ctl-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
             {t("home.closed.import")}
           </button>
         )}
@@ -256,7 +256,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
           return (
             <li key={task.id} className="flex min-w-0 items-center">
               <button type="button" data-closed-task={task.id} onClick={() => onOpen(task.id)}
-                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+                className="flex min-h-[48px] min-w-0 flex-1 items-center gap-3 bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                 <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium">
                   {task.source !== "closed" ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code")
                     : name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>

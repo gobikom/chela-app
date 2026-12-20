@@ -84,7 +84,7 @@ function SheetDialog({ close }: { close: () => void }) {
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold">{t("shortcuts.title")}</h2>
           <button ref={button} type="button" aria-label={t("shortcuts.close")} onClick={close}
-            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent forced-colors:focus-visible:outline-[Highlight]">
+            className="grid size-8 shrink-0 place-items-center rounded-md text-muted hover:bg-ctl hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring forced-colors:focus-visible:outline-[Highlight]">
             <Icon name="x" />
           </button>
         </div>

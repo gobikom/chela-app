@@ -48,7 +48,7 @@ export function SafetyChoiceSection() {
           return (
             <label
               key={choice}
-              className="flex cursor-pointer items-start gap-3 min-h-[62px] rounded-xl border border-card-line bg-card px-3.5 py-3 text-sm motion-safe:transition-[border-color] hover:border-line2 has-[:checked]:border-accent has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+              className="flex cursor-pointer items-start gap-3 min-h-[62px] rounded-xl border border-card-line bg-card px-3.5 py-3 text-sm motion-safe:transition-[border-color] hover:border-line2 has-[:checked]:border-ring has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring"
             >
               <input
                 type="radio"
@@ -63,7 +63,7 @@ export function SafetyChoiceSection() {
                 aria-describedby={ids.desc}
                 className="peer sr-only"
               />
-              <span aria-hidden="true" className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
+              <span aria-hidden="true" className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
               <span className="min-w-0">
                 <span id={ids.title} className="flex flex-wrap items-center gap-2 font-semibold">
                   {t(KEYS[choice].title)}

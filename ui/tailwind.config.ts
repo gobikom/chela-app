@@ -46,7 +46,8 @@ export default {
         muted: "hsl(var(--muted))",
         dim: "hsl(var(--dim))",
         line: "hsl(var(--line))",
-        line2: "hsl(var(--line2))",
+        line2: "hsl(var(--line-subtle))", // removed in #375 PR1b (renamed line-subtle)
+        "line-subtle": "hsl(var(--line-subtle))",
         control: "hsl(var(--control-border))",
         "card-line": "hsl(var(--line-card))",
         "row-line": "hsl(var(--line-row))",
@@ -54,18 +55,25 @@ export default {
         "seg-pill": "hsl(var(--seg-pill))",
         "seg-pill-fg": "hsl(var(--seg-pill-fg))",
         "switch-off": "hsl(var(--switch-off))",
+        "switch-on": "hsl(var(--switch-on))",
+        "switch-on-thumb": "hsl(var(--switch-on-thumb))",
         accent: "hsl(var(--accent))",
+        "accent-h": "hsl(var(--accent-h))",
         "accent-fg": "hsl(var(--accent-fg))",
+        ring: "hsl(var(--ring))",
         "accent-t": "hsl(var(--accent-t))",
         warn: "hsl(var(--warn))",
         bad: "hsl(var(--bad))",
         ok: "hsl(var(--ok))",
+        info: "hsl(var(--info))",
         "mark-tile": "hsl(var(--mark-tile))",
         "mark-ink": "hsl(var(--mark-ink))",
       },
-      // Deliberately overrides `rounded-md` everywhere to the theme radius (10px), so no per-file churn.
-      boxShadow: { seg: "var(--seg-shadow)" },
-      borderRadius: { md: "var(--radius)" },
+      // Selected segment: a 1px ring edge (the pill is the cyan fill, 1.8:1 on a white track) plus the soft drop shadow.
+      boxShadow: { "pill-edge": "inset 0 0 0 1px hsl(var(--ring)), var(--seg-shadow)", pop: "var(--shadow-pop)", modal: "var(--shadow-modal)" },
+      // Deliberately overrides `rounded-md` everywhere to the theme radius (10px), so no per-file churn. xl / 2xl keep
+      // Tailwind's 12 / 16px, now named tokens (cards and notices 12, dialogs 16).
+      borderRadius: { md: "var(--radius)", xl: "var(--radius-xl)", "2xl": "var(--radius-2xl)" },
       fontFamily: {
         // v6 stack: system UI for Latin, then Thai faces; the bundled Noto Sans Thai is the guaranteed fallback.
         sans: ["-apple-system", "BlinkMacSystemFont", "SF Pro Text", "Segoe UI", "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", "system-ui", "sans-serif"],

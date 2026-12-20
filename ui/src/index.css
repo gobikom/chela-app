@@ -1,41 +1,10 @@
+@import "../../desktop/setup/tokens.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* Tokens mirror mockup v6 (hex in the comment). Solid tokens are `H S% L%` triplets so Tailwind can tint them. */
+/* Colour, shadow and radius tokens live in desktop/setup/tokens.css (shared with the setup window, #375). */
 :root {
-  color-scheme: dark;
-  --bg: 0 0% 4.71%; /* #0c0c0c */
-  --panel: 0 0% 7.06%; /* #121212 */
-  --card: 0 0% 9.41%; /* #181818 group / card surface */
-  --raised: 0 0% 12.55%; /* #202020 popover, modal, bubble */
-  --ctl: 0 0% 11.37%; /* #1d1d1d control fill */
-  --ctl-h: 0 0% 14.9%; /* #262626 control hover, selected tab */
-  --fg: 60 13.04% 95.49%; /* #f5f5f2 */
-  --text2: 60 6.25% 81.18%; /* #d2d2cc secondary text */
-  --muted: 60 3.87% 64.51%; /* #a8a8a1 */
-  --dim: 60 3.41% 59.8%; /* #9c9c95 placeholders, quiet glyphs */
-  --line: 0 0% 100% / 0.08; /* decorative borders only (v6 --line) */
-  --line2: 0 0% 100% / 0.14; /* v6 --line2: control outlines that also carry a text label */
-  --control-border: 0 0% 43.92%; /* #707070 boundary of a bare control, 3:1 */
-  --line-card: 0 0% 100% / 0.05; /* card hairline (#368): near-invisible edge, the surface carries the card */
-  --line-row: 0 0% 100% / 0.06; /* divider between rows inside a card */
-  --seg-track: 0 0% 100% / 0.07; /* segmented control track */
-  --seg-pill: 187.94 50% 43%; /* selected segment: the accent hue, quieter (50% saturation); 3.8:1 against the track (WCAG 1.4.11) */
-  --seg-pill-fg: 190.5 86.96% 9.02%; /* selected segment label (= --accent-fg), 4.7:1 on the pill */
-  --seg-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
-  --switch-off: 0 0% 100% / 0.35; /* off switch track: 3.2:1 against --card */
-  --accent: 187.94 85.71% 53.33%; /* #22d3ee chela cyan */
-  --accent-fg: 190.5 86.96% 9.02%; /* #03242b text on cyan */
-  --accent-t: 186.99 92.41% 69.02%; /* #67e8f9 cyan text on a dark or tinted surface */
-  --warn: 38.74 100% 56.27%; /* #ffb020 */
-  --bad: 357.74 100% 73.92%; /* #ff7a7f */
-  --ok: 127.35 61.25% 68.63%; /* #7ee08a */
-  --signal-border-opacity: 0.4;
-  --mark-tile: 204 41.67% 9.41%; /* #0e1a22 */
-  --mark-ink: 193.04 73.4% 63.14%; /* #5cc8e6 */
-  --mark-finger: 0.55; /* inner finger opacity, 3.66:1 on the tile */
-  --radius: 10px;
   --text-scale: 1;
 }
 
@@ -45,76 +14,6 @@
 
 :root[data-text-size="l"] {
   --text-scale: 1.15;
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: 60 16.67% 97.65%;
-  --panel: 60 11.11% 94.71%;
-  --card: 0 0% 100%;
-  --raised: 0 0% 100%;
-  --ctl: 60 10.53% 92.55%;
-  --ctl-h: 60 8.77% 88.82%;
-  --fg: 60 4.76% 8.24%;
-  --text2: 60 4.42% 22.16%;
-  --muted: 60 4.05% 27.5%;
-  --dim: 60 3.66% 37.45%;
-  --line: 0 0% 0% / 0.08;
-  --line2: 0 0% 0% / 0.16;
-  --control-border: 60 2.81% 49.5%;
-  --line-card: 0 0% 0% / 0.05;
-  --line-row: 0 0% 0% / 0.06;
-  --seg-track: 0 0% 0% / 0.06;
-  --seg-pill: 192.92 82.28% 29.5%;
-  --seg-pill-fg: 0 0% 100%;
-  --seg-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
-  --switch-off: 0 0% 0% / 0.44; /* 3.2:1 against white --card */
-  --accent: 192.92 82.28% 29.5%;
-  --accent-fg: 0 0% 100%;
-  --accent-t: 194.37 69.57% 27.06%;
-  --warn: 28.83 100% 27.5%;
-  --bad: 357.1 67.44% 37.5%;
-  --ok: 138.46 62.90% 24.31%;
-  --signal-border-opacity: 0.6;
-  --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
-  --mark-ink: 191.5 81.08% 29.02%; /* #0e6f86 */
-  --mark-finger: 0.75; /* 3.27:1 on the tile (.6 is only 2.51:1) */
-}
-
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    color-scheme: light;
-    --bg: 60 16.67% 97.65%;
-    --panel: 60 11.11% 94.71%;
-    --card: 0 0% 100%;
-    --raised: 0 0% 100%;
-    --ctl: 60 10.53% 92.55%;
-    --ctl-h: 60 8.77% 88.82%;
-    --fg: 60 4.76% 8.24%;
-    --text2: 60 4.42% 22.16%;
-    --muted: 60 4.05% 27.5%;
-    --dim: 60 3.66% 37.45%;
-    --line: 0 0% 0% / 0.08;
-    --line2: 0 0% 0% / 0.16;
-    --control-border: 60 2.81% 49.5%;
-    --line-card: 0 0% 0% / 0.05;
-    --line-row: 0 0% 0% / 0.06;
-    --seg-track: 0 0% 0% / 0.06;
-    --seg-pill: 192.92 82.28% 29.5%;
-  --seg-pill-fg: 0 0% 100%;
-    --seg-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
-    --switch-off: 0 0% 0% / 0.44; /* 3.2:1 against white --card */
-    --accent: 192.92 82.28% 29.5%;
-    --accent-fg: 0 0% 100%;
-    --accent-t: 194.37 69.57% 27.06%;
-    --warn: 28.83 100% 27.5%;
-    --bad: 357.1 67.44% 37.5%;
-    --ok: 138.46 62.90% 24.31%;
-    --signal-border-opacity: 0.6;
-    --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
-    --mark-ink: 191.5 81.08% 29.02%; /* #0e6f86 */
-    --mark-finger: 0.75; /* 3.27:1 on the tile (.6 is only 2.51:1) */
-  }
 }
 
 /* Inner finger of the brand mark: quieter than the claw, tokenised per theme. */
@@ -144,7 +43,7 @@ body {
 
 /* Every control shows a focus ring even when its own classes forget to. Components with a tighter box override the offset. */
 :focus-visible {
-  outline: 2px solid hsl(var(--accent));
+  outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
 }
 

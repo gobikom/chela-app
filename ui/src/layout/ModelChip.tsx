@@ -83,12 +83,12 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
           <div role="radiogroup" aria-labelledby={`${id}-t`} className="flex flex-col gap-px">
             {choice.models.map((model) => (
               <label key={model.id} title={model.id}
-                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-accent">
+                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
                 <input type="radio" name={`${id}-model`} value={model.id} checked={model.id === selected.id}
                   aria-labelledby={`${id}-${model.id}-n`}
                   onChange={() => { choice.select(model.id); preferences?.change({ model: model.id }); closeToChip(); }}
                   className="peer sr-only" />
-                <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-accent peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-accent" />
+                <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
                 <span id={`${id}-${model.id}-n`} className="min-w-0 leading-[1.35]">
                   <span className="block truncate font-semibold">{modelLabel(model.id)}</span>
                   <span className="block truncate text-xs text-muted">{t(`ai.provider.${model.provider}`)}</span>

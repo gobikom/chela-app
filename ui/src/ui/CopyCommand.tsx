@@ -37,7 +37,7 @@ export function CopyCommand({ command }: { command: string }) {
         type="button"
         aria-describedby={id}
         onClick={(event) => void copy(event.currentTarget.parentElement?.querySelector("code") ?? null)}
-        className="rounded-md border border-control bg-raised px-2 py-1 text-xs font-semibold text-fg motion-safe:transition-colors hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="rounded-md border border-control bg-raised px-2 py-1 text-xs font-semibold text-fg motion-safe:transition-colors hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         {t(copied ? "ai.copied" : "ai.copy")}
       </button>

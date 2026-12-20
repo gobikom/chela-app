@@ -202,7 +202,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
           aria-keyshortcuts={shortcut ? shortcuts.allow.aria : undefined}
           aria-describedby={notWhole ? partial : undefined}
           onClick={() => answer("once")}
-          className={`${button} bg-accent px-4 font-bold text-accent-fg hover:shadow-[0_0_18px_0_hsl(var(--accent)/0.35)]`}>
+          className={`${button} bg-accent px-4 font-bold text-accent-fg hover:bg-accent-h`}>
           {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
         </button>
         <span className={sending || stopping ? "text-13 text-muted" : "sr-only"}>

@@ -7,7 +7,7 @@ import { ModelChip } from "./ModelChip";
 
 /** The box both composers sit in (v6 `.box`): the Home one here, the task one in Chat. */
 export const COMPOSER_BOX =
-  "flex shrink-0 flex-col gap-1 rounded-2xl border border-line2 bg-ctl p-2 focus-within:border-accent/45 focus-within:outline focus-within:outline-2 focus-within:outline-accent";
+  "flex shrink-0 flex-col gap-1 rounded-2xl border border-line2 bg-ctl p-2 focus-within:border-ring/45 focus-within:outline focus-within:outline-2 focus-within:outline-ring";
 export const COMPOSER_INPUT =
   "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-14.5 placeholder:text-muted focus:outline-none focus-visible:outline-none forced-colors:focus:[outline-style:none]";
 
@@ -64,14 +64,14 @@ type Props = {
 function BotChip({ emoji, name, onClear, disabled }: { emoji: string; name: string; onClear: () => void; disabled: boolean }) {
   const { t } = useTranslation();
   return (
-    <span data-chip="bot" className="inline-flex min-h-[30px] max-w-full items-center rounded-md border border-accent/45 bg-accent/[.08]">
+    <span data-chip="bot" className="inline-flex min-h-[30px] max-w-full items-center rounded-md border border-ring/45 bg-accent/[.08]">
       <span className="flex min-w-0 items-center gap-1.5 ps-2.5 text-12.5 font-semibold text-fg">
         <span aria-hidden="true">{emoji}</span>
         <bdi dir="auto" className="block min-w-0 max-w-[200px] truncate">{name}</bdi>
         <span className="sr-only">{t("bots.selected", { name })}</span>
       </span>
       <button type="button" data-bot-clear aria-label={t("bots.unselect")} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onClear(); }}
-        className="grid size-7 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+        className="grid size-7 place-items-center rounded-lg text-muted hover:bg-ctl-h hover:text-fg aria-disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
         <span aria-hidden="true">×</span>
       </button>
     </span>
@@ -117,7 +117,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
           {!bot && <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />}
         </div>
         <TipButton type="submit" reason={reason} side="below-end" data-task-action="send"
-          className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-accent p-0 text-accent-fg hover:opacity-90 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+          className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full bg-accent p-0 text-accent-fg hover:bg-accent-h aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
           >
           <SendGlyph />
           <span className="sr-only">{t("home.send")}</span>

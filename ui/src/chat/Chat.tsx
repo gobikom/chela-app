@@ -486,7 +486,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
               </ThreadPrimitive.If>
             ) : !online ? (
               <TipButton reason={t("offline.send_reason")} side="above-end"
-                className="inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-full bg-accent p-0 text-accent-fg opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+                className="inline-flex h-9 w-9 shrink-0 cursor-not-allowed items-center justify-center rounded-full bg-accent p-0 text-accent-fg opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 <span className="sr-only">{t("chat.send")}</span>
                 <SendGlyph />
               </TipButton>

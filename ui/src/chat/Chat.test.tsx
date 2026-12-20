@@ -1316,7 +1316,7 @@ describe("find and copy", () => {
     const marks = [...log().querySelectorAll("mark")];
     expect(marks).toHaveLength(2);
     const [plain, markdown] = marks;
-    expect(plain).toHaveClass("bg-warn/30 text-fg outline outline-2 outline-accent");
+    expect(plain).toHaveClass("bg-warn/30 text-fg outline outline-2 outline-ring");
     expect(markdown).toHaveClass("bg-warn/30 text-fg");
     const activeClass = plain!.className;
     const inactiveClass = markdown!.className;
