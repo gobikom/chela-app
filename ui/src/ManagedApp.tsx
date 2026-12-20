@@ -80,6 +80,8 @@ function ManagedSession({ token, open }: Props & { token: string }) {
       saving={state.saving}
       outcome={state.preferenceOutcome}
       revision={state.preferencesRevision}
+      snapshotSeq={state.snapshotSeq}
+      preferencesUnknownAt={state.preferencesUnknownAt}
       save={(preferences, base) => manager?.savePreferences(preferences, base) ?? "offline"}
     >
     <ManagedDeck

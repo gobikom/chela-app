@@ -39,6 +39,9 @@ function setup({ preferences = prefs() as object | null, sandboxChoice = true, m
 }
 const saves = (management: FixtureSocket) =>
   management.sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => c.type === "preferences");
+const answer = (management: FixtureSocket, disposition: string) => act(() => management.frame({
+  type: "result", operation: "preferences", id: saves(management).at(-1)!.request, disposition,
+}));
 const dialog = () => screen.getByRole("dialog");
 const click = (name: string) => userEvent.setup().click(screen.getByRole("button", { name }));
 const heading = (name: string) => screen.getByRole("heading", { level: 1, name });
@@ -139,6 +142,8 @@ it("step 0 switches every string live, and the choice is saved once with Get sta
   const sent = saves(management);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({ language: "th", sandbox: null, model: null });
+  expect(localStorage.getItem("lang")).toBeNull(); // not until the host accepts it (#395)
+  answer(management, "accepted");
   expect(localStorage.getItem("lang")).toBe("th"); // remembered only now
 });
 
@@ -149,16 +154,30 @@ it("Skip saves the language picked in step 0", async () => {
   await u.click(screen.getByRole("button", { name: th["welcome.skip"] }));
   expect(saves(management)).toHaveLength(1);
   expect(saves(management)[0]).toMatchObject({ language: "th" });
+  expect(localStorage.getItem("lang")).toBeNull();
+  answer(management, "accepted");
   expect(localStorage.getItem("lang")).toBe("th");
+});
+
+it("a refused first-run save leaves no language cached and the screen in the saved language (#395)", async () => {
+  const { management } = setup();
+  const u = userEvent.setup();
+  await u.click(within(dialog()).getByRole("radio", { name: /ภาษาไทย/ }));
+  await u.click(screen.getByRole("button", { name: th["welcome.skip"] }));
+  answer(management, "denied");
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBeNull();
 });
 
 it("Esc after a step 0 pick also remembers it, and an earlier language survives the unfinished pick", async () => {
   localStorage.setItem("lang", "en");
-  setup();
+  const { management } = setup();
   const u = userEvent.setup();
   await u.click(within(dialog()).getByRole("radio", { name: /ภาษาไทย/ }));
   expect(localStorage.getItem("lang")).toBe("en");
   await u.keyboard("{Escape}");
+  expect(localStorage.getItem("lang")).toBe("en");
+  answer(management, "accepted");
   expect(localStorage.getItem("lang")).toBe("th");
 });
 
@@ -340,6 +359,8 @@ it.each([["ja", "日本語", "スキップ", "{ArrowRight}{ArrowRight}"], ["zh-H
     await u.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(saves(management)).toMatchObject([{ language: lang }]);
+    expect(localStorage.getItem("lang")).toBeNull();
+    answer(management, "accepted");
     expect(localStorage.getItem("lang")).toBe(lang);
   },
 );

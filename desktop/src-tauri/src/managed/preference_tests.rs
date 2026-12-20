@@ -362,7 +362,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
+async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
     let dir = tempfile::tempdir().unwrap();
     let (exe, _) = fixture(dir.path());
     // The config folder's place is taken by a file: every save fails.
@@ -412,8 +412,11 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
             Save::Refused
         );
     }
-    // A valid change whose write fails: denied, but memory (and the launch options) keep it.
+    // A valid change whose write fails: denied, and nothing changes: memory, revision, launch
+    // options and snapshot all keep the saved values (#395).
     let sandbox = SANDBOX_CHOICE.then_some(SafetyPreference::ReadOnly);
+    let before = managed.session().as_ref().unwrap().preferences.clone();
+    let revisions = managed.revisions();
     assert_eq!(
         managed.set_preferences(
             pbase(&managed),
@@ -424,8 +427,10 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
             Some(TextSize::L),
             Some(false)
         ),
-        Save::MemoryOnly
+        Save::Refused
     );
+    assert_eq!(managed.session().as_ref().unwrap().preferences, before);
+    assert_eq!(managed.revisions(), revisions);
     assert_eq!(
         managed.apply_preferences(
             &life,
@@ -439,27 +444,22 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
         ),
         Disposition::Denied
     );
-    let start = managed.launch_start();
-    assert_eq!(start.model.as_ref().map(ModelId::as_str), Some(OTHER));
-    assert_eq!(start.sandbox, sandbox.map(Into::into));
-    assert_eq!(start.folder, None);
+    assert_eq!(managed.revisions(), revisions);
+    assert_eq!(managed.launch_start(), TaskStart::default());
     let mut socket = manage(&managed).await;
     managed.publish(&life);
     let snapshot = receive(&mut socket, |v| {
         v["type"] == "snapshot" && v.get("preferences").is_some()
     })
     .await;
-    assert_eq!(snapshot["preferences"]["language"], "th");
-    assert_eq!(snapshot["preferences"]["model"], OTHER);
-    assert_eq!(snapshot["preferences"]["theme"], "light");
-    assert_eq!(snapshot["preferences"]["text_size"], "l");
-    assert_eq!(snapshot["preferences"]["notifications"], false);
+    assert_eq!(snapshot["preferences"]["language"], Value::Null);
+    assert_eq!(snapshot["preferences"]["model"], Value::Null);
+    assert_eq!(snapshot["preferences"]["theme"], Value::Null);
+    assert_eq!(snapshot["preferences"]["text_size"], Value::Null);
+    assert_eq!(snapshot["preferences"]["notifications"], Value::Null);
     assert!(!managed.notifications_on());
-    assert_eq!(
-        managed.appearance(),
-        (Some(Theme::Light), Some(TextSize::L))
-    );
-    // The default model is stored as null.
+    assert_eq!(managed.appearance(), (None, None));
+    // The default model is refused the same way.
     assert_eq!(
         managed.set_preferences(
             pbase(&managed),
@@ -470,8 +470,9 @@ async fn apply_rechecks_and_a_failed_write_keeps_memory_but_is_denied() {
             None,
             None
         ),
-        Save::MemoryOnly
+        Save::Refused
     );
+    assert_eq!(managed.revisions(), revisions);
     assert_eq!(managed.launch_start(), TaskStart::default());
     assert!(blocked.is_file());
     managed.close_listener();
@@ -888,10 +889,10 @@ async fn a_refused_save_keeps_the_first_run() {
     managed.close_listener();
 }
 
-/// Item 7 D3: a save whose write fails is denied but kept in memory (plan item 3, Q6), and the
-/// first run ends for this session; the file is still missing, so the next launch asks again.
+/// A save whose write fails is denied and changes nothing (#395): the first run is still on in
+/// the snapshot (the file is still missing), and the next launch asks again.
 #[tokio::test(flavor = "current_thread")]
-async fn a_failed_write_ends_the_first_run_for_this_session_only() {
+async fn a_failed_write_changes_nothing_and_keeps_the_first_run() {
     let dir = tempfile::tempdir().unwrap();
     let prefs = dir.path().join("config");
     let (managed, mut socket, shown) = first_preferences(dir.path(), &prefs).await;
@@ -899,6 +900,7 @@ async fn a_failed_write_ends_the_first_run_for_this_session_only() {
     // A file in place of the config folder: every save fails, even as root.
     fs::write(&prefs, b"").unwrap();
     let life = life();
+    let revisions = managed.revisions();
     assert_eq!(
         managed.apply_preferences(
             &life,
@@ -912,11 +914,14 @@ async fn a_failed_write_ends_the_first_run_for_this_session_only() {
         ),
         Disposition::Denied
     );
+    assert_eq!(managed.revisions(), revisions);
+    managed.publish(&life);
     let snapshot = receive(&mut socket, |v| {
-        v["type"] == "snapshot" && v["preferences"]["language"] == "th"
+        v["type"] == "snapshot" && v.get("preferences").is_some()
     })
     .await;
-    assert_eq!(snapshot["preferences"]["first_run"], false);
+    assert_eq!(snapshot["preferences"]["language"], Value::Null);
+    assert_eq!(snapshot["preferences"]["first_run"], true);
     managed.close_listener();
     assert!(prefs.is_file());
     fs::remove_file(&prefs).unwrap();

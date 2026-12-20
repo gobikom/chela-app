@@ -815,3 +815,34 @@ it("#393: sending a new bots write clears the previous write's unknown marker", 
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: true, botsOutcome: null, botsUnknownAt: undefined }));
   manager.close();
 });
+
+// ---- #393: the same marker for a preferences save ----
+
+it("#393: a link drop while a preferences save is unanswered records the snapshot count it happened at", () => {
+  const { manager, socket, update } = fenced();
+  expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
+  socket.close();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferenceOutcome: "unknown", snapshotSeq: 1, preferencesUnknownAt: 1 }));
+  manager.close();
+});
+
+it("#393: a wire `unknown` preferences result is published with the snapshot after it, and says it was reached before that snapshot", () => {
+  const { manager, socket, update } = fenced();
+  manager.savePreferences(CHOICE, at(1));
+  socket.frame({ type: "result", operation: "preferences", id: sentOf(socket, 0).request, disposition: "unknown" });
+  socket.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferenceOutcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  manager.close();
+});
+
+it("#393: sending a new preferences write clears the previous unknown marker", () => {
+  const { manager, socket, sockets, update } = fenced();
+  manager.savePreferences(CHOICE, at(1));
+  socket.close();
+  vi.advanceTimersByTime(1);
+  sockets[1]!.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferencesUnknownAt: 1 }));
+  expect(manager.savePreferences(CHOICE, at(2))).toBe("sent");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, preferenceOutcome: null, preferencesUnknownAt: undefined }));
+  manager.close();
+});

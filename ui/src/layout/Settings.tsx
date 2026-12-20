@@ -152,7 +152,7 @@ export function Settings() {
       {preferences?.available && (
         // Covers every Settings tab (a model failure too, #369: the person may have left the AI tab before the result).
         // Always in the page once saving exists, so a screen reader announces the text when it appears.
-        <p role="status" className="text-sm text-warn">{preferences.notSavedSettings || preferences.notSavedModel ? t(preferences.notSavedStale ? "settings.stale" : "settings.not_saved") : ""}</p>
+        <p role="status" className="text-sm text-warn">{preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed ? t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved") : ""}</p>
       )}
     </Page>
   );

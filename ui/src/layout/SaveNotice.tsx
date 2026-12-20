@@ -14,18 +14,18 @@ export function PreferenceSaveNotice() {
   const { t } = useTranslation();
   const preferences = usePreferences();
   const { section } = useSection();
-  const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel);
+  const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
   const inSettings = section === "settings";
   // True once a settings save failure was on screen in Settings (its page-level line announces it); cleared when nothing failed.
   const announcedInSettings = useRef(false);
-  const settingsFailed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel);
+  const settingsFailed = failed;
   useEffect(() => {
     if (!failed) announcedInSettings.current = false;
     else if (inSettings && settingsFailed) announcedInSettings.current = true;
   }, [failed, inSettings, settingsFailed]);
   if (!preferences?.available) return null;
   const show = failed && !inSettings;
-  const message = t(preferences.notSavedStale ? "settings.stale" : "settings.not_saved");
+  const message = t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved");
   return (<>
     <p role="status" className="sr-only">{show && !announcedInSettings.current ? message : ""}</p>
     {show && <Notice as="p" shape="strip">{message}</Notice>}

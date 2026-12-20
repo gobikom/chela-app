@@ -64,7 +64,7 @@ it("fills appearance from snapshots and defaults a missing saved theme to Dark",
   expect(html).not.toHaveAttribute("data-text-size");
 });
 
-it("applies local appearance immediately, saves it, and keeps touched fields after stale snapshots and denial", async () => {
+it("applies local appearance immediately, saves it, and undoes a denied change while an edit made since is kept", async () => {
   function Controls() {
     const prefs = usePreferences()!;
     return <>
@@ -90,19 +90,19 @@ it("applies local appearance immediately, saves it, and keeps touched fields aft
   expect(html).toHaveAttribute("data-theme", "light");
   expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null }, undefined);
   rerender(tree({ ...host, textSize: "l" }, "denied"));
-  expect(html).toHaveAttribute("data-theme", "light");
+  expect(html).toHaveAttribute("data-theme", "dark"); // the refused change is undone: the host's theme again (#395)
   expect(html).toHaveAttribute("data-text-size", "l");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
   await go("Size fixture");
   expect(html).toHaveAttribute("data-text-size", "s");
-  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "s", notifications: null }, undefined);
+  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "dark", textSize: "s", notifications: null }, undefined);
   rerender(tree(host, "accepted"));
-  expect(html).toHaveAttribute("data-theme", "light");
+  expect(html).toHaveAttribute("data-theme", "dark");
   expect(html).toHaveAttribute("data-text-size", "s");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-it("applies the Theme radio immediately, sends the full save, and keeps the choice after a stale snapshot and failure", async () => {
+it("applies the Theme radio immediately, sends the full save, and goes back to the saved theme after a failure (#395)", async () => {
   const { management, snapshot } = setup({ ...NONE, text_size: "m" });
   await go("Settings");
   await tab("Language & display");
@@ -113,13 +113,14 @@ it("applies the Theme radio immediately, sends the full save, and keeps the choi
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
   expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
   snapshot(NONE);
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // a stale snapshot never overrides a pending edit
   answer(management, "denied");
-  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
-  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked(); // the host's snapshot is the saved value
+  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
-it("queues the latest notifications choice and keeps it after a stale snapshot and denial", async () => {
+it("queues the latest notifications choice and undoes it after a denial (#395)", async () => {
   function Control() {
     const prefs = usePreferences()!;
     return <>
@@ -144,11 +145,11 @@ it("queues the latest notifications choice and keeps it after a stale snapshot a
   rerender(tree(true));
   expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false }, undefined);
   rerender(tree(true, false, "denied"));
-  expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "On" })).toBeVisible(); // the host's value again
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
-it("applies the Text size radio immediately and preserves it through a stale snapshot and failed save", async () => {
+it("applies the Text size radio immediately and undoes it after a failed save (#395)", async () => {
   const { management, snapshot } = setup({ ...NONE, theme: "light", text_size: "s" });
   await go("Settings");
   await tab("Language & display");
@@ -160,9 +161,10 @@ it("applies the Text size radio immediately and preserves it through a stale sna
   expect(document.documentElement).toHaveAttribute("data-text-size", "l");
   expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
   snapshot(NONE);
-  answer(management, "denied");
   expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
-  expect(document.documentElement).toHaveAttribute("data-text-size", "l");
+  answer(management, "denied");
+  expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
+  expect(document.documentElement).not.toHaveAttribute("data-text-size");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
@@ -309,9 +311,11 @@ it("shows not_saved after a denied save (polite status, no task status line) and
   const note = screen.getByText(en["settings.not_saved"]);
   expect(note).toHaveAttribute("role", "status");
   expect(document.body).not.toHaveTextContent(en["tabs.manager.denied"]);
-  await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
+  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked(); // undone
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
 });
 
 it("a stale refusal shows the host value again, says so once, and sends nothing more (#369)", async () => {
@@ -382,33 +386,151 @@ it("a refused language follows the host's language again, with one save (#369)",
   expect(saves(management)).toHaveLength(1);
 });
 
-it("a refused language goes back to the language in effect before, and its cache, when the host holds none (#369)", async () => {
+it("a refused language goes back to the language in effect before, and never reaches the cache, when the host holds none (#369)", async () => {
   const { management } = setup(); // the host has no language
   await go("Settings");
   await tab("Language & display");
   await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
   expect(i18n.language).toBe("th");
-  expect(localStorage.getItem("lang")).toBe("th");
+  expect(localStorage.getItem("lang")).toBeNull(); // the cache only follows an accepted save (#395)
   answer(management, "stale");
   await waitFor(() => expect(i18n.language).toBe("en"));
-  expect(localStorage.getItem("lang")).toBe("en");
+  expect(localStorage.getItem("lang")).toBeNull();
   expect(saves(management)).toHaveLength(1);
 });
 
-it("a refused language goes back to the language before that save, not before the first switch (#369)", async () => {
+it("a denied language goes back to the last saved one; a later refusal goes back to it too, never to an unsaved pick (#369, #395)", async () => {
   const { management } = setup(); // the host has no language
   await go("Settings");
   await tab("Language & display");
   const u = userEvent.setup();
   await u.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
-  answer(management, "denied"); // refused for another reason: Thai stays active and cached
-  expect(i18n.language).toBe("th");
+  answer(management, "denied");
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBeNull();
   await u.click(screen.getByRole("radio", { name: "日本語" }));
   expect(i18n.language).toBe("ja");
   expect(saves(management)).toHaveLength(2);
   answer(management, "stale");
-  await waitFor(() => expect(i18n.language).toBe("th"));
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBeNull();
+});
+
+it("a host that holds a language gets it back after a denial (#395)", async () => {
+  const { management } = setup({ ...NONE, language: "ja" });
+  await go(i18n.t("rail.settings"));
+  await tab(i18n.t("settings.tab.display"));
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  expect(i18n.language).toBe("th");
+  answer(management, "denied");
+  await waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(screen.getByRole("radio", { name: "日本語" })).toBeChecked();
+  expect(localStorage.getItem("lang")).toBe("ja"); // what the host holds, not the refused pick
+});
+
+it("an accepted language reaches the cache only once the host accepted it (#395)", async () => {
+  const { management } = setup();
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  expect(i18n.language).toBe("th");
+  expect(localStorage.getItem("lang")).toBeNull();
+  answer(management, "accepted");
   expect(localStorage.getItem("lang")).toBe("th");
+  expect(i18n.language).toBe("th");
+});
+
+it("a change made while the link is closed is undone at once, with the not-saved line and no cache (#395)", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", sandbox: "workspace-write" });
+  await go("Settings");
+  await tab("Language & display");
+  act(() => management.close());
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
+  expect(localStorage.getItem("lang")).toBeNull();
+  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+  await tab("Safety");
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
+  expect(saves(management)).toHaveLength(0);
+});
+
+it("a lost result is never called saved or failed: the line says it could not be confirmed, and the next snapshot sets the value (#393)", async () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <>
+      <button onClick={() => prefs.change({ theme: "light" })}>Theme fixture</button>
+      <output data-testid="theme">{prefs.theme}</output>
+      {prefs.notSavedSettings && <output>{en["settings.not_saved"]}</output>}
+      {prefs.notSavedUnconfirmed && <output>{en["settings.unconfirmed"]}</output>}
+    </>;
+  }
+  const save = vi.fn(() => "sent" as const);
+  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number) => (
+    <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(host, null, 1));
+  await go("Theme fixture");
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
+  rerender(tree(host, "unknown", 1)); // the link dropped before the result
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByTestId("theme")).toHaveTextContent("light"); // nothing newer to show yet
+  rerender(tree({ ...host }, "unknown", 1)); // the old snapshot again is not an answer
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
+  // The reconnect snapshot already holds Light: shown because the host holds it, and still never "saved".
+  rerender(tree({ ...host, theme: "light" }, "unknown", 2));
+  expect(screen.getByTestId("theme")).toHaveTextContent("light");
+  expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
+it("a lost result whose snapshot lacks the value shows the host's value, not the pick, and still only says it could not be confirmed (#393)", async () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <>
+      <button onClick={() => prefs.change({ theme: "light" })}>Theme fixture</button>
+      <output data-testid="theme">{prefs.theme}</output>
+      {prefs.notSavedSettings && <output>{en["settings.not_saved"]}</output>}
+      {prefs.notSavedUnconfirmed && <output>{en["settings.unconfirmed"]}</output>}
+    </>;
+  }
+  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number) => (
+    <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(host, null, 1));
+  await go("Theme fixture");
+  rerender(tree(host, "unknown", 1));
+  rerender(tree(host, "unknown", 2));
+  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
+  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
+it("a lost result is shown in Settings as the could-not-confirm line, never as not saved (#393)", async () => {
+  const { management } = setup({ ...NONE, theme: "dark" });
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  expect(saves(management)).toHaveLength(1);
+  act(() => management.close()); // the link drops with the write unanswered
+  expect(screen.getByText(en["settings.unconfirmed"])).toHaveAttribute("role", "status");
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked();
 });
 
 it("#369: the values and the base of a save come from the same render", () => {
@@ -557,7 +679,7 @@ it("shows the save-failure notice outside Settings, only once on Settings, and c
   await go("Settings");
   expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
   await tab("Safety");
-  await u.click(screen.getByRole("radio", { name: /Edit inside the work folder/ }));
+  await u.click(screen.getByRole("radio", { name: /Read only/ })); // the denied one was undone, so this is a new change
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
   await go("Changes");
@@ -582,4 +704,165 @@ it("a language-change failure logs a fixed line, never the error object", async 
     failing.mockRestore();
     warn.mockRestore();
   }
+});
+
+// ---- #395 follow-ups: what a refused or lost save leaves on screen ----
+
+function Probe() {
+  const prefs = usePreferences()!;
+  return <>
+    <button onClick={() => prefs.change({ theme: "light" })}>Theme fixture</button>
+    <button onClick={() => prefs.change({ textSize: "l" })}>Size fixture</button>
+    <button onClick={() => prefs.change({ language: "th" })}>Language fixture</button>
+    <output data-testid="theme">{prefs.theme}</output>
+    <output data-testid="size">{prefs.textSize}</output>
+    {prefs.notSavedSettings && <output>{en["settings.not_saved"]}</output>}
+    {prefs.notSavedUnconfirmed && <output>{en["settings.unconfirmed"]}</output>}
+  </>;
+}
+const HOST: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
+type Wire = { preferences?: Preferences; outcome?: PreferenceOutcome | null; snapshotSeq?: number; preferencesUnknownAt?: number; saving?: boolean };
+const probe = (save: () => "sent" | "busy" | "offline", { preferences = HOST, outcome = null, snapshotSeq = 1, preferencesUnknownAt, saving = false }: Wire = {}) => (
+  <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} preferencesUnknownAt={preferencesUnknownAt}
+    saving={saving} inFlight={false} outcome={outcome} save={save}>
+    <Probe />
+  </PreferencesProvider>
+);
+
+it("round 2: the edit queued behind a refused save is built from the current snapshot plus the newer edit only", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValueOnce("sent").mockReturnValue("busy");
+  const { rerender } = render(probe(save));
+  await go("Theme fixture"); // in flight
+  await go("Size fixture"); // waits behind it
+  rerender(probe(save, { saving: true })); // the host is answering: still busy
+  save.mockReturnValue("sent");
+  rerender(probe(save, { outcome: "denied", snapshotSeq: 2 }));
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "dark", textSize: "l" }), undefined);
+  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
+});
+
+it("round 2: a notifications toggle that is refused reads the snapshot value again", async () => {
+  function Toggle() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({ notifications: !prefs.notifications })}>{prefs.notifications ? "On" : "Off"}</button>;
+  }
+  const save = vi.fn<() => "sent">().mockReturnValue("sent");
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null) => (
+    <PreferencesProvider preferences={preferences} saving={false} inFlight={false} outcome={outcome} save={save}><Toggle /></PreferencesProvider>
+  );
+  const { rerender } = render(tree({ ...HOST, notifications: false }, null));
+  await go("Off");
+  expect(screen.getByRole("button", { name: "On" })).toBeVisible();
+  rerender(tree({ ...HOST, notifications: false }, "denied"));
+  expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
+});
+
+it("round 2: a refused language with a host that holds none goes back to English, and a clean snapshot after an offline edit still caches", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("offline");
+  const { rerender } = render(probe(save));
+  await go("Language fixture"); // never reached the host
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBeNull();
+  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, snapshotSeq: 2 }));
+  await waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(localStorage.getItem("lang")).toBe("ja"); // an edit that never left the app does not block caching
+});
+
+it("the language cache waits while a lost result is unsettled, and follows a clean snapshot once the first snapshot after it has settled", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
+  const { rerender } = render(probe(save));
+  await go("Language fixture");
+  // Unknown, and no snapshot after it yet: a snapshot of the old link must not reach the cache.
+  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, outcome: "unknown", snapshotSeq: 1, preferencesUnknownAt: 1 }));
+  expect(localStorage.getItem("lang")).toBeNull();
+  // The first snapshot after it settles the controls (the host's language is shown) and the cache follows it.
+  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  await waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(localStorage.getItem("lang")).toBe("ja");
+  // A later clean snapshot caches too, with no accepted save in between.
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 3, preferencesUnknownAt: 1 }));
+  await waitFor(() => expect(i18n.language).toBe("th"));
+  expect(localStorage.getItem("lang")).toBe("th");
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible(); // the line itself stays until an accepted save
+});
+
+it("round 3: an accepted save caches the language its payload carried, whichever control was edited", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValueOnce("sent").mockReturnValue("busy");
+  const { rerender } = render(probe(save));
+  await go("Language fixture"); // in flight
+  await go("Size fixture"); // queued behind it
+  rerender(probe(save, { saving: true }));
+  save.mockReturnValue("sent");
+  // The language save's result is lost, and the snapshot after it already holds the language.
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(4)); // the queued size edit goes out, carrying the snapshot's language
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ language: "th", textSize: "l" }), undefined);
+  localStorage.clear(); // whatever the snapshot fill did meanwhile: the accepted save below is what must leave the cache right
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: null, snapshotSeq: 2, saving: true }));
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "accepted", snapshotSeq: 3 })); // an identical snapshot: the fill has nothing new to do
+  expect(i18n.language).toBe("th");
+  expect(localStorage.getItem("lang")).toBe("th"); // the cache follows what the accepted save carried
+});
+
+it("round 3: the cache gate reopening on settle re-checks the cache even when the snapshot signature did not change", async () => {
+  const save = vi.fn<() => "sent">().mockReturnValue("sent");
+  const { rerender } = render(probe(save, { preferences: { ...HOST, language: "th" }, snapshotSeq: 1 }));
+  await go("Language fixture");
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, saving: true, snapshotSeq: 1 }));
+  localStorage.clear();
+  // The lost result arrives together with the first snapshot after it, which already holds what the host has.
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  expect(localStorage.getItem("lang")).toBe("th");
+});
+
+it("round 3: an accepted save that carried no language clears the cache, and says it was handled", async () => {
+  localStorage.setItem("lang", "en");
+  delete document.documentElement.dataset.prefSettled;
+  const save = vi.fn<() => "sent">().mockReturnValue("sent");
+  const { rerender } = render(probe(save));
+  await go("Size fixture");
+  rerender(probe(save, { preferences: HOST, outcome: "accepted", snapshotSeq: 2 }));
+  expect(localStorage.getItem("lang")).toBeNull();
+  expect(document.documentElement.dataset.prefSettled).toBe("1");
+});
+
+it("I2: a lost result delivered together with its follow-up snapshot already follows that snapshot", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
+  const { rerender } = render(probe(save));
+  await go("Theme fixture");
+  // The manager publishes the unknown and the snapshot after it in one update: seq 2, the unknown was reached at 1.
+  rerender(probe(save, { preferences: HOST, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+});
+
+it("I2: the same through the app: a wire unknown and its snapshot, the controls follow the snapshot", async () => {
+  const { management } = setup({ ...NONE, theme: "dark" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
+  act(() => management.frame({ type: "result", operation: "preferences", id: saves(management)[0]!.request, disposition: "unknown" }));
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models: [CLAUDE, GPT], default_model: CLAUDE.id,
+    preferences: wire({ ...NONE, theme: "dark" }), preferences_revision: "0000000000000002",
+  }));
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
+});
+
+it("I3: a queued edit that fails offline after the link dropped does not replace the could-not-confirm line", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Light" }));
+  await u.click(screen.getByRole("radio", { name: "Large" })); // waits behind the first save
+  expect(saves(management)).toHaveLength(1);
+  act(() => management.close()); // the link drops before the first result
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
+  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked(); // the queued edit itself is undone
+  expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // the lost one waits for the host's word
 });

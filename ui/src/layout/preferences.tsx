@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { applyAppearance, currentTextSize, currentTheme, type Theme, type TextSize } from "../appearance";
 import type { PreferenceLanguage, Preferences, Revision } from "../bridge/management";
 import type { PreferenceOutcome, SaveResult, SavedPreferences } from "../bridge/manager-client";
-import { isOffered } from "../i18n";
+import { forgetLanguage, isOffered, rememberLanguage } from "../i18n";
 import { useModelChoice } from "./model-choice";
 import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
@@ -19,15 +19,17 @@ type Api = {
   available: boolean;
   /** Tell the host about a change the person just made. Saves the full set, one at a time. */
   change: (change: Change) => void;
-  /** The last save of a Display or Safety change failed (it still works until the app closes). */
+  /** The last save of a Display or Safety change did not save: the controls it carried show the saved value again (#395). */
   notSavedSettings: boolean;
   /** The last save of a model change failed. */
   notSavedModel: boolean;
-  /**
-   * The last failed save was refused by the host because the settings changed since this page last saw them
-   * (`stale`): nothing was applied, so the line says "wasn't saved", not "works until you close" (#369).
-   */
+  /** The last failed save was refused by the host because the settings changed since this page last saw them (`stale`, #369). */
   notSavedStale?: boolean;
+  /**
+   * The link dropped before the result of the last save: it may or may not have been saved, and the next snapshot cannot
+   * prove which (the host may apply the write after the link dropped), so the line only says it could not be confirmed (#393).
+   */
+  notSavedUnconfirmed?: boolean;
   /** The saved model is no longer offered and the person has not picked one since. */
   modelGone: boolean;
   /** This is the first launch (no preferences file yet) and the Welcome overlay has not been dismissed in this session. */
@@ -58,6 +60,10 @@ type Props = {
   saving: boolean;
   /** How the last save ended; null while one is in flight or before any. */
   outcome: PreferenceOutcome | null | undefined;
+  /** Counts snapshot frames; the first one after a save ended `unknown` is the host's word on the controls it carried (#393). */
+  snapshotSeq?: number;
+  /** The `snapshotSeq` at which the last save's `unknown` was reached, captured before the snapshot published with it advanced the count (#393). */
+  preferencesUnknownAt?: number;
   /** `base` is the revision of the snapshot the values were built from, never a newer one. */
   save: (preferences: SavedPreferences, base: Revision | null | undefined) => SaveResult;
   children: ReactNode;
@@ -68,8 +74,11 @@ type Props = {
  * The snapshot is the source of truth, except for a control the person changed on this page: that one keeps its
  * local value. Shows nothing itself; a failed save reaches the Settings and AI services pages through the Api.
  */
-export function PreferencesProvider({ preferences, revision, inFlight, saving, outcome, save, children }: Props) {
+export function PreferencesProvider({ preferences, revision, inFlight, saving, outcome, snapshotSeq, preferencesUnknownAt, save, children }: Props) {
   const { i18n } = useTranslation();
+  // `i18n` changes identity when the language changes; the callbacks below must not, or their effects would run again.
+  const i18nRef = useRef(i18n);
+  i18nRef.current = i18n;
   const mode = useSafetyMode();
   const { setPreset } = useSafetyChoice();
   const { select, reset, defaultModel, models } = useModelChoice();
@@ -77,24 +86,26 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
   const values = useRef<Omit<Change, "model"> & { model?: string | null }>({});
   // Values and their revision are read together from one render, so a write is stamped with the token of the
   // snapshot it was built from.
-  const latest = useRef({ preferences, revision, mode, save, defaultModel });
-  latest.current = { preferences, revision, mode, save, defaultModel };
+  const latest = useRef({ preferences, revision, mode, save, defaultModel, snapshotSeq });
+  latest.current = { preferences, revision, mode, save, defaultModel, snapshotSeq };
   const queued = useRef<Set<Control> | null>(null);
   const sent = useRef<Set<Control> | null>(null);
+  // The language the write in flight carried (every save carries the full record, so whichever control was edited): cached once
+  // the host accepted it; none cleared the cache.
+  const sentLanguage = useRef<PreferenceLanguage | null | undefined>(undefined);
+  // A save ended `unknown` and the first snapshot after it has not arrived: the snapshot of the old link may or may not
+  // hold it, so it must not reach the language cache. An accepted save or that settling snapshot ends it.
+  const unknownOutstanding = useRef(false);
+  // A save that ended `unknown`: its controls keep their values until the first snapshot after it (`at`), then follow it.
+  const lost = useRef<{ controls: Set<Control>; at: number } | null>(null);
   const applied = useRef<string | null>(null);
-  // What a refused language save goes back to when the host holds no language: the language in effect before that
-  // save's switch, taken per save. `rendered` is the language of the last render (a switch changes it only afterwards).
-  const language = i18n.language;
-  const rendered = useRef(language);
-  const priorQueued = useRef(language);
-  const priorSent = useRef(language);
-  useEffect(() => { rendered.current = language; }, [language]);
   const [theme, setTheme] = useState(currentTheme);
   const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
   const notifications = localNotifications ?? (preferences?.notifications === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [stale, setStale] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [modelPicked, setModelPicked] = useState(false);
   // Bumped when a refused write's controls stop being pending edits, so the snapshot fills them in again.
   const [resync, setResync] = useState(0);
@@ -113,11 +124,8 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     const language = preferences.language;
     if (!touched.current.has("language") && isOffered(language)) {
       void i18n.changeLanguage(language).catch(() => console.warn("language change failed"));
-      try {
-        localStorage.setItem("lang", language); // in-session cache only
-      } catch {
-        // Storage can be blocked: the language still applies.
-      }
+      // The in-session cache follows a snapshot (the host's saved value) unless a write is in flight or its result is unknown (#395).
+      if (!sent.current && !unknownOutstanding.current) rememberLanguage(language);
     }
     // Safety is only used when the host lets a new task choose it.
     if (!touched.current.has("sandbox") && mode === "choose") setPreset(preferences.sandbox ?? DEFAULT_SAFETY);
@@ -143,13 +151,33 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     }
   }, [models, picked]);
 
+  // The save did not happen (or is not known to have): its controls follow the host snapshot again, the way a stale refusal
+  // always did (#369). A control changed again since the send is a newer edit and keeps its value. The language cache is not
+  // touched: it only ever held a language the host accepted.
+  const undo = useCallback((controls: Iterable<Control>) => {
+    for (const control of controls) {
+      if (queued.current?.has(control)) continue;
+      touched.current.delete(control);
+      delete values.current[control];
+      if (control === "notifications") setLocalNotifications(undefined);
+      if (control === "model") setModelPicked(false);
+      if (control === "language" && !isOffered(latest.current.preferences?.language)) {
+        // The fill below skips a host with no language, so the refused one would stay on screen: back to the default.
+        void i18nRef.current.changeLanguage("en").catch(() => console.warn("language change failed"));
+      }
+    }
+    applied.current = null; // the fill must run even though the host values did not change since
+    setResync((n) => n + 1);
+  }, []);
+
   const flush = useCallback(() => {
     const controls = queued.current;
     const { preferences: held, revision: base, mode: safetyMode, save: send } = latest.current;
     if (!controls || !held) return;
-    // Only offered choices enter values.current; untouched fields round-trip the wire-validated snapshot.
+    // Only offered choices enter values.current; every untouched field is the current snapshot's.
+    const language = touched.current.has("language") ? values.current.language ?? null : held.language;
     const result = send({
-      language: touched.current.has("language") ? values.current.language ?? null : held.language,
+      language,
       sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
       model: touched.current.has("model") ? values.current.model ?? null : held.model,
       theme: touched.current.has("theme") ? values.current.theme ?? null : held.theme,
@@ -160,42 +188,61 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     queued.current = null;
     if (result === "sent") {
       sent.current = controls;
-      if (controls.has("language")) priorSent.current = priorQueued.current;
+      sentLanguage.current = language === null ? null : isOffered(language) ? language : undefined; // an unoffered one is left alone
+      return;
     }
-    else setFailed((all) => [...new Set([...all, ...controls])]);
-  }, []);
+    // Offline or unsupported: nothing left the app, so the change is undone at once (#395). A lost earlier save stays unconfirmed.
+    setFailed((all) => [...new Set([...all, ...controls])]);
+    setStale(false);
+    undo(controls);
+  }, [undo]);
 
-  // How the last save ended: an accepted full save clears every failure; any other ending marks the controls it carried.
+  // How the last save ended. Accepted: every failure clears and the language, if it was sent, reaches the cache. Unknown (the
+  // link dropped first): said so, settled below; it stays said until an accepted save, even if a later write fails. Any other
+  // ending saved nothing, and the host's memory is unchanged by it (it writes the disk first): the controls it carried are
+  // undone and follow the snapshot again (#395).
   useEffect(() => {
     const controls = sent.current;
     if (saving || !controls || outcome === null || outcome === undefined) return;
     sent.current = null;
-    setFailed((all) => (outcome === "accepted" ? [] : [...new Set([...all, ...controls])]));
-    setStale(outcome === "stale");
-    if (outcome !== "stale") return;
-    // #369: the host refused this write because its settings changed since this page saw them. The write is
-    // dropped, never resent: its controls follow the host snapshot again. A control changed again since the
-    // send is a newer edit and keeps its value.
-    for (const control of controls) {
-      if (queued.current?.has(control)) continue;
-      touched.current.delete(control);
-      delete values.current[control];
-      if (control === "notifications") setLocalNotifications(undefined);
-      if (control === "model") setModelPicked(false);
-      if (control === "language" && !isOffered(latest.current.preferences?.language)) {
-        // The fill below skips a host with no language, so the refused one would stay on screen and in the cache.
-        const back = priorSent.current;
-        void i18n.changeLanguage(back).catch(() => console.warn("language change failed"));
-        try {
-          localStorage.setItem("lang", back);
-        } catch {
-          // Storage can be blocked: the language still applies.
-        }
-      }
+    const language = sentLanguage.current;
+    sentLanguage.current = undefined;
+    // A page-side signal that the provider handled a save's result (read by the e2e suite; nothing else uses it).
+    if (typeof document !== "undefined") document.documentElement.dataset.prefSettled = String(Number(document.documentElement.dataset.prefSettled ?? 0) + 1);
+    if (outcome === "unknown") {
+      const at = preferencesUnknownAt ?? latest.current.snapshotSeq ?? 0;
+      lost.current = { controls: new Set([...(lost.current?.controls ?? []), ...controls]), at: Math.min(at, lost.current?.at ?? at) };
+      unknownOutstanding.current = true;
+      setUnconfirmed(true);
+      return;
     }
-    applied.current = null; // the fill must run even though the host values did not change since
-    setResync((n) => n + 1);
-  }, [saving, outcome, i18n]);
+    if (outcome === "accepted") {
+      lost.current = null;
+      unknownOutstanding.current = false;
+      setFailed([]);
+      setStale(false);
+      setUnconfirmed(false);
+      if (language) rememberLanguage(language);
+      else if (language === null) forgetLanguage();
+      return;
+    }
+    setFailed((all) => [...new Set([...all, ...controls])]);
+    setStale(outcome === "stale");
+    undo(controls);
+  }, [saving, outcome, undo, preferencesUnknownAt]);
+
+  // #393: the first snapshot after a lost result is the host's word on the controls it carried, whatever it says: they follow
+  // it. The line stays (never "saved", never "failed"): that snapshot cannot prove the write landed.
+  const snapshots = snapshotSeq ?? 0;
+  useEffect(() => {
+    const held = lost.current;
+    if (!held || !preferences || snapshots <= held.at) return;
+    lost.current = null;
+    unknownOutstanding.current = false; // settled: the snapshot fill may cache again (the line itself stays until an accepted save)
+    // Re-check the cache now the gate is open: the fill only runs again when the snapshot signature changes.
+    if (!sent.current && !touched.current.has("language") && isOffered(preferences.language)) rememberLanguage(preferences.language);
+    undo(held.controls);
+  }, [snapshots, preferences, undo]);
   // Send what waited behind a create, close or earlier save (latest wins).
   const hasPreferences = preferences !== null && preferences !== undefined;
   useEffect(() => { flush(); }, [saving, inFlight, hasPreferences, flush]);
@@ -205,7 +252,6 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     // override them, and one save goes out when the preferences arrive.
     const controls = queued.current ?? new Set<Control>();
     if (isOffered(next.language)) {
-      if (!controls.has("language")) priorQueued.current = rendered.current; // a switch queued behind another keeps the first prior
       touched.current.add("language");
       controls.add("language");
       values.current.language = next.language;
@@ -252,12 +298,13 @@ export function PreferencesProvider({ preferences, revision, inFlight, saving, o
     notSavedSettings: failed.some((control) => control !== "model"),
     notSavedModel: failed.includes("model"),
     notSavedStale: stale,
+    notSavedUnconfirmed: unconfirmed,
     modelGone: preferences?.modelReset === true && !modelPicked,
     firstRun: (preferences?.firstRun === true && !seen) || replaying,
     markSeen,
     replaying,
     replay,
     opener,
-  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, modelPicked, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, unconfirmed, modelPicked, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }
