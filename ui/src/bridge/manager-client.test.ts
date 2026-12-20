@@ -767,3 +767,51 @@ it("another command's result does not extend a save's snapshot watchdog", () => 
   expect(socket.closes).toBe(1); // 6 s after the first result, not 6 s after the latest one
   manager.close();
 });
+
+// ---- #393: an unknown bots outcome carries the snapshot count it was reached at ----
+
+it("#393: a link drop while a bots save is unanswered records the snapshot count it happened at", () => {
+  const { manager, socket, update } = fenced();
+  const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
+  expect(manager.saveBots([bot], REV(101) as never)).toBe("sent");
+  socket.close();
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ botsOutcome: "unknown", snapshotSeq: 1, botsUnknownAt: 1 }));
+  manager.close();
+});
+
+it("#393: a wire `unknown` result is published with the snapshot that follows it, which is already after the unknown", () => {
+  const { manager, socket, update } = fenced();
+  const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
+  manager.saveBots([bot], REV(101) as never);
+  const { request } = sentOf(socket, 0);
+  socket.frame({ type: "result", operation: "bots", id: request, disposition: "unknown" });
+  socket.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ botsOutcome: "unknown", snapshotSeq: 2, botsUnknownAt: 1 }));
+  manager.close();
+});
+
+it("#393: a wire `unknown` followed by a drop keeps its marker through the reconnect snapshot, and later bot writes go out", () => {
+  const { manager, socket, sockets, update } = fenced();
+  const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
+  manager.saveBots([bot], REV(101) as never);
+  socket.frame({ type: "result", operation: "bots", id: sentOf(socket, 0).request, disposition: "unknown" });
+  socket.close();
+  vi.advanceTimersByTime(1);
+  sockets[1]!.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "ready", botsOutcome: "unknown", snapshotSeq: 2, botsUnknownAt: 1 }));
+  expect(manager.saveBots([bot], REV(102) as never)).toBe("sent");
+  manager.close();
+});
+
+it("#393: sending a new bots write clears the previous write's unknown marker", () => {
+  const { manager, socket, sockets, update } = fenced();
+  const bot = { id: "a-1", name: "Accounting bot", emoji: "🧾", folder: "~/Accounts", model: null };
+  manager.saveBots([bot], REV(101) as never);
+  socket.close();
+  vi.advanceTimersByTime(1);
+  sockets[1]!.frame(saved(2));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ botsUnknownAt: 1 }));
+  expect(manager.saveBots([bot], REV(102) as never)).toBe("sent");
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ savingBots: true, botsOutcome: null, botsUnknownAt: undefined }));
+  manager.close();
+});

@@ -219,7 +219,7 @@ it("#369: a stale edit is pinned to the list the form opened on, closes the form
   expect(sent("bots")).toHaveLength(1);
 });
 
-it("#369: closing an edit form while it saves still says a stale result on Home, and leaves a newer form open", async () => {
+it("#369: closing an edit form while it saves settles a stale result silently, and leaves a newer form open", async () => {
   const user = userEvent.setup();
   const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
   await openEdit(user);
@@ -230,7 +230,7 @@ it("#369: closing an edit form while it saves still says a stale result on Home,
   await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
   await user.click(screen.getByRole("menuitem", { name: "Edit…" })); // a replacement form is open when the result arrives
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
-  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(screen.queryByText(en["bots.stale"])).toBeNull(); // the owner's decision: a closed edit says nothing
   expect(dialog()).toBeVisible();
   expect(field(/^Name/)).toHaveValue("Social bot");
   expect(sent("bots")).toHaveLength(1);
@@ -249,7 +249,8 @@ it("#369: a stale edit whose form closed because its bot was removed does not cl
   await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
   await user.type(field(/^Name/), " draft");
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
-  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible(); // said once, when the bot went; the stale result adds nothing
+  expect(screen.queryByText(en["bots.stale"])).toBeNull();
   expect(dialog()).toBeVisible();
   expect(field(/^Name/)).toHaveValue("Social bot draft"); // the draft survives
 });
@@ -468,4 +469,152 @@ it("#366: a folder dialog answering after the form unmounted creates nothing", a
   view.unmount();
   await act(async () => { resolve("/Users/a/Accounts"); });
   expect(onSubmit).not.toHaveBeenCalled();
+});
+
+const savedName = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), name);
+};
+
+it("#389: an edit sends an untouched folder byte-identical, even when it carries padding", async () => {
+  const user = userEvent.setup();
+  const padded = { ...BOT, folder: `${BOT.folder} ` };
+  const { sent } = managedBots({ bots: [padded] });
+  await openEdit(user);
+  await savedName(user, "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(1);
+  expect((sent("bots")[0]!.bots as { folder: string }[])[0]!.folder).toBe(padded.folder);
+});
+
+it("#389: a folder the person did change is trimmed, and the untouched name stays as stored", async () => {
+  const user = userEvent.setup();
+  const padded = { ...BOT, folder: `${BOT.folder} ` };
+  const { sent } = managedBots({ bots: [padded] });
+  await openEdit(user);
+  await user.clear(field("Work folder"));
+  await user.type(field("Work folder"), "/Users/somchai/Other ");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(1);
+  expect(sent("bots")[0]!.bots).toEqual([{ ...BOT, folder: "/Users/somchai/Other" }]);
+});
+
+it("#389: Save with nothing changed sends no command and closes the form", async () => {
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [BOT] });
+  await openEdit(user);
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(0);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("#391: a wire busy answer to an edit says busy, never that the save failed", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT] });
+  await openEdit(user);
+  await savedName(user, "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(1);
+  act(() => management.frame({ type: "rejected", reason: "busy" }));
+  expect(await within(dialog()).findByText(en["tabs.reason.busy"])).toBeVisible();
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});
+
+it("#402: when the bot being edited disappears, Home says why the form closed", async () => {
+  const user = userEvent.setup();
+  const { management } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  listAt(management, [BOT_TWO], R2);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+});
+
+it("#389: an untouched form sends nothing even after the bot was renamed elsewhere while it was open", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT] });
+  await openEdit(user);
+  listAt(management, [{ ...BOT, name: "Renamed elsewhere" }], R2);
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(0);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("#402: when the stale result and the removal of the edited bot arrive together, Home says the bot is gone", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  management.manual = true;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  listAt(management, [BOT_TWO], R2);
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+  expect(screen.queryByText(en["bots.stale"])).toBeNull();
+});
+
+it("#393: an accepted New that another lease removed (no link drop) is dropped by the newer revision: no setup, writes unblocked", async () => {
+  const user = userEvent.setup();
+  const { management, sent, accept } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  accept("bots", sent("bots")[0]!.request);
+  // The interim snapshot after the result is at the revision the write was built from: not yet the host's answer.
+  expect(within(dialog()).getByText(en["tabs.reason.busy"])).toBeVisible();
+  listAt(management, [], R2); // the post-write list was changed again by another lease: the bot is gone
+  expect(within(dialog()).queryByText(en["tabs.reason.busy"])).toBeNull();
+  expect(sent("create")).toHaveLength(0);
+  // The draft stays and the form says why setup did not start.
+  expect(within(dialog()).getByText(en["bots.setup_gone"])).toBeVisible();
+  expect(field(/^Name/)).toHaveValue("Accounting bot");
+});
+
+const FILLER = (n: number) => Array.from({ length: n }, (_, i) => ({ ...BOT_TWO, id: `b0000000-0000-4000-8000-0000000001${i}0`, name: `Filler ${i}` }));
+
+it("#393: retrying a denied New replaces the copy the host kept, so the list never holds the bot twice", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  const first = (sent("bots")[0]!.bots as { id: string }[])[0]!;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "denied" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  listAt(management, [first], R2); // the host kept it in memory
+  await user.click(send());
+  expect(sent("bots")).toHaveLength(2);
+  expect(sent("bots")[1]).toMatchObject({ base: R2 });
+  expect((sent("bots")[1]!.bots as { id: string }[]).map((bot) => bot.id)).toEqual([first.id]);
+});
+
+it("#393: retrying a denied New whose kept copy fills the last slot is allowed", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: FILLER(5) });
+  await fillNew(user);
+  await user.click(send());
+  const first = (sent("bots")[0]!.bots as { id: string }[])[5]!;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "denied" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  listAt(management, [...FILLER(5), first], R2); // six listed, the sixth is the kept copy
+  expect(within(dialog()).queryByText(en["bots.limit"])).toBeNull();
+  await user.click(send());
+  expect(sent("bots")).toHaveLength(2);
+  expect(sent("bots")[1]!.bots as unknown[]).toHaveLength(6);
+});
+
+it.each(["busy", "invalid"])("#393: a retried New rejected as %s keeps the draft open and starts no setup, even though the first attempt's copy is listed", async (reason) => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  const first = (sent("bots")[0]!.bots as { id: string }[])[0]!;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "denied" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  listAt(management, [first], R2); // the host kept it in memory
+  await user.type(field("Work folder"), "2");
+  await user.click(send());
+  expect(sent("bots")).toHaveLength(2);
+  act(() => management.frame({ type: "rejected", reason }));
+  await waitFor(() => expect(within(dialog()).getByRole("textbox", { name: "Work folder" })).toHaveValue("~/Accounts-20262"));
+  expect(dialog()).toBeVisible();
+  expect(sent("create")).toHaveLength(0);
 });

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ClosedTask } from "../bridge/closed-tasks";
-import type { Bot, TaskId } from "../bridge/management";
+import type { Bot, Revision, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 import { HomeComposer } from "./Composer";
@@ -76,7 +76,13 @@ export type HomeProps = {
   onSelectBot?: (id: string | null) => void;
   onNewBot?: (opener: HTMLElement) => void;
   onEditBot?: (id: string, opener: HTMLElement) => void;
-  onRemoveBot?: (id: string) => void;
+  onRemoveBot?: (id: string, base: Revision | null | undefined) => void;
+  /** The revision of the list on screen: a Remove confirmation pins it when it opens (#397). */
+  botsRevision?: Revision | null;
+  /** Why Remove cannot run now (offline or busy), as an i18n key; null when it can (#391). */
+  removeBlocked?: string | null;
+  /** Remove's own outcome line (an i18n key), shown beside `error` rather than replacing it. */
+  removeNotice?: string | null;
 };
 
 // An open or closed task row: a rounded fill on hover and a rounded inset ring on focus (never clipped by the list).
@@ -87,7 +93,7 @@ const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-t
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false, bots = null, botsUsable = true, selectedBotId = null, onSelectBot, onNewBot, onEditBot, onRemoveBot }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false, bots = null, botsUsable = true, selectedBotId = null, onSelectBot, onNewBot, onEditBot, onRemoveBot, botsRevision, removeBlocked = null, removeNotice = null }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -131,9 +137,10 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : holding ? "text-sm text-muted" : "sr-only"}>
           {error ? t(error) : sending ? t("home.sending") : ""}
         </p>
+        {removeNotice !== null && <p role="alert" data-bot-notice className="text-sm text-warn">{t(removeNotice)}</p>}
         {bots !== null && onSelectBot && onNewBot && onEditBot && onRemoveBot && (
           <HomeBots bots={bots} selectedId={selectedBotId} usable={botsUsable} busy={sending || busy}
-            onSelect={onSelectBot} onNew={onNewBot} onEdit={onEditBot} onRemove={onRemoveBot} />
+            onSelect={onSelectBot} onNew={onNewBot} onEdit={onEditBot} onRemove={onRemoveBot} revision={botsRevision} blocked={removeBlocked} />
         )}
         <section aria-label={t("home.suggestions")} className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2.5">
           {SUGGESTIONS.map(({ key, icon }) => (
