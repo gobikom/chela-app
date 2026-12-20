@@ -11,6 +11,7 @@ it("is a decorative svg of the requested size, with no text or title", () => {
   expect(svg.getAttribute("focusable")).toBe("false");
   expect(svg.getAttribute("style")).toBeNull();
   expect(svg.querySelector("title")).toBeNull();
+  expect(svg.querySelector("rect")).toBeNull();
   expect(svg.textContent).toBe("");
   expect(svg.getAttribute("class")).toContain("extra");
 });

@@ -42,8 +42,9 @@
   --shadow-pop: 0 16px 40px rgb(0 0 0 / 0.6);
   --shadow-modal: 0 30px 80px rgb(0 0 0 / 0.65);
   --mark-tile: 204 41.67% 9.41%; /* #0e1a22 */
-  --mark-ink: 193.04 73.4% 63.14%; /* #5cc8e6 */
-  --mark-finger: 0.55; /* inner finger opacity, 3.66:1 on the tile */
+  --mark-ink: 187.94 85.71% 53.33%; /* #22d3ee */
+  --mark-finger: 0.55; /* inner finger opacity: 3.6:1 or more on the tile and on every dark surface */
+  --mark-glow: 0 0 48px -6px hsl(187.94 85.71% 53.33% / 0.35); /* halo behind the large mark (Welcome, setup); none in Light */
   --radius: 10px;
   --radius-xl: 12px;
   --radius-2xl: 16px;
@@ -87,8 +88,9 @@
   --shadow-pop: 0 8px 24px rgb(22 22 20 / 0.12), 0 1px 3px rgb(22 22 20 / 0.08);
   --shadow-modal: 0 24px 64px rgb(22 22 20 / 0.18), 0 2px 6px rgb(22 22 20 / 0.08);
   --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
-  --mark-ink: 191.5 81.08% 29.02%; /* #0e6f86 */
-  --mark-finger: 0.75; /* 3.27:1 on the tile (.6 is only 2.51:1) */
+  --mark-ink: 190.15 85% 31.37%; /* #0c7d94 */
+  --mark-finger: 0.9; /* inner finger opacity: 3.6:1 or more on the tile and on every light surface */
+  --mark-glow: none;
   --radius: 10px;
   --radius-xl: 12px;
   --radius-2xl: 16px;
@@ -133,8 +135,9 @@
     --shadow-pop: 0 8px 24px rgb(22 22 20 / 0.12), 0 1px 3px rgb(22 22 20 / 0.08);
     --shadow-modal: 0 24px 64px rgb(22 22 20 / 0.18), 0 2px 6px rgb(22 22 20 / 0.08);
     --mark-tile: 191.43 72.41% 94.31%; /* #e6f7fb */
-    --mark-ink: 191.5 81.08% 29.02%; /* #0e6f86 */
-    --mark-finger: 0.75; /* 3.27:1 on the tile (.6 is only 2.51:1) */
+    --mark-ink: 190.15 85% 31.37%; /* #0c7d94 */
+    --mark-finger: 0.9; /* inner finger opacity: 3.6:1 or more on the tile and on every light surface */
+    --mark-glow: none;
     --radius: 10px;
     --radius-xl: 12px;
     --radius-2xl: 16px;

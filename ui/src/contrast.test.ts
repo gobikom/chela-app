@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 // #375: the colour tokens (desktop/setup/tokens.css, shared with the setup window) against the owner-approved mockup:
 // every colour pinned to the mockup hex, then every mockup contrast chip measured in both themes with the mockup's own
 // recipe (`name@alpha` = token at an alpha, `a>b>c` = composited over an opaque first layer).
-// The mark-ink chips and pin arrive with the in-app logo change (PR1c); brand.test.ts covers the mark until then.
 const tokensCss = readFileSync(resolve(process.cwd(), "../desktop/setup/tokens.css"), "utf8");
 const BLOCKS = {
   dark: tokensCss.match(/:root\s*{([^}]*)}/)![1]!,
@@ -37,6 +36,7 @@ const number = (theme: Theme, name: string) => Number(declaration(theme, name, "
 const ALPHAS: Record<string, (theme: Theme) => number> = {
   tint: (t) => number(t, "tint"),
   sbo: (t) => number(t, "signal-border-opacity"),
+  finger: (t) => number(t, "mark-finger"),
 };
 
 const over = (top: Rgba, base: Rgba): Rgba => [0, 1, 2].map((i) => top[i]! * top[3] + base[i]! * (1 - top[3])).concat(1) as Rgba;
@@ -75,7 +75,7 @@ const PIN: Record<Theme, Record<string, string | Rgba>> = {
     line: [255, 255, 255, 0.08], "line-subtle": [255, 255, 255, 0.14], "line-card": [255, 255, 255, 0.05], "line-row": [255, 255, 255, 0.06], control: "#707070",
     accent: "#22d3ee", "accent-h": "#4fdcf1", "accent-fg": "#03242b", ring: "#22d3ee", "accent-t": "#67e8f9",
     "seg-track": [255, 255, 255, 0.07], "seg-pill": "#22d3ee", "seg-pill-fg": "#03242b",
-    warn: "#ffb020", bad: "#ff7a7f", ok: "#7ee08a", info: "#67e8f9", "mark-tile": "#0e1a22",
+    warn: "#ffb020", bad: "#ff7a7f", ok: "#7ee08a", info: "#67e8f9", "mark-tile": "#0e1a22", "mark-ink": "#22d3ee",
   },
   light: {
     bg: "#fafaf8", panel: "#f3f3f0", card: "#ffffff", raised: "#ffffff", ctl: "#eeeeea", "ctl-h": "#e5e5e0",
@@ -83,7 +83,7 @@ const PIN: Record<Theme, Record<string, string | Rgba>> = {
     line: [0, 0, 0, 0.08], "line-subtle": [0, 0, 0, 0.16], "line-card": [0, 0, 0, 0.05], "line-row": [0, 0, 0, 0.06], control: "#82827b",
     accent: "#22d3ee", "accent-h": "#4fdcf1", "accent-fg": "#03242b", ring: "#0c7d94", "accent-t": "#155e75",
     "seg-track": [0, 0, 0, 0.06], "seg-pill": "#22d3ee", "seg-pill-fg": "#03242b",
-    warn: "#8c4300", bad: "#a01f25", ok: "#17652f", info: "#155e75", "mark-tile": "#e6f7fb",
+    warn: "#8c4300", bad: "#a01f25", ok: "#17652f", info: "#155e75", "mark-tile": "#e6f7fb", "mark-ink": "#0c7d94",
   },
 };
 const toRgba = (v: string | Rgba): Rgba => (typeof v === "string" ? [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16)).concat(1) as Rgba : v);
@@ -173,6 +173,9 @@ const CHIPS = [
   "t|muted|raised|dialog body",
   "d|line-subtle|bg|menu edge",
   "t|muted|card|path/card",
+  "u|mark-ink|mark-tile|mark ink/tile",
+  "u|mark-ink@finger|mark-tile|mark finger/tile",
+  "u|mark-ink|bg|mark ink/bg",
   "t|muted|bg|subtitle / lang ghost",
   // PR1 additions (not in the mockup): the on-switch (ASSUME-2), the radio dot, and a tinted badge on a raised surface.
   "u|switch-on|card|switch on track/card",

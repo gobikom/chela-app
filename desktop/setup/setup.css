@@ -1,21 +1,12 @@
 /* Setup window (#227). Tokens and components copied from mockup v6 (onboarding P0-4). */
+/* Colour, radius and shadow tokens come from tokens.css (linked first, shared with the app UI; follows the OS light/dark). */
 :root {
-  --bg: #0c0c0c; --card: #181818; --raised: #202020; --ctl: #1d1d1d; --ctl-h: #262626;
-  --line: rgba(255, 255, 255, .08);
-  /* Control boundaries (pickers, model list): the main UI's --control-border, #707070, at least
-     3:1 against the card, the page and the control's own fill. Decorative lines keep --line. */
-  --control: #707070;
-  --text: #f5f5f2; --text2: #d2d2cc; --muted: #a8a8a1; --dim: #9c9c95;
-  --chela: #22d3ee; --chela-ink: #03242b; --chela-s: rgba(34, 211, 238, .12); --chela-g: rgba(34, 211, 238, .35); --chela-t: #67e8f9;
-  --warn: #ffb020; --warn-s: rgba(255, 176, 32, .12); --bad: #ff7a7f; --bad-s: rgba(255, 92, 98, .14); --ok: #7ee08a; --ok-s: rgba(126, 224, 138, .12);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", system-ui, sans-serif;
   --font-th: "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  --mark-tile: #0e1a22; --mark-ink: #5cc8e6; --mark-finger: .55;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  color-scheme: dark;
 }
 * { box-sizing: border-box }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text) }
+html, body { margin: 0; height: 100%; background: hsl(var(--bg)); color: hsl(var(--fg)) }
 /* The window can be shorter than the form (440x420 minimum, tall Thai text): the page itself must scroll so Save is always reachable. */
 html { overflow-y: auto; scroll-padding-bottom: 112px }
 /* The sticky Save footer (.actions, about 72px tall, a little more when its message wraps) covers the bottom of the viewport, so a
@@ -23,14 +14,14 @@ html { overflow-y: auto; scroll-padding-bottom: 112px }
 body { font-family: var(--font); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased }
 html[lang=th] body { font-family: var(--font-th); line-height: 1.6 }
 button, select { font-family: inherit; color: inherit; font-size: inherit; line-height: inherit }
-:focus-visible { outline: 2px solid var(--chela); outline-offset: 2px; border-radius: 6px }
+:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; border-radius: 6px }
 button { cursor: pointer }
 button[aria-disabled=true] { cursor: progress; opacity: .7 }
 [hidden] { display: none !important }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0 }
 p { margin: 0 }
 
-.muted { color: var(--muted); font-size: 13px }
+.muted { color: hsl(var(--muted)); font-size: 13px }
 .sm { font-size: 12.5px }
 .mono { font-family: var(--mono); font-size: 12px }
 .grow { flex-grow: 1 }
@@ -39,52 +30,56 @@ p { margin: 0 }
 .col { display: flex; flex-direction: column; min-width: 0 }
 .h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -.02em; line-height: 1.3 }
 html[lang=th] .h1 { letter-spacing: 0; line-height: 1.45 }
-.lbl { display: block; margin: 0; font-size: 11.5px; font-weight: 650; color: var(--muted); letter-spacing: .06em; text-transform: uppercase }
+.lbl { display: block; margin: 0; font-size: 11.5px; font-weight: 650; color: hsl(var(--muted)); letter-spacing: .06em; text-transform: uppercase }
 html[lang=th] .lbl { letter-spacing: .01em; font-size: 12.5px; text-transform: none }
 .mark { width: 22px; height: 22px; flex-shrink: 0 }
-.mark.lg { width: 56px; height: 56px; border-radius: 12px; box-shadow: 0 0 48px -6px var(--chela-g) }
+.mark.lg { width: 56px; height: 56px; box-shadow: var(--mark-glow) }
 .mark svg { display: block; width: 100%; height: 100% }
-.mark .tile { fill: var(--mark-tile) }
-.mark .ink { stroke: var(--mark-ink) }
+.mark .ink { stroke: hsl(var(--mark-ink)) }
 .mark .finger { stroke-opacity: var(--mark-finger) }
 .ms { display: inline-block; width: 10px; height: 10px; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: sp .9s linear infinite; vertical-align: -1px; flex-shrink: 0 }
 @keyframes sp { to { transform: rotate(360deg) } }
 @media (prefers-reduced-motion: reduce) { .ms { animation: none } }
 .ic { flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; margin-top: 2px }
 
-.btn { min-height: 34px; padding: 0 14px; border: 1px solid var(--control); border-radius: 10px; background: var(--ctl); font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex-shrink: 0 }
-.btn:hover { background: var(--ctl-h) }
-.btnp { min-height: 34px; padding: 0 16px; border: none; border-radius: 10px; background: var(--chela); color: var(--chela-ink); font-size: 13.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: box-shadow .2s; white-space: nowrap }
-.btnp:hover { box-shadow: 0 0 18px 0 var(--chela-g) }
-.btnl { min-height: 46px; font-size: 14.5px; border-radius: 12px }
+.btn { min-height: 34px; padding: 0 14px; border: 1px solid hsl(var(--control-border)); border-radius: 10px; background: hsl(var(--ctl)); font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex-shrink: 0 }
+.btn:hover { background: hsl(var(--ctl-h)) }
+.btnp { min-height: 34px; padding: 0 16px; border: none; border-radius: 10px; background: hsl(var(--accent)); color: hsl(var(--accent-fg)); font-size: 13.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: background-color .2s; white-space: nowrap }
+.btnp:hover { background: hsl(var(--accent-h)) }
+.btnl { min-height: 44px; font-size: 14.5px; border-radius: 12px }
 .wide { width: 100% }
-.ghost { border: none; background: transparent; color: var(--muted); font-size: 13px; padding: 0 8px; min-height: 28px; min-width: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap }
-.ghost:hover { color: var(--text); background: var(--ctl-h) }
-.ghost.link { color: var(--chela-t) }
+.ghost { border: none; background: transparent; color: hsl(var(--muted)); font-size: 13px; padding: 0 8px; min-height: 28px; min-width: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap }
+.ghost:hover { color: hsl(var(--fg)); background: hsl(var(--ctl-h)) }
+.ghost.link { color: hsl(var(--accent-t)) }
 .start { align-self: flex-start; white-space: normal; text-align: left; min-height: 28px }
 
-.group { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden }
+.group { background: hsl(var(--card)); border: 1px solid hsl(var(--line)); border-radius: var(--radius-xl); overflow: hidden }
 .row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 58px; line-height: 1.4 }
-.ico { width: 34px; height: 34px; border-radius: 10px; background: var(--ctl-h); color: var(--text2); display: flex; align-items: center; justify-content: center; flex-shrink: 0 }
+.ico { width: 34px; height: 34px; border-radius: 10px; background: hsl(var(--ctl-h)); color: hsl(var(--text2)); display: flex; align-items: center; justify-content: center; flex-shrink: 0 }
 .ico .ic { margin-top: 0 }
 .path { overflow-wrap: anywhere }
-.field { width: 100%; border: 1px solid var(--control); border-radius: 10px; padding: 8px 12px; font-size: 14px; background: var(--ctl); color: var(--text); min-height: 36px }
-select.field { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 30px }
+.field { width: 100%; border: 1px solid hsl(var(--control-border)); border-radius: 10px; padding: 8px 12px; font-size: 14px; background: hsl(var(--ctl)); color: hsl(var(--fg)); min-height: 36px }
+select.field { appearance: none; background-image: linear-gradient(45deg, transparent 50%, hsl(var(--muted)) 50%), linear-gradient(135deg, hsl(var(--muted)) 50%, transparent 50%); background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 30px }
 .note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: 12px; font-size: 13px }
-.note.warn { background: var(--warn-s); color: #ffd27a }
-.note.bad { background: var(--bad-s); color: #ffc2c4 }
-.note.ok { background: var(--ok-s); color: #c4f2ca }
+/* Notice: signal tint, tone border, body in the normal text colour; only the icon carries the tone (contrast in both themes). */
+.note.warn, .note.bad, .note.ok { color: hsl(var(--fg)) }
+.note.warn { background: hsl(var(--warn) / var(--tint)); border: 1px solid hsl(var(--warn) / var(--signal-border-opacity)) }
+.note.bad { background: hsl(var(--bad) / var(--tint)); border: 1px solid hsl(var(--bad) / var(--signal-border-opacity)) }
+.note.ok { background: hsl(var(--ok) / var(--tint)); border: 1px solid hsl(var(--ok) / var(--signal-border-opacity)) }
+.note.warn .ic { color: hsl(var(--warn)) }
+.note.bad .ic { color: hsl(var(--bad)) }
+.note.ok .ic { color: hsl(var(--ok)) }
 .vmsg { font-size: 12.5px; display: flex; align-items: center; gap: 6px }
 .vmsg:empty { display: none }
-.vmsg.bad { color: var(--bad) }
-.vmsg.ok { color: var(--ok) }
-.vmsg.warn { color: #ffd27a }
+.vmsg.bad { color: hsl(var(--bad)) }
+.vmsg.ok { color: hsl(var(--ok)) }
+.vmsg.warn { color: hsl(var(--warn)) }
 
 /* onboarding (P0-4) layout */
-.onb { min-height: 100%; background: radial-gradient(600px 300px at 50% 10%, rgba(34, 211, 238, .07), transparent) }
+.onb { min-height: 100%; background: radial-gradient(600px 300px at 50% 10%, hsl(var(--accent) / .07), transparent) }
 .onbin { width: 100%; max-width: 520px; margin: 0 auto; padding: 16px 16px max(40px, calc(env(safe-area-inset-bottom, 0px) + 24px)); display: flex; flex-direction: column; gap: 22px }
 /* The Save row stays at the bottom of the window (#368): content scrolls under it, so the button is never below the fold. */
-.actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px)); background: var(--bg); border-top: 1px solid var(--line) }
+.actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px)); background: hsl(var(--bg)); border-top: 1px solid hsl(var(--line)) }
 .bar { display: flex; justify-content: flex-end; min-height: 28px }
 .head { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center }
 .head-text { gap: 4px }
@@ -96,12 +91,12 @@ select.field { appearance: none; background-image: linear-gradient(45deg, transp
    hanging outside it. `role="list"` keeps the list for VoiceOver with list-style removed. */
 .steps { list-style: none; margin: 0; padding: 0; counter-reset: step; display: flex; flex-direction: column; gap: 14px }
 .steps > li { counter-increment: step; display: grid; grid-template-columns: 1.4em minmax(0, 1fr); gap: 8px; align-items: start }
-.steps > li::before { content: counter(step) "."; font-weight: 650; color: var(--text2) }
+.steps > li::before { content: counter(step) "."; font-weight: 650; color: hsl(var(--text2)) }
 .step { display: flex; flex-direction: column; gap: 8px; min-width: 0 }
 /* The sign-in options: one bulleted row each, a fixed label, then its command or advice. */
 .options { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px }
 .options > li { display: flex; flex-direction: column; gap: 6px; padding-left: 14px; position: relative; min-width: 0 }
-.options > li::before { content: ""; position: absolute; left: 2px; top: .6em; width: 5px; height: 5px; border-radius: 50%; background: var(--muted) }
+.options > li::before { content: ""; position: absolute; left: 2px; top: .6em; width: 5px; height: 5px; border-radius: 50%; background: hsl(var(--muted)) }
 /* The heading takes focus when the view changes (for screen readers); it is not a control, so
    no focus ring, the same in every view. */
 #title:focus, #title:focus-visible { outline: none }
