@@ -42,99 +42,6 @@ const dropped = (view: ReturnType<typeof render>) => {
 };
 const renamed = { ...BOT, name: "Books" };
 
-it("#393: an edit whose link dropped says it is unconfirmed, then closes quietly when the next snapshot shows the change", async () => {
-  const user = userEvent.setup();
-  const view = render(<ManagedDeck {...base()} />);
-  await save(user);
-  dropped(view);
-  expect(await within(dialog()).findByText(en["bots.unconfirmed"])).toBeVisible();
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [renamed, BOT_TWO], snapshotSeq: 2 })} />);
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
-});
-
-it("#393: an edit that is not in the next snapshot says the save failed", async () => {
-  const user = userEvent.setup();
-  const view = render(<ManagedDeck {...base()} />);
-  await save(user);
-  dropped(view);
-  expect(await within(dialog()).findByText(en["bots.unconfirmed"])).toBeVisible();
-  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2 })} />);
-  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
-  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
-});
-
-it("#393: a removal whose link dropped waits for the next snapshot, and says nothing when the bot is gone", async () => {
-  const user = userEvent.setup();
-  const view = render(<ManagedDeck {...base()} />);
-  await remove(user);
-  dropped(view);
-  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [BOT_TWO], snapshotSeq: 2 })} />);
-  await waitFor(() => expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull());
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-});
-
-it("#393: a removal still listed in the next snapshot says the save failed", async () => {
-  const user = userEvent.setup();
-  const view = render(<ManagedDeck {...base()} />);
-  await remove(user);
-  dropped(view);
-  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
-  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2 })} />);
-  expect(await screen.findByText(en["bots.save_failed"])).toBeVisible();
-});
-
-it("#393: the unknown outcome and the reconnect snapshot arriving in one render settle at once", async () => {
-  const user = userEvent.setup();
-  const view = render(<ManagedDeck {...base()} />);
-  await save(user);
-  view.rerender(<ManagedDeck {...base({ savingBots: true })} />);
-  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [renamed, BOT_TWO], snapshotSeq: 2 })} />);
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
-});
-
-it.each([["landed", true], ["not landed", false]])("#393: an edit closed while unconfirmed (%s) settles silently, clears the pending save, and leaves a newer edit open and able to save", async (_name, landed) => {
-  const user = userEvent.setup();
-  const saveBots = vi.fn(() => "sent" as const);
-  const view = render(<ManagedDeck {...base({ saveBots })} />);
-  await save(user);
-  dropped(view);
-  expect(await within(dialog()).findByText(en["bots.unconfirmed"])).toBeVisible();
-  await user.keyboard("{Escape}");
-  // A replacement edit on another bot is open when the reconnect snapshot settles the old save.
-  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
-  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
-  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: landed ? [renamed, BOT_TWO] : [BOT, BOT_TWO] })} />);
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
-  expect(dialog()).toBeVisible();
-  await user.clear(within(dialog()).getByRole("textbox", { name: /^Name/ }));
-  await user.type(within(dialog()).getByRole("textbox", { name: /^Name/ }), "Posts");
-  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
-  expect(saveBots).toHaveBeenCalledTimes(2);
-});
-
-it("#393: closing an unrelated edit does not drop an unconfirmed Remove; the next snapshot still settles it", async () => {
-  const user = userEvent.setup();
-  const view = render(<ManagedDeck {...base()} />);
-  await remove(user);
-  dropped(view);
-  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
-  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
-  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
-  await user.keyboard("{Escape}");
-  expect(screen.getByText(en["bots.unconfirmed"])).toBeVisible();
-  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [BOT_TWO], snapshotSeq: 2 })} />);
-  await waitFor(() => expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull());
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-});
-
 it("#393: while a bot write is pending a second Remove is blocked and only one command goes out", async () => {
   const user = userEvent.setup();
   const saveBots = vi.fn(() => "sent" as const);
@@ -175,7 +82,7 @@ it("#393: an accepted New that is absent from the first snapshot after the recon
   expect(create).not.toHaveBeenCalled();
 });
 
-it("#402: a Remove settling in the same render as the edited bot disappearing keeps bots.edit_gone", async () => {
+it("#402: an unconfirmed Remove settling in the same render as the edited bot disappearing keeps both lines", async () => {
   const user = userEvent.setup();
   const view = render(<ManagedDeck {...base()} />);
   await remove(user);
@@ -185,7 +92,7 @@ it("#402: a Remove settling in the same render as the edited bot disappearing ke
   await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
   view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [BOT_TWO], snapshotSeq: 2 })} />);
   expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
-  expect(screen.queryByText(en["bots.unconfirmed"])).toBeNull();
+  expect(screen.getByText(en["bots.unconfirmed"])).toBeVisible(); // the Remove keeps its own line beside it
 });
 
 /** Creates a New bot through the form; resolves with the list the deck sent (the new bot last). */
@@ -231,19 +138,6 @@ it("#393: a closed New whose link dropped after a snapshot that listed it does n
   expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
   view.rerender(<ManagedDeck {...base({ saveBots, create, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 2, bots: list })} />);
   expect(await screen.findByText(en["bots.saved_later"])).toBeVisible();
-});
-
-it("#402: a failed Remove and bots.edit_gone for a different bot show together", async () => {
-  const user = userEvent.setup();
-  const view = render(<ManagedDeck {...base()} />);
-  await remove(user);
-  dropped(view);
-  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
-  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
-  await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
-  view.rerender(<ManagedDeck {...base({ botsOutcome: "unknown", botsUnknownAt: 1, bots: [BOT], snapshotSeq: 2 })} />);
-  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
-  expect(screen.getByText(en["bots.save_failed"])).toBeVisible();
 });
 
 const moved = (list: ComponentProps<typeof ManagedDeck>["bots"]) => list!.map((bot, index, all) => (index === all.length - 1 ? { ...bot, folder: "~/Elsewhere", name: "Renamed bot", emoji: "📣" } : bot));
@@ -353,29 +247,6 @@ it.each(denied)("#393: a denied New (%s) clears, shows the failure, and never st
   expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled");
 });
 
-it.each([["changed", "2"], ["identical", ""]])("#393: a retried New (%s fields) whose link dropped, and whose reconnect snapshot still shows the denied attempt's row at the same revision, is not a success", async (_name, extra) => {
-  const user = userEvent.setup();
-  const saveBots = vi.fn(() => "sent" as const);
-  const create = vi.fn();
-  const rev = "0000000000000001" as never;
-  const view = render(<ManagedDeck {...base({ saveBots, create, botsRevision: rev })} />, safe);
-  const list = await createNew(user, view, saveBots, create);
-  // The first attempt was denied, but the host kept the row in memory.
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "denied", bots: list })} />);
-  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, bots: list })} />); // the next send clears the outcome
-  if (extra) await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), extra);
-  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
-  expect(saveBots).toHaveBeenCalledTimes(2);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, savingBots: true, bots: list })} />);
-  // The link dropped before the retry reached the host: the reconnect snapshot is the old row, same revision.
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, bots: list })} />);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: list })} />);
-  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
-  expect(create).not.toHaveBeenCalled();
-  expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
-});
-
 it("#393: an accepted retry whose stored entry matches it succeeds and starts setup even though the revision did not change", async () => {
   const user = userEvent.setup();
   const saveBots = vi.fn(() => "sent" as const);
@@ -395,43 +266,35 @@ it("#393: an accepted retry whose stored entry matches it succeeds and starts se
   expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
 });
 
-it("#393: a closed New retry whose reconnect snapshot shows no proof says bots.save_failed on Home", async () => {
+
+// Nothing after a link drop can prove a write landed or failed (the host moves its list before the disk write), so every
+// unknown outcome ends at the first newer snapshot as "couldn't confirm", never saved, never failed, never a setup.
+const unknown: [string, "new" | "edit" | "remove", boolean][] = [
+  ["New, form open", "new", true], ["New, form closed", "new", false], ["Edit, form open", "edit", true], ["Edit, form closed", "edit", false], ["Remove", "remove", false],
+];
+it.each(unknown)("#393: a lost outcome (%s) followed by a matching snapshot at a newer revision is only unconfirmed, and writes are unblocked", async (_name, kind, formOpen) => {
   const user = userEvent.setup();
   const saveBots = vi.fn(() => "sent" as const);
   const create = vi.fn();
-  const rev = "0000000000000001" as never;
-  const view = render(<ManagedDeck {...base({ saveBots, create, botsRevision: rev })} />, safe);
-  const list = await createNew(user, view, saveBots, create);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "denied", bots: list })} />);
-  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, bots: list })} />);
-  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
-  await user.keyboard("{Escape}");
-  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, savingBots: true, bots: list })} />);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, bots: list })} />);
-  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: list })} />);
-  expect(await screen.findByText(en["bots.save_failed"])).toBeVisible();
-  expect(create).not.toHaveBeenCalled();
-});
-
-it("#393: an Edit retry fenced on an older revision than the list it was sent from is not a success when the reconnect shows the first attempt's row", async () => {
-  const user = userEvent.setup();
-  const saveBots = vi.fn(() => "sent" as const);
   const R1 = "0000000000000001" as never;
   const R2 = "0000000000000002" as never;
-  const view = render(<ManagedDeck {...base({ saveBots, botsRevision: R1 })} />);
-  await save(user); // opens on R1, saves "Books"
-  expect(saveBots).toHaveBeenCalledTimes(1);
-  // Denied, but the host kept the change in memory: the list is now at R2 with the renamed row. The form still holds R1.
-  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, botsOutcome: "denied", bots: [renamed, BOT_TWO] })} />);
-  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
-  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, bots: [renamed, BOT_TWO] })} />);
-  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
-  expect(saveBots).toHaveBeenCalledTimes(2);
-  expect(saveBots).toHaveBeenLastCalledWith(expect.anything(), R1); // it could never pass the fence
-  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, savingBots: true, bots: [renamed, BOT_TWO] })} />);
-  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, bots: [renamed, BOT_TWO] })} />);
-  view.rerender(<ManagedDeck {...base({ saveBots, botsRevision: R2, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: [renamed, BOT_TWO] })} />);
-  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  const view = render(<ManagedDeck {...base({ saveBots, create, botsRevision: R1 })} />, safe);
+  let after = [BOT, BOT_TWO]; // what a write that "landed" would leave
+  if (kind === "new") { const list = await createNew(user, view, saveBots, create); after = list!; }
+  else if (kind === "edit") { await save(user); after = [renamed, BOT_TWO]; }
+  else { await remove(user); after = [BOT_TWO]; }
+  if (kind !== "remove" && !formOpen) await user.keyboard("{Escape}");
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: R1, savingBots: true })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: R1, connected: false, botsOutcome: "unknown", botsUnknownAt: 1 })} />);
+  if (formOpen) expect(await within(dialog()).findByText(en["bots.unconfirmed"])).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: R2, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: after })} />);
+  expect(await screen.findByText(en["bots.unconfirmed"])).toBeVisible();
+  if (formOpen) expect(within(dialog()).getByRole("textbox", { name: /^Name/ })).toBeVisible(); // the draft stays
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+  expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
+  expect(create).not.toHaveBeenCalled();
+  if (formOpen) await user.keyboard("{Escape}");
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled"); // the write is no longer pending
 });

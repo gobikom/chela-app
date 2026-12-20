@@ -630,7 +630,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined };
-  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; retry: boolean; fenced: boolean; base: Revision | null | undefined; detached?: boolean } | { kind: "remove"; removed: string };
+  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -677,36 +677,20 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     // #369: a refused (stale) write is dropped and said so, never resent.
     const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
     const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
-    // A retry's id was already listed before it was sent: its stored entry must match the retry, and the host must have accepted it
-    // (a write of identical data may not move the revision) or the revision must have changed (the unknown/reconnect path).
-    const proven = (listed: Bot | undefined) => listed !== undefined
-      && (pending.kind !== "new" || !pending.retry || sameBot(listed, pending.bot) && (botsOutcome === "accepted" || botsRevision !== pending.base));
-    // #393: the link dropped before the result. Not a failure yet: the first snapshot after it shows whether the write landed.
+    // A retry's id was already listed before it was sent: only the host's explicit accept, with an entry matching the retry, shows it saved.
+    const proven = (listed: Bot | undefined) => listed !== undefined && (pending.kind !== "new" || !pending.retry || (botsOutcome === "accepted" && sameBot(listed, pending.bot)));
+    // #393: the link dropped before the result. The outcome is unknown, and no later snapshot can settle it (the host moves its list
+    // before the disk write), so it is never reported as saved or failed: the first snapshot after the drop only ends the wait.
     if (botsOutcome === "unknown") {
-      if (botsUnknownAt === undefined || snapshotSeq <= botsUnknownAt || bots === null) {
-        if (pending.kind === "remove") setRemoveNotice("bots.unconfirmed");
-        else if (!pending.detached) setBotFormError("bots.unconfirmed");
-        return;
-      }
-      const landed = pending.kind === "new" ? proven(bots.find((bot) => bot.id === pending.bot.id))
-        : pending.kind === "remove" ? !bots.some((bot) => bot.id === pending.removed)
-        // An Edit whose row already matched when it was sent (a denied first attempt) shows it landed only if its fence could pass
-        // (the form's revision was the list's) and the revision has moved on.
-        : sameBot(bots.find((bot) => bot.id === pending.target.id), pending.target) && (!pending.retry || (pending.fenced && botsRevision !== pending.base));
-      if (pending.kind !== "new" || !landed) {
-        setBotPending(null);
-        if (pending.kind === "remove") setRemoveNotice(landed ? null : "bots.save_failed");
-        else if (pending.kind === "new" && pending.detached && !landed) setHomeError("bots.save_failed");
-        else if (!pending.detached) {
-          if (landed) { setBotFormError(null); setBotForm(null); } else setBotFormError("bots.save_failed");
-        }
-        return;
-      }
-      setBotFormError(null);
+      if (pending.kind === "remove") setRemoveNotice("bots.unconfirmed");
+      else if (pending.detached) { if (botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt) setHomeError("bots.unconfirmed"); }
+      else setBotFormError("bots.unconfirmed");
+      if (botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt && bots !== null) setBotPending(null);
+      return;
     }
     // Every explicit rejection of a New (stale, denied, busy, invalid, offline...) is settled before any list is looked at: the host
     // may still hold the bot in memory (after a failed disk write, or a first attempt), and a listed id is no sign this write landed. It settles at once, whatever the link did, with no snapshot to wait for.
-    if (pending.kind === "new" && botsOutcome !== null && botsOutcome !== "accepted" && botsOutcome !== "unknown") {
+    if (pending.kind === "new" && botsOutcome !== null && botsOutcome !== "accepted") {
       setBotPending(null);
       if (pending.detached) setHomeError(key); else setBotFormError(key);
       return;
@@ -765,7 +749,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       const next = { ...stored, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
       // Nothing changed from what the form opened with (not from a list that moved since): no command, the form closes (#389).
       if (sameBot(botForm.original ?? stored, next)) { setBotForm(null); return; }
-      writeBots(bots.map((bot) => (bot.id === id ? next : bot)), { kind: "edit", target: next, retry: sameBot(stored, next), fenced: botForm.revision === botsRevision, base: botsRevision }, botForm.revision, setBotFormError);
+      writeBots(bots.map((bot) => (bot.id === id ? next : bot)), { kind: "edit", target: next }, botForm.revision, setBotFormError);
       return;
     }
     const id = submittedId.current?.pick === presetPick ? submittedId.current.id : newBotId();
