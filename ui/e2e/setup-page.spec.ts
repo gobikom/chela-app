@@ -125,6 +125,9 @@ for (const size of SIZES) {
       await expect(page.locator("#view-setup")).toBeVisible();
       await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
       await expect(page.locator("html")).toHaveAttribute("lang", lang);
+      // The palette really is the emulated scheme's (a page stuck on one theme would still pass axe): tokens.css --bg.
+      await expect(page.locator("html")).toHaveCSS("color-scheme", scheme);
+      await expect(page.locator("body")).toHaveCSS("background-color", scheme === "light" ? "rgb(250, 250, 248)" : "rgb(12, 12, 12)");
       await expectAxeClean(page, `form ${lang} ${scheme} ${size.width}`);
 
       await page.unrouteAll();
