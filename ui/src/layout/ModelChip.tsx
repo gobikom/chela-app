@@ -7,14 +7,14 @@ import { CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { TipButton } from "../ui/Tooltip";
 import { usePreferences } from "./preferences";
 
-const CHIP = `inline-flex min-h-8 max-w-[min(100%,max(220px,calc(220px*var(--text-scale))))] items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
+const CHIP = `group inline-flex min-h-8 max-w-[min(100%,max(220px,calc(220px*var(--text-scale))))] items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
 const NOTE = "px-2.5 py-1 text-xs text-muted";
 
 /** One-letter mark of a service, drawn beside the model name (decoration: the service is also named in words). */
 function Mark({ letter }: { letter: string }) {
   // Drawn by CSS, not DOM text: the chip's name already says the service, and a visible letter that is not in that name
   // fails WCAG 2.5.3 (Label in Name).
-  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-icon-10 font-extrabold text-accent-t after:content-[attr(data-letter)]" />;
+  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-icon-10 font-extrabold text-accent-t group-aria-disabled:bg-transparent group-aria-disabled:text-current after:content-[attr(data-letter)]" />;
 }
 
 /**
@@ -115,7 +115,7 @@ export function TaskModelLabel() {
   const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
   return (
     <TipButton data-chip="task-model" title={info.model} reason={t("model.fixed")} side="above-start"
-      className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-12.5 text-text2 ${CHIP_DISABLED} ${FOCUS_INSET}`}>
+      className={`group inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-12.5 text-text2 ${CHIP_DISABLED} ${FOCUS_INSET}`}>
       {service !== null && <Mark letter={service.charAt(0)} />}
       <span className="sr-only">{`${t("model.chip_label")}: `}</span>
       <span className="truncate">{modelLabel(info.model)}</span>

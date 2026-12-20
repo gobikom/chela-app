@@ -80,7 +80,7 @@ export type HomeProps = {
 };
 
 // An open or closed task row: a rounded fill on hover and a rounded inset ring on focus (never clipped by the list).
-const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl ${FOCUS_INSET}`;
+const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-transparent px-3.5 py-2 text-start text-fg hover:bg-ctl ${FOCUS_INSET} forced-colors:focus-visible:-outline-offset-2`;
 
 /**
  * Home (v6 `05-home`, D2): the title, the composer (message, folder + Safety chip, model picker, Send) and the four

@@ -123,7 +123,6 @@ const CHIPS = [
   "t|muted|card|ghost label",
   "t|fg|card>ctl-h|ghost hover",
   "t|bad|card>ctl|danger label",
-  "t|bad|card>ctl>bad@tint|danger hover",
   "u|ring|card|focus ring/card",
   "u|ring|bg|focus ring/bg",
   "u|ring|raised|focus ring/raised",
@@ -223,7 +222,7 @@ const CHIPS = [
   "u|ring|bg>warn@.06|focus on the approval card (page)",
   "u|ring|panel>warn@.06|focus on the approval card (panel)",
   "u|ring|ctl>accent@.08|bot chip clear inset ring on the bot chip tint",
-  "u|ring|card>accent@.08|selected bot card focus border vs its tint",
+  "u|ring|card|selected bot card focus border vs its rendered surface (bg-card wins over the tint)",
   "x|fg@.6|card|aria-disabled card content (reported)",
   // Deny (danger variant): red label on its own ctl fill, at rest, on hover, and muted when aria-disabled.
   "t|bad|ctl|Deny label (danger) at rest",

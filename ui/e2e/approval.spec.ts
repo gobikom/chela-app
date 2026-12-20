@@ -71,8 +71,10 @@ async function expectControlContrast(page: Page, step: string) {
         if (c && c[3] > 0) { base = over(c, [12, 12, 12]); break; }
         node = node.parentElement;
       }
-      // v6 r-low: the warn tint at 6% at the top, fading to transparent.
-      const surfaces = [base, over([255, 176, 32, 0.06], base)];
+      // v6 r-low: the warn tint at 6% at the top, fading to transparent. Read from the rendered card, so the colours are those of the current theme.
+      const tint = rgba(getComputedStyle(el.closest("[data-approval-card]")!).backgroundImage.match(/rgba?\([^)]+\)/)?.[0] ?? "");
+      if (!tint) throw new Error("the approval card has no gradient to measure against");
+      const surfaces = [base, over(tint, base)];
       const style = getComputedStyle(el);
       const fill = rgba(style.backgroundColor);
       const border = rgba(style.borderTopColor);
@@ -87,21 +89,26 @@ async function expectControlContrast(page: Page, step: string) {
       // Tailwind lists its (zero-width) ring-offset shadows first: the drawn one is the shadow with a spread of at least 1px.
       const shadow = [...style.boxShadow.matchAll(/(rgba?\([^)]+\))\s+0px 0px 0px (\d+)px(\s+inset)?/g)].find((m) => Number(m[2]) >= 1) ?? null;
       const inset = shadow?.[3] !== undefined;
-      const indicator = shadow ? (inset ? rgba(shadow[1]!) : border) : null;
+      const indicator = shadow ? rgba(shadow[1]!) : null;
+      // The shadow against what it touches: the control's own fill (inset) or the card behind it (the 1px outer edge).
       const focus = !indicator ? 0 : inset
         ? Math.min(...surfaces.map((s) => { const f = over(fill ?? [0, 0, 0, 0], s); return ratio(over(indicator, f), f); }))
         : Math.min(...surfaces.map((s) => ratio(over(indicator, s), s)));
+      // An edge-style focus also turns the border to the ring: that border against the button's own fill.
+      const focusBorder = !shadow || inset || !border || !fill ? Infinity : Math.min(...surfaces.map((s) => { const f = over(fill, s); return ratio(over(border, f), f); }));
       return {
         name: el.textContent,
         filledLabel,
         boundary: Math.max(0, ...edges.map((edge) => Math.min(...surfaces.map((s) => ratio(over(edge, s), s))))),
         focus,
+        focusBorder,
         outline: style.outlineColor,
       };
     });
     expect(Math.max(result.boundary, result.filledLabel >= 4.5 ? 3 : 0), `boundary of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
     expect(result.outline, `outline of "${result.name}" stays transparent at: ${step}`).toBe("rgba(0, 0, 0, 0)");
     expect(result.focus, `focus indicator of "${result.name}" at: ${step}`).toBeGreaterThanOrEqual(3);
+    expect(result.focusBorder, `focus border of "${result.name}" vs its own fill at: ${step}`).toBeGreaterThanOrEqual(3);
   }
 }
 

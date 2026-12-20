@@ -447,6 +447,12 @@ for (const theme of SCHEMES) {
     await folder.evaluate((el) => el.setAttribute("aria-disabled", "true"));
     await expect(folder).toHaveCSS("color", MUTED[theme]);
     await expectInset(page, theme, folder, "disabled folder", "32px");
+    // The provider mark of a disabled model chip drops its cyan tint and takes the chip's muted colour.
+    const model = page.locator('button[data-chip="model"]');
+    await model.evaluate((el) => el.setAttribute("aria-disabled", "true"));
+    const mark = model.locator("[data-letter]");
+    await expect(mark).toHaveCSS("background-color", TRANSPARENT);
+    await expect(mark).toHaveCSS("color", MUTED[theme]);
   });
 
   test(`${theme}: Home cards draw the ring on their own border, and a disabled card keeps it at full strength`, async ({ page }) => {
@@ -524,4 +530,21 @@ test("forced colours: Copy, a chip, a card, an icon button and an open-task row 
     await expect(control, name).toHaveCSS("outline-width", "2px");
     await expect(control, name).not.toHaveCSS("outline-color", TRANSPARENT);
   }
+  // A row sits in an overflow-hidden list: its outline is drawn inside the row (-2px), or the list would clip it.
+  await expect(page.locator("[data-open-task]").first()).toHaveCSS("outline-offset", "-2px");
 });
+
+test("forced colours: a lone closed row draws its outline inside the row, so the list cannot clip it", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await taskWith(page, "light");
+  await page.locator('[data-task-action="close"]').click();
+  await page.locator('[data-rail="home"]').click();
+  const row = page.locator("[data-closed-task]");
+  await expect(row).toHaveCount(1);
+  await tabTo(page, row);
+  await expect(row).toHaveCSS("outline-style", "solid");
+  await expect(row).toHaveCSS("outline-width", "2px");
+  await expect(row).toHaveCSS("outline-offset", "-2px");
+  await expect(row).not.toHaveCSS("outline-color", TRANSPARENT);
+});
+
