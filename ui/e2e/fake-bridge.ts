@@ -55,6 +55,8 @@ type Options = {
   firstRun?: boolean;
   /** Not the first launch, but the host can save preferences (the snapshot carries `preferences.first_run: false`). */
   savedPreferences?: boolean;
+  /** The saved theme preference the snapshot carries (null = follow the OS, which the app resolves to dark by default). */
+  theme?: "light" | "dark";
   /** The model catalog lists subscription services (Claude Code, ChatGPT, Grok) and API-key ones (Anthropic, OpenAI). */
   catalog?: boolean;
   /** An explicit model catalog for the snapshot (the first one is the default); wins over `catalog`. */
@@ -77,7 +79,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
   const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, managed: [], hold: false, release: () => {},
@@ -97,7 +99,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
   /** Every snapshot carries the current bots once the host has a bot store. */
   const frame = (value: object) => JSON.stringify(bots ? { ...value, bots } : value);
-  const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: null, text_size: null, notifications, model_reset: false, first_run: first });
+  const preferences = (first: boolean) => ({ language, sandbox: null, model: null, theme: theme ?? null, text_size: null, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
