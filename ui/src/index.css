@@ -41,26 +41,32 @@ body {
   }
 }
 
-/* Every control shows a focus ring even when its own classes forget to. Components with a tighter box override the offset. */
+/* Every control shows a focus ring even when its own classes forget to. Components with a tighter box override the offset.
+   --ring (not --accent): the cyan fill is 1.8:1 on white, the Light ring is 3:1 on every surface. */
 :focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
 }
 
-[role="tab"]:focus-visible {
+/* Tabs (#375 T3): selected = 2px ring underline (the tab's own bottom border, flush with the header line); keyboard focus
+   = a small ring around the label, inside the tab box (a scroll strip would clip an outside ring) so it never touches the
+   underline. The transparent outline is what forced-colors mode repaints (box-shadow is dropped there). */
+[role="tab"]:is(.page-tab, .task-tab) {
+  position: relative;
+}
+
+[role="tab"]:is(.page-tab, .task-tab):focus-visible {
+  outline: 2px solid transparent;
   outline-offset: -2px;
 }
 
-/* Page tabs: a rounded ring outside the box so it never covers the selected underline. */
-[role="tab"].page-tab:focus-visible {
-  border-radius: 6px 6px 0 0;
-  outline-offset: 1px;
-}
-
-/* Task tabs (header): the 2px underline is the tab's own bottom border, flush with the header line. The ring sits just
-   above it, inside the tab box (a scroll strip would clip an outside ring), so the two cues stay separate. */
-[role="tab"].task-tab:focus-visible {
-  outline-offset: -4px;
+[role="tab"]:is(.page-tab, .task-tab):focus-visible::before {
+  content: "";
+  position: absolute;
+  inset: 6px 4px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 2px hsl(var(--ring));
+  pointer-events: none;
 }
 
 /* #376: after a mouse, pen or touch press the chat log and the tabs show no focus ring (WKWebView draws one on click and
@@ -69,6 +75,10 @@ body {
 @media not (forced-colors: active) {
   html[data-input="pointer"] :is([role="log"], [role="tab"]):focus-visible {
     outline: none;
+  }
+
+  html[data-input="pointer"] [role="tab"]:focus-visible::before {
+    box-shadow: none;
   }
 }
 

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
 // #376: a mouse click never leaves a focus ring on the chat log or on a task tab; a key press brings it back. WebKit (the
@@ -17,6 +17,8 @@ async function openTask(page: Page) {
 
 const pointerPress = (page: Page) => page.evaluate(() => document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
 const modality = (page: Page) => expect(page.locator("html"));
+// The tab's visible ring (#375 T3) is an inset box-shadow on its ::before; the outline itself is transparent for forced colors.
+const tabRing = (tab: Locator) => tab.evaluate((el) => getComputedStyle(el, "::before").boxShadow);
 
 test("the chat log shows its ring for the keyboard, not after a pointer press, and the ring returns on a key", async ({ page }) => {
   await openTask(page);
@@ -46,14 +48,17 @@ test("a keyboard-focused task tab loses its ring after a pointer press and gets 
   await page.keyboard.press("ArrowRight");
   await expect(tab).toBeFocused();
   await expect(tab).not.toHaveCSS("outline-style", "none");
+  await expect.poll(() => tabRing(tab)).toContain("inset");
 
   await pointerPress(page);
   await expect(tab).toBeFocused();
   await expect(tab).toHaveCSS("outline-style", "none");
+  await expect.poll(() => tabRing(tab)).toBe("none");
 
   await page.keyboard.press("ArrowLeft");
   await modality(page).toHaveAttribute("data-input", "keyboard");
   await expect(tab).not.toHaveCSS("outline-style", "none");
+  await expect.poll(() => tabRing(tab)).toContain("inset");
 });
 
 test("a real mouse click on the chat log draws no ring", async ({ page }) => {
