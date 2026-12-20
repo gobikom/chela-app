@@ -10,10 +10,15 @@ const KEYS: Record<SafetyChoice, { title: string; desc: string }> = {
 
 const NOTE = "mt-2 text-sm text-muted";
 
-/** True only where the sandbox really limits changes to the task folder: not for Full access, not when the level is unknown. */
-function Boundary() {
+const BOUNDARY: Record<SafetyChoice, string> = {
+  "read-only": "settings.never_outside_read_only",
+  "workspace-write": "settings.never_outside",
+};
+
+/** chela's boundary for the chosen level. Only the two offered levels have one: never Full access, never an unknown level. */
+function Boundary({ level }: { level: SafetyChoice }) {
   const { t } = useTranslation();
-  return <p data-safety-boundary className="mt-3 rounded-xl bg-card px-3.5 py-2.5 text-13 text-text2">{t("settings.never_outside")}</p>;
+  return <p data-safety-boundary className="mt-3 rounded-xl bg-card px-3.5 py-2.5 text-13 text-text2">{t(BOUNDARY[level])}</p>;
 }
 
 /** The one Safety line of the single-task page: what this task started with, read-only. */
@@ -27,7 +32,7 @@ function Fixed() {
       <>
         <p className="text-sm">{t("newtask.safety", { level: t(`safety.short.${sandbox}`) })}</p>
         <p className={NOTE}>{t("safety.single_task")}</p>
-        {confined && sandbox !== "danger-full-access" && <Boundary />}
+        {confined && (sandbox === "read-only" || sandbox === "workspace-write") && <Boundary level={sandbox} />}
       </>
     );
 }
@@ -79,7 +84,7 @@ export function SafetyChoiceSection() {
         })}
       </div>
       <p className={NOTE}>{t("settings.safety_hint")}</p>
-      <Boundary />
+      <Boundary level={preset} />
     </>
   );
 }

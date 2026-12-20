@@ -131,6 +131,55 @@ it("Settings Safety: two radio cards, Recommended preselected, described, hint, 
   expect(within(group).getByRole("radio", { name: "Read only" })).toBeChecked();
 });
 
+const boundary = () => document.querySelector("[data-safety-boundary]") as HTMLElement;
+
+it("Settings Safety: the info box follows the selected level, never mentions Full access (#406)", async () => {
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame(snapshot({ sandbox_choice: true })));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "Safety" }));
+  const group = screen.getByRole("radiogroup", { name: "Safety" });
+  expect(boundary()).toHaveTextContent(en["settings.never_outside"]);
+  await u.click(within(group).getByRole("radio", { name: "Read only" }));
+  expect(boundary()).toHaveTextContent(en["settings.never_outside_read_only"]);
+  expect(boundary()).not.toHaveTextContent(en["settings.never_outside"]);
+  expect(boundary()).toHaveTextContent(/read files/);
+  expect(boundary()).not.toHaveTextContent(/full access/i);
+  await u.click(within(group).getByRole("radio", { name: "Edit inside the work folder Recommended" }));
+  expect(boundary()).toHaveTextContent(en["settings.never_outside"]);
+  expect(boundary()).not.toHaveTextContent(/full access/i);
+});
+
+it("Settings Safety (Thai): the info box follows the selected level (#406)", async () => {
+  const { open, management } = managed();
+  render(<ManagedApp token="fixture" open={open} />);
+  act(() => management().frame(snapshot({ sandbox_choice: true })));
+  await act(async () => { await i18n.changeLanguage("th"); });
+  const u = user();
+  await u.click(screen.getByRole("button", { name: th["settings.title"] }));
+  await u.click(screen.getByRole("tab", { name: th["settings.tab.safety"] }));
+  expect(boundary()).toHaveTextContent(th["settings.never_outside"]);
+  await u.click(screen.getByRole("radio", { name: th["safety.read_only"] }));
+  expect(boundary()).toHaveTextContent(th["settings.never_outside_read_only"]);
+  expect(boundary()).not.toHaveTextContent(th["settings.never_outside"]);
+});
+
+it("the single-task page shows the read-only boundary for a read-only task, and none for Full access (#406)", async () => {
+  const sockets: FixtureSocket[] = [];
+  const open = () => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; };
+  render(<App token="tok" open={open} />);
+  act(() => sockets[0]!.onopen?.());
+  act(() => sockets[0]!.frame({ type: "task_info", folder: "/srv/work", sandbox: "read-only", confined: true }));
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "Settings" }));
+  await u.click(screen.getByRole("tab", { name: "Safety" }));
+  expect(boundary()).toHaveTextContent(en["settings.never_outside_read_only"]);
+  act(() => sockets[0]!.frame({ type: "task_info", folder: "/srv/work", sandbox: "danger-full-access", confined: true }));
+  expect(boundary()).toBeNull();
+});
+
 it("Settings Safety says it is unavailable, with no radios, when the host has no choice", async () => {
   const { open, management } = managed();
   render(<ManagedApp token="fixture" open={open} />);
