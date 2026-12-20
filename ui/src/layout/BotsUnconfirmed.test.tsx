@@ -352,3 +352,26 @@ it.each(denied)("#393: a denied New (%s) clears, shows the failure, and never st
   await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
   expect(screen.getByRole("button", { name: "Remove bot" })).not.toHaveAttribute("aria-disabled");
 });
+
+it("#393: a retried New whose link dropped, and whose reconnect snapshot still shows the denied attempt's row at the same revision, is not a success", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const create = vi.fn();
+  const rev = "0000000000000001" as never;
+  const view = render(<ManagedDeck {...base({ saveBots, create, botsRevision: rev })} />, safe);
+  const list = await createNew(user, view, saveBots, create);
+  // The first attempt was denied, but the host kept the row in memory.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "denied", bots: list })} />);
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, bots: list })} />); // the next send clears the outcome
+  await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), "2");
+  await user.click(within(dialog()).getByRole("button", { name: "Create and start first task" }));
+  expect(saveBots).toHaveBeenCalledTimes(2);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, savingBots: true, bots: list })} />);
+  // The link dropped before the retry reached the host: the reconnect snapshot is the old row, same revision.
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, bots: list })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, create, botsRevision: rev, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, bots: list })} />);
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  expect(create).not.toHaveBeenCalled();
+  expect(screen.queryByText(en["bots.saved_later"])).toBeNull();
+});

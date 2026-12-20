@@ -630,7 +630,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined };
-  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
+  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -677,6 +677,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     // #369: a refused (stale) write is dropped and said so, never resent.
     const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
     const fail = () => { if (pending.kind === "remove") setRemoveNotice(key); else setBotFormError(key); };
+    // A retry's id was already listed before it was sent: only a changed revision and a stored entry matching the retry show it landed.
+    const proven = (listed: Bot | undefined) => listed !== undefined
+      && (pending.kind !== "new" || !pending.retry || (botsRevision !== pending.base && sameBot(listed, pending.bot)));
     // #393: the link dropped before the result. Not a failure yet: the first snapshot after it shows whether the write landed.
     if (botsOutcome === "unknown") {
       if (botsUnknownAt === undefined || snapshotSeq <= botsUnknownAt || bots === null) {
@@ -684,7 +687,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         else if (!pending.detached) setBotFormError("bots.unconfirmed");
         return;
       }
-      const landed = pending.kind === "new" ? bots.some((bot) => bot.id === pending.bot.id)
+      const landed = pending.kind === "new" ? proven(bots.find((bot) => bot.id === pending.bot.id))
         : pending.kind === "remove" ? !bots.some((bot) => bot.id === pending.removed)
         : sameBot(bots.find((bot) => bot.id === pending.target.id), pending.target);
       if (pending.kind !== "new" || !landed) {
@@ -697,9 +700,9 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       }
       setBotFormError(null);
     }
-    // A refused New (stale, or denied: the host may still hold it in memory after a failed disk write) never starts setup, even if
-    // a later list shows the bot. It settles at once, whatever the link did, with no snapshot to wait for.
-    if (pending.kind === "new" && (botsOutcome === "stale" || botsOutcome === "denied")) {
+    // Every explicit rejection of a New (stale, denied, busy, invalid, offline...) is settled before any list is looked at: the host
+    // may still hold the bot in memory (after a failed disk write, or a first attempt), and a listed id is no sign this write landed. It settles at once, whatever the link did, with no snapshot to wait for.
+    if (pending.kind === "new" && botsOutcome !== null && botsOutcome !== "accepted" && botsOutcome !== "unknown") {
       setBotPending(null);
       if (pending.detached) setHomeError(key); else setBotFormError(key);
       return;
@@ -714,9 +717,12 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
       const authoritative = (botsUnknownAt !== undefined && snapshotSeq > botsUnknownAt)
         || (botsRevision != null && pending.base != null && botsRevision !== pending.base);
       if (pending.detached) {
-        if (bots?.some((bot) => bot.id === pending.bot.id)) { setBotPending(null); setHomeError("bots.saved_later"); }
-        else if (botsOutcome !== null && botsOutcome !== "accepted") { setBotPending(null); if (botsOutcome === "stale") setHomeError("bots.stale"); }
-        else if (botsOutcome === "accepted" && authoritative) setBotPending(null); // gone again (another lease): nothing to start
+        const listed = bots?.find((bot) => bot.id === pending.bot.id);
+        if (proven(listed)) { setBotPending(null); setHomeError("bots.saved_later"); }
+        else if (botsOutcome === "accepted" && (authoritative || listed !== undefined)) setBotPending(null); // gone again, or not changed by this retry: nothing to start
+      } else if (bots?.some((bot) => bot.id === pending.bot.id) && !proven(bots.find((bot) => bot.id === pending.bot.id))) {
+        // A retry whose snapshot shows only the earlier attempt's row: not saved. Before its answer there is nothing to judge yet.
+        if (botsOutcome !== null) { setBotPending(null); setBotFormError("bots.save_failed"); }
       } else if (bots?.some((bot) => bot.id === pending.bot.id)) {
         setBotPending(null);
         // Setup runs for the bot as the authoritative list has it (another client may have changed its folder), never the submission.
@@ -725,9 +731,6 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         setBotForm(null);
         // The bot is saved but the task could not start now (two tasks open, offline): Home says so.
         if (!started) setHomeError("home.not_started");
-      } else if (botsOutcome !== null && botsOutcome !== "accepted") {
-        setBotPending(null);
-        fail();
       } else if (botsOutcome === "accepted" && authoritative) { setBotPending(null); setBotFormError("bots.setup_gone"); } // gone again (another lease): no setup, said inline
       return;
     }
@@ -767,7 +770,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     // Kept as answers until launch: the prompt is built then, with the name and emoji the snapshot lists.
     const answers: BotAnswers = { name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language };
     writeBots(bots.some((listed) => listed.id === id) ? bots.map((listed) => (listed.id === id ? bot : listed)) : [...bots, bot],
-      { kind: "new", bot, answers, base: botsRevision }, botsRevision, setBotFormError);
+      { kind: "new", bot, answers, base: botsRevision, retry: bots.some((listed) => listed.id === id) }, botsRevision, setBotFormError);
   };
   // `base`: the revision the Remove confirmation opened on, so a list that moved meanwhile is refused (#397).
   const removeBot = (id: string, base: Revision | null | undefined) => {

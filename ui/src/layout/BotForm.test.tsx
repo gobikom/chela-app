@@ -600,3 +600,21 @@ it("#393: retrying a denied New whose kept copy fills the last slot is allowed",
   expect(sent("bots")).toHaveLength(2);
   expect(sent("bots")[1]!.bots as unknown[]).toHaveLength(6);
 });
+
+it.each(["busy", "invalid"])("#393: a retried New rejected as %s keeps the draft open and starts no setup, even though the first attempt's copy is listed", async (reason) => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [] });
+  await fillNew(user);
+  await user.click(send());
+  const first = (sent("bots")[0]!.bots as { id: string }[])[0]!;
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "denied" }));
+  expect(await within(dialog()).findByText(en["bots.save_failed"])).toBeVisible();
+  listAt(management, [first], R2); // the host kept it in memory
+  await user.type(field("Work folder"), "2");
+  await user.click(send());
+  expect(sent("bots")).toHaveLength(2);
+  act(() => management.frame({ type: "rejected", reason }));
+  await waitFor(() => expect(within(dialog()).getByRole("textbox", { name: "Work folder" })).toHaveValue("~/Accounts-20262"));
+  expect(dialog()).toBeVisible();
+  expect(sent("create")).toHaveLength(0);
+});
