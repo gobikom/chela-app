@@ -48,6 +48,7 @@ type BotTarget = { folder: string; sandbox: "workspace-write"; model: string | n
 const targetOf = (bot: Bot): BotTarget => ({ folder: bot.folder, sandbox: "workspace-write", model: bot.model, botId: bot.id });
 /** A task that has not reported yet cannot be asked for a preview (its rows are not listed either). */
 const noPreview = () => {};
+const sameBot = (a: Bot | undefined, b: Bot) => a !== undefined && a.name === b.name && a.emoji === b.emoji && a.folder === b.folder && a.model === b.model;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
 
 /** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
@@ -240,6 +241,8 @@ type Props = {
   botsOutcome?: BotsOutcome | null;
   /** The revision of the snapshot `bots` came from: the `base` of a write built from it (#369). */
   botsRevision?: Revision | null;
+  /** Counts snapshot frames; a bots save that ended `unknown` is settled by the next one (#393). */
+  snapshotSeq?: number;
   /** Sends the full bot list (replace) fenced by `base`. Anything but "sent" means nothing went out. */
   saveBots?: (bots: Bot[], base: Revision | null | undefined) => SaveResult;
   close: (task: TaskId) => void;
@@ -253,7 +256,7 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
@@ -623,7 +626,8 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
   type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined };
-  type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean } | { kind: "edit"; detached?: boolean } | { kind: "remove" };
+  // `unconfirmedAt`: the snapshot count when an `unknown` outcome was seen; the next snapshot settles it (#393).
+  type Pending = { kind: "new"; bot: Bot; prompt: string; detached?: boolean; unconfirmedAt?: number } | { kind: "edit"; target: Bot; detached?: boolean; unconfirmedAt?: number } | { kind: "remove"; removed: string; unconfirmedAt?: number };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -658,14 +662,36 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (botForm?.mode !== "edit" || bots === null || bots.some((bot) => bot.id === botForm.id)) return;
     // The edit target went away: the form closes, and a save still on its way is detached like a closed form's (#369).
     setBotForm(null);
+    setHomeError("bots.edit_gone");
     setBotPending((now) => (now?.kind === "edit" ? { ...now, detached: true } : now));
   }, [bots, botForm]);
   useEffect(() => {
     const pending = botPending;
     if (pending === null || savingBots) return;
     // #369: a refused (stale) write is dropped and said so, never resent.
-    const key = botsOutcome === "stale" ? "bots.stale" : "bots.save_failed";
+    const key = botsOutcome === "stale" ? "bots.stale" : botsOutcome === "busy" ? "tabs.reason.busy" : "bots.save_failed";
     const fail = () => { if (pending.kind === "remove") setHomeError(key); else setBotFormError(key); };
+    // #393: the link dropped before the result. Not a failure yet: the next snapshot shows whether the write landed.
+    if (botsOutcome === "unknown" && pending.unconfirmedAt === undefined) {
+      setBotPending({ ...pending, unconfirmedAt: snapshotSeq });
+      if (pending.kind === "remove") setHomeError("bots.unconfirmed");
+      else if (!pending.detached) setBotFormError("bots.unconfirmed");
+      return;
+    }
+    if (pending.unconfirmedAt !== undefined) {
+      if (snapshotSeq <= pending.unconfirmedAt || bots === null) return;
+      const landed = pending.kind === "new" ? bots.some((bot) => bot.id === pending.bot.id)
+        : pending.kind === "remove" ? !bots.some((bot) => bot.id === pending.removed)
+        : sameBot(bots.find((bot) => bot.id === pending.target.id), pending.target);
+      if (pending.kind !== "new") {
+        setBotPending(null);
+        if (pending.kind === "remove") setHomeError(landed ? null : "bots.save_failed");
+        else if (!pending.detached) { if (landed) { setBotFormError(null); setBotForm(null); } else setBotFormError("bots.save_failed"); }
+        return;
+      }
+      if (!landed) { setBotPending(null); if (!pending.detached) setBotFormError("bots.save_failed"); return; }
+      setBotFormError(null);
+    }
     if (pending.kind === "new") {
       if (pending.detached) {
         if (bots?.some((bot) => bot.id === pending.bot.id)) { setBotPending(null); setHomeError("bots.saved_later"); }
@@ -689,10 +715,11 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
     else if (botsOutcome !== "accepted") fail();
     else if (pending.kind === "edit") setBotForm(null);
-  }, [botPending, bots, botsOutcome, savingBots]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [botPending, bots, botsOutcome, savingBots, snapshotSeq]); // eslint-disable-line react-hooks/exhaustive-deps
   const writeBots = (next: Bot[], pending: Pending, base: Revision | null | undefined, onFail: (key: string) => void) => {
     const sent = saveBots?.(next, base);
-    if (sent !== "sent") { onFail("bots.save_failed"); return; }
+    // A busy or offline refusal says so; only a real failure says the save failed (#391).
+    if (sent !== "sent") { onFail(sent === "busy" ? "tabs.reason.busy" : sent === "offline" ? "tabs.reason.offline" : "bots.save_failed"); return; }
     setBotPending(pending);
   };
   const submitBot = (draft: BotDraft) => {
@@ -700,19 +727,26 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
     setBotFormError(null);
     if (botForm?.mode === "edit") {
       const id = botForm.id;
-      writeBots(bots.map((bot) => (bot.id === id ? { ...bot, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model } : bot)),
-        { kind: "edit" }, botForm.revision, setBotFormError);
+      const stored = bots.find((bot) => bot.id === id);
+      if (!stored) return;
+      const next = { ...stored, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
+      // Nothing changed: no command, the form just closes (#389).
+      if (sameBot(stored, next)) { setBotForm(null); return; }
+      writeBots(bots.map((bot) => (bot.id === id ? next : bot)), { kind: "edit", target: next }, botForm.revision, setBotFormError);
       return;
     }
     const bot: Bot = { id: newBotId(), name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
     const prompt = buildBotSetupPrompt({ name: draft.name, emoji: draft.emoji, role: draft.role, personality: draft.personality, rules: draft.rules, callMe: draft.callMe, language: draft.language });
     writeBots([...bots, bot], { kind: "new", bot, prompt }, botsRevision, setBotFormError);
   };
-  const removeBot = (id: string) => {
+  // `base`: the revision the Remove confirmation opened on, so a list that moved meanwhile is refused (#397).
+  const removeBot = (id: string, base: Revision | null | undefined) => {
     if (bots === null) return;
-    setHomeError(null);
-    writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove" }, botsRevision, setHomeError);
+    setHomeError(removeBlocked);
+    if (removeBlocked !== null) return;
+    writeBots(bots.filter((bot) => bot.id !== id), { kind: "remove", removed: id }, base, setHomeError);
   };
+  const removeBlocked = !connected ? "tabs.reason.offline" : busy ? "tabs.reason.busy" : null;
   const editing = botForm?.mode === "edit" ? bots?.find((bot) => bot.id === botForm.id) : undefined;
   const botBlocked = !connected ? "tabs.reason.offline" : inFlight || saving ? "tabs.reason.busy"
     : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT ? "bots.limit" : null;
@@ -987,7 +1021,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
-          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => openBotForm({ mode: "edit", id, revision: botsRevision })} onRemoveBot={removeBot}
+          onNewBot={() => openBotForm({ mode: "pick" })} onEditBot={(id) => openBotForm({ mode: "edit", id, revision: botsRevision })} onRemoveBot={removeBot} botsRevision={botsRevision} removeBlocked={removeBlocked}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}

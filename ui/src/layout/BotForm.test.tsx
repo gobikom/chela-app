@@ -469,3 +469,61 @@ it("#366: a folder dialog answering after the form unmounted creates nothing", a
   await act(async () => { resolve("/Users/a/Accounts"); });
   expect(onSubmit).not.toHaveBeenCalled();
 });
+
+const savedName = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), name);
+};
+
+it("#389: an edit sends an untouched folder byte-identical, even when it carries padding", async () => {
+  const user = userEvent.setup();
+  const padded = { ...BOT, folder: `${BOT.folder} ` };
+  const { sent } = managedBots({ bots: [padded] });
+  await openEdit(user);
+  await savedName(user, "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(1);
+  expect((sent("bots")[0]!.bots as { folder: string }[])[0]!.folder).toBe(padded.folder);
+});
+
+it("#389: a folder the person did change is trimmed, and the untouched name stays as stored", async () => {
+  const user = userEvent.setup();
+  const padded = { ...BOT, folder: `${BOT.folder} ` };
+  const { sent } = managedBots({ bots: [padded] });
+  await openEdit(user);
+  await user.clear(field("Work folder"));
+  await user.type(field("Work folder"), "/Users/somchai/Other ");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(1);
+  expect(sent("bots")[0]!.bots).toEqual([{ ...BOT, folder: "/Users/somchai/Other" }]);
+});
+
+it("#389: Save with nothing changed sends no command and closes the form", async () => {
+  const user = userEvent.setup();
+  const { sent } = managedBots({ bots: [BOT] });
+  await openEdit(user);
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(0);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("#391: a wire busy answer to an edit says busy, never that the save failed", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT] });
+  await openEdit(user);
+  await savedName(user, "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(1);
+  act(() => management.frame({ type: "rejected", reason: "busy" }));
+  expect(await within(dialog()).findByText(en["tabs.reason.busy"])).toBeVisible();
+  expect(screen.queryByText(en["bots.save_failed"])).toBeNull();
+});
+
+it("#402: when the bot being edited disappears, Home says why the form closed", async () => {
+  const user = userEvent.setup();
+  const { management } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  listAt(management, [BOT_TWO], R2);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(await screen.findByText(en["bots.edit_gone"])).toBeVisible();
+});

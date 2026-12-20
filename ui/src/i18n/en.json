@@ -702,6 +702,8 @@
   "bots.limit": "You can keep up to 6 bots. Remove one to add another.",
   "bots.folder_too_long": "That folder's path is too long. Choose a shorter one.",
   "bots.saved_later": "The bot was saved. Start it from its card on Home.",
+  "bots.edit_gone": "This bot is no longer in your list, so its edit was closed.",
+  "bots.unconfirmed": "Couldn't confirm the bot was saved. chela app will check when it reconnects.",
   "bots.preset_title": "Create a bot",
   "bots.preset_subtitle": "Pick the one closest to your work. You can change the name, rules and personality next.",
   "bots.back": "Back",
