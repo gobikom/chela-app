@@ -75,8 +75,6 @@ export type ManagementState = {
   botsUnknownAt?: number;
   /** The same for a preferences save: captured before the snapshot published with a wire `unknown` advances `snapshotSeq` (#393). */
   preferencesUnknownAt?: number;
-  /** The `snapshotSeq` at the latest link drop; the first snapshot after it comes from the new link (#395). */
-  linkDropSeq?: number;
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
@@ -181,7 +179,6 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       // The unknown is as of the snapshots seen so far; the reconnect's first one settles it (#393).
       ...(unsnapshotted && { botsUnknownAt: state.snapshotSeq ?? 0 }),
       ...(prefsUnknown && { preferencesUnknownAt: state.snapshotSeq ?? 0 }),
-      linkDropSeq: state.snapshotSeq ?? 0,
     };
     if (attempts >= MAX_ATTEMPTS) {
       publish({ status: "failed", ...closed });

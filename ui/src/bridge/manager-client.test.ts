@@ -816,13 +816,13 @@ it("#393: sending a new bots write clears the previous write's unknown marker", 
   manager.close();
 });
 
-// ---- #395/#393: the same markers for a preferences save, plus where the last link drop happened ----
+// ---- #393: the same marker for a preferences save ----
 
 it("#393: a link drop while a preferences save is unanswered records the snapshot count it happened at", () => {
   const { manager, socket, update } = fenced();
   expect(manager.savePreferences(CHOICE, at(1))).toBe("sent");
   socket.close();
-  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferenceOutcome: "unknown", snapshotSeq: 1, preferencesUnknownAt: 1, linkDropSeq: 1 }));
+  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferenceOutcome: "unknown", snapshotSeq: 1, preferencesUnknownAt: 1 }));
   manager.close();
 });
 
@@ -844,13 +844,5 @@ it("#393: sending a new preferences write clears the previous unknown marker", (
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ preferencesUnknownAt: 1 }));
   expect(manager.savePreferences(CHOICE, at(2))).toBe("sent");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ saving: true, preferenceOutcome: null, preferencesUnknownAt: undefined }));
-  manager.close();
-});
-
-it("#395: a drop with no write in flight still records the snapshot count it happened at", () => {
-  const { manager, socket, update } = fenced();
-  socket.close();
-  expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ linkDropSeq: 1 }));
-  expect(update).not.toHaveBeenLastCalledWith(expect.objectContaining({ preferencesUnknownAt: expect.anything() }));
   manager.close();
 });

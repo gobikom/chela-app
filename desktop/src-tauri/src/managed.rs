@@ -80,17 +80,22 @@ struct Session {
 
 impl Session {
     fn record(&self) -> Record {
+        self.record_with(&self.preferences)
+    }
+
+    /// The record as it would be with `preferences` in place of the session's, so a change can be
+    /// written before memory takes it.
+    fn record_with(&self, preferences: &Preferences) -> Record {
         Record {
-            language: self.preferences.language,
-            sandbox: self.preferences.sandbox,
-            model: self
-                .preferences
+            language: preferences.language,
+            sandbox: preferences.sandbox,
+            model: preferences
                 .model
                 .as_ref()
                 .map(|m| m.as_str().to_owned()),
-            theme: self.preferences.theme,
-            text_size: self.preferences.text_size,
-            notifications: self.preferences.notifications,
+            theme: preferences.theme,
+            text_size: preferences.text_size,
+            notifications: preferences.notifications,
             recent_folders: self.recent.iter().cloned().collect(),
             bots: self.bots.clone(),
         }
@@ -193,9 +198,11 @@ fn restore(
 pub(crate) enum Save {
     /// In memory and on disk.
     Written,
-    /// In memory for this session only: the disk write failed.
+    /// In memory for this session only: the disk write failed. Only bots still end this way;
+    /// a failed preferences write changes nothing (`Refused`, #395).
     MemoryOnly,
-    /// Nothing changed: the defence-in-depth check refused it, or there is no store.
+    /// Nothing changed: the defence-in-depth check refused it, there is no store, or (preferences
+    /// only, #395) the disk write failed, so memory and revision are what they were.
     Refused,
     /// Nothing changed: the write was built from an older revision (#369).
     Stale,
@@ -256,7 +263,12 @@ impl Managed {
         else {
             return false;
         };
-        match store.save(&record) {
+        Self::write(&store, &record)
+    }
+
+    /// One disk write; a failure is the one fixed log line.
+    fn write(store: &PreferencesStore, record: &Record) -> bool {
+        match store.save(record) {
             Ok(()) => true,
             Err(error) => {
                 crate::stop_log::warning(preferences::save_failed(error).into());
@@ -372,12 +384,14 @@ impl Managed {
     }
 
     /// Applies a checked `preferences` command (plan AC7): the carrier's checks again (defence in
-    /// depth), then memory, then the disk. A failed write keeps the new values for this session.
-    /// The caller publishes. Logs are fixed text, never a value. Always writes, even when the
-    /// values are unchanged: the first-run overlay's "Get started" / "Skip" send the current
-    /// values to create the file (plan item 7, D3). Any save that passes the checks ends the first
-    /// run for this session, even one whose write fails (memory keeps what the user chose, plan
-    /// Q6); the file is still missing then, so the next launch asks again.
+    /// depth), then the disk, then memory. Memory and the revision take the new values only after
+    /// the write succeeded, so no snapshot can ever carry a value the host did not save; a failed
+    /// write changes nothing and ends `Refused` (#395). The caller publishes. Logs are fixed text,
+    /// never a value. Always writes, even when the values are unchanged: the first-run overlay's
+    /// "Get started" / "Skip" send the current values to create the file (plan item 7, D3). Only a
+    /// save that was written ends the first run: after a failed write the file is still missing,
+    /// so the snapshot still says first run and the next launch asks again (the UI closes its
+    /// overlay for the session on its own).
     ///
     /// Applies only if `base` equals the current preferences revision, compared under the saving
     /// lock that every change of the fields takes (#369); otherwise nothing changes (`Stale`).
@@ -395,7 +409,7 @@ impl Managed {
         // Before the compare, never after it: a write that waited behind another change must see
         // that change's revision.
         let _saving = self.lock_saving();
-        {
+        let prepared = {
             let mut session = self.session();
             let Some(session) = session.as_mut().filter(|s| s.store.is_some()) else {
                 return Save::Refused;
@@ -421,7 +435,7 @@ impl Managed {
             let model_reset = session.preferences.model_reset
                 && model.is_none()
                 && session.preferences.model.is_none();
-            session.preferences = Preferences {
+            let next = Preferences {
                 language,
                 sandbox,
                 model,
@@ -431,13 +445,21 @@ impl Managed {
                 model_reset,
                 first_run: false,
             };
+            (session.store.clone(), session.record_with(&next), next)
+        };
+        let (Some(store), record, next) = prepared else {
+            return Save::Refused;
+        };
+        // Disk first, outside the session lock. Every change of the record's fields takes the
+        // saving lock, so the record cannot go out of date before it is committed below.
+        if !Self::write(&store, &record) {
+            return Save::Refused;
+        }
+        if let Some(session) = self.session().as_mut() {
+            session.preferences = next;
             session.preferences_revision += 1;
         }
-        if self.save_locked() {
-            Save::Written
-        } else {
-            Save::MemoryOnly
-        }
+        Save::Written
     }
 
     /// Replaces the stored bots (#356) and saves. Every entry is re-checked (defence in depth after
@@ -522,8 +544,8 @@ impl Managed {
     }
 
     /// `TaskCommand::Preferences` on the acting thread: apply, publish what memory now holds, and
-    /// map the outcome. A failed disk write is `Denied`, but memory and the snapshot keep the new
-    /// values, so the UI and the desktop agree for this session (plan Q6).
+    /// map the outcome. A failed disk write is `Denied` and changed nothing (#395): memory and the
+    /// snapshot keep the saved values, so what the UI shows is what is on disk.
     #[allow(clippy::too_many_arguments)] // The six fields of the full preferences command, plus life and base.
     pub(crate) fn apply_preferences(
         &self,

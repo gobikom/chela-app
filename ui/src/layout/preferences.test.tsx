@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Preferences, Revision } from "../bridge/management";
@@ -115,9 +115,8 @@ it("applies the Theme radio immediately, sends the full save, and goes back to t
   snapshot(NONE);
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // a stale snapshot never overrides a pending edit
   answer(management, "denied");
-  // The last snapshot before the attempt said System; the interim one (Dark) came after it and is not what was confirmed.
-  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
-  expect(document.documentElement).toHaveAttribute("data-theme", "system");
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked(); // the host's snapshot is the saved value
+  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
@@ -164,8 +163,8 @@ it("applies the Text size radio immediately and undoes it after a failed save (#
   snapshot(NONE);
   expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
   answer(management, "denied");
-  expect(screen.getByRole("radio", { name: "Small" })).toBeChecked(); // the last snapshot before the attempt
-  expect(document.documentElement).toHaveAttribute("data-text-size", "s");
+  expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
+  expect(document.documentElement).not.toHaveAttribute("data-text-size");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
@@ -722,73 +721,65 @@ function Probe() {
   </>;
 }
 const HOST: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
-type Wire = { preferences?: Preferences; outcome?: PreferenceOutcome | null; snapshotSeq?: number; linkDropSeq?: number; preferencesUnknownAt?: number; saving?: boolean };
-const probe = (save: () => "sent" | "busy" | "offline", { preferences = HOST, outcome = null, snapshotSeq = 1, linkDropSeq, preferencesUnknownAt, saving = false }: Wire = {}) => (
-  <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} linkDropSeq={linkDropSeq} preferencesUnknownAt={preferencesUnknownAt}
+type Wire = { preferences?: Preferences; outcome?: PreferenceOutcome | null; snapshotSeq?: number; preferencesUnknownAt?: number; saving?: boolean };
+const probe = (save: () => "sent" | "busy" | "offline", { preferences = HOST, outcome = null, snapshotSeq = 1, preferencesUnknownAt, saving = false }: Wire = {}) => (
+  <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} preferencesUnknownAt={preferencesUnknownAt}
     saving={saving} inFlight={false} outcome={outcome} save={save}>
     <Probe />
   </PreferencesProvider>
 );
 
-it("I1: a denied save whose snapshot carries the refused value keeps the last confirmed value on screen, until a reconnect snapshot or an accepted save", async () => {
-  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
+it("round 2: the edit queued behind a refused save is built from the current snapshot plus the newer edit only", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValueOnce("sent").mockReturnValue("busy");
   const { rerender } = render(probe(save));
-  await go("Theme fixture");
-  expect(screen.getByTestId("theme")).toHaveTextContent("light");
-  // The host kept the refused value in memory although its disk write failed: its snapshot carries Light.
-  rerender(probe(save, { preferences: { ...HOST, theme: "light" }, outcome: "denied", snapshotSeq: 2 }));
-  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
-  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
-  expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
-  // A later snapshot on the same link still carries it: still not shown.
-  rerender(probe(save, { preferences: { ...HOST, theme: "light" }, outcome: "denied", snapshotSeq: 3 }));
-  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
-  // The next save carries the confirmed value for what was not touched.
-  await go("Size fixture");
+  await go("Theme fixture"); // in flight
+  await go("Size fixture"); // waits behind it
+  rerender(probe(save, { saving: true })); // the host is answering: still busy
+  save.mockReturnValue("sent");
+  rerender(probe(save, { outcome: "denied", snapshotSeq: 2 }));
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "dark", textSize: "l" }), undefined);
-  rerender(probe(save, { preferences: { ...HOST, theme: "dark", textSize: "l" }, outcome: "accepted", snapshotSeq: 4 }));
   expect(screen.getByTestId("theme")).toHaveTextContent("dark");
-  expect(screen.getByTestId("size")).toHaveTextContent("l");
-  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-it("I1: the last confirmed value is the last accepted save, not an older snapshot", async () => {
-  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
+it("round 2: a notifications toggle that is refused reads the snapshot value again", async () => {
+  function Toggle() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({ notifications: !prefs.notifications })}>{prefs.notifications ? "On" : "Off"}</button>;
+  }
+  const save = vi.fn<() => "sent">().mockReturnValue("sent");
+  const tree = (preferences: Preferences, outcome: PreferenceOutcome | null) => (
+    <PreferencesProvider preferences={preferences} saving={false} inFlight={false} outcome={outcome} save={save}><Toggle /></PreferencesProvider>
+  );
+  const { rerender } = render(tree({ ...HOST, notifications: false }, null));
+  await go("Off");
+  expect(screen.getByRole("button", { name: "On" })).toBeVisible();
+  rerender(tree({ ...HOST, notifications: false }, "denied"));
+  expect(screen.getByRole("button", { name: "Off" })).toBeVisible();
+});
+
+it("round 2: a refused language with a host that holds none goes back to English, and a clean snapshot after an offline edit still caches", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("offline");
   const { rerender } = render(probe(save));
-  await go("Theme fixture");
-  rerender(probe(save, { preferences: { ...HOST, theme: "light" }, outcome: "accepted", snapshotSeq: 2 }));
-  await go("Size fixture");
-  rerender(probe(save, { preferences: { ...HOST, theme: "light", textSize: "l" }, outcome: "denied", snapshotSeq: 3 }));
-  expect(screen.getByTestId("theme")).toHaveTextContent("light"); // accepted earlier
-  expect(screen.getByTestId("size")).toHaveTextContent("m"); // refused
+  await go("Language fixture"); // never reached the host
+  await waitFor(() => expect(i18n.language).toBe("en"));
+  expect(localStorage.getItem("lang")).toBeNull();
+  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, snapshotSeq: 2 }));
+  await waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(localStorage.getItem("lang")).toBe("ja"); // an edit that never left the app does not block caching
 });
 
-it("I1: a snapshot after a reconnect ends the hold and shows what the host holds", async () => {
-  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
-  const { rerender } = render(probe(save));
-  await go("Theme fixture");
-  rerender(probe(save, { preferences: { ...HOST, theme: "light" }, outcome: "denied", snapshotSeq: 2 }));
-  expect(screen.getByTestId("theme")).toHaveTextContent("dark");
-  rerender(probe(save, { preferences: { ...HOST, theme: "light" }, outcome: "denied", snapshotSeq: 2, linkDropSeq: 2 }));
-  expect(screen.getByTestId("theme")).toHaveTextContent("dark"); // dropped, no snapshot yet
-  rerender(probe(save, { preferences: { ...HOST, theme: "light" }, outcome: "denied", snapshotSeq: 3, linkDropSeq: 2 }));
-  expect(screen.getByTestId("theme")).toHaveTextContent("light");
-});
-
-it("I1: the language cache is written only by an accepted save: not by a snapshot after a refusal or a lost result", async () => {
+it("the language cache is written by an accepted save, and by no snapshot while a lost result is unsettled", async () => {
   const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
   const { rerender } = render(probe(save));
   await go("Language fixture");
-  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "denied", snapshotSeq: 2 }));
-  await waitFor(() => expect(i18n.language).toBe("en"));
-  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "denied", snapshotSeq: 3, linkDropSeq: 2 }));
-  expect(localStorage.getItem("lang")).toBeNull(); // the reconnect snapshot shows the host's language, uncached
-  // A lost result: the snapshot after it decides what is shown, never the cache.
-  const lost = render(probe(save));
-  await userEvent.setup().click(within(lost.container).getByRole("button", { name: "Language fixture" }));
-  lost.rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
   await waitFor(() => expect(i18n.language).toBe("th"));
   expect(localStorage.getItem("lang")).toBeNull();
+  await go("Size fixture");
+  rerender(probe(save, { preferences: { ...HOST, language: "th", textSize: "l" }, outcome: "accepted", snapshotSeq: 3, preferencesUnknownAt: 1 }));
+  rerender(probe(save, { preferences: { ...HOST, language: "ja" }, outcome: "accepted", snapshotSeq: 4, preferencesUnknownAt: 1 }));
+  await waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(localStorage.getItem("lang")).toBe("ja"); // clean again after an accepted save
 });
 
 it("I2: a lost result delivered together with its follow-up snapshot already follows that snapshot", async () => {
