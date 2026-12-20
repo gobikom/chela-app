@@ -165,9 +165,26 @@ describe("i18n", () => {
       await i18n.changeLanguage("en");
     }
   });
+  it("isolates the Thai word บอท from neighbouring Thai letters so line breaking can't split it (#407)", () => {
+    const thai = /[\u0E00-\u0E7F]/;
+    let seen = 0;
+    for (const [key, value] of Object.entries(th)) {
+      // Preset names are pre-filled into the editable Name field and saved as the bot's name, so they must stay plain text.
+      if (/^bots\.preset\.[a-z]+\.name$/.test(key)) continue;
+      for (const match of value.matchAll(/บอท/g)) {
+        seen++;
+        const before = value[match.index - 1];
+        const after = value[match.index + 3];
+        expect(before === undefined || !thai.test(before), `${key} before @${match.index}`).toBe(true);
+        expect(after === undefined || !thai.test(after), `${key} after @${match.index}`).toBe(true);
+      }
+    }
+    expect(seen).toBeGreaterThan(20);
+  });
   it("keeps <html lang> in step with the language", async () => {
     for (const lang of ["th", "ja", "zh-Hans", "en"]) {
       await i18n.changeLanguage(lang);
+      expect(i18n.language).toBe(lang);
       expect(document.documentElement.lang).toBe(lang);
     }
   });

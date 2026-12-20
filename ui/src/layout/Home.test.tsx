@@ -311,6 +311,20 @@ it("the Safety radios offer the two levels, never Full access; the choice is the
   expect(sentCreate(management)).toMatchObject({ sandbox: "read-only" });
 });
 
+it("the Home Safety popover says the sentence for the level, also when reopened (#406)", async () => {
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const boundary = () => screen.getByRole("dialog").querySelector("[data-boundary]");
+  expect(boundary()).toHaveTextContent(en["ctx.never_outside"]);
+  await u.click(within(screen.getByRole("radiogroup", { name: "Safety for this task" })).getByRole("radio", { name: /Read only/ }));
+  if (screen.queryByRole("dialog") !== null) await u.keyboard("{Escape}");
+  await u.click(safetyChip());
+  expect(boundary()).toHaveTextContent(en["ctx.never_outside_read_only"]);
+  expect(boundary()).not.toHaveTextContent(en["ctx.never_outside"]);
+});
+
 it("without Safety presets on the host there is no Safety chip and no sandbox in the create", async () => {
   const { management } = managed({ sandbox_choice: false });
   const u = user();
@@ -478,6 +492,12 @@ async function lockedBoundary(frame: object) {
 
 it("a locked task shows the confinement line when the bridge says confined", async () => {
   expect(await lockedBoundary({ sandbox: "workspace-write", confined: true })).not.toBeNull();
+});
+
+it("a locked read-only task says it can read, not that it edits (#406)", async () => {
+  const boundary = await lockedBoundary({ sandbox: "read-only", confined: true });
+  expect(boundary).toHaveTextContent(en["ctx.never_outside_read_only"]);
+  expect(boundary).not.toHaveTextContent(en["ctx.never_outside"]);
 });
 
 it("a locked task hides the line when confined is false, missing, odd, or the preset is full access", async () => {
