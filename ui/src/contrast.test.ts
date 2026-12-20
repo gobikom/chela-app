@@ -16,10 +16,15 @@ type Theme = (typeof THEMES)[number];
 type Rgba = [number, number, number, number];
 
 const CSS_NAME: Record<string, string> = { control: "control-border" };
+/** The one declaration of `--name` in a block; a second one would make the parsed value differ from what CSS applies (the last wins). */
+function declaration(theme: Theme, name: string, value: string): RegExpMatchArray {
+  const all = [...BLOCKS[theme].matchAll(new RegExp(`--${name}:\\s*${value}`, "g"))];
+  if (all.length !== 1) throw new Error(`token --${name} must be declared exactly once in ${theme}, found ${all.length}`);
+  return all[0]!;
+}
 /** Solid and alpha tokens (`H S% L%` with an optional `/ a`) as 0-255 rgb plus alpha. */
 function color(theme: Theme, name: string): Rgba {
-  const m = BLOCKS[theme].match(new RegExp(`--${CSS_NAME[name] ?? name}:\\s*([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%(?:\\s*/\\s*([\\d.]+))?`));
-  if (!m) throw new Error(`token --${name} missing in ${theme}`);
+  const m = declaration(theme, CSS_NAME[name] ?? name, "([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%(?:\\s*/\\s*([\\d.]+))?");
   const [h, s, l] = [Number(m[1]), Number(m[2]) / 100, Number(m[3]) / 100];
   const a = s * Math.min(l, 1 - l);
   const f = (n: number) => {
@@ -28,7 +33,7 @@ function color(theme: Theme, name: string): Rgba {
   };
   return [f(0), f(8), f(4), m[4] === undefined ? 1 : Number(m[4])];
 }
-const number = (theme: Theme, name: string) => Number(BLOCKS[theme].match(new RegExp(`--${name}:\\s*([\\d.]+);`))![1]);
+const number = (theme: Theme, name: string) => Number(declaration(theme, name, "([\\d.]+);")[1]);
 const ALPHAS: Record<string, (theme: Theme) => number> = {
   tint: (t) => number(t, "tint"),
   sbo: (t) => number(t, "signal-border-opacity"),
@@ -96,6 +101,11 @@ describe.each(THEMES)("%s tokens match the mockup", (theme) => {
     expect(ALPHAS.tint!(theme)).toBe(theme === "dark" ? 0.12 : 0.1);
     expect(ALPHAS.sbo!(theme)).toBe(theme === "dark" ? 0.4 : 0.6);
   });
+});
+
+it.each(THEMES)("declares each %s token once", (theme) => {
+  const names = [...BLOCKS[theme].matchAll(/^\s*--([\w-]+):/gm)].map((m) => m[1]!);
+  expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
 });
 
 it("uses the same cyan accent fill and fill text in both themes", () => {

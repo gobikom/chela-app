@@ -76,9 +76,11 @@ async function expectControlContrast(page: Page, step: string) {
       // The boundary is whichever identifies the control best: its border (when drawn) or its own fill.
       const edges = [fill, border && Number.parseFloat(style.borderTopWidth) > 0 ? border : null].filter((c) => c !== null);
       const outline = style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) >= 2 ? rgba(style.outlineColor) : null;
-      // A filled control whose label is 4.5:1 on its fill is identified by the label (WCAG 1.4.11 asks nothing of the fill edge).
+      // Only the cyan Allow button (the one accent fill in the card) is identified by its label instead of its edge: cyan is
+      // 1.7:1 on a light card, but its #03242b label is 4.5:1 or more on the fill over BOTH card surfaces (WCAG 1.4.11 boundaries).
       const label = rgba(style.color);
-      const filledLabel = fill && fill[3] > 0.5 && label ? ratio(over(label, fill), fill.slice(0, 3)) : 0;
+      const isAllow = el.classList.contains("bg-accent");
+      const filledLabel = isAllow && fill && label ? Math.min(...surfaces.map((s) => { const f = over(fill, s); return ratio(over(label, f), f); })) : 0;
       return {
         name: el.textContent,
         filledLabel,
@@ -128,6 +130,7 @@ for (const lang of ["en", "th"] as const) {
     test(`approval card ${lang} ${width}x${height}: collapsed, expanded, keyboard, sending, Deny, Stop — axe clean, no horizontal scroll, controls ≥3:1`, async ({ page }) => {
       const w = WORDS[lang];
       const step = (s: string) => `${s} (${lang} ${width}x${height})`;
+      await page.emulateMedia({ colorScheme: "light" }); // the case the cyan fill needs the label exception for (#375)
       await page.setViewportSize({ width, height });
       const bridge = await installFakeBridge(page);
       await page.goto(MANAGED_ROUTE);

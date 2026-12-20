@@ -62,7 +62,7 @@ export function LanguageSwitch({ variant = "segmented", persist = true }: { vari
   return (
     <div role="radiogroup" aria-label={t("lang.label")} className="flex flex-wrap gap-0.5 rounded-md bg-seg p-0.5">
       {LANGS.map((code) => (
-        <label key={code} lang={code} className="theme-option cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted hover:text-fg has-[:checked]:bg-seg-pill has-[:checked]:font-semibold has-[:checked]:shadow-seg has-[:checked]:text-seg-pill-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring forced-colors:has-[:checked]:border-[Highlight]">
+        <label key={code} lang={code} className="theme-option cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted hover:text-fg has-[:checked]:bg-seg-pill has-[:checked]:font-semibold has-[:checked]:shadow-pill-edge has-[:checked]:text-seg-pill-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring forced-colors:has-[:checked]:border-[Highlight]">
           <input type="radio" name={name} value={code} checked={current === code} onChange={() => change(code)} className="sr-only" />
           <span>{ENDONYM[code]}</span>
         </label>
