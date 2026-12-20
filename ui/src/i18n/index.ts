@@ -27,6 +27,15 @@ export function rememberLanguage(code: PreferenceLanguage) {
   }
 }
 
+/** The host holds no language: the cache must not keep one from before. */
+export function forgetLanguage() {
+  try {
+    localStorage.removeItem("lang");
+  } catch {
+    // Not remembered either way.
+  }
+}
+
 const saved = (() => {
   try {
     return localStorage.getItem("lang");

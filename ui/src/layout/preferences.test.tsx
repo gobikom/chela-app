@@ -786,6 +786,46 @@ it("the language cache waits while a lost result is unsettled, and follows a cle
   expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible(); // the line itself stays until an accepted save
 });
 
+it("round 3: an accepted save caches the language its payload carried, whichever control was edited", async () => {
+  const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValueOnce("sent").mockReturnValue("busy");
+  const { rerender } = render(probe(save));
+  await go("Language fixture"); // in flight
+  await go("Size fixture"); // queued behind it
+  rerender(probe(save, { saving: true }));
+  save.mockReturnValue("sent");
+  // The language save's result is lost, and the snapshot after it already holds the language.
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(4)); // the queued size edit goes out, carrying the snapshot's language
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ language: "th", textSize: "l" }), undefined);
+  localStorage.clear(); // whatever the snapshot fill did meanwhile: the accepted save below is what must leave the cache right
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: null, snapshotSeq: 2, saving: true }));
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "accepted", snapshotSeq: 3 })); // an identical snapshot: the fill has nothing new to do
+  expect(i18n.language).toBe("th");
+  expect(localStorage.getItem("lang")).toBe("th"); // the cache follows what the accepted save carried
+});
+
+it("round 3: the cache gate reopening on settle re-checks the cache even when the snapshot signature did not change", async () => {
+  const save = vi.fn<() => "sent">().mockReturnValue("sent");
+  const { rerender } = render(probe(save, { preferences: { ...HOST, language: "th" }, snapshotSeq: 1 }));
+  await go("Language fixture");
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, saving: true, snapshotSeq: 1 }));
+  localStorage.clear();
+  // The lost result arrives together with the first snapshot after it, which already holds what the host has.
+  rerender(probe(save, { preferences: { ...HOST, language: "th" }, outcome: "unknown", snapshotSeq: 2, preferencesUnknownAt: 1 }));
+  expect(localStorage.getItem("lang")).toBe("th");
+});
+
+it("round 3: an accepted save that carried no language clears the cache, and says it was handled", async () => {
+  localStorage.setItem("lang", "en");
+  delete document.documentElement.dataset.prefSettled;
+  const save = vi.fn<() => "sent">().mockReturnValue("sent");
+  const { rerender } = render(probe(save));
+  await go("Size fixture");
+  rerender(probe(save, { preferences: HOST, outcome: "accepted", snapshotSeq: 2 }));
+  expect(localStorage.getItem("lang")).toBeNull();
+  expect(document.documentElement.dataset.prefSettled).toBe("1");
+});
+
 it("I2: a lost result delivered together with its follow-up snapshot already follows that snapshot", async () => {
   const save = vi.fn<() => "sent" | "busy" | "offline">().mockReturnValue("sent");
   const { rerender } = render(probe(save));

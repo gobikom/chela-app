@@ -743,10 +743,10 @@ for (const size of WELCOME_SIZES) for (const lang of ["en", "th"] as const) {
     await expect(dialog).toBeHidden();
     await expect.poll(() => bridge.managed.filter((c) => c.type === "preferences").length).toBe(1);
     if (lang === "th") expect(bridge.managed.find((c) => c.type === "preferences")).toMatchObject({ language: "th" });
-    // The cache follows the host's accepted save. The bridge's record only says the host answered; the page handles that
-    // answer in its next render, so let two animation frames pass (event-based, not a delay) before reading the cache.
+    // The cache follows the host's accepted save: wait until the page itself says it handled the result (data-pref-settled
+    // is bumped by the provider's outcome effect), so a null cache is a finished answer and not "too early".
     await expect.poll(() => bridge.preferenceResults).toEqual(["accepted"]);
-    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await expect(page.locator("html")).toHaveAttribute("data-pref-settled", "1");
     await expect.poll(() => page.evaluate(() => localStorage.getItem("lang"))).toBe(lang === "th" ? "th" : null);
     await expect(dialog).toBeHidden();
   });
