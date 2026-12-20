@@ -176,9 +176,15 @@ describe("design guard: text fields use the Field / Select primitives", () => {
 // #375 PR5: a status tint or edge (warn / bad / info / ok with an opacity) outside the primitives is a hand-rolled notice or pill.
 // Use Notice / Badge (ui/src/ui/Notice.tsx, Badge.tsx). Text in a tone (text-warn) and solid tone borders stay allowed.
 const TONE_TINT = /^(?:bg|border(?:-[trblxyse])?|from|via|to)-(?:warn|bad|info|ok)\/.+$/;
-/** Tone tints and edges with an opacity modifier, read from class strings (variants included, the whole token returned). */
+// The same tint written as an arbitrary value (`bg-[hsl(var(--warn)/.12)]`) or property (`[background:hsl(var(--warn)/.12)]`): a status token with an
+// alpha (`/`, with `_` for a space) or inside color-mix(). A solid `hsl(var(--warn))` is just a text or solid colour and stays allowed.
+const TONE_VAR = "var\\(\\s*--(?:warn|bad|info|ok)\\s*\\)";
+const TONE_ALPHA = new RegExp(`${TONE_VAR}[\\s_]*\\/|color-mix\\(.*${TONE_VAR}`);
+const TONE_ARBITRARY = /^(?:(?:bg|border(?:-[trblxyse])?|from|via|to|text|outline|ring|decoration|fill|stroke|shadow)-\[(.+)\]|\[[a-zA-Z-]+:(.+)\])$/;
+const isToneTint = (utility: string) => TONE_TINT.test(utility) || TONE_ALPHA.test(TONE_ARBITRARY.exec(utility)?.slice(1).find(Boolean) ?? "");
+/** Tone tints and edges with an opacity modifier or arbitrary alpha, read from class strings (variants included, the whole token returned). */
 export function toneTints(text: string): string[] {
-  return literals(text).flatMap(({ text: body }) => body.split(/\s+/).filter((t) => t && TONE_TINT.test(parts(t).at(-1)!)));
+  return literals(text).flatMap(({ text: body }) => body.split(/\s+/).filter((t) => t && isToneTint(parts(t).at(-1)!)));
 }
 /** Leftovers that are not notices or pills (chat cards, status discs, highlights). Burn-down only. */
 const TONE_BASELINE: string[] = [
@@ -250,6 +256,11 @@ describe("design guard matcher", () => {
     ['// bg-warn/[.12] in a comment\nconst a = <p>bg-warn/[.12]</p>;', []], // B5
     ['"bg-accent/[.12] bg-ctl-h"', []], // B6
     ["`${x} bg-ok/[.12]`", ["bg-ok/[.12]"]], // B7
+    ['"bg-[hsl(var(--warn)/.12)]"', ["bg-[hsl(var(--warn)/.12)]"]], // arbitrary value (I2)
+    ['"hover:border-[hsl(var(--bad)_/_0.4)] from-[hsl(var(--info)/var(--tint))] text-[hsl(var(--ok)/.5)]"', ["hover:border-[hsl(var(--bad)_/_0.4)]", "from-[hsl(var(--info)/var(--tint))]", "text-[hsl(var(--ok)/.5)]"]],
+    ['"bg-[color-mix(in_srgb,hsl(var(--warn))_12%,transparent)]"', ["bg-[color-mix(in_srgb,hsl(var(--warn))_12%,transparent)]"]],
+    ['"[background:hsl(var(--warn)/.12)] md:[border-color:hsl(var(--bad)/.4)]"', ["[background:hsl(var(--warn)/.12)]", "md:[border-color:hsl(var(--bad)/.4)]"]], // arbitrary property (I2)
+    ['"bg-[hsl(var(--warn))] text-[hsl(var(--warn))] [color:hsl(var(--bad))] bg-[hsl(var(--accent)/.12)]"', []], // solid tone and non-status colours stay allowed
   ])("reads tone tints: %s (G-T3..G-T7)", (text, tokens) => expect(toneTints(text)).toEqual(tokens));
   it("exempts ui/ and scans layout files (G-T6)", () => {
     expect(toneFound.some((e) => e.startsWith("ui/"))).toBe(false);

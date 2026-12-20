@@ -21,11 +21,13 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
   const describedBy = [!boxEmpty && reasonId, written && cautionId].filter(Boolean).join(" ") || undefined;
   return (
     <Notice as="section" tone="warn" data-not-sent={written ? "maybe" : "not-sent"} aria-labelledby={`${id}-title`} className="mx-3 mb-2"
-      title={<h2 id={`${id}-title`} className="text-sm font-semibold"><span role="alert">{t(written ? "notsent.maybe_title" : "notsent.title")}</span></h2>}
-      action={<IconButton aria-label={t("notsent.dismiss_label")} title={t("notsent.dismiss")} onClick={onDismiss} data-dismiss>
-        <span aria-hidden="true">×</span>
-      </IconButton>}>
-      <span className="flex flex-col gap-2">
+      title={<div className="flex items-start justify-between gap-2">
+        <h2 id={`${id}-title`} className="text-sm font-semibold"><span role="alert">{t(written ? "notsent.maybe_title" : "notsent.title")}</span></h2>
+        <IconButton aria-label={t("notsent.dismiss_label")} title={t("notsent.dismiss")} onClick={onDismiss} data-dismiss>
+          <span aria-hidden="true">×</span>
+        </IconButton>
+      </div>}>
+      <div className="flex flex-col gap-2">
         <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
         <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card px-3 py-2 text-13 text-fg">{text}</p>
         <div className="flex flex-wrap items-center gap-2">
@@ -40,7 +42,7 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
           {written && <span id={cautionId} className="text-xs text-muted">{t("notsent.maybe_caution")}</span>}
           <span role="status" className="sr-only">{copied ? t("notsent.copied") : ""}</span>
         </div>
-      </span>
+      </div>
     </Notice>
   );
 }

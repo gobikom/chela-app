@@ -100,3 +100,25 @@ for (const theme of SCHEMES) {
     await expectColor(badge, "color", EXPECT[theme].accentT, "open badge");
   });
 }
+
+// Forced colors (Windows High Contrast): the tint is dropped, so the tone edge is what is left. It is a real border, so it must stay drawn.
+const expectEdgeDrawn = async (el: Locator, side: "top" | "bottom", name: string) => {
+  await expect(el, name).toBeVisible();
+  await expect(el, name).toHaveCSS(`border-${side}-width`, "1px");
+  await expect.poll(() => el.evaluate((node, s) => { const cs = getComputedStyle(node); return `${cs.getPropertyValue(`border-${s}-style`)}|${cs.getPropertyValue(`border-${s}-color`)}`; }, side), { message: `${name} edge` })
+    .toMatch(/^solid\|(?!rgba\(\d+, \d+, \d+, 0\))/);
+};
+test("forced colors: the card and strip borders are still drawn (S1)", async ({ page, context }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await homeWith(page, "dark", { models: MODELS });
+  await context.setOffline(true);
+  await expectEdgeDrawn(page.locator("[data-offline-banner]"), "bottom", "offline strip");
+  await expect(page.locator("[data-offline-banner]")).toHaveCSS("border-top-width", "0px");
+  await context.setOffline(false);
+  const noService = await page.context().newPage();
+  await installFakeBridge(noService, { savedPreferences: true, theme: "dark" });
+  await noService.emulateMedia({ forcedColors: "active" });
+  await noService.goto(MANAGED_ROUTE);
+  await expectEdgeDrawn(noService.locator("[data-home-noservice]"), "top", "card");
+  await expectEdgeDrawn(noService.locator("[data-home-noservice]"), "bottom", "card bottom");
+});

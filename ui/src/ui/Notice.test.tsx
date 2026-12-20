@@ -50,10 +50,15 @@ describe("Notice", () => {
     rerender(<Notice action={false}>body</Notice>);
     expect(container.querySelector(".shrink-0.items-center")).toBeNull();
   });
-  it.each(["p", "section"] as const)("N6: as=%s renders that tag; a p has no div descendant", (as) => {
-    const { container } = render(<Notice as={as} title="t" action={<span>a</span>}>body</Notice>);
-    expect(container.firstElementChild!.tagName).toBe(as.toUpperCase());
+  it("N6: as=p renders a p with only span descendants (valid HTML)", () => {
+    const { container } = render(<Notice as="p" title="t" action={<span>a</span>}>body</Notice>);
+    expect(container.firstElementChild!.tagName).toBe("P");
     expect(container.querySelector("div")).toBeNull();
+  });
+  it("N6b: as=section renders a section whose wrappers are divs, so a heading or paragraph may be a child", () => {
+    const { container } = render(<Notice as="section" title={<h2>t</h2>} action={<span>a</span>}><p>body</p></Notice>);
+    expect(container.firstElementChild!.tagName).toBe("SECTION");
+    expect(container.querySelector("span h2, span p")).toBeNull();
   });
   it("N7: the strip is full width with only a bottom edge", () => {
     render(<Notice shape="strip">text</Notice>);
