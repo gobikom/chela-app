@@ -326,6 +326,23 @@ for (const lang of ["en", "th"] as const) {
   }
 }
 
+test("Thai Home with bots: the New bot controls and the gallery pass label-in-name, and no U+200B is in the text", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("lang", "th"));
+  await installFakeBridge(page, { savedBots: [{ id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null }], savedPreferences: true });
+  await page.goto(MANAGED_ROUTE);
+  const bots = page.locator("[data-home-bots]");
+  await expect(bots.locator("[data-bot-new]")).toBeVisible();
+  expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
+  await expectLabelInName(page, "th home bots");
+  await bots.locator("[data-bot-new]").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
+  // The gallery cards already fail label-content-name in English (name = title only), so only the U+200B check applies here.
+  await page.getByRole("dialog").locator("[data-preset=accounting]").click();
+  await expect(page.locator("[data-bot-form]")).toBeVisible();
+  await expectLabelInName(page, "th bot form");
+});
+
 for (const lang of ["en", "th"] as const) {
   test(`960x640 (${lang}): a click aimed at the Skills tab right after hovering the rail is not caught by a tooltip`, async ({ page }) => {
     await page.setViewportSize({ width: 960, height: 640 });

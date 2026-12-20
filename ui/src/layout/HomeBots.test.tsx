@@ -194,7 +194,7 @@ it("Thai: the Bots section uses บอท", async () => {
   expect(th["bots.title"]).toBe("บอท");
 });
 
-it("Thai: the Remove confirm sits under lang=th and keeps บอท isolated from its neighbours (#407)", async () => {
+it("Thai: the Remove confirm sits under lang=th and breaks only at <wbr> hints (#407)", async () => {
   const user = userEvent.setup();
   await i18n.changeLanguage("th");
   managedBots();
@@ -202,8 +202,8 @@ it("Thai: the Remove confirm sits under lang=th and keeps บอท isolated fro
   await user.click(card(BOT.id).querySelector<HTMLElement>("[data-bot-menu]")!);
   await user.click(screen.getByRole("menuitem", { name: plainText(th["bots.remove"]) }));
   const alert = screen.getByRole("alert");
-  expect(alert.textContent).toBe(th["bots.remove_confirm"]);
-  expect(alert.textContent).toContain("ของ\u200bบอท\u200bยัง");
+  expect(alert.textContent).toBe(plainText(th["bots.remove_confirm"])); // no U+200B in the DOM text: the hints are <wbr>
+  expect(alert.querySelectorAll("wbr").length).toBeGreaterThan(0);
 });
 
 it("Thai: bot controls have plain accessible names, without U+200B (#407)", async () => {

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { BreakHints } from "../i18n/BreakHints";
 import type { ClosedTask } from "../bridge/closed-tasks";
 import type { Bot, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
@@ -125,7 +126,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           bot={selectedBot ? { emoji: selectedBot.emoji, name: botName(selectedBot, t("bots.unshown")), onClear: () => onSelectBot?.(null) } : undefined} />
         {/* Always mounted so a refusal or the wait is announced. */}
         <p id="home-error" role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : holding ? "text-sm text-muted" : "sr-only"}>
-          {error ? t(error) : sending ? t("home.sending") : ""}
+          {error ? <BreakHints text={t(error)} /> : sending ? t("home.sending") : ""}
         </p>
         {bots !== null && onSelectBot && onNewBot && onEditBot && onRemoveBot && (
           <HomeBots bots={bots} selectedId={selectedBotId} usable={botsUsable} busy={sending || busy}

@@ -146,12 +146,15 @@ test("TH: the Remove confirm never breaks inside บอท (or ของ), at an
 
   const css = await alert.evaluate((el) => ({ lang: document.documentElement.lang, wordBreak: getComputedStyle(el).wordBreak, overflowWrap: getComputedStyle(el).overflowWrap }));
   expect(css).toEqual({ lang: "th", wordBreak: "normal", overflowWrap: "normal" });
+  expect(await alert.evaluate((el) => [el.textContent?.includes("\u200b"), el.querySelectorAll("wbr").length])).toEqual([false, 4]); // hints are <wbr>, not characters
 
   await page.evaluate(() => document.fonts.ready);
   const sweep = await alert.evaluate((el) => {
     const panel = el.parentElement as HTMLElement;
     const min = Math.ceil(parseFloat(getComputedStyle(panel).minWidth) || 0); // the panel can't go narrower than this
-    const text = el.firstChild as Text;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes: Text[] = [];
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) nodes.push(node as Text);
     const bad: { width: number; text: string }[] = [];
     let widths = 0;
     let wrapped = 0;
@@ -161,14 +164,15 @@ test("TH: the Remove confirm never breaks inside บอท (or ของ), at an
       const range = document.createRange();
       const lines: string[] = [];
       let top: number | null = null;
-      for (let i = 0; i < text.length; i++) {
-        if (text.data.charAt(i) === "\u200b") continue;
-        range.setStart(text, i);
-        range.setEnd(text, i + 1);
-        const rect = range.getClientRects()[0];
-        if (rect === undefined) continue;
-        if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
-        lines[lines.length - 1] += text.data.charAt(i);
+      for (const text of nodes) {
+        for (let i = 0; i < text.length; i++) {
+          range.setStart(text, i);
+          range.setEnd(text, i + 1);
+          const rect = range.getClientRects()[0];
+          if (rect === undefined) continue;
+          if (top === null || Math.abs(rect.top - top) > 2) { lines.push(""); top = rect.top; }
+          lines[lines.length - 1] += text.data.charAt(i);
+        }
       }
       if (Math.round(panel.getBoundingClientRect().width) !== width) continue; // clamped by the CSS: not a width we measured
       widths++;

@@ -194,4 +194,12 @@ it("Thai: the gallery, its cards and the form have plain accessible names, witho
   expect(dialog()).toHaveAccessibleName(plainText(th["bots.form_title_new"]));
   expect(field(plainText(th["bots.name"]))).toHaveValue(th["bots.preset.accounting.name"]);
   expect(th["bots.preset.accounting.name"]).not.toContain("\u200b");
+  // Visible labels give the names; no U+200B reaches them, and Call me carries its localized optional suffix.
+  const role = within(dialog()).getByRole("textbox", { name: plainText(th["bots.role"]) });
+  expect(role).toHaveAccessibleName(plainText(th["bots.role"]));
+  // The suffix sits in an inline span; jsdom's name computation joins it without the leading space a browser keeps.
+  const callMeName = `${plainText(th["bots.call_me"])}(${th["bots.optional"]})`;
+  const callMe = within(dialog()).getByRole("textbox", { name: callMeName });
+  expect(callMe).toHaveAccessibleName(callMeName);
+  expect(dialog().textContent).not.toContain("\u200b");
 });
