@@ -510,6 +510,7 @@
   "instructions.intro": "Things chela should always do, so you don't repeat them in every chat.",
   "instructions.global_title": "For all folders",
   "instructions.global": "chela reads ~/.claude/CLAUDE.md. Claude Code uses this file too.",
+  "instructions.global_chela": "chela reads ~/.chela/instructions.md. It is chela's own file, so Claude Code doesn't use it.",
   "instructions.edit_any": "Open it in any text editor.",
   "instructions.folder_title": "For one folder",
   "instructions.folder": "Put a CLAUDE.md or AGENTS.md file in the folder.",

@@ -510,6 +510,7 @@
   "instructions.intro": "chela に毎回守ってほしい指示をまとめておけます。会話のたびに同じ指示を入力する必要はありません。",
   "instructions.global_title": "すべてのフォルダに適用",
   "instructions.global": "chela は ~/.claude/CLAUDE.md を読み込みます。Claude Code も同じファイルを使います。",
+  "instructions.global_chela": "chela は ~/.chela/instructions.md を読み込みます。chela 専用のファイルで、Claude Code とは共有されません。",
   "instructions.edit_any": "お使いのテキストエディタで開けます。",
   "instructions.folder_title": "特定のフォルダに適用",
   "instructions.folder": "そのフォルダに CLAUDE.md または AGENTS.md を置いてください。",

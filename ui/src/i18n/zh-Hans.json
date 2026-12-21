@@ -510,6 +510,7 @@
   "instructions.intro": "把希望 chela 始终遵循的要求写在这里，就不用在每次对话中重复。",
   "instructions.global_title": "适用于所有文件夹",
   "instructions.global": "chela 会读取 ~/.claude/CLAUDE.md。Claude Code 也使用这个文件。",
+  "instructions.global_chela": "chela 会读取 ~/.chela/instructions.md。这是 chela 自己的文件，Claude Code 不会使用。",
   "instructions.edit_any": "可以用任何文本编辑器打开它。",
   "instructions.folder_title": "适用于单个文件夹",
   "instructions.folder": "在该文件夹中放入 CLAUDE.md 或 AGENTS.md 文件。",

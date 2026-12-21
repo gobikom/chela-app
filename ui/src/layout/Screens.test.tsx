@@ -118,6 +118,28 @@ it("Instructions shows the fixed path and no command or Copy", async () => {
   expect(main().textContent).not.toMatch(/open -e|touch|mkdir/);
 });
 
+it.each([
+  ["no list", {}],
+  ["a list without a chela entry", { instructions: [{ kind: "claude", loaded: true, file_count: 1, deduplicated: false }] }],
+])("Instructions keeps the Claude Code file when there is %s", async (_name, extra) => {
+  await open("Instructions", info(extra));
+  expect(main().querySelector("code")?.textContent).toBe("~/.claude/CLAUDE.md");
+  expect(screen.getByText(en["instructions.global"])).toBeInTheDocument();
+  expect(main().textContent).not.toContain("~/.chela/instructions.md");
+});
+
+it.each([true, false])("Instructions points at chela's own file when its entry is reported (loaded: %s)", async (loaded) => {
+  await open("Instructions", info({ instructions: [
+    { kind: "claude", loaded: true, file_count: 1, deduplicated: false },
+    { kind: "chela", loaded, file_count: loaded ? 1 : 0, deduplicated: false },
+  ] }));
+  expect(main().querySelector("code")?.textContent).toBe("~/.chela/instructions.md");
+  expect(screen.getByText(en["instructions.global_chela"])).toBeInTheDocument();
+  expect(screen.queryByText(en["instructions.global"])).toBeNull();
+  expect(main().textContent).not.toContain("~/.claude/CLAUDE.md");
+  expect(main().querySelector("button")).toBeNull();
+});
+
 it.each(["Skills", "Instructions", "Connectors"])("%s has no toggle, textarea or action button (only Copy)", async (name) => {
   await open(name);
   const scope = main();

@@ -510,6 +510,7 @@
   "instructions.intro": "สิ่งที่ chela ควรทำทุกครั้ง คุณจะได้ไม่ต้องพิมพ์ซ้ำทุกแชต",
   "instructions.global_title": "ใช้กับทุกโฟลเดอร์",
   "instructions.global": "chela อ่านไฟล์ ~/.claude/CLAUDE.md ซึ่ง Claude Code ก็ใช้ไฟล์นี้ด้วย",
+  "instructions.global_chela": "chela อ่านไฟล์ ~/.chela/instructions.md ซึ่งเป็นไฟล์ของ chela เอง Claude Code ไม่ได้ใช้ไฟล์นี้",
   "instructions.edit_any": "เปิดแก้ไขได้ด้วยโปรแกรมแก้ไขข้อความใดก็ได้",
   "instructions.folder_title": "ใช้กับโฟลเดอร์เดียว",
   "instructions.folder": "วางไฟล์ CLAUDE.md หรือ AGENTS.md ไว้ในโฟลเดอร์นั้น",

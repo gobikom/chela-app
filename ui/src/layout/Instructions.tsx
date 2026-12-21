@@ -2,19 +2,23 @@ import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { NOTE, SECTION } from "./screen";
 
-/** chela's global instructions file (shared with Claude Code). A constant, never translated and never read by the app. */
-const GLOBAL_FILE = "~/.claude/CLAUDE.md";
+/** Fixed display strings, never translated and never read by the app. The chela file is shown only when this chela reports
+ * its own instruction layer (feature detection); older chela keeps Claude Code's shared file. The app does not know
+ * CHELA_HOME, so this is the default location, not a resolved path. */
+export const CLAUDE_GLOBAL_FILE = "~/.claude/CLAUDE.md";
+export const CHELA_GLOBAL_FILE = "~/.chela/instructions.md";
 
 /** Read-only: where chela looks for standing instructions. The app neither reads nor writes these files. */
 export function Instructions() {
   const { t } = useTranslation();
   const rows = useVisibleTask().info?.instructions ?? null;
+  const own = rows?.some((row) => row.kind === "chela") ?? false;
   return (
     <div>
       <p className="text-13 text-muted">{t("instructions.intro")}</p>
       <h2 className={SECTION}>{t("instructions.global_title")}</h2>
-      <p className="text-sm">{t("instructions.global")}</p>
-      <p className="mt-2"><code className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs text-fg">{GLOBAL_FILE}</code></p>
+      <p className="text-sm">{t(own ? "instructions.global_chela" : "instructions.global")}</p>
+      <p className="mt-2"><code className="rounded-md border border-line bg-bg px-2 py-1 font-mono text-xs text-fg">{own ? CHELA_GLOBAL_FILE : CLAUDE_GLOBAL_FILE}</code></p>
       <p className={NOTE}>{t("instructions.edit_any")}</p>
       {rows && (
         <>

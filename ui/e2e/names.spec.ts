@@ -9,7 +9,7 @@ const INFO = {
   type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
   skills: 3, connectors: 1,
   skill_list: { items: [{ name: "review:quick", source: "project_commands" }, { name: "format", source: "project_skills" }], hidden: 1 },
-  instructions: [{ kind: "claude", loaded: true, file_count: 1 }, { kind: "codex", loaded: false, file_count: 0, deduplicated: true }, { kind: "folder", loaded: true, file_count: 2 }],
+  instructions: [{ kind: "claude", loaded: true, file_count: 1 }, { kind: "codex", loaded: false, file_count: 0, deduplicated: true }, { kind: "chela", loaded: false, file_count: 0, deduplicated: false }, { kind: "folder", loaded: true, file_count: 2 }],
 };
 
 test("with the name gates off, skill names stay out of the page and the loaded instruction layers show", async ({ page }) => {
@@ -35,6 +35,7 @@ test("with the name gates off, skill names stay out of the page and the loaded i
   const instructions = page.getByRole("tabpanel", { name: "Instructions" });
   await expect(instructions.getByRole("heading", { name: "Loaded for this task" })).toBeVisible();
   await expect(instructions.getByText("Claude instructions (CLAUDE.md)")).toBeVisible();
+  await expect(instructions.locator("code")).toHaveText("~/.chela/instructions.md");
   await expect(instructions.getByText("Not loaded · Same content as another layer")).toBeVisible();
   const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
   expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
