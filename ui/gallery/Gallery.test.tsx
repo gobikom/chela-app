@@ -1,10 +1,10 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import "../i18n";
+import "../src/i18n";
 import { Gallery } from "./Gallery";
 
 // A primitive added to ui/src/ui without a gallery section fails here. Files that are not components are exempt by extension (taskTab.ts).
-const primitives = Object.keys(import.meta.glob(["../ui/*.tsx", "!../ui/*.test.tsx"]))
+const primitives = Object.keys(import.meta.glob(["../src/ui/*.tsx", "!../src/ui/*.test.tsx"]))
   .map((path) => /\/([^/]+)\.tsx$/.exec(path)![1]!);
 
 describe("dev gallery", () => {

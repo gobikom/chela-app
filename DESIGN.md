@@ -25,13 +25,14 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 
 ## Shadow
 
-`shadow-pop` for menus, popovers and tooltips; `shadow-modal` for dialogs. Values differ per theme in `tokens.css`. Nothing else casts a shadow.
+`shadow-pop` for menus, popovers and tooltips; `shadow-modal` for dialogs. Values differ per theme in `tokens.css`. These are the only elevation shadows. Two other `box-shadow`s exist and are not elevation: the focus rings (see Focus) and `shadow-pill-edge`, the selected Segmented pill's 1px ring edge plus a soft drop (`--seg-shadow`); the pill's contrast is tested (`contrast.test.ts`, the "pill's ring edge" case). Do not add another.
 
 ## Colour
 
 - **One accent, cyan `#22d3ee`, the same in both themes.** It is a **fill only**: `bg-accent` with `text-accent-fg`, or a tint (`bg-accent/[.12]`).
   It is 1.8:1 on white, so never use it as text, border, outline or ring. Indicators and focus use `ring` (light theme: deep cyan `#0c7d94`, 3:1 on every surface); cyan text uses `accent-t`.
-- Text pairs are gated at 4.5:1 and borders at 3:1 in `ui/src/contrast.test.ts`, in both themes.
+- `ui/src/contrast.test.ts` measures every listed colour pair in both themes. Only two kinds are gated: text at 4.5:1 (`t`) and non-text / focus at 3:1 (`u`, e.g. the field border, the ring).
+  Hairline (`thin`), decorative (`d`) and disabled (`x`) pairs, such as `line-subtle`, `line` and the card hairlines, are measured and reported, not gated (`NEED`, line 284).
 
 ## Focus
 
@@ -73,7 +74,9 @@ Pass `className` for **layout only** (margin, width, shrink); colour, size, radi
 
 - `ui/src/design-guard.test.ts`: outside `ui/src/ui/`, no arbitrary radius (`rounded-[..]`), arbitrary padding (`p*-[..]`), or bracketed hex / `rgb()` colour;
   no cyan used as text, border, outline or ring; no raw field outside `Field` / `Select`. **No Tailwind `!` modifier anywhere, primitives included.**
-  The baselines (`DESIGN_GUARD_BASELINE`, `FIELD_BASELINE`) only shrink: a new violation fails, and so does an entry that is already fixed. Never add to them.
+  Inputs that are not text fields (checkbox, radio, range, file, ...) are not counted as raw fields (`NON_TEXT`, line 122).
+  A hand-rolled status tint outside the primitives (`bg-warn/10`, `border-bad/30`, `bg-[hsl(var(--warn)/.12)]`) fails too (`TONE_BASELINE`, line 184): use `Notice` or `Badge`; text in a tone (`text-warn`) and solid tone borders stay allowed.
+  The baselines (`DESIGN_GUARD_BASELINE`, `FIELD_BASELINE`, `TONE_BASELINE`) only shrink: a new violation fails, and so does an entry that is already fixed. Never add to them.
 - `ui/src/contrast.test.ts`: every colour pair above, in both themes. `theme.test.ts` and `brand.test.ts` pin the token blocks.
 - Other arbitrary values (a `max-w-[560px]`) are not banned, but prefer a token or a scale step.
 
@@ -82,10 +85,11 @@ Pass `className` for **layout only** (margin, width, shrink); colour, size, radi
 Every primitive in every state, plus token swatches, light and dark:
 
 1. `cd ui && pnpm dev`
-2. Open `http://localhost:5173/#/gallery`. Use the Theme switch, or "Light and dark side by side".
+2. Open `http://localhost:5173/gallery.html`. Use the Theme switch, or "Light and dark side by side".
 
-Dev server only. `main.tsx` gates it on `import.meta.env.DEV`, so a build contains no gallery code and users cannot reach it
-(`e2e/gallery-absent.spec.ts` checks the production bundle). `ui/src/gallery/Gallery.test.tsx` fails when a file in `ui/src/ui/` has no gallery section: add one with the new primitive.
+Dev server only. It is its own page (`ui/gallery.html`, code in `ui/gallery/`), not part of the app: `vite build` builds `index.html` alone, and
+`ui/gallery/` is outside the app's Tailwind `content`, so no gallery code or CSS reaches a build, whatever `NODE_ENV` is.
+`ui/gallery/absent.test.ts` builds into a temp dir (also with `NODE_ENV=development`) and fails on any gallery file or marker.
 
 ## Logs and text (rule #21)
 

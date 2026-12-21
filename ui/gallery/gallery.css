@@ -1,0 +1,3 @@
+/* Gallery-only utilities, generated from the gallery's own Tailwind config so none of them reaches the app stylesheet. */
+@config "./tailwind.config.ts";
+@tailwind utilities;

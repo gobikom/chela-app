@@ -1,22 +1,22 @@
 import { useState, type ReactNode } from "react";
-import { applyAppearance, currentTheme } from "../appearance";
-import { Badge } from "../ui/Badge";
-import { Button } from "../ui/Button";
-import { ChelaMark } from "../ui/ChelaMark";
-import { CopyCommand } from "../ui/CopyCommand";
-import { Field, FieldArea } from "../ui/Field";
-import { Icon, ICON_NAMES } from "../ui/icons";
-import { IconButton } from "../ui/IconButton";
-import { Notice } from "../ui/Notice";
-import { PageTabs } from "../ui/PageTabs";
-import { Popover } from "../ui/Popover";
-import { ScrollFade } from "../ui/ScrollFade";
-import { Segmented } from "../ui/Segmented";
-import { Select } from "../ui/Select";
-import { TipButton } from "../ui/Tooltip";
+import { applyAppearance, currentTheme } from "../src/appearance";
+import { Badge } from "../src/ui/Badge";
+import { Button } from "../src/ui/Button";
+import { ChelaMark } from "../src/ui/ChelaMark";
+import { CopyCommand } from "../src/ui/CopyCommand";
+import { Field, FieldArea } from "../src/ui/Field";
+import { Icon, ICON_NAMES } from "../src/ui/icons";
+import { IconButton } from "../src/ui/IconButton";
+import { Notice } from "../src/ui/Notice";
+import { PageTabs } from "../src/ui/PageTabs";
+import { Popover } from "../src/ui/Popover";
+import { ScrollFade } from "../src/ui/ScrollFade";
+import { Segmented } from "../src/ui/Segmented";
+import { Select } from "../src/ui/Select";
+import { TipButton } from "../src/ui/Tooltip";
 
-// Developer-only gallery (#375). Reached by `#/gallery` on the Vite dev server and never in a build (main.tsx gates it on
-// import.meta.env.DEV). Developer English on purpose: no i18n, nothing is logged. Every primitive in ui/src/ui/*.tsx needs a
+// Developer-only gallery (#375). Its own entry, gallery.html, served by `vite dev` only: `vite build` builds index.html alone, and this
+// folder is outside the app's Tailwind `content`, so neither its code nor its CSS can reach a build. Developer English on purpose: no i18n, nothing is logged. Every primitive in ui/src/ui/*.tsx needs a
 // <Section primitive="File"> here; Gallery.test.tsx fails when one is missing.
 
 export const GALLERY_MARKER = "chela-dev-gallery";
@@ -237,7 +237,7 @@ export function Gallery() {
   const [view, setView] = useState<"single" | "side">("single");
   const chooseTheme = (next: "dark" | "light" | "system") => { applyAppearance({ theme: next }); setTheme(next); };
   const frame = (th: "dark" | "light") => (
-    <iframe key={th} title={`Gallery, ${th}`} src={`${location.pathname}${location.search}#/gallery&th=${th}&embed=1`} className="h-[80vh] min-w-0 flex-1 rounded-xl border border-line-subtle" />
+    <iframe key={th} title={`Gallery, ${th}`} src={`${location.pathname}#th=${th}&embed=1`} className="h-[80vh] min-w-0 flex-1 rounded-xl border border-line-subtle" />
   );
   return (
     <div data-gallery={GALLERY_MARKER} className="h-full overflow-auto bg-bg p-5 text-fg">
