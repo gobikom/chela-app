@@ -157,13 +157,18 @@ body:lang(zh-Hans) {
 }
 
 @media (forced-colors: active) {
-  .theme-option:has(input:checked) {
+  .seg-option:has(input:checked) {
     border-color: Highlight;
   }
-  /* The pill fill is dropped in forced colors, so the selected segment (Changes view) keeps a border and the selected
+  /* The pill fill is dropped in forced colors, so the selected segment (radio above, toggle here) keeps a border and the selected
      task tab a real bottom border instead of its accent colour. */
   .seg-option[aria-pressed="true"] {
     border-color: Highlight;
+  }
+  /* The inset focus ring (-2px) would sit over that 1px border, so a focused selected segment pulls its ring 2px further in: border and ring both stay visible. */
+  .seg-option:has(input:checked:focus-visible),
+  .seg-option[aria-pressed="true"]:focus-visible {
+    outline-offset: -4px !important;
   }
   [role="tab"].page-tab {
     border-bottom-color: Canvas;

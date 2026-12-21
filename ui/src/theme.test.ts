@@ -34,13 +34,18 @@ it("pins exactly one inline stylesheet to its SHA-256 in the bridge's style-src"
   expect(headers).toContain("style-src 'self' {INLINE_STYLE_HASH};");
 });
 
-it("gives the checked Theme option a system-color border in forced colors without focus or hover", () => {
-  expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.theme-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
+it("gives the checked segment (radio) a system-color border in forced colors without focus or hover", () => {
+  expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.seg-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
 });
 
 it("keeps the selected segment and task tab visible in forced colors with system-color borders", () => {
   expect(css).toMatch(/\.seg-option\[aria-pressed="true"\]\s*{\s*border-color: Highlight;/);
   expect(css).toMatch(/\.task-tab\[aria-selected="true"\]\s*{\s*border-bottom-color: Highlight;/);
+});
+
+it("keeps both cues on a focused selected segment in forced colors: the focus ring moves inside the Highlight border", () => {
+  const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
+  expect(forced).toMatch(/\.seg-option:has\(input:checked:focus-visible\),\s*\.seg-option\[aria-pressed="true"\]:focus-visible\s*{\s*outline-offset: -4px !important;/);
 });
 
 it("uses scale-aware font sizes for text (decorative glyphs use named text-icon-* sizes)", () => {
