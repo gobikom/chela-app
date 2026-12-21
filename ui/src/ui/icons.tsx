@@ -27,6 +27,8 @@ const PATHS = {
 } as const;
 
 export type IconName = keyof typeof PATHS;
+/** Every icon name, in declaration order (the dev gallery lists them). */
+export const ICON_NAMES = Object.keys(PATHS) as IconName[];
 
 /** Decorative icon (the control around it carries the accessible name). */
 export function Icon({ name, size = 16, strokeWidth = 1.8 }: { name: IconName; size?: number; strokeWidth?: number }) {

@@ -13,13 +13,21 @@ import "./index.css";
 
 // Read both before rendering: the token reader removes the entire launch fragment.
 applyAppearance(readAppearance(location.hash));
-const token = takeToken();
+// Dev server only (#375): `#/gallery` shows every primitive. `import.meta.env.DEV` is the literal `false` in a build, so this branch,
+// the dynamic import and the whole gallery chunk are dropped from the shipped bundle; users can never reach it.
+const galleryRoute = import.meta.env.DEV && location.hash.startsWith("#/gallery");
+const token = galleryRoute ? null : takeToken();
 const managed = isManagedWorkspace(location);
 // Pointer or keyboard, so a mouse click never draws a focus ring on the chat log or a stale tab (#376).
 installInputModality();
 
-createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    {managed ? <ManagedApp token={token} /> : <App token={token} />}
-  </React.StrictMode>,
-);
+const root = createRoot(document.getElementById("root")!);
+if (galleryRoute) {
+  void import("./gallery/Gallery").then(({ Gallery }) => root.render(<Gallery />));
+} else {
+  root.render(
+    <React.StrictMode>
+      {managed ? <ManagedApp token={token} /> : <App token={token} />}
+    </React.StrictMode>,
+  );
+}

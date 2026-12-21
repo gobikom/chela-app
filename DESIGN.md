@@ -1,0 +1,93 @@
+# DESIGN.md: chela-app design source of truth
+
+For developers and AI agents. This is the one place that says how the UI looks and which parts to use. Where it and the code
+disagree, the code and its tests win: fix this file in the same PR. Tracking: #374, #375.
+
+**Rule zero: use primitives and tokens only.** Build UI from `ui/src/ui/*` and the token classes below. Do not hand-roll a button,
+field, notice or pill, and do not write a colour, radius or shadow value of your own.
+
+## Tokens
+
+- **One source:** `desktop/setup/tokens.css`. `ui/src/index.css` imports it (line 1) and the Setup window links it, so both read the same values.
+  It holds three blocks: dark (`:root`), `:root[data-theme="light"]`, and the same light values inside
+  `@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) }` for "System". The two light blocks must stay identical (`theme.test.ts`).
+  Change a value in all three, never in a component.
+- **Mapping:** `ui/tailwind.config.ts` turns each variable into a utility (`bg-card`, `text-muted`, `border-line-subtle`, `ring`, ...).
+  Colours are `hsl(var(--x))`; `borderRadius`, `boxShadow` and `fontSize` are mapped there too. Type is scaled by `--text-scale`, not by the root size.
+- **Surfaces:** `bg` < `panel` < `card` / `raised` (popovers, dialogs). Controls fill with `ctl` (hover `ctl-h`).
+- **Text:** `fg`, `text2`, `muted`, `dim`. Statuses: `warn`, `bad`, `ok`, `info`.
+
+## Radius
+
+`rounded-md` 10 for controls (button, field, select, chip) · `rounded-xl` 12 for cards, notices, menus and popovers ·
+`rounded-2xl` 16 for dialogs only · `rounded-sm` 6 for small inline items (kbd, code, tile). `rounded-full` is for pills and round buttons.
+Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's default (`tailwind.config.ts`, `borderRadius`).
+
+## Shadow
+
+`shadow-pop` for menus, popovers and tooltips; `shadow-modal` for dialogs. Values differ per theme in `tokens.css`. Nothing else casts a shadow.
+
+## Colour
+
+- **One accent, cyan `#22d3ee`, the same in both themes.** It is a **fill only**: `bg-accent` with `text-accent-fg`, or a tint (`bg-accent/[.12]`).
+  It is 1.8:1 on white, so never use it as text, border, outline or ring. Indicators and focus use `ring` (light theme: deep cyan `#0c7d94`, 3:1 on every surface); cyan text uses `accent-t`.
+- Text pairs are gated at 4.5:1 and borders at 3:1 in `ui/src/contrast.test.ts`, in both themes.
+
+## Focus
+
+- **No gap.** The ring takes the control's own place; a keyboard ring never floats off the control.
+- Bordered controls (secondary Button, Field, Select, card): the border turns `ring` and a 1px ring edge sits outside it (`shadow-focus-edge`; Field warns with `shadow-focus-edge-warn`).
+- Filled primary Button: an inset `accent-fg` ring (`shadow-focus-inset-fg`). Ghost, IconButton, chips, rows: an inset 2px ring (`shadow-focus-inset`).
+- Segmented items: an inset 2px outline (`-outline-offset-2`), in the pill's ink on the selected item and `ring` on an idle one.
+- **forced-colors:** box-shadow is dropped, so every control keeps a transparent outline that the OS repaints
+  (`forced-colors:focus-visible:outline-[Highlight]`), and `index.css` (`@media (forced-colors: active)`) gives the selected segment and tab a `Highlight` edge.
+- Pointer clicks draw no ring on the chat log or tabs; a key press brings it back (`ui/src/a11y/modality.ts`).
+
+## Borders
+
+- **Secondary button** (and danger): a thin `border-line-subtle` edge, with a label at 4.5:1 or better on its fill. The edge is hairline on purpose (`contrast.test.ts` measures it, does not gate it).
+- **Fields and selects** keep a `border-control` edge, gated at 3:1 against the surface and the field's own fill.
+- `line`, `card-line` and `row-line` are decorative dividers only.
+
+## Primitives (`ui/src/ui/`)
+
+| Primitive | Use it for |
+|---|---|
+| `Button` | Every labelled action. `primary` (the one main action), `secondary`, `danger` (refuses or removes), `ghost` (Back, Skip). `size` sm 32 / md 36; `shape="round"` for a 36px circle. |
+| `IconButton` | A 32px icon-only action; `aria-label` is required. |
+| `Field`, `FieldArea` | Every text input and textarea. `aria-invalid="true"` draws the warn border. A raw `<input>`, `<textarea>` or `<select>` fails the guard. |
+| `Select` | The one native select with a custom chevron. |
+| `Notice` | Warn / bad / info message. `card` (boxed) or `strip` (under a header); optional `title`, `action`. Use `noticeClasses` only for a live region that must stay mounted. |
+| `Badge` | A status pill: neutral, accent, warn, bad, ok. |
+| `Segmented` | Pick one of a few. `kind="radio"` (a form value), `kind="toggle"` (buttons with `aria-pressed`), `fixed` for S / M / L. |
+| `PageTabs` | A tablist with a panel (roving tabindex, arrows, Home / End). |
+| `TipButton` | A button with a hover/focus label and an honest disabled state (`reason`). |
+| `Popover` | A non-modal anchored layer (`shadow-pop`, Esc closes). |
+| `ScrollFade` | A scroll area that shows a fade while more content is below. |
+| `CopyCommand` | A fixed command with a Copy button. Never pass user or chela text. |
+| `ChelaMark`, `Icon` | The brand mark (no tile in the app) and stroke icons. |
+
+Pass `className` for **layout only** (margin, width, shrink); colour, size, radius and weight come from props. Not yet primitives: Switch, Card (#375).
+
+## Guardrails (CI fails on these)
+
+- `ui/src/design-guard.test.ts`: outside `ui/src/ui/`, no arbitrary radius (`rounded-[..]`), arbitrary padding (`p*-[..]`), or bracketed hex / `rgb()` colour;
+  no cyan used as text, border, outline or ring; no raw field outside `Field` / `Select`. **No Tailwind `!` modifier anywhere, primitives included.**
+  The baselines (`DESIGN_GUARD_BASELINE`, `FIELD_BASELINE`) only shrink: a new violation fails, and so does an entry that is already fixed. Never add to them.
+- `ui/src/contrast.test.ts`: every colour pair above, in both themes. `theme.test.ts` and `brand.test.ts` pin the token blocks.
+- Other arbitrary values (a `max-w-[560px]`) are not banned, but prefer a token or a scale step.
+
+## Gallery
+
+Every primitive in every state, plus token swatches, light and dark:
+
+1. `cd ui && pnpm dev`
+2. Open `http://localhost:5173/#/gallery`. Use the Theme switch, or "Light and dark side by side".
+
+Dev server only. `main.tsx` gates it on `import.meta.env.DEV`, so a build contains no gallery code and users cannot reach it
+(`e2e/gallery-absent.spec.ts` checks the production bundle). `ui/src/gallery/Gallery.test.tsx` fails when a file in `ui/src/ui/` has no gallery section: add one with the new primitive.
+
+## Logs and text (rule #21)
+
+No user, chela or file text in any log, error or notice. Show fixed i18n keys only, with a string in every language
+(`ui/src/i18n/en.json`, `th.json`, `ja.json`, `zh-Hans.json`). The gallery is the one exception to i18n: developer English, dev-only, logs nothing.

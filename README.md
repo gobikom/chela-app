@@ -133,6 +133,7 @@ The desktop app remembers these choices between launches: the language (English,
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
 - Bridge: `cd bridge && cargo test`
+- Design: [DESIGN.md](DESIGN.md) is the design source of truth (tokens, primitives, guardrails). `cd ui && pnpm dev`, then open `/#/gallery` to see every primitive in light and dark (dev server only, never in a build).
 - Lint: `scripts/lint-all.sh` runs `cargo clippy --locked --all-targets -- -D warnings` for the bridge and the desktop crate in the debug and the release profile (CI lints only debug, so release-only warnings show up here first, #365), then `tsc` and `eslint` for the UI, and prints PASS or FAIL per step. Add `--linux` to also run the same clippy in a `rust:1.99.1-bookworm` Docker container with the webkit/gtk packages CI installs (needs a running Docker daemon, e.g. `colima start`; the repo is copied in without any host `target/`).
 
 ### Accessibility checks
