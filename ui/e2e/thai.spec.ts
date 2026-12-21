@@ -441,6 +441,9 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     models: ["chatgpt-codex/gpt-6.2-sol", "chatgpt-codex/gpt-6.2", "agent/claude-sonnet-5", "grok-sub/grok-4.7"], model: null,
     working_directory: "/home/u/project", suggested_folder: "/home/u/chela", suggested_folder_exists: false, folder_confined: true,
   };
+  // One IPC stub per page (installed on the first call): the replies it gives are read from the test at call time, so a
+  // second navigation does not depend on the order of several init scripts.
+  const stubs = new WeakMap<Page, Record<string, unknown>>();
   async function openSetup(page: Page, status: Record<string, unknown>, find: Record<string, unknown> = { path: "/home/u/.local/bin/chela", status: "ok" }) {
     await page.unrouteAll();
     await page.route(`${ORIGIN}/**`, (route) => {
@@ -449,16 +452,25 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
       if (!type) return route.fulfill({ status: 404, body: "" });
       return route.fulfill({ status: 200, contentType: type, body: readFileSync(resolve(DIR, name)) });
     });
-    await page.addInitScript(([st, fnd]) => {
-      const replies: Record<string, unknown> = {
-        setup_status: st,
-        setup_find_chela: fnd,
-        setup_save: { next: "reopen", status: { ...st, mode: "saved", version: 10 } },
-      };
-      (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-        invoke: (cmd: string) => (cmd in replies ? Promise.resolve(replies[cmd]) : Promise.reject("not_allowed")),
-      };
-    }, [status, find] as const);
+    let replies = stubs.get(page);
+    if (!replies) {
+      replies = {};
+      stubs.set(page, replies);
+      const current = replies;
+      await page.exposeFunction("setupReply", (cmd: string) => (cmd in current ? { ok: true, value: current[cmd] } : { ok: false }));
+      await page.addInitScript(() => {
+        const reply = (window as unknown as { setupReply: (cmd: string) => Promise<{ ok: boolean; value: unknown }> }).setupReply;
+        (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+          invoke: (cmd: string) => reply(cmd).then((r) => (r.ok ? r.value : Promise.reject("not_allowed"))),
+        };
+      });
+    }
+    for (const key of Object.keys(replies)) delete replies[key];
+    Object.assign(replies, {
+      setup_status: status,
+      setup_find_chela: find,
+      setup_save: { next: "reopen", status: { ...status, mode: "saved", version: 10 } },
+    });
     await page.goto(`${ORIGIN}/index.html`);
     await expect(page.locator("html")).toHaveAttribute("lang", "th");
   }

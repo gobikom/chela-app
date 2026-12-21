@@ -41,14 +41,15 @@ const base: Status = {
   folder_confined: true,
 };
 
-async function open(page: Page, status: Status, lang: "en" | "th" | "ja" | "zh-Hans" | null, over: Record<string, unknown> = {}) {
+/** `defer`: setup_status answers only when the test calls `window.releaseStatus()`; `reject`: it fails. */
+async function open(page: Page, status: Status, lang: "en" | "th" | "ja" | "zh-Hans" | null, over: Record<string, unknown> = {}, statusMode: "reply" | "defer" | "reject" = "reply") {
   await page.route(`${ORIGIN}/**`, (route) => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const type = TYPES[name];
     if (!type) return route.fulfill({ status: 404, body: "" });
     return route.fulfill({ status: 200, contentType: type, body: readFileSync(resolve(DIR, name)) });
   });
-  await page.addInitScript(({ st, over }) => {
+  await page.addInitScript(({ st, over, statusMode }) => {
     const replies: Record<string, unknown> = {
       setup_status: st,
       setup_find_chela: { path: "/home/u/.local/bin/chela", status: "ok" },
@@ -62,10 +63,16 @@ async function open(page: Page, status: Status, lang: "en" | "th" | "ja" | "zh-H
     (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       invoke: (cmd: string, args: unknown) => {
         record?.(cmd, args);
+        if (cmd === "setup_status" && statusMode === "reject") return Promise.reject("failed");
+        if (cmd === "setup_status" && statusMode === "defer") {
+          return new Promise((resolve) => {
+            (window as unknown as { releaseStatus: () => void }).releaseStatus = () => resolve(st);
+          });
+        }
         return cmd in replies ? Promise.resolve(replies[cmd]) : Promise.reject("not_allowed");
       },
     };
-  }, { st: { ...status, language: lang }, over });
+  }, { st: { ...status, language: lang }, over, statusMode });
   await page.goto(`${ORIGIN}/index.html`);
 }
 
@@ -177,6 +184,36 @@ for (const [theme, os, bg, scheme] of [
     await expectAxeClean(page, `theme ${theme} on ${os}`);
   });
 }
+
+// #387: nothing paints before the saved Theme is known, so a Theme opposite the OS never flashes the OS palette.
+test("setup page: the wrong palette is never visible while the first status is still pending", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  let asked!: () => void;
+  const statusAsked = new Promise<void>((resolve) => (asked = resolve));
+  await page.exposeFunction("recordInvoke", (cmd: string) => {
+    if (cmd === "setup_status") asked();
+  });
+  await open(page, { ...base, theme: "dark" }, "en", {}, "defer");
+  await statusAsked;
+  // The OS says light, the saved Theme says dark, and the answer is not here yet: nothing is shown.
+  await expect(page.locator("html")).not.toHaveAttribute("data-ready", /.*/);
+  await expect(page.locator("html")).toHaveCSS("visibility", "hidden");
+  await expect(page.locator("body")).toHaveCSS("visibility", "hidden");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await page.evaluate(() => (window as unknown as { releaseStatus: () => void }).releaseStatus());
+  await expect(page.locator("html")).toHaveAttribute("data-ready", "");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("body")).toBeVisible();
+  await expect(page.locator("body")).toHaveCSS("visibility", "visible");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 12, 12)");
+});
+
+test("setup page: a status error still reveals the page (it is never hidden for good)", async ({ page }) => {
+  await open(page, base, "en", {}, "reject");
+  await expect(page.locator("html")).toHaveAttribute("data-ready", "");
+  await expect(page.locator("body")).toHaveCSS("visibility", "visible");
+  await expect(page.locator("#title")).toBeVisible();
+});
 
 test("setup page: nothing saved follows the OS and sets no data-theme", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "light" });
