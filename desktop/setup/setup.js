@@ -746,6 +746,11 @@
       } else return;
       ev.preventDefault();
     });
+    // Focus left the control for somewhere else (a failure heading, say): close, and leave focus where it went.
+    document.querySelector('.bar').addEventListener('focusout', function (ev) {
+      var to = ev.relatedTarget;
+      if (S.menuOpen && to && !ev.currentTarget.contains(to)) closeLangMenu(false);
+    });
     document.addEventListener('pointerdown', function (ev) {
       var bar = document.querySelector('.bar');
       if (S.menuOpen && bar && !bar.contains(ev.target)) closeLangMenu(false);
@@ -753,7 +758,9 @@
   }
 
   function render() {
+    var before = S.view;
     var view = (S.view = viewFor());
+    if (view !== before) closeLangMenu(false);
     // Leaving the form or a failure for another view: the next failure or reopened form is news.
     if (S.announced !== null && view !== 'failed' && view !== 'form') S.announced = 'view:' + view;
     var code = statusCode();
@@ -808,6 +815,7 @@
   /** After a change the person caused: move focus to the new view's heading. */
   function focusTitle() {
     var h = $('title');
+    closeLangMenu(false);
     h.setAttribute('tabindex', '-1');
     h.focus();
   }

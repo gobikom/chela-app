@@ -1269,10 +1269,28 @@ describe("setup page: language", () => {
     });
   });
 
-  it("a saved language does not override a choice made in this session", async () => {
-    mount(setupStatus());
+  it("a failure arriving while the menu is open closes it and leaves focus on the failure heading", async () => {
+    mount(setupStatus({ mode: "starting", need: null }));
     await flush();
+    byId("lang").focus();
+    await press("ArrowDown");
+    expect(byId("lang-menu").hidden).toBe(false);
+    expect(byId("lang").getAttribute("aria-expanded")).toBe("true");
+    deliver("failed:ui_missing");
+    await flush();
+    expect(document.activeElement?.id).toBe("title");
+    expect(byId("lang-menu").hidden).toBe(true);
+    expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("a saved language does not override a choice made in this session", async () => {
+    mount(setupStatus({ language: "th" }));
+    await flush();
+    expect(document.documentElement.lang).toBe("th");
     await chooseLang("ja");
+    handlers.setup_status = () => setupStatus({ language: "th" });
+    await window.chelaSetupRefresh?.();
+    await flush();
     deliver("failed:readiness_timeout");
     await flush();
     expect(document.documentElement.lang).toBe("ja");
