@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
@@ -7,6 +7,7 @@ import { byFolder, groupTotal, splitPath, totalOf, visible, type ChangesGroup, t
 import { StatusIcon, useStateLabel, useTabTitle } from "./TaskStatus";
 import { SHOW_PATHS } from "./Workspace";
 import { Select } from "../ui/Select";
+import { Segmented } from "../ui/Segmented";
 import { Badge } from "../ui/Badge";
 
 type View = "files" | "folders";
@@ -173,7 +174,6 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
   // The file picked for preview: which task and which listed name.
   const [file, setFile] = useState<{ id: string; path: string } | null>(null);
   const filterId = useId();
-  const segs = useRef<(HTMLButtonElement | null)[]>([]);
   // A task that closed since it was picked falls back to all tasks.
   const task = changeGroups.some((group) => group.id === pick) ? pick : ALL;
   const shown = task === ALL ? changeGroups : changeGroups.filter((group) => group.id === task);
@@ -193,17 +193,6 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
     { id: "files", label: t("changes.view_files") },
     { id: "folders", label: t("changes.view_folders") },
   ];
-  // Arrow keys / Home / End move between the two views and switch to the one reached (Tab still reaches each button).
-  const onSegKey = (event: KeyboardEvent, index: number) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const last = views.length - 1;
-    const next = { ArrowRight: index === last ? 0 : index + 1, ArrowLeft: index === 0 ? last : index - 1, Home: 0, End: last }[event.key];
-    const target = next === undefined ? undefined : views[next];
-    if (next === undefined || !target) return;
-    event.preventDefault();
-    setView(target.id);
-    segs.current[next]?.focus();
-  };
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -213,15 +202,7 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
               <h1 ref={heading} tabIndex={-1} className="h1 outline-none">{t("changes.title")}</h1>
               <span className="text-13 text-muted max-[1100px]:hidden">{t("changes.intro")}</span>
             </div>
-            <div role="group" aria-label={t("changes.view")} className="inline-flex flex-wrap gap-0.5 rounded-md bg-seg p-0.5">
-              {views.map(({ id, label }, index) => (
-                <button key={id} ref={(el) => { segs.current[index] = el; }} type="button" aria-pressed={view === id} onClick={() => setView(id)}
-                  onKeyDown={(event) => onSegKey(event, index)}
-                  className={`seg-option min-h-[32px] whitespace-nowrap rounded-md border border-transparent px-3 text-12.5 font-medium ${view === id ? "bg-seg-pill font-semibold text-seg-pill-fg shadow-pill-edge" : "text-muted hover:text-fg"}`}>
-                  <span className="page-tab-label block" data-label={label}>{label}</span>
-                </button>
-              ))}
-            </div>
+            <Segmented kind="toggle" aria-label={t("changes.view")} value={view} onChange={setView} options={views.map(({ id, label }) => ({ value: id, label }))} className="flex-wrap" />
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <label htmlFor={filterId} className="sr-only">{t("changes.task_filter")}</label>

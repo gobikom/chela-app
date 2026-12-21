@@ -2,6 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreferenceLanguage } from "../bridge/management";
 import { OFFERED, isOffered, rememberLanguage, resources } from "../i18n";
+import { Segmented } from "../ui/Segmented";
 import { usePreferences } from "./preferences";
 
 const LANGS = OFFERED;
@@ -54,13 +55,7 @@ export function LanguageSwitch({ variant = "segmented", persist = true }: { vari
     );
   }
   return (
-    <div role="radiogroup" data-pref-control="language" aria-label={t("lang.label")} className="flex flex-wrap gap-0.5 rounded-md bg-seg p-0.5">
-      {LANGS.map((code) => (
-        <label key={code} lang={code} className="theme-option cursor-pointer rounded-md border border-transparent px-3 py-1 text-sm text-muted hover:text-fg has-[:checked]:bg-seg-pill has-[:checked]:font-semibold has-[:checked]:shadow-pill-edge has-[:checked]:text-seg-pill-fg has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring forced-colors:has-[:checked]:border-[Highlight]">
-          <input type="radio" name={name} value={code} checked={current === code} onChange={() => change(code)} className="sr-only" />
-          <span>{ENDONYM[code]}</span>
-        </label>
-      ))}
-    </div>
+    <Segmented kind="radio" name={name} value={current} onChange={change} data-pref-control="language" aria-label={t("lang.label")} fill
+      options={LANGS.map((code) => ({ value: code, label: ENDONYM[code], lang: code }))} />
   );
 }

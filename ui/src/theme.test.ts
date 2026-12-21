@@ -34,8 +34,8 @@ it("pins exactly one inline stylesheet to its SHA-256 in the bridge's style-src"
   expect(headers).toContain("style-src 'self' {INLINE_STYLE_HASH};");
 });
 
-it("gives the checked Theme option a system-color border in forced colors without focus or hover", () => {
-  expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.theme-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
+it("gives the checked segment (radio) a system-color border in forced colors without focus or hover", () => {
+  expect(css).toMatch(/@media \(forced-colors: active\)\s*{\s*\.seg-option:has\(input:checked\)\s*{\s*border-color: Highlight;/);
 });
 
 it("keeps the selected segment and task tab visible in forced colors with system-color borders", () => {
