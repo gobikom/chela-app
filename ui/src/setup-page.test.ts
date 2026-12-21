@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resources } from "./i18n";
 import { LOGIN_COMMAND } from "./layout/login-command";
 
 declare global {
@@ -37,7 +38,7 @@ type Status = {
   need: "missing" | "invalid" | null;
   failure: string | null;
   editable: boolean;
-  language: "en" | "th" | null;
+  language: "en" | "th" | "ja" | "zh-Hans" | null;
   models: string[];
   model: string | null;
   working_directory: string | null;
@@ -153,6 +154,18 @@ const click = async (id: string) => {
   byId(id).click();
   await flush();
 };
+/** Opens the language menu and picks one language, the way a person does. */
+const chooseLang = async (code: string) => {
+  await click("lang");
+  byId("lang-menu").querySelector<HTMLElement>(`[data-lang="${code}"]`)!.click();
+  await flush();
+};
+const press = async (key: string) => {
+  (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  await flush();
+};
+const items = () => Array.from(byId("lang-menu").querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+const catalogueText = (code: "en" | "th" | "ja" | "zh-Hans", key: string) => (resources[code].translation as Record<string, string>)[key];
 const submit = async () => {
   byId("view-setup").dispatchEvent(new Event("submit", { cancelable: true }));
   await flush();
@@ -306,15 +319,15 @@ describe("setup page: missing settings", () => {
     expect(text("folder-msg")).toBe(
       "This folder holds your home folder or system files. Please choose a project folder, or make one inside your home folder.",
     );
-    await click("lang");
+    await chooseLang("th");
     expect(text("folder-msg")).toMatch(/^โฟลเดอร์นี้มีโฟลเดอร์บ้านหรือไฟล์ระบบอยู่/);
-    await click("lang");
+    await chooseLang("en");
     reply = "folder_shared";
     await submit();
     expect(text("folder-msg")).toMatch(/^Other people who use this computer could change this folder/);
-    await click("lang");
+    await chooseLang("th");
     expect(text("folder-msg")).toMatch(/^ผู้ใช้คนอื่นในเครื่องนี้แก้ไขโฟลเดอร์นี้/);
-    await click("lang");
+    await chooseLang("en");
     reply = "chela_not_chela";
     await submit();
     expect(text("chela-msg")).toBe("This file isn’t the chela program. Please choose another file.");
@@ -500,7 +513,7 @@ describe("setup page: choices", () => {
     mount(setupStatus({ language: "th", folder_confined: true }));
     await flush();
     expect(text("folder-help")).toMatch(/^chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้/);
-    await click("lang");
+    await chooseLang("en");
     expect(text("folder-help")).toMatch(/^chela can create, edit and move files only in this folder\./);
   });
 
@@ -510,7 +523,7 @@ describe("setup page: choices", () => {
       await flush();
       expect(text("folder-help")).toMatch(/^chela starts its work in this folder\./);
       expect(text("folder-help")).not.toMatch(/only in this folder/);
-      await click("lang");
+      await chooseLang("th");
       expect(text("folder-help")).toMatch(/^chela เริ่มทำงานในโฟลเดอร์นี้/);
       expect(text("folder-help")).not.toMatch(/เฉพาะในโฟลเดอร์นี้/);
     }
@@ -526,7 +539,7 @@ describe("setup page: choices", () => {
     expect(text("save-msg")).toBe("Please choose it again with the Choose… button.");
     await click("folder-pick");
     expect(text("folder-msg")).toBe("The window for choosing couldn’t open. Please try again.");
-    await click("lang");
+    await chooseLang("th");
     expect(text("save-msg")).toBe("กรุณาเลือกใหม่อีกครั้งด้วยปุ่ม “เลือก…”");
     expect(text("folder-msg")).toBe("เปิดหน้าต่างเลือกไม่ได้ กรุณาลองอีกครั้ง");
   });
@@ -569,7 +582,7 @@ describe("setup page: chela did not start", () => {
     await submit();
     expect(visible("view-saved")).toBe(true);
     expect(visible("stop-note")).toBe(true);
-    await click("lang");
+    await chooseLang("th");
     expect(text("stop-note")).toBe("chela อาจยังทำงานอยู่ ถ้าเครื่องช้าผิดปกติ ให้รีสตาร์ทเครื่อง");
     // Without the flag there is no warning.
     mount(setupStatus({ mode: "failed", need: null, failure: "not_ready" }));
@@ -588,9 +601,9 @@ describe("setup page: chela did not start", () => {
     expect(text("failed-text")).toMatch(/other people who use this computer could change it/);
     expect(text("failed-text")).not.toMatch(/system folder/);
     expect(visible("failed-change")).toBe(true);
-    await click("lang");
+    await chooseLang("th");
     expect(text("failed-text")).toMatch(/ผู้ใช้คนอื่นในเครื่องนี้/);
-    await click("lang");
+    await chooseLang("en");
     await click("failed-change");
     expect(visible("view-setup")).toBe(true);
     await submit();
@@ -665,7 +678,7 @@ describe("setup page: chela did not start", () => {
       "This chela is too old to keep its work inside your work folder, so chela app didn’t start it. Update chela, or check the settings to choose a newer one.",
     );
     expect(visible("failed-change")).toBe(true);
-    await click("lang");
+    await chooseLang("th");
     expect(text("failed-text")).toMatch(/^chela ตัวนี้เก่าเกินไป จำกัดงานให้อยู่ในโฟลเดอร์งานไม่ได้/);
     // The app sends approval as not editable: the settings cannot change the computer.
     mount(setupStatus({ mode: "failed", need: null, failure: "approval", editable: false }));
@@ -673,7 +686,7 @@ describe("setup page: chela did not start", () => {
     expect(text("failed-text")).toMatch(/^chela can’t ask for your approval on this computer, so chela app didn’t start it\./);
     expect(text("failed-text")).not.toMatch(/check the settings|Check settings/i);
     expect(visible("failed-change")).toBe(false);
-    await click("lang");
+    await chooseLang("th");
     expect(text("failed-text")).toMatch(/^chela ขออนุญาตจากคุณในเครื่องนี้ไม่ได้/);
   });
 
@@ -768,7 +781,7 @@ describe("setup page: chela could not sign in", () => {
     // Rule #21: chela's cause codes never reach the page.
     expectNoRaw();
     for (const raw of ["provider_auth", "token_expired"]) expect(document.documentElement.outerHTML).not.toContain(raw);
-    await click("lang");
+    await chooseLang("th");
     expect(text("title")).toBe("เข้าสู่ระบบบริการ AI");
     expect(text("failed-text")).toBe("chela เข้าสู่ระบบบริการ AI ของคุณไม่ได้ จึงเริ่มทำงานไม่ได้");
     expect(text("signin-pick")).toBe("เข้าสู่ระบบอีกครั้งตามบริการ AI ที่คุณใช้:");
@@ -797,7 +810,7 @@ describe("setup page: chela could not sign in", () => {
     );
     expect(text("signin")).not.toMatch(/can’t sign in|cannot sign in/);
     expect(visible("signin-card-codex")).toBe(true);
-    await click("lang");
+    await chooseLang("th");
     expect(text("signin-grok-unconfirmed")).toBe(
       "chela app ยืนยันไม่ได้ว่า chela รุ่นนี้รองรับการเข้าสู่ระบบ Grok กรุณาอัปเดต chela แล้วเข้าสู่ระบบ",
     );
@@ -818,7 +831,7 @@ describe("setup page: chela could not sign in", () => {
       );
       expect(visible("failed-change"), what).toBe(true);
     }
-    await click("lang");
+    await chooseLang("th");
     expect(text("signin-nopath")).toMatch(/^chela app แสดงคำสั่งเข้าสู่ระบบได้เฉพาะเมื่อตั้ง chela ด้วยที่อยู่เต็ม/);
   });
 
@@ -872,7 +885,7 @@ describe("setup page: chela could not sign in", () => {
       "chela couldn’t sign in to your AI service, so it didn’t start. Sign in again or check its API key, then open chela app again.",
     );
     expect(visible("stop-note")).toBe(true);
-    await click("lang");
+    await chooseLang("th");
     expect(text("error-text")).toMatch(/^chela เข้าสู่ระบบบริการ AI ของคุณไม่ได้/);
   });
 
@@ -933,7 +946,7 @@ describe("setup page: starting and other errors", () => {
       await flush();
       expect(document.activeElement?.id).toBe("lang");
       const said = text("announce");
-      await click("lang");
+      await chooseLang(th ? "en" : "th");
       expect(text("announce")).toBe(said);
     });
   }
@@ -983,7 +996,7 @@ describe("setup page: starting and other errors", () => {
     await flush();
     expect(visible("view-starting")).toBe(true);
     expect(visible("view-error")).toBe(false);
-    await click("lang");
+    await chooseLang("th");
     deliver("failed:readiness_timeout");
     await flush();
     expect(text("error-text")).toMatch(/^chela ไม่พร้อมทำงาน/);
@@ -1037,7 +1050,7 @@ describe("setup page: starting and other errors", () => {
     await click("chela-pick");
     expect(calls("setup_pick_chela")).toBe(1);
     // In Thai too.
-    await click("lang");
+    await chooseLang("th");
     expect(text("chela-wait")).toBe("กรุณารอสักครู่ แล้วเลือกอีกครั้ง");
     await waitCooldown();
     for (const which of ["chela", "folder"]) {
@@ -1131,10 +1144,139 @@ describe("setup page: language", () => {
     expect(text("title")).toBe("ตั้งค่า chela app");
     expect(text("save")).toBe("บันทึกและเริ่มใช้งาน");
     expect((byId("model") as HTMLSelectElement).options[0]?.textContent).toBe("สมาชิก ChatGPT · chatgpt-codex/gpt-6.2-sol");
-    await click("lang");
+    await chooseLang("en");
     expect(document.documentElement.lang).toBe("en");
     expect(text("title")).toBe("Set up chela app");
-    expect(text("lang")).toBe("ไทย");
+    expect(text("lang-name")).toBe("English");
+  });
+
+  it("opens in English on a Thai system with nothing saved", async () => {
+    Object.defineProperty(navigator, "language", { value: "th-TH", configurable: true });
+    mount(setupStatus({ language: null }));
+    await flush();
+    expect(document.documentElement.lang).toBe("en");
+    expect(text("title")).toBe("Set up chela app");
+  });
+
+  it.each(["ja", "zh-Hans"] as const)("uses a saved %s language", async (code) => {
+    mount(setupStatus({ language: code }));
+    await flush();
+    expect(document.documentElement.lang).toBe(code);
+    expect(text("title")).toBe(catalogueText(code, "setup.setup.title"));
+  });
+
+  it("shows the current language only, in the button and its name", async () => {
+    mount(setupStatus());
+    await flush();
+    expect(text("lang-name")).toBe("English");
+    expect(byId("lang").getAttribute("aria-label")).toBe("Language: English");
+    expect(byId("lang").getAttribute("aria-label")).not.toMatch(/[\u0E00-\u0E7F]/);
+    await chooseLang("th");
+    expect(text("lang-name")).toBe("ภาษาไทย");
+    expect(byId("lang").getAttribute("aria-label")).toBe("ภาษา: ภาษาไทย");
+    expect(byId("lang").getAttribute("aria-label")).not.toMatch(/Language/);
+    expect(document.activeElement?.id).toBe("lang");
+  });
+
+  it("lists every offered language in its own language, with the current one checked", async () => {
+    mount(setupStatus({ language: "ja" }));
+    await flush();
+    expect(items().map((i) => i.getAttribute("lang"))).toEqual(["en", "th", "ja", "zh-Hans"]);
+    expect(items().map((i) => i.textContent)).toEqual(["English", "ภาษาไทย", "✓日本語", "简体中文"]);
+    expect(items().filter((i) => i.getAttribute("aria-checked") === "true").map((i) => i.dataset.lang)).toEqual(["ja"]);
+    expect(byId("lang-menu").getAttribute("role")).toBe("menu");
+    expect(byId("lang-menu").getAttribute("aria-label")).toBe(catalogueText("ja", "setup.lang.menu"));
+  });
+
+  describe("the language menu by keyboard", () => {
+    beforeEach(async () => {
+      mount(setupStatus());
+      await flush();
+      byId("lang").focus();
+    });
+
+    it("ArrowDown on the button opens the menu on the checked item", async () => {
+      expect(byId("lang-menu").hidden).toBe(true);
+      expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
+      await press("ArrowDown");
+      expect(byId("lang-menu").hidden).toBe(false);
+      expect(byId("lang").getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(items()[0]);
+    });
+
+    it("ArrowUp on the button opens the menu on the last item", async () => {
+      await press("ArrowUp");
+      expect(document.activeElement).toBe(items()[3]);
+    });
+
+    it("arrows wrap, Home and End jump", async () => {
+      await press("ArrowDown");
+      await press("ArrowUp");
+      expect(document.activeElement).toBe(items()[3]);
+      await press("ArrowDown");
+      expect(document.activeElement).toBe(items()[0]);
+      await press("End");
+      expect(document.activeElement).toBe(items()[3]);
+      await press("Home");
+      expect(document.activeElement).toBe(items()[0]);
+    });
+
+    it("Enter chooses and returns focus to the button", async () => {
+      await press("ArrowDown");
+      await press("ArrowDown");
+      await press("Enter");
+      expect(document.documentElement.lang).toBe("th");
+      expect(byId("lang-menu").hidden).toBe(true);
+      expect(document.activeElement?.id).toBe("lang");
+    });
+
+    it("Space chooses", async () => {
+      await press("ArrowUp");
+      await press(" ");
+      expect(document.documentElement.lang).toBe("zh-Hans");
+      expect(document.activeElement?.id).toBe("lang");
+    });
+
+    it("Escape closes without changing the language and focuses the button", async () => {
+      await press("Escape");
+      expect(byId("lang-menu").hidden).toBe(true);
+      await press("ArrowDown");
+      await press("ArrowDown");
+      await press("Escape");
+      expect(byId("lang-menu").hidden).toBe(true);
+      expect(document.documentElement.lang).toBe("en");
+      expect(document.activeElement?.id).toBe("lang");
+    });
+
+    it("Tab closes the menu", async () => {
+      await press("ArrowDown");
+      await press("Tab");
+      expect(byId("lang-menu").hidden).toBe(true);
+      expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
+    });
+
+    it("a click on the button toggles the menu once", async () => {
+      await click("lang");
+      expect(byId("lang-menu").hidden).toBe(false);
+      await click("lang");
+      expect(byId("lang-menu").hidden).toBe(true);
+    });
+
+    it("a press outside closes it", async () => {
+      await click("lang");
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(byId("lang-menu").hidden).toBe(true);
+    });
+  });
+
+  it("a saved language does not override a choice made in this session", async () => {
+    mount(setupStatus());
+    await flush();
+    await chooseLang("ja");
+    deliver("failed:readiness_timeout");
+    await flush();
+    expect(document.documentElement.lang).toBe("ja");
+    expect(text("lang-name")).toBe("日本語");
   });
 
   it("has the same keys in English and Thai, none empty", () => {
@@ -1341,7 +1483,7 @@ describe("setup page: hidden-folder hint for the chela picker (#366 item 13)", (
     await flush();
     expect(text("chela-hidden-hint")).toContain("Ctrl+H");
     expect(text("chela-hidden-hint")).not.toContain("⌘");
-    await click("lang");
+    await chooseLang("th");
     expect(text("chela-hidden-hint")).toMatch(/โฟลเดอร์ที่ซ่อน/);
     expect(text("chela-hidden-hint")).toContain("Ctrl+H");
   });

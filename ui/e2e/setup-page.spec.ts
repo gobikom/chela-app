@@ -41,7 +41,7 @@ const base: Status = {
   folder_confined: true,
 };
 
-async function open(page: Page, status: Status, lang: "en" | "th" | "ja" | "zh-Hans") {
+async function open(page: Page, status: Status, lang: "en" | "th" | "ja" | "zh-Hans" | null) {
   await page.route(`${ORIGIN}/**`, (route) => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const type = TYPES[name];
@@ -115,7 +115,10 @@ const SIZES = [
 ];
 
 for (const size of SIZES) {
-  for (const [lang, scheme] of [["en", "dark"], ["th", "dark"], ["en", "light"], ["th", "light"]] as const) {
+  for (const [lang, scheme] of [
+    ["en", "dark"], ["th", "dark"], ["ja", "dark"], ["zh-Hans", "dark"],
+    ["en", "light"], ["th", "light"], ["ja", "light"], ["zh-Hans", "light"],
+  ] as const) {
     test(`setup page (${lang}, ${scheme}, ${size.width}x${size.height}): form, failed and saved views are axe-clean`, async ({
       page,
     }) => {
@@ -150,18 +153,63 @@ for (const size of SIZES) {
   }
 }
 
-for (const [locale, lang, title] of [["th-TH", "th", "ตั้งค่า chela app"], ["ja-JP", "en", "Set up chela app"]] as const) {
-  test.describe(`setup page on a ${locale} system`, () => {
-    test.use({ locale });
+const catalogue = (code: string) => JSON.parse(readFileSync(resolve(process.cwd(), "src", "i18n", `${code}.json`), "utf8")) as Record<string, string>;
 
-    for (const saved of ["ja", "zh-Hans"] as const) {
-      test(`falls back to ${lang} when ${saved} is saved`, async ({ page }) => {
-        await open(page, base, saved);
-        await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
-        await expect(page.locator("#title")).toHaveText(title);
-        await expect(page.locator("html")).toHaveAttribute("lang", lang);
+test.describe("setup page on a Thai system with nothing saved", () => {
+  test.use({ locale: "th-TH" });
+  test("opens in English", async ({ page }) => {
+    await open(page, base, null);
+    await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await expect(page.locator("#title")).toHaveText("Set up chela app");
+  });
+});
+
+for (const saved of ["ja", "zh-Hans"] as const) {
+  test(`setup page: uses the saved ${saved} language`, async ({ page }) => {
+    await open(page, base, saved);
+    await expect(page.locator("html")).toHaveAttribute("lang", saved);
+    await expect(page.locator("#title")).toHaveText(catalogue(saved)["setup.setup.title"] ?? "");
+  });
+}
+
+test("setup page: language menu by keyboard, axe-clean while open", async ({ page }) => {
+  await open(page, base, "en");
+  await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+  const button = page.locator("#lang");
+  await expect(button).toHaveAccessibleName("Language: English");
+  await button.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitemradio", { name: "English" })).toBeFocused();
+  await expectAxeClean(page, "language menu open");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#lang-menu")).toBeHidden();
+  await expect(button).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("lang", "th");
+  await expect(button).toBeFocused();
+  await expect(button).toHaveAccessibleName("ภาษา: ภาษาไทย");
+});
+
+for (const lang of ["en", "th", "ja", "zh-Hans"] as const) {
+  test(`setup page (${lang}): the open menu fits the smallest window (440x420)`, async ({ page }) => {
+    await page.setViewportSize({ width: 440, height: 420 });
+    await open(page, base, lang);
+    await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+    await page.locator("#lang").click();
+    await expect(page.locator("#lang-menu")).toBeVisible();
+    const fits = await page.evaluate(() => {
+      const view = { w: document.documentElement.clientWidth, h: window.innerHeight };
+      const inside = Array.from(document.querySelectorAll("#lang-menu li")).every((li) => {
+        const r = li.getBoundingClientRect();
+        return r.left >= 0 && r.right <= view.w && r.top >= 0 && r.bottom <= view.h;
       });
-    }
+      const inner = document.querySelector(".onbin")!;
+      return { inside, noOverflow: inner.scrollWidth <= inner.clientWidth };
+    });
+    expect(fits).toEqual({ inside: true, noOverflow: true });
   });
 }
 

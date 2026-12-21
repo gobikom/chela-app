@@ -478,6 +478,13 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await expect(page.locator("#view-saved")).toBeVisible();
     await check(page, "setup-saved");
   });
+
+  test("TH: desktop setup page — language menu open", async ({ page }) => {
+    await openSetup(page, SETUP);
+    await page.locator("#lang").click();
+    await expect(page.locator("#lang-menu")).toBeVisible();
+    await check(page, "setup-lang-menu");
+  });
 });
 
 test.describe("Text size at 960x640", () => {

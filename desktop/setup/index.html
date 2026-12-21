@@ -12,7 +12,11 @@
     <main class="onb">
       <div class="onbin">
         <div class="bar">
-          <button type="button" class="ghost" id="lang" lang="th">ไทย</button>
+          <button type="button" class="langbtn" id="lang" aria-haspopup="menu" aria-expanded="false" aria-controls="lang-menu">
+            <svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>
+            <span id="lang-name">English</span><span class="car" aria-hidden="true">▾</span>
+          </button>
+          <ul id="lang-menu" class="menu" role="menu" hidden></ul>
         </div>
         <header class="head">
           <div class="mark lg" aria-hidden="true"><svg viewBox="0 0 128 128" width="56" height="56" aria-hidden="true" focusable="false"><path class="ink" d="M92 36 C70 30 40 40 36 64 C40 88 70 98 92 92" fill="none" stroke-width="13" stroke-linecap="round"/><path class="ink finger" d="M58 72 C58 60 68 53 82 53" fill="none" stroke-width="9" stroke-linecap="round"/></svg></div>

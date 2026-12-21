@@ -44,9 +44,7 @@ describe("setup window text", () => {
     }
   });
   it("has no hand-written Thai, Japanese or Chinese outside the generated block", () => {
-    // TODO(language menu PR): the temporary en/th toggle text (SWITCH) is the only exception.
-    const withoutSwitch = outside.replace(/var SWITCH = \{[\s\S]*?\n {2}\};/, "");
-    expect(withoutSwitch).not.toMatch(/[\u0E00-\u0E7F\u3040-\u30FF\u3400-\u9FFF]/);
+    expect(outside).not.toMatch(/[\u0E00-\u0E7F\u3040-\u30FF\u3400-\u9FFF]/);
   });
   it("has every key the page uses in every language", () => {
     // Literal keys passed to t(), the keys the page stores and passes later, and the keys it builds

@@ -1,11 +1,12 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreferenceLanguage } from "../bridge/management";
-import { OFFERED, isOffered, rememberLanguage } from "../i18n";
+import { OFFERED, isOffered, rememberLanguage, resources } from "../i18n";
 import { usePreferences } from "./preferences";
 
 const LANGS = OFFERED;
-const ENDONYM = { en: "English", th: "ภาษาไทย", ja: "日本語", "zh-Hans": "简体中文" };
+// One source: each catalogue names its own language (`lang.endonym`), shared with the setup window.
+const ENDONYM = Object.fromEntries(LANGS.map((code) => [code, resources[code].translation["lang.endonym"]])) as Record<PreferenceLanguage, string>;
 const CARDS = LANGS.map((code) => ({ code, big: ENDONYM[code] }));
 export { rememberLanguage };
 
