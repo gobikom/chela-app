@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod cycle;
 mod diag;
+mod i18n;
 mod import_chat;
 mod life;
 mod managed;

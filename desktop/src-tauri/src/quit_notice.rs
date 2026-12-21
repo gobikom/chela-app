@@ -1,4 +1,5 @@
 //! Linux shutdown notice presentation, called after the application event loop returns.
+use crate::i18n::{Key, text};
 use gtk::{glib, prelude::*};
 use std::sync::{
     Arc,
@@ -6,20 +7,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const TITLE: &str = "Chela App shutdown warning";
-const MESSAGE: &str =
-    "Chela App could not confirm that every task stopped. A Chela process may still be running.";
 const DISPLAY_LIMIT: Duration = Duration::from_secs(30);
 const MORE_TIME: gtk::ResponseType = gtk::ResponseType::Other(1);
-
-fn thai(locale: &str) -> bool {
-    locale.split(['_', '-', '.', '@']).next() == Some("th")
-}
-
-#[test]
-fn thai_locale_boundary() {
-    assert!(thai("th") && thai("th_TH.UTF-8") && thai("th-TH") && !thai("tha") && !thai("en"));
-}
 
 #[derive(Clone, Default)]
 pub(crate) struct QuitNotice(Arc<AtomicBool>);
@@ -40,22 +29,21 @@ impl QuitNotice {
         let Ok(_owner) = context.acquire() else {
             return;
         };
-        let locale = glib::language_names().first().is_some_and(|s| thai(s)) as usize;
+        let lang = glib::language_names()
+            .first()
+            .map_or(crate::notify::Lang::En, |s| {
+                crate::i18n::lang_for_locale(s.as_str())
+            });
         let dialog = gtk::MessageDialog::new(
             None::<&gtk::Window>,
             gtk::DialogFlags::MODAL,
             gtk::MessageType::Warning,
             gtk::ButtonsType::Ok,
-            [MESSAGE, "ยืนยันไม่ได้ว่างานหยุดครบแล้ว Chela อาจยังทำงานอยู่"][locale],
+            text(lang, Key::QuitMessage),
         );
-        dialog.set_title([TITLE, "คำเตือนจาก Chela App"][locale]);
-        let more_time = ["More time", "ขอเวลาเพิ่ม"][locale];
-        dialog.set_secondary_text(Some(
-            [
-                "Choose More time for 30 extra seconds. You can do this once.",
-                "เลือก «ขอเวลาเพิ่ม» เพื่ออ่านต่ออีก 30 วินาที ใช้ได้ครั้งเดียว",
-            ][locale],
-        ));
+        dialog.set_title(text(lang, Key::QuitTitle));
+        let more_time = text(lang, Key::QuitMoreTime);
+        dialog.set_secondary_text(Some(text(lang, Key::QuitMoreTimeHint)));
         let extend = dialog.add_button(more_time, MORE_TIME);
         dialog.set_position(gtk::WindowPosition::Center);
         dialog.set_default_response(gtk::ResponseType::Ok);
@@ -67,12 +55,7 @@ impl QuitNotice {
         }
         if run_until(&dialog, &context, deadline) == MORE_TIME && Instant::now() < deadline {
             extend.hide();
-            dialog.set_secondary_text(Some(
-                [
-                    "Extra time added. Choose OK to close the warning.",
-                    "เพิ่มเวลาแล้ว เลือก «ตกลง» เพื่อปิดคำเตือน",
-                ][locale],
-            ));
+            dialog.set_secondary_text(Some(text(lang, Key::QuitExtended)));
             if let Some(button) = &ok {
                 button.grab_focus();
             }
