@@ -338,3 +338,66 @@ it("#416: a save left unanswered by a closed edit form does not put Saving… on
   expect(within(dialog()).getByRole("button", { name: new RegExp(en["bots.preset.blank.title"]) })).toBeVisible();
   expect(saveBots).toHaveBeenCalledTimes(1);
 });
+
+it("#404: after a stale refusal the action waits for the snapshot that followed it; the link-lost notice wins once the link is gone", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  // The stale result reached the page without its snapshot (the link dropped between them): seq 1, as of the drop.
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", botsUnknownAt: 1 })} />);
+  const again = () => within(dialog()).getByRole("button", { name: en["settings.apply_again"] });
+  expect(again()).toHaveAttribute("aria-disabled", "true");
+  await user.click(again());
+  expect(saveBots).toHaveBeenCalledTimes(1); // an aria-disabled click sends nothing
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", botsUnknownAt: 1, snapshotSeq: 2 })} />);
+  expect(again()).not.toHaveAttribute("aria-disabled");
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", botsUnknownAt: 1, snapshotSeq: 2, connected: false, link: "failed", retry: vi.fn() })} />);
+  expect(lostNotice()).not.toBeNull();
+  expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull(); // one actionable notice at a time: Try again
+  expect(nameBox()).toHaveValue("Books");
+});
+
+it("#404: a re-apply that turns unconfirmed is not offered again after the reconnect, and the draft stays", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", snapshotSeq: 2 })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, snapshotSeq: 2 })} />); // the manager clears the outcome when the next write is sent
+  await user.click(within(dialog()).getByRole("button", { name: en["settings.apply_again"] }));
+  expect(saveBots).toHaveBeenCalledTimes(2);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true, snapshotSeq: 2 })} />);
+  expect(within(dialog()).getByRole("button", { name: en["settings.applying"] })).toHaveFocus();
+  // The link dropped before the answer, and the reconnect's snapshot has arrived: it only ends the wait, it proves nothing.
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "unknown", botsUnknownAt: 2, snapshotSeq: 3 })} />);
+  expect(await within(dialog()).findAllByText(en["bots.unconfirmed"])).not.toHaveLength(0);
+  expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
+  expect(nameBox()).toHaveValue("Books");
+  expect(saveBots).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(dialog().querySelector('p[tabindex="-1"]')); // the action that held focus went: focus goes to the form's status
+});
+
+it("#404: when the link drops with the Apply action focused, focus goes to the reconnect control, which has text", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", snapshotSeq: 2 })} />);
+  const again = within(dialog()).getByRole("button", { name: en["settings.apply_again"] });
+  act(() => again.focus());
+  expect(again).toHaveFocus();
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", snapshotSeq: 2, connected: false, link: "failed", retry: vi.fn() })} />);
+  expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
+  expect(document.activeElement).toBe(tryAgain());
+  expect(tryAgain().textContent?.trim()).not.toBe("");
+});

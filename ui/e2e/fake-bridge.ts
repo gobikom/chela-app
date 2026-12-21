@@ -54,6 +54,14 @@ export type FakeBridge = {
   preferenceResults: string[];
   /** The remembered choices the host holds now (what its file would say). */
   hostPreferences: () => { language: string | null; theme: unknown; text_size: unknown };
+  /**
+   * Something else changed the saved settings or bots (#404): the host's revision moves on and its values change, but the page is not told
+   * (unless `push`), so its next write is built from an old revision and refused `stale`. The result is followed by the new snapshot.
+   */
+  changeElsewhere: {
+    preferences: (patch: { theme?: "light" | "dark"; text_size?: "s" | "m" | "l" }, push?: boolean) => void;
+    bots: (next: BotProfile[], push?: boolean) => void;
+  };
 };
 type BotProfile = { id: string; name: string; emoji: string; folder: string; model: string | null };
 type Options = {
@@ -96,7 +104,20 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     holdTurn: false, releaseTurn: () => {},
     holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
     hostPreferences: () => ({ language, theme: saved.theme, text_size: saved.text_size }),
+    changeElsewhere: {
+      preferences: (patch, push = false) => {
+        saved = { ...saved, ...patch };
+        preferencesRevision += 1;
+        if (push) manager?.send(current());
+      },
+      bots: (next, push = false) => {
+        bots = next;
+        botsRevision += 1;
+        if (push) manager?.send(current());
+      },
+    },
   };
+  let manager: { send: (data: string) => void } | undefined;
   const created: string[] = [];
   let language: PreferenceLanguage | null = null;
   let notifications: boolean | null = null;
@@ -120,6 +141,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   });
   const preferences = (first: boolean) => ({ language, ...saved, notifications, model_reset: false, first_run: first });
   await page.routeWebSocket(/\/manage$/, (ws) => {
+    manager = ws;
     ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; bots?: unknown;

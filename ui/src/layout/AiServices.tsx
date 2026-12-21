@@ -174,6 +174,7 @@ function ModelDefault() {
           {choice.canChoose ? (
             <Select
               id={id}
+              data-pref-control="model"
               aria-describedby={hint}
               value={choice.selected?.id ?? ""}
               onChange={(event) => {

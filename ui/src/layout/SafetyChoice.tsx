@@ -48,7 +48,7 @@ export function SafetyChoiceSection() {
   if (mode === "unavailable") return <p className={NOTE}>{t("safety.unavailable")}</p>;
   return (
     <>
-      <div role="radiogroup" aria-label={t("settings.safety")} className="flex flex-col gap-2">
+      <div role="radiogroup" data-pref-control="sandbox" aria-label={t("settings.safety")} className="flex flex-col gap-2">
         {SAFETY_CHOICES.map((choice) => {
           const ids = { title: `safety-${choice}-title`, desc: `safety-${choice}-desc` };
           return (

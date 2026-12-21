@@ -32,3 +32,25 @@ for (const [key, expected] of Object.entries(LINK_LOST)) {
     expect(container.textContent).not.toContain("\u200b");
   });
 }
+
+// "Apply my change again" after a stale refusal (#404): fixed full sentences, no names or values joined in. Only the bot one holds บอท.
+const STALE_AGAIN_PLAIN = ["settings.apply_again", "settings.applying", "settings.applied", "settings.stale_gone"] as const;
+
+for (const key of STALE_AGAIN_PLAIN) {
+  it(`#404: ${key} needs no hints and holds no zero-width space`, () => {
+    const text = (th as Record<string, string>)[key] ?? "";
+    expect(text).not.toBe("");
+    expect(text).not.toContain("\u200b");
+    const { container } = render(createElement(BreakHints, { text }));
+    expect(container.querySelectorAll("wbr").length).toBe(0);
+    expect(container.textContent).toBe(text);
+  });
+}
+
+it("#404: bots.stale_gone isolates both บอท with hints and renders them as <wbr>", () => {
+  const text = (th as Record<string, string>)["bots.stale_gone"] ?? "";
+  expect(text).toBe("รายการ\u200bบอท\u200bเปลี่ยนไปอีกครั้ง จึงบันทึกการเปลี่ยนแปลงของคุณไม่ได้ ตรวจดูรายการ\u200bบอท\u200bแล้วลองอีกครั้ง");
+  const { container } = render(createElement(BreakHints, { text }));
+  expect(container.querySelectorAll("wbr").length).toBe(4);
+  expect(container.textContent).not.toContain("\u200b");
+});

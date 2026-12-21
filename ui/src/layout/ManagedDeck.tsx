@@ -634,8 +634,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     });
   }, [reports]);
   // An edit form is pinned to the revision of the list it opened on: its write is refused when the list changed since (#369).
-  type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined };
-  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean } | { kind: "remove"; removed: string };
+  type BotFormState = { mode: "pick" } | { mode: "new"; preset: BotPresetDraft | null } | { mode: "edit"; id: string; revision: Revision | null | undefined; original: Bot | undefined; again?: "offered" | "gone"; gen?: number };
+  type Pending = { kind: "new"; bot: Bot; answers: BotAnswers; base: Revision | null | undefined; retry: boolean; detached?: boolean } | { kind: "edit"; target: Bot; detached?: boolean; again?: boolean } | { kind: "remove"; removed: string };
   const [botForm, setBotForm] = useState<BotFormState | null>(null);
   // Counts the presets picked, so the form remounts (and pre-fills afresh) on every pick.
   const [presetPick, setPresetPick] = useState(0);
@@ -643,6 +643,16 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // already stored (a result that got lost) is replaced rather than duplicated.
   const submittedId = useRef<{ pick: number; id: string } | null>(null);
   const [botFormError, setBotFormError] = useState<string | null>(null);
+  // A re-apply of a refused bot edit was accepted (#404): the form has closed, so this is announced from outside it.
+  const [botApplied, setBotApplied] = useState(false);
+  // The accepted re-apply waits here until the form is gone: its text is published only after the form's cleanup removed `inert` from
+  // the page, since a live region changed while inert is not spoken (#404).
+  const [botAppliedPending, setBotAppliedPending] = useState(false);
+  useEffect(() => {
+    if (!botAppliedPending || botForm !== null) return;
+    setBotAppliedPending(false);
+    setBotApplied(true);
+  }, [botAppliedPending, botForm]);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
   const [botPending, setBotPending] = useState<Pending | null>(null);
   const formOpener = useRef<HTMLElement | null>(null);
@@ -693,6 +703,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       const hidden = pending.kind === "remove" || pending.detached || (pending.kind === "edit" && bots !== null && !bots.some((bot) => bot.id === pending.target.id));
       if (!hidden) setBotFormError("bots.unconfirmed");
       else if (pending.kind === "remove" || settled) setRemoveNotice("bots.unconfirmed");
+      // #404: a re-apply that may already have landed is never offered again; the draft stays, Save is the person's own choice.
+      if (pending.kind === "edit" && pending.again) {
+        const id = pending.target.id;
+        setBotForm((form) => (form?.mode === "edit" && form.id === id && form.again !== undefined ? { ...form, again: undefined } : form));
+      }
       if (settled) setBotPending(null);
       return;
     }
@@ -730,6 +745,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       return;
     }
     if (botsOutcome === null) return;
+    // A refused re-apply rebuilds the form from the host's bot, so it waits for the snapshot after a result that came without one (#404).
+    if (pending.kind === "edit" && pending.again && botsOutcome === "stale" && botsUnknownAt !== undefined && snapshotSeq <= botsUnknownAt) return;
     setBotPending(null);
     // An edit whose bot is gone said so once already (`bots.edit_gone`), a refusal included.
     if (pending.kind === "edit" && bots !== null && !bots.some((bot) => bot.id === pending.target.id)) return;
@@ -739,9 +756,26 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       if (botsOutcome !== "accepted" && botsOutcome !== "stale") setRemoveNotice(key); // as for a closed New above
       return;
     }
-    if (botsOutcome === "stale" && pending.kind === "edit") { setBotForm(null); setHomeError("bots.stale"); }
-    else if (botsOutcome !== "accepted") fail();
-    else if (pending.kind === "edit") setBotForm(null);
+    if (botsOutcome === "stale" && pending.kind === "edit") {
+      // #404: the form stays open with the draft and offers one explicit action; nothing is resent. A refused re-apply cannot be
+      // offered again: the form is rebuilt from the bot the host saved and says so (the draft is dropped, the host's bot shown).
+      const id = pending.target.id;
+      if (pending.again) setBotForm((form) => (form?.mode === "edit" && form.id === id ? { ...form, again: "gone", gen: (form.gen ?? 0) + 1, revision: botsRevision, original: bots?.find((bot) => bot.id === id) } : form));
+      else setBotForm((form) => (form?.mode === "edit" && form.id === id ? { ...form, again: "offered" } : form));
+      setBotFormError(pending.again ? "bots.stale_gone" : "bots.stale");
+    }
+    else if (botsOutcome !== "accepted") {
+      fail();
+      // A refused re-apply that left nothing behind (busy, offline) stays offered; any other ending is the host's word on it (#404).
+      if (pending.kind === "edit" && pending.again && botsOutcome !== "busy" && botsOutcome !== "not_sent") {
+        const id = pending.target.id;
+        setBotForm((form) => (form?.mode === "edit" && form.id === id ? { ...form, again: undefined } : form));
+      }
+    }
+    else if (pending.kind === "edit") {
+      setBotForm(null);
+      if (pending.again) setBotAppliedPending(true); // #404: said through the always-mounted status below, once the form has closed
+    }
   }, [botPending, bots, botsOutcome, savingBots, snapshotSeq, botsUnknownAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const writeBots = (next: Bot[], pending: Pending, base: Revision | null | undefined, onFail: (key: string) => void) => {
     // One bot write at a time: a second action must not replace the one being tracked (#393).
@@ -750,6 +784,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     // A busy or offline refusal says so; only a real failure says the save failed (#391).
     if (sent !== "sent") { onFail(sent === "busy" ? "tabs.reason.busy" : sent === "offline" ? "tabs.reason.offline" : "bots.save_failed"); return; }
     // Earlier bots notices on Home are out of date once a new write is under way; other Home errors stay.
+    setBotApplied(false);
+    setBotAppliedPending(false);
     setRemoveNotice(null);
     setHomeError((now) => (now?.startsWith("bots.") ? null : now));
     setBotPending(pending);
@@ -761,6 +797,23 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       const id = botForm.id;
       const stored = bots.find((bot) => bot.id === id);
       if (!stored) return;
+      if (botForm.again === "offered") {
+        // #404: Apply my change again (and Save while it is offered): only what the person changed from the form's own original goes
+        // over the bot the host holds now, with the latest revision. An untouched folder stays byte-identical (#389).
+        const original = botForm.original;
+        const changed: Partial<Bot> = {};
+        if (draft.name !== original?.name) changed.name = draft.name;
+        if (draft.emoji !== original?.emoji) changed.emoji = draft.emoji;
+        if (draft.folder !== original?.folder) changed.folder = draft.folder;
+        if (draft.model !== original?.model) changed.model = draft.model;
+        const rebased = { ...stored, ...changed };
+        // The host already holds exactly this: nothing to send, the form closes as for an accepted edit.
+        if (sameBot(stored, rebased)) { setBotForm(null); return; }
+        // The form's own original stays: it is what tells the person's edits from the host's changes if the action runs again.
+        writeBots(bots.map((bot) => (bot.id === id ? rebased : bot)), { kind: "edit", target: rebased, again: true }, botsRevision, setBotFormError);
+        return;
+      }
+      if (botForm.again === "gone") setBotForm((form) => (form?.mode === "edit" && form.id === id ? { ...form, again: undefined } : form)); // a new write: the old refusal no longer applies
       const next = { ...stored, name: draft.name, emoji: draft.emoji, folder: draft.folder, model: draft.model };
       // Nothing changed from what the form opened with (not from a list that moved since): no command, the form closes (#389).
       if (sameBot(botForm.original ?? stored, next)) { setBotForm(null); return; }
@@ -950,6 +1003,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       <p role="status" className={modelRefusedClosed ? "px-3 py-1 text-sm text-warn" : "sr-only"}>
         {modelRefusedClosed ? t("ai.error.model_not_offered") : ""}
       </p>
+      {/* Always mounted, so the text is announced when it appears (a region that appears already filled often is not). */}
+      <p role="status" className="sr-only" data-bot-applied>{botApplied ? t("settings.applied") : ""}</p>
       <SaveChatNotice notice={saveChat.notice} />
       <ImportChatNotice notice={importChat.notice} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
@@ -1068,10 +1123,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         <BotPresetPicker blocked={botBlocked} onPick={(preset) => { setPresetPick((n) => n + 1); setBotForm({ mode: "new", preset }); }} onCancel={closeBotForm} />
       )}
       {bots !== null && (botForm?.mode === "new" || editing) && (
-        <BotForm key={botForm?.mode === "edit" ? botForm.id : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
+        <BotForm key={botForm?.mode === "edit" ? `${botForm.id}-${botForm.gen ?? 0}` : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
           preset={botForm?.mode === "new" ? botForm.preset ?? undefined : undefined}
           onBack={botForm?.mode === "new" ? () => setBotForm({ mode: "pick" }) : undefined}
-          saving={botPending !== null && botPending.kind !== "remove" && !botPending.detached} unanswered={botPending !== null && botPending.kind !== "remove" && !botPending.detached && botsOutcome !== "accepted"} error={botFormError} link={link} onRetry={retry} onSubmit={submitBot} onCancel={closeBotForm} />
+          saving={botPending !== null && botPending.kind !== "remove" && !botPending.detached} unanswered={botPending !== null && botPending.kind !== "remove" && !botPending.detached && botsOutcome !== "accepted"} error={botFormError} link={link} onRetry={retry}
+          again={botForm?.mode === "edit" ? botForm.again : undefined} canApplyAgain={connected && !(botsUnknownAt !== undefined && snapshotSeq <= botsUnknownAt)} onSubmit={submitBot} onCancel={closeBotForm} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
       <Welcome folderStart={welcomeStart} />

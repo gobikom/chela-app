@@ -4,12 +4,15 @@ import { useTranslation } from "react-i18next";
 import { version } from "../../package.json";
 import { hasNativePicker, notifyLang, notifyTest, openNotificationSettings } from "../bridge/desktop";
 import { Button } from "../ui/Button";
+import { Icon } from "../ui/icons";
+import { Notice } from "../ui/Notice";
 import { PageTabs, tabId, type PageTab } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
 import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
 import { LanguageSwitch } from "./LanguageSwitch";
-import { usePreferences, type Control } from "./preferences";
+import { useFocusFallback } from "./focus-fallback";
+import { noticesFor, TAB_OF, usePreferences, type Control } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
 import { CARD, NOTE, Page } from "./screen";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
@@ -75,7 +78,7 @@ export function NotificationsRow() {
         </p>
         {line?.settings && <div className="mt-1.5"><Button variant="secondary" size="sm" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
       </div>
-      <label className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
+      <label data-pref-control="notifications" className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
         <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
           checked={preferences.notifications} onChange={(event) => toggle(event.currentTarget.checked)} />
         <span aria-hidden="true" className="switch-track relative h-6 w-11 rounded-full border border-transparent bg-switch-off after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:content-[''] peer-checked:border-switch-on peer-checked:bg-switch-on peer-checked:after:translate-x-5 peer-checked:after:bg-switch-on-thumb peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring" />
@@ -84,8 +87,13 @@ export function NotificationsRow() {
   );
 }
 
-/** The Settings tab each saved control lives on: the not-saved notice shows only there (#427). */
-const TAB_OF: Record<Control, SettingsTab> = { model: "ai", sandbox: "safety", language: "display", theme: "display", textSize: "display", notifications: "display" };
+/** The element of a saved control that takes focus: a select, the checked radio of its group, or the switch (#404). */
+function controlTarget(control: Control): HTMLElement | null {
+  const root = document.querySelector<HTMLElement>(`[data-pref-control="${control}"]`);
+  if (!root) return null;
+  if (root.matches("select, input")) return root;
+  return root.querySelector<HTMLElement>("input:checked, input[role=switch], select");
+}
 
 /** Only settings that work today; rows without a backend are left out (issue #185). */
 export function Settings() {
@@ -97,6 +105,8 @@ export function Settings() {
   const textSizeLabel = useId();
   const textSizeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
+  const againButton = useRef<HTMLButtonElement>(null);
+  const staleBody = useId();
   const { settingsTab, setSettingsTab } = useSection();
   const diagnostics = useContext(SetupCheckContext);
   // The native shell can show an unavailable result; a plain browser never shows this tab.
@@ -109,12 +119,48 @@ export function Settings() {
     ...(showSetup ? [{ id: "setup" as const, label: t("settings.tab.setup") }] : []),
     { id: "about", label: t("settings.tab.about") },
   ];
-  const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
-  const failedHere = failed
-    && (preferences?.notSavedControls === undefined || preferences.notSavedControls.length === 0 || preferences.notSavedControls.some((control) => TAB_OF[control] === active));
+  // #404: every notice about saved settings comes from one derived list (`noticesFor`), each scoped to its own controls. This tab
+  // shows only its own; the one live region announces them all, wherever the person is (a failure is never silent).
+  const available = preferences?.available === true;
+  const mine = available && preferences ? noticesFor(preferences, active === "ai" || active === "safety" || active === "display" ? active : "all") : [];
+  const everyone = available && preferences ? noticesFor(preferences, "all") : [];
+  // On a tab that is not a settings tab (About, Setup) only notices not tied to a control show.
+  const here = active === "ai" || active === "safety" || active === "display" ? mine : mine.filter((notice) => notice.controls.length === 0);
+  const offeredHere = (here.find((notice) => notice.kind === "offered")?.controls ?? []);
+  const applyingHere = here.find((notice) => notice.kind === "offered")?.busy === true;
+  const plainHere = here.filter((notice) => notice.kind === "unconfirmed" || notice.kind === "failed");
+  const plainAll = everyone.filter((notice) => notice.kind === "unconfirmed" || notice.kind === "failed");
+  // The line itself is the live region when nothing else is announced; otherwise the region is screen-reader only and the lines are plain text.
+  const inline = plainHere.length > 0 && plainHere.length === plainAll.length && plainAll.length === everyone.length;
+  const statusText = everyone.map((notice) => t(notice.kind === "offered" && notice.busy ? "settings.applying" : notice.key)).join(" ");
+  const noticeBox = useRef<HTMLDivElement>(null);
+  const status = useRef<HTMLParagraphElement>(null);
+  // The one focus rule: when the retry action that held focus goes away, focus goes to the control that was just saved, else to the status.
+  useFocusFallback(noticeBox, status, () => {
+    const saved = (preferences?.applied ?? []).filter((control) => TAB_OF[control] === active);
+    const first = (Object.keys(TAB_OF) as Control[]).find((control) => saved.includes(control));
+    return first ? controlTarget(first) : null;
+  });
   return (
     <Page title={t("settings.title")} heading={heading}>
       <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>
+        <div ref={noticeBox} className="contents">
+          {here.map((notice) => notice.kind === "gone" ? (
+            <Notice key="gone" tone="warn" className="flex-wrap">{t(notice.key)}</Notice>
+          ) : notice.kind === "offered" ? (
+            <Notice key="offered" tone="warn" className="flex-wrap" action={
+              <Button ref={againButton} variant="secondary" size="sm" aria-describedby={staleBody}
+                aria-disabled={!preferences?.canApplyAgain || applyingHere || undefined}
+                onClick={() => { if (preferences?.canApplyAgain && !applyingHere) preferences.applyAgain?.(offeredHere); }}>
+                {t(applyingHere ? "settings.applying" : "settings.apply_again")}
+              </Button>
+            }><span id={staleBody}>{t(notice.key)}</span></Notice>
+          ) : notice.kind === "applied" ? (
+            <p key="applied" className="m-0 flex items-center gap-1.5 text-13 text-muted"><span aria-hidden="true"><Icon name="check" size={14} /></span>{t(notice.key)}</p>
+          ) : inline ? null : (
+            <p key={notice.kind} className="m-0 text-sm text-warn">{t(notice.key)}</p>
+          ))}
+        </div>
         {active === "ai" && <AiServices />}
         {settingsTab === "safety" && (
           <div>
@@ -162,7 +208,7 @@ export function Settings() {
         // Always in the page once saving exists, so a screen reader announces the text when it appears. The text is there on every tab
         // (so a failure is announced once, wherever the person is, and never silent), but shown only on the tab of the control that
         // failed (#427); the Home strip still covers every other screen.
-        <p role="status" className={failedHere ? "text-sm text-warn" : "sr-only"}>{failed ? t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved") : ""}</p>
+        <p ref={status} tabIndex={-1} role="status" className={inline ? "text-sm text-warn" : "sr-only"}>{inline ? plainHere.map((notice) => t(notice.key)).join(" ") : statusText}</p>
       )}
     </Page>
   );

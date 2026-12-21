@@ -231,7 +231,7 @@ const openEdit = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole("menuitem", { name: "Edit…" }));
 };
 
-it("#369: a stale edit is pinned to the list the form opened on, closes the form, says so on Home, adopts the host's list, and is not resent", async () => {
+it("#369/#404: a stale edit is pinned to the list the form opened on, keeps the form open with the draft, says so with Apply my change again, adopts the host's list, and is not resent", async () => {
   const user = userEvent.setup();
   const { management, sent } = managedBots({ bots: [BOT] });
   await openEdit(user);
@@ -244,11 +244,101 @@ it("#369: a stale edit is pinned to the list the form opened on, closes the form
   management.manual = true; // the snapshot after the result is scripted below
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
   listAt(management, [BOT, BOT_TWO, BOT_THREE], "0000000000000003"); // a distinct list: the host's, not the one the form saw
+  // #404: the form stays open (it closed and said so on Home before) and keeps what the person typed.
+  expect(await within(dialog()).findByRole("button", { name: en["settings.apply_again"] })).toBeVisible();
+  expect(within(dialog()).getAllByText(en["bots.stale"]).length).toBeGreaterThan(0);
+  expect(field(/^Name/)).toHaveValue("Books");
+  expect(document.querySelector(`[data-bot="${BOT_THREE.id}"]`)).not.toBeNull(); // the host's list is on the page behind the form
+  expect(document.querySelector(`[data-bot="${BOT.id}"]`)).toHaveTextContent("Accounting bot"); // the refused name is not saved
+  expect(sent("bots")).toHaveLength(1); // never resent by itself
+});
+
+const staleEdit = async (user: ReturnType<typeof userEvent.setup>, hostBots: object[] = [BOT, BOT_TWO]) => {
+  const ctx = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  ctx.management.manual = true;
+  act(() => ctx.management.frame({ type: "result", operation: "bots", id: ctx.sent("bots")[0]!.request, disposition: "stale" }));
+  listAt(ctx.management, hostBots, R2);
+  await within(dialog()).findByRole("button", { name: en["settings.apply_again"] });
+  return ctx;
+};
+
+it("#404: Apply my change again sends only the edited fields over the latest bot with the latest revision", async () => {
+  const user = userEvent.setup();
+  const { sent } = await staleEdit(user, [{ ...BOT, model: OTHER_MODEL.id }, BOT_TWO]); // the model changed elsewhere
+  await user.click(within(dialog()).getByRole("button", { name: en["settings.apply_again"] }));
+  expect(sent("bots")).toHaveLength(2);
+  expect(sent("bots")[1]).toMatchObject({ base: R2 });
+  const list = sent("bots")[1]!.bots as { id: string; name: string; model: string | null; folder: string }[];
+  expect(list.find((bot) => bot.id === BOT.id)).toMatchObject({ name: "Books", model: OTHER_MODEL.id, folder: BOT.folder });
+  expect(list.find((bot) => bot.id === BOT_TWO.id)).toMatchObject({ name: BOT_TWO.name });
+});
+
+it("#404: while the action is offered, Save takes the same rebased path", async () => {
+  const user = userEvent.setup();
+  const { sent } = await staleEdit(user, [{ ...BOT, model: OTHER_MODEL.id }, BOT_TWO]);
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(sent("bots")).toHaveLength(2);
+  expect(sent("bots")[1]).toMatchObject({ base: R2 });
+  expect((sent("bots")[1]!.bots as { id: string; model: string }[]).find((bot) => bot.id === BOT.id)).toMatchObject({ model: OTHER_MODEL.id });
+});
+
+it("#404: an accepted re-apply closes the form", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = await staleEdit(user);
+  await user.click(within(dialog()).getByRole("button", { name: en["settings.apply_again"] }));
+  expect(within(dialog()).getByRole("button", { name: en["settings.applying"] })).toHaveAttribute("aria-disabled", "true"); // the action says Applying…
+  expect(within(dialog()).getByRole("button", { name: en["bots.saving"] })).toBeInTheDocument(); // Save keeps its own label
+  // Record the order of what the page does as the form closes: the status text must come after `inert` is gone.
+  const order: string[] = [];
+  const watcher = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "attributes" && record.attributeName === "inert" && !(record.target as Element).hasAttribute("inert")) order.push("inert-removed");
+      if (record.type === "childList" && (record.target as Element).hasAttribute?.("data-bot-applied") && (record.target as Element).textContent) order.push("text");
+      if (record.type === "characterData" && (record.target.parentElement as Element | null)?.hasAttribute("data-bot-applied")) order.push("text");
+    }
+  });
+  watcher.observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[1]!.request, disposition: "accepted" }));
+  listAt(management, [{ ...BOT, name: "Books" }, BOT_TWO], "0000000000000003");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(await screen.findByText(en["bots.stale"])).toBeVisible();
-  expect(document.querySelector(`[data-bot="${BOT_THREE.id}"]`)).not.toBeNull();
-  expect(document.querySelector(`[data-bot="${BOT.id}"]`)).toHaveTextContent("Accounting bot"); // the refused name was dropped
-  expect(sent("bots")).toHaveLength(1);
+  expect(document.querySelector(`[data-bot="${BOT.id}"]`)).toHaveTextContent("Books");
+  // The one always-mounted status outside the form announces it, since the form's own live region goes with it.
+  expect(document.querySelector("[data-bot-applied]")).toHaveTextContent(en["settings.applied"]);
+  order.push(...watcher.takeRecords().flatMap((record) => (record.type === "childList" && (record.target as Element).hasAttribute?.("data-bot-applied") ? ["text"] : [])));
+  watcher.disconnect();
+  expect(order.indexOf("inert-removed")).toBeGreaterThanOrEqual(0);
+  expect(order.indexOf("text")).toBeGreaterThan(order.indexOf("inert-removed")); // spoken only once the page is no longer inert
+  expect(document.querySelector("[data-bot-applied]")!.closest("[inert]")).toBeNull();
+});
+
+it("#404: a re-apply refused stale again remounts the form with the host's bot and says it can no longer apply, with no button", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = await staleEdit(user);
+  await user.click(within(dialog()).getByRole("button", { name: en["settings.apply_again"] }));
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[1]!.request, disposition: "stale" }));
+  listAt(management, [{ ...BOT, name: "Ledger bot" }, BOT_TWO], "0000000000000003");
+  expect(await within(dialog()).findAllByText(en["bots.stale_gone"])).not.toHaveLength(0);
+  expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
+  expect(field(/^Name/)).toHaveValue("Ledger bot"); // what the host saved
+  expect(sent("bots")).toHaveLength(2); // never resent
+});
+
+it("#404: a closed edit's stale stays silent (unchanged)", async () => {
+  const user = userEvent.setup();
+  const { management, sent } = managedBots({ bots: [BOT, BOT_TWO] });
+  await openEdit(user);
+  await user.clear(field(/^Name/));
+  await user.type(field(/^Name/), "Books");
+  await user.click(within(dialog()).getByRole("button", { name: "Save" }));
+  await user.keyboard("{Escape}");
+  act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[0]!.request, disposition: "stale" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(en["bots.stale"])).toBeNull();
+  expect(screen.queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
 });
 
 it("#369: closing an edit form while it saves settles a stale result silently, and leaves a newer form open", async () => {
