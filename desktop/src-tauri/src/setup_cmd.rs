@@ -978,13 +978,36 @@ pub(crate) async fn setup_pick_folder(
     Ok(picked)
 }
 
-/// The three strings the page sends. Unknown fields are refused.
+/// The three strings and an optional language the page sends. Unknown fields are refused. The
+/// language is only the person's pick in the Setup menu: it is never written to `config.json`
+/// (`build` ignores it) and goes to Chat in memory only (#430 D).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveRequest {
     executable: String,
     working_directory: String,
     model: String,
+    #[serde(default, deserialize_with = "closed_language")]
+    language: Option<Language>,
+}
+
+/// The offered languages only. Every failure, a non-string included, is the same fixed text:
+/// serde's own type errors would carry the supplied value (rule #21). `null` is "no pick".
+fn closed_language<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Language>, D::Error> {
+    use serde_json::Value;
+    match Value::deserialize(input).map_err(|_| serde::de::Error::custom("invalid language"))? {
+        Value::Null => Ok(None),
+        Value::String(tag) => match tag.as_str() {
+            "en" => Ok(Some(Language::En)),
+            "th" => Ok(Some(Language::Th)),
+            "ja" => Ok(Some(Language::Ja)),
+            "zh-Hans" => Ok(Some(Language::ZhHans)),
+            _ => Err(serde::de::Error::custom("invalid language")),
+        },
+        _ => Err(serde::de::Error::custom("invalid language")),
+    }
 }
 
 /// What the checks may use: the home folder (refused as a work folder), the saved record, the
@@ -1146,6 +1169,7 @@ pub(crate) async fn setup_save(
         error,
         status: None,
     })?;
+    let language = request.language;
     let handle = window.app_handle().clone();
     let refused = |error: &'static str| SaveError {
         error,
@@ -1187,6 +1211,8 @@ pub(crate) async fn setup_save(
     let status = current_status(&handle);
     match prev {
         Prev::Needed(_) => {
+            // In memory only, before the start is queued: a first run seeds Chat's language.
+            run::managed(&handle).carry_language(language);
             let target = handle.clone();
             if handle
                 .run_on_main_thread(move || run::start_bridge(target))

@@ -421,6 +421,8 @@
     S.chelaError = null;
     S.saveError = null;
     var req = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
+    // Only a pick made in the menu, and for this session only: Chat's Welcome saves it.
+    if (S.langChosen) req.language = S.lang;
     request(
       'setup_save',
       { request: req },
@@ -675,6 +677,8 @@
     $('lang-name').setAttribute('lang', S.lang);
     $('lang').setAttribute('aria-label', t('lang.button').replace('{{lang}}', endonym(S.lang)));
     $('lang').setAttribute('aria-expanded', String(S.menuOpen));
+    // Locked while Save and start is in flight: the language sent with it is the one Chat opens in.
+    setDisabled('lang', S.view === 'saving');
     var menu = $('lang-menu');
     menu.hidden = !S.menuOpen;
     menu.setAttribute('aria-label', t('lang.menu'));
@@ -691,6 +695,7 @@
   }
 
   function openLangMenu(last) {
+    if (S.view === 'saving') return;
     S.menuOpen = true;
     renderLangMenu();
     focusItem(last ? LANGS.length - 1 : LANGS.indexOf(S.lang));
@@ -704,7 +709,7 @@
   }
 
   function chooseLang(code) {
-    if (LANGS.indexOf(code) < 0) return;
+    if (LANGS.indexOf(code) < 0 || S.view === 'saving') return;
     S.lang = code;
     S.langChosen = true;
     S.menuOpen = false;

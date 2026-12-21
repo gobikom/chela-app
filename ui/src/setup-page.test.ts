@@ -263,6 +263,33 @@ describe("setup page: missing settings", () => {
     expect(document.activeElement).toBe(byId("title"));
   });
 
+  it("the language picked here goes with the save (this session only)", async () => {
+    mount(setupStatus(), { setup_pick_folder: () => "/home/u/chela work", setup_save: () => "starting" });
+    deliver("failed:settings_missing");
+    await flush();
+    await chooseLang("ja");
+    await click("folder-pick");
+    await submit();
+    expect(saveCalls()).toEqual([
+      [
+        "setup_save",
+        { request: { executable: "/home/u/.local/bin/chela", working_directory: "/home/u/chela work", model: MODELS[0], language: "ja" } },
+      ],
+    ]);
+  });
+
+  // "No pick, no language": the exact toEqual in the test above this one (no language key) is the proof.
+
+  it("a saved language from the status is not sent", async () => {
+    mount(setupStatus({ language: "th" }), { setup_pick_folder: () => "/home/u/chela work", setup_save: () => "starting" });
+    deliver("failed:settings_missing");
+    await flush();
+    await click("folder-pick");
+    await submit();
+    expect(saveCalls()).toHaveLength(1);
+    expect(Object.keys((saveCalls()[0]![1] as { request: object }).request)).not.toContain("language");
+  });
+
   it("does not save with a chela that failed its check", async () => {
     mount(setupStatus(), {
       setup_find_chela: () => ({ path: "/usr/local/bin/chela", status: "unsupported" }),
@@ -1284,24 +1311,31 @@ describe("setup page: language", () => {
     expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("a save that fails while the menu is open closes the menu when the form returns", async () => {
+  it("the language menu is locked while Save and start is pending and returns after a failed save", async () => {
     let fail: (e: string) => void = () => {};
     mount(setupStatus({ working_directory: "/home/u/w" }), {
       setup_save: () => new Promise<string>((_, rej) => (fail = rej)),
     });
     await flush();
+    await chooseLang("ja");
+    await click("lang");
+    expect(byId("lang-menu").hidden).toBe(false);
     await submit();
     expect(byId("save").getAttribute("aria-disabled")).toBe("true");
+    expect(byId("lang").getAttribute("aria-disabled")).toBe("true");
+    expect(byId("lang-menu").hidden).toBe(true);
+    await click("lang");
+    expect(byId("lang-menu").hidden).toBe(true);
     byId("lang").focus();
     await press("ArrowDown");
-    expect(byId("lang-menu").hidden).toBe(false);
-    expect(byId("lang-menu").contains(document.activeElement)).toBe(true);
-    fail("save_failed");
-    await flush();
-    expect(text("save-msg")).toBe("The settings couldn’t be saved. Please try again.");
     expect(byId("lang-menu").hidden).toBe(true);
     expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(byId("lang"));
+    fail("save_failed");
+    await flush();
+    expect(byId("lang").hasAttribute("aria-disabled")).toBe(false);
+    expect(byId("lang-menu").hidden).toBe(true);
+    await chooseLang("th");
+    expect(byId("lang-name").textContent).toBe("ภาษาไทย");
   });
 
   it("a language switch only clears the alert region and never writes text into it", async () => {

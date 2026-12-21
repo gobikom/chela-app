@@ -636,8 +636,18 @@ async fn first_preferences(dir: &Path, prefs: &Path) -> (Managed, Socket, Value)
 
 /// [`first_preferences`] with the whole snapshot frame (revisions included).
 async fn first_frame(dir: &Path, prefs: &Path) -> (Managed, Socket, Value) {
+    first_frame_seeded(dir, prefs, None).await
+}
+
+/// [`first_frame`] after the Setup window carried `seed` in memory (#430 D).
+async fn first_frame_seeded(
+    dir: &Path,
+    prefs: &Path,
+    seed: Option<Language>,
+) -> (Managed, Socket, Value) {
     let (exe, _) = fixture(dir);
     let managed = Managed::default();
+    managed.carry_language(seed);
     managed
         .start(
             config(dir, &exe, DEFAULT),
@@ -1741,5 +1751,98 @@ async fn without_a_store_the_snapshot_has_no_revisions() {
         Save::Refused
     );
     assert_eq!(managed.set_bots(one, &[]), Save::Refused);
+    managed.close_listener();
+}
+
+/// #430 D: a first run opens in the Setup window's language, in memory; nothing is written.
+#[tokio::test(flavor = "current_thread")]
+async fn a_first_run_opens_in_the_setup_language_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("p");
+    let (managed, _, snapshot) = first_frame_seeded(dir.path(), &prefs, Some(Language::Th)).await;
+    assert_eq!(snapshot["preferences"]["language"], "th");
+    assert_eq!(snapshot["preferences"]["first_run"], true);
+    assert!(!prefs.join(FILE_NAME).exists());
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_saved_language_wins_over_the_setup_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("p");
+    write(
+        &prefs,
+        json!({"version":1,"language":"ja","sandbox":null,"model":null,"recent_folders":[]}),
+    );
+    let before = fs::read(prefs.join(FILE_NAME)).unwrap();
+    let (managed, _, snapshot) = first_frame_seeded(dir.path(), &prefs, Some(Language::Th)).await;
+    assert_eq!(snapshot["preferences"]["language"], "ja");
+    assert_eq!(snapshot["preferences"]["first_run"], false);
+    assert_eq!(fs::read(prefs.join(FILE_NAME)).unwrap(), before);
+    managed.close_listener();
+}
+
+/// A present file without a language is not a first run, so it takes no seed.
+#[tokio::test(flavor = "current_thread")]
+async fn a_present_file_without_a_language_takes_no_setup_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("p");
+    write(
+        &prefs,
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"recent_folders":[]}),
+    );
+    let (managed, _, snapshot) = first_frame_seeded(dir.path(), &prefs, Some(Language::Th)).await;
+    assert_eq!(snapshot["preferences"]["language"], Value::Null);
+    assert_eq!(snapshot["preferences"]["first_run"], false);
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unreadable_file_takes_no_setup_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("p");
+    fs::create_dir_all(&prefs).unwrap();
+    fs::write(prefs.join(FILE_NAME), b"{not json").unwrap();
+    let (managed, _, snapshot) = first_frame_seeded(dir.path(), &prefs, Some(Language::Th)).await;
+    assert_eq!(snapshot["preferences"]["language"], Value::Null);
+    assert_eq!(snapshot["preferences"]["first_run"], false);
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_welcome_save_after_a_setup_language_writes_it_once_and_ends_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("p");
+    let (managed, mut socket, _) = first_frame_seeded(dir.path(), &prefs, Some(Language::Ja)).await;
+    assert!(!prefs.join(FILE_NAME).exists());
+    assert_eq!(
+        managed.apply_preferences(
+            &life(),
+            pbase(&managed),
+            Some(Language::Ja),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
+        Disposition::Accepted
+    );
+    assert_eq!(saved(&prefs)["language"], "ja");
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v["preferences"]["first_run"] == false
+    })
+    .await;
+    assert_eq!(snapshot["preferences"]["language"], "ja");
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn without_a_seed_a_first_run_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("p");
+    let (managed, _, snapshot) = first_frame_seeded(dir.path(), &prefs, None).await;
+    assert_eq!(snapshot["preferences"]["language"], Value::Null);
+    assert_eq!(snapshot["preferences"]["first_run"], true);
     managed.close_listener();
 }
