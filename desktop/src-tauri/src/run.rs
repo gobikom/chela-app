@@ -596,10 +596,14 @@ pub(crate) fn start_bridge(handle: AppHandle) {
                     .ok()
             }
             Err(why) if setup_cmd::failure_for(why) == setup_cmd::Failure::Other => {
-                // A generic failure: a saved chela that is too old is the likely cause. Blocking
-                // (a bounded `chela --version`): off the async workers. Only a yes/no is kept.
+                // A cause-free failure of a launch from the saved settings: is the saved chela too
+                // old? The Setup inspection (blocking, bounded): off the async workers.
+                let why = why.clone();
+                let saved = reads_config_file();
                 too_old = tauri::async_runtime::spawn_blocking(move || {
-                    setup_cmd::configured_chela_too_old(&chela)
+                    setup_cmd::launch_failure_is_too_old(&why, saved, || {
+                        setup_cmd::inspect_chela(&chela, setup_cmd::VERSION_WAIT).0
+                    })
                 })
                 .await
                 .unwrap_or(false);

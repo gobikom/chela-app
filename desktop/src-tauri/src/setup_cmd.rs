@@ -46,7 +46,7 @@ pub(crate) const MODELS: [&str; 4] = [
     "grok-sub/grok-4.7",
 ];
 /// How long `chela --version` may take before it counts as not runnable.
-const VERSION_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const VERSION_WAIT: Duration = Duration::from_secs(3);
 /// The most of `chela --version` output that is read (one short line is expected).
 const VERSION_BYTES: u64 = 256;
 
@@ -399,11 +399,32 @@ pub(crate) fn failure_for_chela(failure: Failure, too_old: bool) -> Failure {
     }
 }
 
-/// Whether the configured chela (an absolute path) is older than the supported range. Blocking:
-/// it runs `chela --version` (bounded by [`VERSION_WAIT`]). Only the yes/no leaves; the version
-/// is never logged (#21).
-pub(crate) fn configured_chela_too_old(chela: &Path) -> bool {
-    check_chela(chela, VERSION_WAIT) == ChelaStatus::TooOld
+/// Launch failures that name no cause: chela ended or answered without a reason, which is what an
+/// older chela may do. An explicit set (whole text, ignoring the bridge's `"; "` teardown note);
+/// every other failure, including `provider_init` and a cancelled or panicked readiness worker,
+/// keeps its own message.
+fn cause_free_failure(why: &str) -> bool {
+    let text = why.split("; ").next().unwrap_or(why);
+    matches!(
+        text,
+        "chela stdout closed before process_start"
+            | "chela closed stdout before readiness"
+            | "chela ended before readiness: no cause reported"
+            | "chela startup failed: usage"
+    ) || text.starts_with("invalid chela startup JSON: ")
+}
+
+/// Whether a failed launch is a too-old chela. Only a cause-free failure of a launch that used the
+/// SAVED settings (`config.json`) is looked at; a developer environment override chose that
+/// executable, not the person. Then the same Setup inspection as Check ([`inspect_chela`], called
+/// by `inspect`) decides: one authority. Without both, `inspect` is never called. A yes/no only
+/// (the version is never logged, #21).
+pub(crate) fn launch_failure_is_too_old(
+    why: &str,
+    saved_settings: bool,
+    inspect: impl FnOnce() -> ChelaStatus,
+) -> bool {
+    saved_settings && cause_free_failure(why) && inspect() == ChelaStatus::TooOld
 }
 
 /// A launch `prepare` error the form can fix: only the bridge's fixed folder refusals.
