@@ -31,8 +31,7 @@ async function expectNoHorizontalScroll(page: Page, step: string) {
 
 /**
  * Computed contrast inside the card: every control's boundary (its border, or its fill for the filled Allow) and its
- * keyboard focus indicator against the card's own surface (the darkest and lightest point of its warn gradient over the
- * page), at least 3:1 (WCAG 1.4.11). axe only measures text. Every labelled button is identified by its label (#375 PR4a,
+ * keyboard focus indicator against the card's own surface (its flat warn tint over the page), at least 3:1 (WCAG 1.4.11). axe only measures text. Every labelled button is identified by its label (#375 PR4a,
  * owner decision: thin line-subtle edge), so its boundary may be the label at 4.5:1 on its own fill. Focus is the drawn
  * indicator: a border + 1px ring edge (secondary / danger) measured on the surfaces, or an inset shadow (Allow) measured
  * on the control's own fill; the outline itself stays transparent (forced colors repaints it).
@@ -71,9 +70,9 @@ async function expectControlContrast(page: Page, step: string) {
         if (c && c[3] > 0) { base = over(c, [12, 12, 12]); break; }
         node = node.parentElement;
       }
-      // v6 r-low: the warn tint at 6% at the top, fading to transparent. Read from the rendered card, so the colours are those of the current theme.
-      const tint = rgba(getComputedStyle(el.closest("[data-approval-card]")!).backgroundImage.match(/rgba?\([^)]+\)/)?.[0] ?? "");
-      if (!tint) throw new Error("the approval card has no gradient to measure against");
+      // The Notice recipe: one flat warn tint over the page. Read from the rendered card, so the colours are those of the current theme.
+      const tint = rgba(getComputedStyle(el.closest("[data-approval-card]")!).backgroundColor);
+      if (!tint || tint[3] <= 0) throw new Error("the approval card has no tint to measure against");
       const surfaces = [base, over(tint, base)];
       const style = getComputedStyle(el);
       const fill = rgba(style.backgroundColor);

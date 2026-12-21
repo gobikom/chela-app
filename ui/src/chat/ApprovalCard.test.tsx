@@ -64,7 +64,7 @@ describe("ApprovalCard", () => {
     show(ask({ kind }));
     expect(screen.getByText(caution)).toBeInTheDocument();
     const card = screen.getByRole("group");
-    expect(card).toHaveClass("border-warn/35", "from-warn/[.06]");
+    expect(card).toHaveClass("border-warn/[var(--signal-border-opacity)]", "bg-warn/[var(--tint)]", "rounded-xl");
     expect(card.className).not.toMatch(/bad|red/);
   });
 
