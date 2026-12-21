@@ -9,6 +9,8 @@ import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
 import i18n, { OFFERED } from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
+import { ManagedDeck } from "./layout/ManagedDeck";
+import { BOT } from "./test/bots-app";
 import { createTaskStore } from "./bridge/store";
 import { FixtureSocket } from "./test/fixture-socket";
 import { plusButton } from "./test/header";
@@ -308,6 +310,35 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       const open = () => { throw new Error("no socket"); };
       render(<ManagedApp token="fixture" open={open as unknown as () => WebSocket} />);
       await check();
+    });
+    it.each([["no save in flight", false], ["a save with no answer", true]] as const)("bot form with the link lost, %s", async (_name, unknown) => {
+      const props = {
+        token: "fixture", open: () => new FixtureSocket() as unknown as WebSocket, inFlight: false, startupFailures: [], create: vi.fn(), close: vi.fn(),
+        tasks: [], bots: [BOT], savingBots: false, snapshotSeq: 1, saveBots: vi.fn(() => "sent" as const),
+      };
+      const view = render(<ManagedDeck {...props} connected botsOutcome={null} />);
+      const u = userEvent.setup();
+      await u.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
+      await u.click(screen.getByRole("menuitem", { name: i18n.t("bots.edit") }));
+      if (unknown) {
+        await u.type(screen.getByRole("dialog").querySelector<HTMLElement>("[data-field=name]")!, " 2");
+        await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: i18n.t("bots.save") }));
+        view.rerender(<ManagedDeck {...props} connected savingBots botsOutcome={null} />);
+        view.rerender(<ManagedDeck {...props} connected={false} botsOutcome="unknown" botsUnknownAt={1} link="failed" retry={vi.fn()} />);
+      } else {
+        view.rerender(<ManagedDeck {...props} connected={false} botsOutcome={null} link="failed" retry={vi.fn()} />);
+      }
+      expect(screen.getByRole("dialog").querySelector("[data-bot-link-lost]")).not.toBeNull();
+      await check();
+    });
+    it("Home folder popover, two columns", async () => {
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
+      managed(choice, []);
+      await userEvent.setup().click(plusButton());
+      await userEvent.setup().click(screen.getByRole("button", { name: new RegExp(`^${i18n.t("ctx.safety_label")}:`) }));
+      expect(screen.getByRole("dialog").querySelector('[data-popover-columns="2"]')).not.toBeNull();
+      await check();
+      vi.unstubAllGlobals();
     });
     it.each([["choose", choice], ["unavailable", { sandbox_choice: false }]] as const)("Settings, Safety %s", async (_name, extra) => {
       managed(extra);
