@@ -44,7 +44,7 @@ const LANGUAGES: { value: BotLanguage; key: string }[] = [
 ];
 const length = (text: string) => [...text].length;
 
-export function BotForm({ mode, bot, preset, blocked = null, saving = false, unanswered = false, error = null, link = "ready", onRetry, onSubmit, onCancel, onBack }: {
+export function BotForm({ mode, bot, preset, blocked = null, saving = false, unanswered = false, error = null, again, canApplyAgain = true, link = "ready", onRetry, onSubmit, onCancel, onBack }: {
   mode: "new" | "edit";
   /** The bot being edited. */
   bot?: Bot;
@@ -58,6 +58,10 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
   unanswered?: boolean;
   /** The i18n key of why the last save failed. */
   error?: string | null;
+  /** A stale refusal kept this draft (#404): "offered" shows one action that applies the change again over the latest bot; "gone" says the re-apply was refused too. */
+  again?: "offered" | "gone";
+  /** The action can work now: the link is up and the snapshot after the refusal is on the page. */
+  canApplyAgain?: boolean;
   /** The management link's state. Once a ready link is not ready (closed, connecting, failed) the form shows a notice, and Try again while it is "failed", because the page behind it is inert (#416). */
   link?: LinkStatus;
   /** Starts a new connection; without it the form shows no Try again. It never sends the save again: the person presses Save. */
@@ -118,6 +122,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
   // "Saving…" only while this form's own write is pending and the link is up: a lost link means no answer is coming, so the button shows its normal label (disabled below) instead of spinning.
   const spinning = saving && !lost;
   const shownError = lost && error === "bots.unconfirmed" ? null : error;
+  // The stale notice (#404) says it in the form; the error line keeps the text for the screen reader only, so it is not shown twice.
+  const againNotice = !lost && again !== undefined;
+  const againAbled = canApplyAgain && !saving && blocked === null;
 
   // Like the shortcuts sheet: everything behind the dialog is inert while it is open, and focus starts on the first field.
   useLayoutEffect(() => {
@@ -134,6 +141,17 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
 
   // Focus follows the notice: onto Try again when it appears under the Save button (not when the person is typing),
   // and onto Save when it goes away with focus lost. The form mounting already lost keeps focus on the first field.
+  const againButton = useRef<HTMLButtonElement>(null);
+  const wasAgain = useRef(again);
+  useLayoutEffect(() => {
+    if (wasAgain.current === again) return;
+    wasAgain.current = again;
+    if (again !== "offered") return;
+    const box = dialog.current;
+    const active = document.activeElement;
+    // The action appears under the fields: focus follows it unless the person is typing in a field.
+    if (active === submitButton.current || active === box || active === document.body || active === null || !box?.contains(active)) againButton.current?.focus();
+  }, [again]);
   const wasLost = useRef(lost);
   useLayoutEffect(() => {
     if (wasLost.current === lost) return;
@@ -366,10 +384,19 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
           )}
           {!creating && <p className="text-xs text-muted"><BreakHints text={t("bots.identity_in_folder")} /></p>}
           {blocked !== null && !(lost && blocked === "tabs.reason.offline") && <p role="status" className="text-13 text-warn" data-bot-blocked><BreakHints text={t(blocked)} /></p>}
-          <p role={shownError ? "alert" : "status"} className={shownError ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : spinning ? t("bots.saving") : ""}</p>
+          <p role={shownError ? "alert" : "status"} className={shownError && !(againNotice && (error === "bots.stale" || error === "bots.stale_gone")) ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : spinning ? t("bots.saving") : ""}</p>
           {/* Always mounted, so a screen reader hears the change: assertive once per "failed"; polite while reconnecting, with the same loss detail (the text only changes when the outage or its unconfirmed state does, so it is spoken once). */}
           <p role="alert" className="sr-only" data-bot-link-alert>{lost && link === "failed" ? <>{t("bots.link_lost_title")} <BreakHints text={t(lostBody)} /></> : ""}</p>
           <p role="status" className="sr-only" data-bot-link-status>{reconnecting ? <>{t("status.connecting")} <BreakHints text={t(lostBody)} /></> : recovered ? t("tabs.manager.ready") : ""}</p>
+          {againNotice && (
+            <Notice tone="warn" data-bot-again={again} className="flex-wrap"
+              action={again === "offered" ? (
+                <Button ref={againButton} variant="secondary" size="sm" aria-describedby={`${id}-again`} aria-disabled={!againAbled || undefined}
+                  onClick={() => { if (againAbled) submit(); }}>{t(spinning ? "bots.saving" : "settings.apply_again")}</Button>
+              ) : undefined}>
+              <span id={`${id}-again`}><BreakHints text={t(again === "offered" ? "bots.stale" : "bots.stale_gone")} /></span>
+            </Notice>
+          )}
           {lost && (
             <Notice tone="warn" data-bot-link-lost title={<BreakHints text={t("bots.link_lost_title")} />}
               action={<Button ref={retryButton} variant="secondary" size="sm" aria-describedby={`${id}-link-lost`}

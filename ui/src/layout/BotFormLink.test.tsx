@@ -338,3 +338,25 @@ it("#416: a save left unanswered by a closed edit form does not put Saving… on
   expect(within(dialog()).getByRole("button", { name: new RegExp(en["bots.preset.blank.title"]) })).toBeVisible();
   expect(saveBots).toHaveBeenCalledTimes(1);
 });
+
+it("#404: after a stale refusal the action waits for the snapshot that followed it; the link-lost notice wins once the link is gone", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  // The stale result reached the page without its snapshot (the link dropped between them): seq 1, as of the drop.
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", botsUnknownAt: 1 })} />);
+  const again = () => within(dialog()).getByRole("button", { name: en["settings.apply_again"] });
+  expect(again()).toHaveAttribute("aria-disabled", "true");
+  await user.click(again());
+  expect(saveBots).toHaveBeenCalledTimes(1); // an aria-disabled click sends nothing
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", botsUnknownAt: 1, snapshotSeq: 2 })} />);
+  expect(again()).not.toHaveAttribute("aria-disabled");
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", botsUnknownAt: 1, snapshotSeq: 2, connected: false, link: "failed", retry: vi.fn() })} />);
+  expect(lostNotice()).not.toBeNull();
+  expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull(); // one actionable notice at a time: Try again
+  expect(nameBox()).toHaveValue("Books");
+});
