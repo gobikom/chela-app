@@ -62,3 +62,15 @@ it("derives the lost controls from notSavedControls when the explicit lists are 
   const state = { ...none, notSavedSettings: true, notSavedUnconfirmed: true, notSavedControls: ["theme", "sandbox"] } as const;
   expect(kinds(noticesFor(state, "safety"))).toEqual(["unconfirmed:sandbox"]);
 });
+
+it("one newest outcome per control: a lost result for a control replaces its earlier failure, so the repro says only 'couldn't confirm'", () => {
+  // Text size refused stale, Apply again, then the retry's result was lost: it is still in the failed list, but the lost result is newer.
+  const state = { ...none, notSavedSettings: true, notSavedStale: true, failedControls: ["textSize"], notSavedUnconfirmed: true, unconfirmedControls: ["textSize"] } as const;
+  expect(kinds(noticesFor(state, "display"))).toEqual(["unconfirmed:textSize"]);
+  expect(kinds(noticesFor(state, "all"))).toEqual(["unconfirmed:textSize"]);
+});
+
+it("I3 stays: a lost result and a failure on different controls are both said", () => {
+  const state = { ...none, notSavedSettings: true, notSavedStale: false, failedControls: ["textSize"], notSavedUnconfirmed: true, unconfirmedControls: ["theme"] } as const;
+  expect(noticesFor(state, "display").map((notice) => [notice.kind, notice.key])).toEqual([["unconfirmed", "settings.unconfirmed"], ["failed", "settings.not_saved"]]);
+});

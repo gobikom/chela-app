@@ -153,3 +153,17 @@ it("#404: focus the person put elsewhere is never taken", () => {
   expect(other).toHaveFocus();
   other.remove();
 });
+
+it("#404: a stale refusal with the action that Settings announced is shown by the strip after leaving, but not announced again; a new outcome is", () => {
+  const update = mount({});
+  const stale = { notSavedSettings: true, notSavedStale: true, failedControls: ["theme"], offered: ["theme"], canApplyAgain: true, applyAgain: () => {} } as const;
+  go("settings");
+  update(stale);
+  expect(live()).toBeEmptyDOMElement(); // Settings' own live region says it
+  go("tasks");
+  expect(screen.getByRole("button", { name: i18n.t("settings.apply_again") })).toBeVisible(); // still shown
+  expect(live()).toBeEmptyDOMElement(); // but not said a second time
+  update({ ...stale, notSavedUnconfirmed: true, unconfirmedControls: ["sandbox"], notSavedControls: ["theme", "sandbox"] });
+  expect(live()).toHaveTextContent(i18n.t("settings.unconfirmed")); // a genuinely new outcome is announced
+  expect(live()).not.toHaveTextContent(i18n.t("settings.stale"));
+});

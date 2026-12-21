@@ -156,7 +156,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
     if (active === submitButton.current || active === box || active === document.body || active === null || !box?.contains(active)) againButton.current?.focus();
   }, [again]);
   // The one focus rule (#404): when the action that held focus goes away (unconfirmed, refused again, link lost), focus goes to the form's status.
-  useFocusFallback(againBox, formStatus);
+  // During an outage the status is empty, so focus goes to the link-loss control (its label is the text), which the notice below always offers.
+  useFocusFallback(againBox, formStatus, () => (lost ? retryButton.current : null));
   const wasLost = useRef(lost);
   useLayoutEffect(() => {
     if (wasLost.current === lost) return;

@@ -1385,3 +1385,22 @@ for (const [name, disposition, expected] of [["refused stale again (gone)", "sta
     expect(document.activeElement).toHaveTextContent(en[`settings.${expected}`]);
   });
 }
+
+it("#404: a re-apply whose result is lost replaces the control's earlier stale refusal: only 'couldn't confirm' is said", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, R2)));
+  await u.click(applyButton());
+  result(management, "unknown");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, "0000000000000003")));
+  const line = screen.getByText(en["settings.unconfirmed"], { exact: false });
+  expect(line).toBeVisible();
+  expect(line).not.toHaveTextContent(en["settings.stale"]);
+  expect(line).not.toHaveTextContent(en["settings.not_saved"]);
+  expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
+});

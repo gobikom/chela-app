@@ -162,6 +162,16 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const [applying, setApplying] = useState<readonly Control[]>([]);
   const [gone, setGone] = useState<readonly Control[]>([]);
   const [appliedAgain, setApplied] = useState<readonly Control[]>([]);
+  // A later outcome for a control replaces that control's earlier one: a new failure ends its lost-result line, and a lost result ends its failure (#404).
+  const unconfirmedNow = useRef(unconfirmedControls);
+  unconfirmedNow.current = unconfirmedControls;
+  const supersedeLost = useCallback((controls: Iterable<Control>) => {
+    const refused = new Set(controls);
+    const rest = unconfirmedNow.current.filter((control) => !refused.has(control));
+    if (rest.length === unconfirmedNow.current.length) return;
+    setUnconfirmedControls(rest);
+    if (rest.length === 0) setUnconfirmed(false);
+  }, []);
   const [modelPicked, setModelPicked] = useState(false);
   // A model the person picked left the catalog before it was saved (#394): said with the existing model-gone line.
   const [modelDropped, setModelDropped] = useState(false);
@@ -279,12 +289,13 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     }
     // Offline or unsupported: nothing left the app, so the change is undone at once (#395). A lost earlier save stays unconfirmed.
     setFailed((all) => [...new Set([...all, ...controls])]);
+    supersedeLost(controls);
     setStale(false);
     undo(controls);
     const refused = [...controls].filter((control) => againQueued.current.has(control));
     for (const control of refused) againQueued.current.delete(control);
     finishAgain(refused, setOffer, setApplying);
-  }, [undo, setOffer]);
+  }, [undo, setOffer, supersedeLost]);
 
   // How the last save ended. Accepted: every failure clears and the language, if it was sent, reaches the cache. Unknown (the
   // link dropped first): said so, settled below; it stays said until an accepted save, even if a later write fails. Any other
@@ -310,6 +321,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       unknownOutstanding.current = true;
       setUnconfirmed(true);
       setUnconfirmedControls((all) => [...new Set([...all, ...controls])]);
+      setFailed((all) => all.filter((control) => !controls.has(control)));
     } else if (outcome === "accepted") {
       lost.current = null;
       unknownOutstanding.current = false;
@@ -335,6 +347,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       ping?.();
     } else {
       setFailed((all) => [...new Set([...all, ...controls])]);
+      supersedeLost(controls);
       setStale(outcome === "stale");
       if (outcome === "stale") {
         // Keep what the refused write carried before `undo` forgets it, for controls the person has not edited since (a queued
@@ -357,7 +370,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     writing.current = false;
     // A lost result is reconciled with its snapshot first (below); the queue is built from the reconciled values.
     if (outcome !== "unknown") flush(); // what waited behind this write
-  }, [saving, outcome, undo, release, flush, preferencesUnknownAt, preferencesResultAt, setOffer]);
+  }, [saving, outcome, undo, release, flush, preferencesUnknownAt, preferencesResultAt, setOffer, supersedeLost]);
 
   // An accepted save's controls follow the first snapshot after its result (#400).
   const arrived = snapshotSeq ?? 0;
@@ -570,7 +583,8 @@ export function noticesFor(source: NoticeSource, scope: NoticeScope): Notice[] {
   }
   if (source.notSavedSettings || source.notSavedModel) {
     const raw = source.failedControls ?? source.notSavedControls ?? [];
-    const failedAll = source.failedControls ? raw : raw.filter((control) => !lost.includes(control));
+    // A control has one newest outcome: a lost result for it replaces its earlier failure (the provider keeps the lists apart; this is the same rule for any source).
+    const failedAll = raw.filter((control) => !lost.includes(control));
     // A failed control that has its own offer or refusal is said by that notice, not twice.
     const plain = failedAll.filter((control) => !offeredAll.includes(control) && !(source.gone ?? []).includes(control));
     const here = plain.filter(inScope);

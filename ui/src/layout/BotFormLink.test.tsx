@@ -383,3 +383,21 @@ it("#404: a re-apply that turns unconfirmed is not offered again after the recon
   expect(saveBots).toHaveBeenCalledTimes(2);
   expect(document.activeElement).toBe(dialog().querySelector('p[tabindex="-1"]')); // the action that held focus went: focus goes to the form's status
 });
+
+it("#404: when the link drops with the Apply action focused, focus goes to the reconnect control, which has text", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", snapshotSeq: 2 })} />);
+  const again = within(dialog()).getByRole("button", { name: en["settings.apply_again"] });
+  act(() => again.focus());
+  expect(again).toHaveFocus();
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", snapshotSeq: 2, connected: false, link: "failed", retry: vi.fn() })} />);
+  expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
+  expect(document.activeElement).toBe(tryAgain());
+  expect(tryAgain().textContent?.trim()).not.toBe("");
+});
