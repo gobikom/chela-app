@@ -945,7 +945,6 @@ describe("setup page: starting and other errors", () => {
       deliver("failed:readiness_timeout+stop_unconfirmed");
       await flush();
       expect(document.activeElement?.id).toBe("lang");
-      const said = text("announce");
       // A language switch never re-announces: the region is only cleared.
       await chooseLang(th ? "en" : "th");
       expect(text("announce")).toBe("");
