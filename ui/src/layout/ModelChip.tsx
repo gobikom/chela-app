@@ -14,7 +14,7 @@ const NOTE = "px-2.5 py-1 text-xs text-muted";
 function Mark({ letter }: { letter: string }) {
   // Drawn by CSS, not DOM text: the chip's name already says the service, and a visible letter that is not in that name
   // fails WCAG 2.5.3 (Label in Name).
-  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded bg-accent/[.12] font-mono text-icon-10 font-extrabold text-accent-t group-aria-disabled:bg-transparent group-aria-disabled:text-current after:content-[attr(data-letter)]" />;
+  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded-sm bg-accent/[.12] font-mono text-icon-10 font-extrabold text-accent-t group-aria-disabled:bg-transparent group-aria-disabled:text-current after:content-[attr(data-letter)]" />;
 }
 
 /**
@@ -84,7 +84,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
           <div role="radiogroup" aria-labelledby={`${id}-t`} className="flex flex-col gap-px">
             {choice.models.map((model) => (
               <label key={model.id} title={model.id}
-                className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
+                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
                 <input type="radio" name={`${id}-model`} value={model.id} checked={model.id === selected.id}
                   aria-labelledby={`${id}-${model.id}-n`}
                   onChange={() => { choice.select(model.id); preferences?.change({ model: model.id }); closeToChip(); }}

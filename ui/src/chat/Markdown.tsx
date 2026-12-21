@@ -65,7 +65,7 @@ export function Markdown({ tree, matches, activeIndex, activeRef, beginCopy }: {
       case "hr": return <hr className="my-2 border-line" />;
       case "br": return <br />;
       case "literalBlock": return <p className="my-2 whitespace-pre-wrap">{draw(node.body)}</p>;
-      case "codespan": return <code className="whitespace-pre-wrap rounded-[6px] border border-line bg-ctl px-1 font-mono text-13.5">
+      case "codespan": return <code className="whitespace-pre-wrap rounded-sm border border-line bg-ctl px-1 font-mono text-13.5">
         <bdi dir="ltr">{draw(node.body)}</bdi>
       </code>;
       case "code": return <div className="my-2 rounded-md border border-line bg-panel">

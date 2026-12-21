@@ -68,7 +68,7 @@ export function TipLabel({ shown, engaged, onEngage, side = "right", label, reas
   const place = PLACE[side];
   return (
     <span aria-hidden="true" data-tip data-shown={shown} data-label={label} data-reason={reason ?? undefined}
-      className={`absolute z-40 w-max max-w-[260px] whitespace-normal rounded-lg border border-line-subtle bg-raised px-2.5 py-1 text-start text-12.5 leading-normal text-fg shadow-pop before:block before:font-semibold before:content-[attr(data-label)] after:block after:font-normal after:text-text2 after:content-[attr(data-reason)] ${place.tip} ${shown ? "visible" : "invisible"} ${shown && engaged ? "pointer-events-auto" : "pointer-events-none"}`}>
+      className={`absolute z-40 w-max max-w-[260px] whitespace-normal rounded-md border border-line-subtle bg-raised px-2.5 py-1 text-start text-12.5 leading-normal text-fg shadow-pop before:block before:font-semibold before:content-[attr(data-label)] after:block after:font-normal after:text-text2 after:content-[attr(data-reason)] ${place.tip} ${shown ? "visible" : "invisible"} ${shown && engaged ? "pointer-events-auto" : "pointer-events-none"}`}>
       {/* The bridge over the gap is the only part that listens before the pointer has arrived. */}
       <span data-tip-bridge onPointerEnter={onEngage} className={`pointer-events-auto absolute ${place.bridge}`} />
     </span>

@@ -11,7 +11,7 @@ import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 
-const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
+const control = "rounded-md hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 /** `onSaveChat` is given only where the task's chat is at hand (its own panel); the item shows only when that chat has messages. */
 export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, closeNowReason = null }: {
@@ -68,7 +68,7 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
       {panel === "menu" && (
         <>
         <div ref={menu} id={menuId} role="menu" aria-label={actionLabel} style={position}
-          className="fixed z-40 flex w-max min-w-36 flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-lg"
+          className="fixed z-40 flex w-max min-w-36 flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-pop"
           onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPanel(null); }}
           onKeyDown={(event) => {
             if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); close(); return; }

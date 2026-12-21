@@ -87,27 +87,16 @@ export function violations(file: string, text: string): string[] {
 
 /** Burn-down list, one entry per use. PR2+ migrates these to primitives and deletes entries; nothing is ever added. */
 const DESIGN_GUARD_BASELINE: string[] = [
-  "chat/ApprovalCard.tsx::rounded-[5px]",
   "chat/ApprovalCard.tsx::px-[5px]",
-  "chat/ApprovalCard.tsx::rounded-[12px]",
+  // Stays until the Notice-shell PR (#374 PR-C, D2 A) turns the ApprovalCard shell into noticeClasses(); that PR deletes this entry.
   "chat/ApprovalCard.tsx::rounded-[16px]",
-  "chat/Markdown.tsx::rounded-[6px]",
-  "layout/AiServices.tsx::rounded-[10px]",
   "layout/AiServices.tsx::pl-[46px]",
-  "layout/AppShell.tsx::before:rounded-r-[3px]",
   "layout/AppShell.tsx::px-[5px]",
-  "layout/AppShell.tsx::rounded-[5px]",
   "layout/AppShell.tsx::px-[5px]",
-  "layout/Changes.tsx::rounded-[10px]",
-  "layout/Changes.tsx::rounded-[10px]",
-  "layout/Changes.tsx::rounded-[7px]",
   "layout/Changes.tsx::p-[22px]",
   "layout/Changes.tsx::pb-[60px]",
   "layout/Changes.tsx::p-[22px]",
-  "layout/Palette.tsx::rounded-[10px]",
-  "layout/Palette.tsx::rounded-[5px]",
   "layout/Palette.tsx::px-[5px]",
-  "layout/TaskStatus.tsx::rounded-[5px]",
   "layout/Welcome.tsx::pb-[72px]",
 ];
 

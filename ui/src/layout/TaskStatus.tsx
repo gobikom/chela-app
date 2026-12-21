@@ -121,7 +121,7 @@ export function StatusIcon({ state }: { state: TabState }) {
   const { glyph, tint } = META[state];
   return (
     <span aria-hidden="true" data-state={state}
-      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] text-11 font-extrabold ${tint}`}>
+      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm text-11 font-extrabold ${tint}`}>
       {state === "run" || state === "starting" || state === "closing"
         ? <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
         : state === "blocked" ? <Icon name="alert" size={12} /> : glyph}

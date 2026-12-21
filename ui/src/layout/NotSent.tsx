@@ -29,7 +29,7 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
       </div>}>
       <div className="flex flex-col gap-2">
         <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
-        <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card px-3 py-2 text-13 text-fg">{text}</p>
+        <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-card px-3 py-2 text-13 text-fg">{text}</p>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" size="sm" onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)); }}>
             {t("notsent.copy")}

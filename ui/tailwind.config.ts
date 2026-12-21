@@ -83,11 +83,11 @@ export default {
         "focus-inset": "inset 0 0 0 2px hsl(var(--ring))",
         "focus-inset-fg": "inset 0 0 0 2px hsl(var(--accent-fg))",
       },
-      // Deliberately overrides `rounded-md` everywhere to the theme radius (10px), so no per-file churn. xl / 2xl keep
+      // Deliberately overrides `rounded-md` everywhere to the theme radius (10px); `rounded-sm` is the 6px inline-mark token (kbd, tile, code), so no per-file churn. xl / 2xl keep
       // Tailwind's 12 / 16px, now named tokens (cards and notices 12, dialogs 16).
       // The large mark's halo follows the glyph (drop-shadow on the svg), so nothing paints a box behind it.
       dropShadow: { "mark-glow": "var(--mark-glow)" },
-      borderRadius: { md: "var(--radius)", xl: "var(--radius-xl)", "2xl": "var(--radius-2xl)" },
+      borderRadius: { sm: "var(--radius-sm)", md: "var(--radius)", xl: "var(--radius-xl)", "2xl": "var(--radius-2xl)" },
       fontFamily: {
         // v6 stack: system UI for Latin, then Thai faces; the bundled Noto Sans Thai is the guaranteed fallback.
         sans: ["-apple-system", "BlinkMacSystemFont", "SF Pro Text", "Segoe UI", "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", "system-ui", "sans-serif"],
