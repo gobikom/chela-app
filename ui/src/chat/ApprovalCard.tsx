@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { shortcut as shortcuts } from "../layout/shortcuts";
 import { SHOW_APPROVAL_DETAILS } from "./approval-details";
 import { Badge } from "../ui/Badge";
+import { noticeClasses } from "../ui/Notice";
 
 export { SHOW_APPROVAL_DETAILS };
 
@@ -157,7 +158,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
         const next = event.relatedTarget;
         if (next instanceof Node && !event.currentTarget.contains(next)) focused.current = false;
       }}
-      className="mb-4 flex min-w-0 flex-col gap-[10px] rounded-[16px] border border-warn/35 bg-gradient-to-b from-warn/[.06] to-transparent p-4">
+      className={noticeClasses({ tone: "warn", className: "mb-4 min-w-0 flex-col items-stretch" })}>
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="warn">
           <span aria-hidden="true" className="w-3 text-center text-11 leading-none">!</span>

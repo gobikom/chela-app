@@ -88,8 +88,6 @@ export function violations(file: string, text: string): string[] {
 /** Burn-down list, one entry per use. PR2+ migrates these to primitives and deletes entries; nothing is ever added. */
 const DESIGN_GUARD_BASELINE: string[] = [
   "chat/ApprovalCard.tsx::px-[5px]",
-  // Stays until the Notice-shell PR (#374 PR-C, D2 A) turns the ApprovalCard shell into noticeClasses(); that PR deletes this entry.
-  "chat/ApprovalCard.tsx::rounded-[16px]",
   "layout/AiServices.tsx::pl-[46px]",
   "layout/AppShell.tsx::px-[5px]",
   "layout/AppShell.tsx::px-[5px]",
@@ -184,8 +182,6 @@ export function toneTints(text: string): string[] {
 }
 /** Leftovers that are not notices or pills (chat cards, status discs, highlights). Burn-down only. */
 const TONE_BASELINE: string[] = [
-  "chat/ApprovalCard.tsx::border-warn/35", "chat/ApprovalCard.tsx::from-warn/[.06]",
-  "chat/ErrorCard.tsx::border-bad/45", "chat/ErrorCard.tsx::from-bad/[.09]",
   "chat/find-text.ts::bg-warn/30",
   "layout/Changes.tsx::bg-warn/[.12]",
   "layout/TaskStatus.tsx::bg-warn/[.12]", "layout/TaskStatus.tsx::bg-ok/[.12]", "layout/TaskStatus.tsx::bg-bad/[.14]", "layout/TaskStatus.tsx::bg-bad/[.14]",
