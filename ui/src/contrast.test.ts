@@ -143,6 +143,7 @@ const CHIPS = [
   "u|muted|card>ctl|chevron",
   "u|ring|bg>seg-track|pill edge vs track",
   "u|ring|bg>seg-track|seg focus inset ring (unselected)",
+  "u|ring|card>seg-track|seg focus inset ring (unselected, Settings card)",
   "u|seg-pill-fg|seg-pill|seg focus inset ring (selected)",
   "t|seg-pill-fg|seg-pill|pill label",
   "t|muted|bg>seg-track|unselected seg label",

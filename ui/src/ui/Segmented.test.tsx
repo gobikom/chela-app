@@ -52,17 +52,39 @@ describe("Segmented", () => {
     expect(screen.getByRole("button", { name: "Alpha" })).toHaveAttribute("aria-pressed", "false");
     expect(onChange).toHaveBeenLastCalledWith("b");
   });
-  it("S6: toggle arrows, Home and End select and focus the target, wrapping at the ends", async () => {
+  const pressed = () => screen.getAllByRole("button").filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
+  const at = async (name: string, key: string) => {
+    await userEvent.keyboard(key);
+    expect(screen.getByRole("button", { name })).toHaveFocus();
+    expect(pressed()).toEqual([name]);
+  };
+  it("S6: toggle arrows, Home and End each move focus AND selection together, wrapping at the ends", async () => {
     render(<Toggle />);
     screen.getByRole("button", { name: "Alpha" }).focus();
-    await userEvent.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("button", { name: "Gamma" })).toHaveFocus();
-    expect(screen.getByRole("button", { name: "Gamma" })).toHaveAttribute("aria-pressed", "true");
-    await userEvent.keyboard("{ArrowRight}");
+    await at("Gamma", "{ArrowLeft}");
+    await at("Alpha", "{ArrowRight}");
+    await at("Beta", "{ArrowRight}");
+    await at("Gamma", "{End}");
+    await at("Alpha", "{Home}");
+  });
+  it("S7: toggle keeps every button in the Tab order (no roving tabindex), selected or not", async () => {
+    render(<Toggle />);
+    for (const b of screen.getAllByRole("button")) expect(b).not.toHaveAttribute("tabindex", "-1");
+    await userEvent.tab();
     expect(screen.getByRole("button", { name: "Alpha" })).toHaveFocus();
-    await userEvent.keyboard("{End}");
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Beta" })).toHaveFocus();
+    expect(pressed()).toEqual(["Alpha"]);
+    await userEvent.tab();
     expect(screen.getByRole("button", { name: "Gamma" })).toHaveFocus();
-    await userEvent.keyboard("{Home}");
-    expect(screen.getByRole("button", { name: "Alpha" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "Beta" })).toHaveFocus();
+  });
+  it("S8: modified arrows are ignored", async () => {
+    render(<Toggle />);
+    screen.getByRole("button", { name: "Alpha" }).focus();
+    await userEvent.keyboard("{Control>}{ArrowRight}{/Control}");
+    expect(screen.getByRole("button", { name: "Alpha" })).toHaveFocus();
+    expect(pressed()).toEqual(["Alpha"]);
   });
 });

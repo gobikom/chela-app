@@ -43,6 +43,11 @@ it("keeps the selected segment and task tab visible in forced colors with system
   expect(css).toMatch(/\.task-tab\[aria-selected="true"\]\s*{\s*border-bottom-color: Highlight;/);
 });
 
+it("keeps both cues on a focused selected segment in forced colors: the focus ring moves inside the Highlight border", () => {
+  const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
+  expect(forced).toMatch(/\.seg-option:has\(input:checked:focus-visible\),\s*\.seg-option\[aria-pressed="true"\]:focus-visible\s*{\s*outline-offset: -4px !important;/);
+});
+
 it("uses scale-aware font sizes for text (decorative glyphs use named text-icon-* sizes)", () => {
   const src = resolve(process.cwd(), "src");
   const offenders = readdirSync(src, { recursive: true, encoding: "utf8" })
