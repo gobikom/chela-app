@@ -18,7 +18,13 @@ html[lang=th] body { font-family: var(--font-th); line-height: 1.6 }
 html[lang=ja] body { font-family: var(--font-ja) }
 html[lang=zh-Hans] body { font-family: var(--font-zh) }
 button, select { font-family: inherit; color: inherit; font-size: inherit; line-height: inherit }
-:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; border-radius: 6px }
+:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 0 }
+/* Keyboard focus hugs the control, never a gap (the app recipe: Field.tsx / Button.tsx). Bordered: the border turns ring plus a 1px outer edge.
+   Filled primary: inset accent-fg. Borderless: inset ring. The outline stays transparent (forced colors repaints it as Highlight). */
+.field:focus-visible, .btn:focus-visible, .langbtn:focus-visible { outline: 2px solid transparent; outline-offset: 0; border-color: hsl(var(--ring)); box-shadow: 0 0 0 1px hsl(var(--ring)) }
+.btnp:focus-visible { outline: 2px solid transparent; outline-offset: 0; box-shadow: inset 0 0 0 2px hsl(var(--accent-fg)) }
+.ghost:focus-visible, .menu [role=menuitemradio]:focus-visible { outline: 2px solid transparent; outline-offset: 0; box-shadow: inset 0 0 0 2px hsl(var(--ring)) }
+@media (forced-colors: active) { :focus-visible { outline-color: Highlight !important } }
 button { cursor: pointer }
 button[aria-disabled=true] { cursor: progress; opacity: .7 }
 [hidden] { display: none !important }
@@ -47,25 +53,29 @@ html[lang=ja] .lbl, html[lang=zh-Hans] .lbl { letter-spacing: .01em; text-transf
 @media (prefers-reduced-motion: reduce) { .ms { animation: none } }
 .ic { flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; margin-top: 2px }
 
-.btn { min-height: 34px; padding: 0 14px; border: 1px solid hsl(var(--control-border)); border-radius: 10px; background: hsl(var(--ctl)); font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex-shrink: 0 }
+.btn { min-height: 36px; padding: 0 14px; border: 1px solid hsl(var(--line-subtle)); border-radius: var(--radius); background: hsl(var(--ctl)); font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; flex-shrink: 0 }
 .btn:hover { background: hsl(var(--ctl-h)) }
-.btnp { min-height: 34px; padding: 0 16px; border: none; border-radius: 10px; background: hsl(var(--accent)); color: hsl(var(--accent-fg)); font-size: 13.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: background-color .2s; white-space: nowrap }
+.btnp { min-height: 34px; padding: 0 16px; border: none; border-radius: var(--radius); background: hsl(var(--accent)); color: hsl(var(--accent-fg)); font-size: 13.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: background-color .2s; white-space: nowrap }
 .btnp:hover { background: hsl(var(--accent-h)) }
-.btnl { min-height: 44px; font-size: 14.5px; border-radius: 12px }
+.btnl { min-height: 44px; font-size: 14.5px; border-radius: var(--radius-xl) }
 .wide { width: 100% }
-.ghost { border: none; background: transparent; color: hsl(var(--muted)); font-size: 13px; padding: 0 8px; min-height: 28px; min-width: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap }
+.ghost { border: none; background: transparent; color: hsl(var(--muted)); font-size: 13px; padding: 0 8px; min-height: 28px; min-width: 28px; border-radius: var(--radius); display: inline-flex; align-items: center; justify-content: center; white-space: nowrap }
 .ghost:hover { color: hsl(var(--fg)); background: hsl(var(--ctl-h)) }
 .ghost.link { color: hsl(var(--accent-t)) }
 .start { align-self: flex-start; white-space: normal; text-align: left; min-height: 28px }
 
 .group { background: hsl(var(--card)); border: 1px solid hsl(var(--line)); border-radius: var(--radius-xl); overflow: hidden }
 .row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 58px; line-height: 1.4 }
-.ico { width: 34px; height: 34px; border-radius: 10px; background: hsl(var(--ctl-h)); color: hsl(var(--text2)); display: flex; align-items: center; justify-content: center; flex-shrink: 0 }
+.ico { width: 34px; height: 34px; border-radius: var(--radius); background: hsl(var(--ctl-h)); color: hsl(var(--text2)); display: flex; align-items: center; justify-content: center; flex-shrink: 0 }
 .ico .ic { margin-top: 0 }
 .path { overflow-wrap: anywhere }
-.field { width: 100%; border: 1px solid hsl(var(--control-border)); border-radius: 10px; padding: 8px 12px; font-size: 14px; background: hsl(var(--ctl)); color: hsl(var(--fg)); min-height: 36px }
-select.field { appearance: none; background-image: linear-gradient(45deg, transparent 50%, hsl(var(--muted)) 50%), linear-gradient(135deg, hsl(var(--muted)) 50%, transparent 50%); background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 30px }
-.note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: 12px; font-size: 13px }
+.field { width: 100%; border: 1px solid hsl(var(--control-border)); border-radius: var(--radius); padding: 8px 12px; font-size: 14px; background: hsl(var(--ctl)); color: hsl(var(--fg)); min-height: 36px }
+select.field { appearance: none; padding-inline-end: 30px }
+select.field:hover { background: hsl(var(--ctl-h)) }
+/* The chevron is an element (like Select.tsx), coloured by a token, so its contrast can be measured. */
+.selw { position: relative; display: block }
+.selw::after { content: ""; position: absolute; inset-inline-end: 14px; top: 50%; width: 6px; height: 6px; transform: translateY(-70%) rotate(45deg); border-bottom: 1.5px solid hsl(var(--muted)); border-right: 1.5px solid hsl(var(--muted)); pointer-events: none }
+.note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: var(--radius-xl); font-size: 13px }
 /* Notice: signal tint, tone border, body in the normal text colour; only the icon carries the tone (contrast in both themes). */
 .note.warn, .note.bad, .note.ok { color: hsl(var(--fg)) }
 .note.warn { background: hsl(var(--warn) / var(--tint)); border: 1px solid hsl(var(--warn) / var(--signal-border-opacity)) }
@@ -85,7 +95,7 @@ html:not([data-ready]), html:not([data-ready]) body { visibility: hidden; backgr
 .vmsg.ok { color: hsl(var(--ok)) }
 .vmsg.warn { color: hsl(var(--warn)) }
 /* Notice (#431): the same look as .note.warn, for the live status line. The words and the glyph carry the meaning. */
-.vmsg.notice { align-items: flex-start; padding: 10px 14px; border-radius: 12px; color: hsl(var(--fg)); background: hsl(var(--warn) / var(--tint)); border: 1px solid hsl(var(--warn) / var(--signal-border-opacity)) }
+.vmsg.notice { align-items: flex-start; padding: 10px 14px; border-radius: var(--radius-xl); color: hsl(var(--fg)); background: hsl(var(--warn) / var(--tint)); border: 1px solid hsl(var(--warn) / var(--signal-border-opacity)) }
 .vmsg.notice::before { content: "⚠"; color: hsl(var(--warn)) }
 .row-actions { display: flex; flex-wrap: wrap; gap: 14px; align-items: center }
 
@@ -96,16 +106,15 @@ html:not([data-ready]), html:not([data-ready]) body { visibility: hidden; backgr
 .actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px)); background: hsl(var(--bg)); border-top: 1px solid hsl(var(--line)) }
 .bar { position: relative; display: flex; justify-content: flex-end; min-height: 28px }
 /* Language menu button and list (no fixed widths: the names set the size, in every language). */
-.langbtn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid hsl(var(--line-subtle)); border-radius: 8px; background: transparent; color: hsl(var(--fg)); font-size: 13px; white-space: nowrap }
+.langbtn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid hsl(var(--line-subtle)); border-radius: var(--radius); background: transparent; color: hsl(var(--fg)); font-size: 13px; white-space: nowrap }
 .langbtn:hover { background: hsl(var(--ctl-h)) }
 .langbtn .ic { margin-top: 0 }
 .car { font-size: 11px }
-.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; margin: 0; padding: 6px; list-style: none; min-width: max-content; background: hsl(var(--raised)); border: 1px solid hsl(var(--line-subtle)); border-radius: var(--radius); box-shadow: var(--shadow-pop) }
-.menu [role=menuitemradio] { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 6px; cursor: default; font-size: 13.5px; white-space: nowrap }
+.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; margin: 0; padding: 6px; list-style: none; min-width: max-content; background: hsl(var(--raised)); border: 1px solid hsl(var(--line-subtle)); border-radius: var(--radius-xl); box-shadow: var(--shadow-pop) }
+.menu [role=menuitemradio] { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: var(--radius-sm); cursor: default; font-size: 13.5px; white-space: nowrap }
 .menu [role=menuitemradio]:hover { background: hsl(var(--ctl-h)) }
 .menu [aria-checked=true] { background: hsl(var(--accent) / var(--tint)) }
 .menu .ck { display: inline-block; width: 1em; color: hsl(var(--accent-t)); font-weight: 700 }
-.menu [role=menuitemradio]:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px }
 .menu [lang=th] { font-family: var(--font-th); line-height: 1.6 }
 .menu [lang=ja] { font-family: var(--font-ja) }
 .menu [lang=zh-Hans] { font-family: var(--font-zh) }
