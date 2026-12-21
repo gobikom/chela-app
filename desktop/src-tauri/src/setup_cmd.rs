@@ -978,13 +978,32 @@ pub(crate) async fn setup_pick_folder(
     Ok(picked)
 }
 
-/// The three strings the page sends. Unknown fields are refused.
+/// The three strings and an optional language the page sends. Unknown fields are refused. The
+/// language is only the person's pick in the Setup menu: it is never written to `config.json`
+/// (`build` ignores it) and goes to Chat in memory only (#430 D).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveRequest {
     executable: String,
     working_directory: String,
     model: String,
+    #[serde(default, deserialize_with = "closed_language")]
+    language: Option<Language>,
+}
+
+/// The offered languages only, with fixed error text: the derived `Language` error would echo
+/// the raw value (rule #21).
+fn closed_language<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Language>, D::Error> {
+    match Option::<String>::deserialize(input)?.as_deref() {
+        None => Ok(None),
+        Some("en") => Ok(Some(Language::En)),
+        Some("th") => Ok(Some(Language::Th)),
+        Some("ja") => Ok(Some(Language::Ja)),
+        Some("zh-Hans") => Ok(Some(Language::ZhHans)),
+        Some(_) => Err(serde::de::Error::custom("invalid language")),
+    }
 }
 
 /// What the checks may use: the home folder (refused as a work folder), the saved record, the
@@ -1146,6 +1165,7 @@ pub(crate) async fn setup_save(
         error,
         status: None,
     })?;
+    let language = request.language;
     let handle = window.app_handle().clone();
     let refused = |error: &'static str| SaveError {
         error,
@@ -1187,6 +1207,8 @@ pub(crate) async fn setup_save(
     let status = current_status(&handle);
     match prev {
         Prev::Needed(_) => {
+            // In memory only, before the start is queued: a first run seeds Chat's language.
+            run::managed(&handle).carry_language(language);
             let target = handle.clone();
             if handle
                 .run_on_main_thread(move || run::start_bridge(target))

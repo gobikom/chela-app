@@ -60,6 +60,8 @@ struct Session {
     catalog: Catalog,
     /// The remembered choices for new tasks (plan item 3). The model is a member of `catalog` and
     /// never its default (stored as `None`); `sandbox` is `None` where there is no Safety choice.
+    /// On a first run only, `language` may be the Setup window's in-memory pick (#430 D), not a
+    /// saved value; the first Chat-side write (the Welcome's Get started/Skip) saves it.
     preferences: Preferences,
     /// `None`: the app config folder is unknown, so nothing can be saved and the snapshot shows
     /// no preferences (the UI then never sends the command).
@@ -211,12 +213,30 @@ pub(crate) struct Managed {
     /// Held from taking a record to its rename, so the file always ends with the latest memory.
     /// Taken before (never while holding) the session lock; disk I/O never holds the session lock.
     saving: Mutex<()>,
+    /// The Setup window's language choice for this process (#430 D). Never written to disk; it
+    /// only seeds a first run. Lock order: read before taking the session lock, never nested.
+    setup_language: Mutex<Option<Language>>,
     /// Test-only: signalled when a caller finds the saving lock held (see `lock_saving`).
     #[cfg(test)]
     contended: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl Managed {
+    /// Keeps the Setup window's language pick in memory (the latest save wins; `None` clears).
+    pub(crate) fn carry_language(&self, language: Option<Language>) {
+        *self
+            .setup_language
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = language;
+    }
+
+    fn setup_language(&self) -> Option<Language> {
+        *self
+            .setup_language
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn session(&self) -> MutexGuard<'_, Option<Session>> {
         self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -322,6 +342,14 @@ impl Managed {
         let bots = record.bots.clone();
         let (mut preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
         preferences.first_run = first_run;
+        // #430 D: on a first run (no preferences.json) the Setup window's choice seeds the language
+        // in memory, so Chat and its Welcome open in it. A saved language always wins: any present
+        // file (valid, corrupt or without a language) means no seed. Setup writes nothing; the
+        // Welcome's Get started/Skip (or an accepted new folder) saves it like a step-0 pick.
+        // Read before the session lock, and not taken: a retried start in this process seeds again.
+        if first_run && preferences.language.is_none() {
+            preferences.language = self.setup_language();
+        }
         let mut session = self.session();
         if session.is_some() {
             return Err(chela_bridge::error("desktop task listener already started").into());
@@ -382,7 +410,8 @@ impl Managed {
 
     /// Applies a checked `preferences` command (plan AC7): the carrier's checks again (defence in
     /// depth), then the disk, then memory. Memory and the revision take the new values only after
-    /// the write succeeded, so no snapshot can ever carry a value the host did not save; a failed
+    /// the write succeeded, so no snapshot can carry a value the host did not save, except one
+    /// first-run exception: the Setup window's in-memory language (#430 D), which this save writes; a failed
     /// write changes nothing and ends `Refused` (#395). The caller publishes. Logs are fixed text,
     /// never a value. Always writes, even when the values are unchanged: the first-run overlay's
     /// "Get started" / "Skip" send the current values to create the file (plan item 7, D3). Only a

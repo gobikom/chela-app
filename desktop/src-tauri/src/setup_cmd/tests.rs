@@ -42,7 +42,79 @@ fn req(exe: &Path, cwd: &Path, model: &str) -> SaveRequest {
         executable: exe.to_str().unwrap().into(),
         working_directory: cwd.to_str().unwrap().into(),
         model: model.into(),
+        language: None,
     }
+}
+
+fn save_json(extra: serde_json::Value) -> serde_json::Value {
+    let mut base = serde_json::json!({"executable":"/x","working_directory":"/y","model":""});
+    base.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    base
+}
+
+#[test]
+fn a_save_request_takes_only_an_offered_language() {
+    for (tag, language) in [
+        ("en", Language::En),
+        ("th", Language::Th),
+        ("ja", Language::Ja),
+        ("zh-Hans", Language::ZhHans),
+    ] {
+        let request: SaveRequest =
+            serde_json::from_value(save_json(serde_json::json!({ "language": tag }))).unwrap();
+        assert_eq!(request.language, Some(language));
+    }
+    let missing: SaveRequest = serde_json::from_value(save_json(serde_json::json!({}))).unwrap();
+    assert_eq!(missing.language, None);
+    let null: SaveRequest =
+        serde_json::from_value(save_json(serde_json::json!({"language": null}))).unwrap();
+    assert_eq!(null.language, None);
+}
+
+#[test]
+fn a_save_request_refuses_any_other_language_with_fixed_text() {
+    let long = "x".repeat(4096);
+    for bad in [
+        "EN",
+        "zh-hans",
+        "zh_Hans",
+        "zh_hans",
+        "fr",
+        "",
+        "en ",
+        long.as_str(),
+        "th\u{202e}",
+    ] {
+        let error =
+            serde_json::from_value::<SaveRequest>(save_json(serde_json::json!({"language": bad})))
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("invalid language"));
+        assert!(
+            bad.is_empty() || !error.contains(bad),
+            "never echoes the value"
+        );
+    }
+    for bad in [
+        serde_json::json!(1),
+        serde_json::json!({}),
+        serde_json::json!([]),
+    ] {
+        assert!(
+            serde_json::from_value::<SaveRequest>(save_json(serde_json::json!({"language": bad})))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn a_save_request_still_refuses_unknown_fields() {
+    assert!(
+        serde_json::from_value::<SaveRequest>(save_json(serde_json::json!({"lang": "th"})))
+            .is_err()
+    );
 }
 
 #[test]
@@ -403,6 +475,7 @@ fn build_checks_like_settings_and_refuses_home_root_and_other_models() {
         executable: chela.to_str().unwrap().into(),
         working_directory: "work".into(),
         model: MODELS[0].into(),
+        language: None,
     };
     assert_eq!(build(relative, &ctx).err(), Some("folder_invalid"));
     let old = script(d, "old", "echo 'chela 1.0.0'");
@@ -423,6 +496,7 @@ fn build_checks_like_settings_and_refuses_home_root_and_other_models() {
         executable: "chela".into(),
         working_directory: work.to_str().unwrap().into(),
         model: MODELS[0].into(),
+        language: None,
     };
     assert_eq!(build(relative_exe, &ctx).err(), Some("chela_not_runnable"));
 }
