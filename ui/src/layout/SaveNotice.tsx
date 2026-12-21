@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useSection } from "./AppShell";
 import { usePreferences } from "./preferences";
+import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 
 /**
@@ -14,6 +15,7 @@ export function PreferenceSaveNotice() {
   const { t } = useTranslation();
   const preferences = usePreferences();
   const { section } = useSection();
+  const bodyId = useId();
   const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
   const inSettings = section === "settings";
   // True once a settings save failure was on screen in Settings (its page-level line announces it); cleared when nothing failed.
@@ -24,10 +26,24 @@ export function PreferenceSaveNotice() {
     else if (inSettings && settingsFailed) announcedInSettings.current = true;
   }, [failed, inSettings, settingsFailed]);
   if (!preferences?.available) return null;
-  const show = failed && !inSettings;
-  const message = t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved");
+  // #404: a stale refusal kept the change. Outside Settings one action applies every offered control again (the strip is not per tab).
+  const offered = preferences.offered ?? [];
+  const gone = (preferences.gone ?? []).length > 0;
+  const applying = (preferences.applying ?? []).length > 0;
+  const show = (failed || offered.length > 0 || gone) && !inSettings;
+  const message = t(gone ? "settings.stale_gone" : offered.length > 0 && !preferences.notSavedUnconfirmed ? "settings.stale" : preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved");
+  const canAct = !gone && offered.length > 0 && !preferences.notSavedUnconfirmed;
+  const justApplied = !show && !inSettings && (preferences.applied ?? []).length > 0;
   return (<>
-    <p role="status" className="sr-only">{show && !announcedInSettings.current ? message : ""}</p>
-    {show && <Notice as="p" shape="strip">{message}</Notice>}
+    <p role="status" className="sr-only">{show && !announcedInSettings.current ? message : justApplied ? t("settings.applied") : ""}</p>
+    {show && (canAct ? (
+      <Notice shape="strip" className="flex-wrap" action={
+        <Button variant="secondary" size="sm" aria-describedby={bodyId}
+          aria-disabled={!preferences.canApplyAgain || applying || undefined}
+          onClick={() => { if (preferences.canApplyAgain && !applying) preferences.applyAgain?.(offered); }}>
+          {t(applying ? "settings.applying" : "settings.apply_again")}
+        </Button>
+      }><span id={bodyId}>{message}</span></Notice>
+    ) : <Notice as="p" shape="strip">{message}</Notice>)}
   </>);
 }

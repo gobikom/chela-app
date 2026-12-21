@@ -1,15 +1,17 @@
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
 import { hasNativePicker, notifyLang, notifyTest, openNotificationSettings } from "../bridge/desktop";
 import { Button } from "../ui/Button";
+import { Icon } from "../ui/icons";
+import { Notice } from "../ui/Notice";
 import { PageTabs, tabId, type PageTab } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
 import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
 import { LanguageSwitch } from "./LanguageSwitch";
-import { usePreferences, type Control } from "./preferences";
+import { TAB_OF, usePreferences, type Control } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
 import { CARD, NOTE, Page } from "./screen";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
@@ -75,7 +77,7 @@ export function NotificationsRow() {
         </p>
         {line?.settings && <div className="mt-1.5"><Button variant="secondary" size="sm" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
       </div>
-      <label className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
+      <label data-pref-control="notifications" className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
         <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
           checked={preferences.notifications} onChange={(event) => toggle(event.currentTarget.checked)} />
         <span aria-hidden="true" className="switch-track relative h-6 w-11 rounded-full border border-transparent bg-switch-off after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:content-[''] peer-checked:border-switch-on peer-checked:bg-switch-on peer-checked:after:translate-x-5 peer-checked:after:bg-switch-on-thumb peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring" />
@@ -84,8 +86,13 @@ export function NotificationsRow() {
   );
 }
 
-/** The Settings tab each saved control lives on: the not-saved notice shows only there (#427). */
-const TAB_OF: Record<Control, SettingsTab> = { model: "ai", sandbox: "safety", language: "display", theme: "display", textSize: "display", notifications: "display" };
+/** The element of a saved control that takes focus: a select, the checked radio of its group, or the switch (#404). */
+function controlTarget(control: Control): HTMLElement | null {
+  const root = document.querySelector<HTMLElement>(`[data-pref-control="${control}"]`);
+  if (!root) return null;
+  if (root.matches("select, input")) return root;
+  return root.querySelector<HTMLElement>("input:checked, input[role=switch], select");
+}
 
 /** Only settings that work today; rows without a backend are left out (issue #185). */
 export function Settings() {
@@ -97,6 +104,9 @@ export function Settings() {
   const textSizeLabel = useId();
   const textSizeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
+  const againButton = useRef<HTMLButtonElement>(null);
+  const goneNotice = useRef<HTMLElement>(null);
+  const staleBody = useId();
   const { settingsTab, setSettingsTab } = useSection();
   const diagnostics = useContext(SetupCheckContext);
   // The native shell can show an unavailable result; a plain browser never shows this tab.
@@ -112,9 +122,49 @@ export function Settings() {
   const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
   const failedHere = failed
     && (preferences?.notSavedControls === undefined || preferences.notSavedControls.length === 0 || preferences.notSavedControls.some((control) => TAB_OF[control] === active));
+  // #404: a stale refusal kept what the person changed; one explicit action per tab applies it again over the latest settings.
+  const here = (list: readonly Control[] | undefined) => (list ?? []).filter((control) => TAB_OF[control] === active);
+  const offeredHere = here(preferences?.offered);
+  const goneHere = here(preferences?.gone);
+  const appliedHere = here(preferences?.applied);
+  const applyingHere = here(preferences?.applying).length > 0;
+  const staleNotice = preferences?.available === true && offeredHere.length > 0;
+  const showGone = preferences?.available === true && goneHere.length > 0;
+  const showApplied = preferences?.available === true && !showGone && !staleNotice && appliedHere.length > 0;
+  // The first applied (③) or refused-again (④) control of this tab takes focus when the button the person pressed has gone.
+  const focusKey = `${appliedHere.join()}|${goneHere.join()}`;
+  const handled = useRef("");
+  useLayoutEffect(() => {
+    if (focusKey === "|" || handled.current === focusKey) return;
+    handled.current = focusKey;
+    const lost = document.activeElement === null || document.activeElement === document.body || document.activeElement === againButton.current;
+    if (!lost) return;
+    if (goneHere.length > 0) goneNotice.current?.focus();
+    else controlTarget(Object.keys(TAB_OF).find((control) => appliedHere.includes(control as Control)) as Control)?.focus();
+  }, [focusKey, goneHere.length, appliedHere]);
+  const statusText = preferences?.available !== true || !failed && !(preferences.gone?.length || preferences.offered?.length || preferences.applied?.length) ? ""
+    : (preferences.gone?.length ?? 0) > 0 ? t("settings.stale_gone")
+    : (preferences.applying?.length ?? 0) > 0 ? t("settings.applying")
+    : (preferences.offered?.length ?? 0) > 0 && !preferences.notSavedUnconfirmed ? t("settings.stale")
+    : failed ? t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved")
+    : t("settings.applied");
+  const quiet = (staleNotice || showGone || showApplied) && preferences?.notSavedUnconfirmed !== true;
   return (
     <Page title={t("settings.title")} heading={heading}>
       <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>
+        {showGone ? (
+          <Notice ref={goneNotice} tabIndex={-1} tone="warn" className="flex-wrap">{t("settings.stale_gone")}</Notice>
+        ) : staleNotice ? (
+          <Notice tone="warn" className="flex-wrap" action={
+            <Button ref={againButton} variant="secondary" size="sm" aria-describedby={staleBody}
+              aria-disabled={!preferences?.canApplyAgain || applyingHere || undefined}
+              onClick={() => { if (preferences?.canApplyAgain && !applyingHere) preferences.applyAgain?.(offeredHere); }}>
+              {t(applyingHere ? "settings.applying" : "settings.apply_again")}
+            </Button>
+          }><span id={staleBody}>{t("settings.stale")}</span></Notice>
+        ) : showApplied ? (
+          <p className="m-0 flex items-center gap-1.5 text-13 text-muted"><span aria-hidden="true"><Icon name="check" size={14} /></span>{t("settings.applied")}</p>
+        ) : null}
         {active === "ai" && <AiServices />}
         {settingsTab === "safety" && (
           <div>
@@ -162,7 +212,7 @@ export function Settings() {
         // Always in the page once saving exists, so a screen reader announces the text when it appears. The text is there on every tab
         // (so a failure is announced once, wherever the person is, and never silent), but shown only on the tab of the control that
         // failed (#427); the Home strip still covers every other screen.
-        <p role="status" className={failedHere ? "text-sm text-warn" : "sr-only"}>{failed ? t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved") : ""}</p>
+        <p role="status" className={failedHere && !quiet ? "text-sm text-warn" : "sr-only"}>{statusText}</p>
       )}
     </Page>
   );

@@ -84,3 +84,35 @@ it("#369: a stale refusal shows its own line, announced once outside Settings, n
   expect(screen.getByText(i18n.t("settings.stale"), { selector: "span" })).toBeVisible();
   expect(banner()).toBeNull();
 });
+
+// ---- #404: the strip offers Apply my change again outside Settings ----
+
+it("#404: outside Settings the strip offers one action that applies every offered control, on click only", () => {
+  const calls: (readonly string[])[] = [];
+  const update = mount({});
+  update({ notSavedSettings: true, notSavedStale: true, offered: ["theme", "sandbox"], canApplyAgain: true, applyAgain: (controls) => { calls.push(controls); } });
+  expect(live()).toHaveTextContent(i18n.t("settings.stale"));
+  expect(calls).toEqual([]); // nothing is applied by showing it
+  act(() => screen.getByRole("button", { name: i18n.t("settings.apply_again") }).click());
+  expect(calls).toEqual([["theme", "sandbox"]]);
+});
+
+it("#404: the strip's action is aria-disabled while it cannot work or is applying, and a click does nothing", () => {
+  const calls: unknown[] = [];
+  const update = mount({});
+  const props = { notSavedSettings: true, notSavedStale: true, offered: ["theme"] as const, applyAgain: () => { calls.push(1); } };
+  update({ ...props, canApplyAgain: false });
+  act(() => screen.getByRole("button", { name: i18n.t("settings.apply_again") }).click());
+  expect(screen.getByRole("button", { name: i18n.t("settings.apply_again") })).toHaveAttribute("aria-disabled", "true");
+  update({ ...props, canApplyAgain: true, applying: ["theme"] });
+  expect(screen.getByRole("button", { name: i18n.t("settings.applying") })).toHaveAttribute("aria-disabled", "true");
+  act(() => screen.getByRole("button", { name: i18n.t("settings.applying") }).click());
+  expect(calls).toEqual([]);
+});
+
+it("#404: a refused re-apply shows the can-no-longer-apply line with no button", () => {
+  const update = mount({});
+  update({ notSavedSettings: true, notSavedStale: true, gone: ["theme"], offered: [], canApplyAgain: true });
+  expect(screen.getByText(i18n.t("settings.stale_gone"), { selector: "span" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: i18n.t("settings.apply_again") })).toBeNull();
+});

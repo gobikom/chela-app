@@ -344,8 +344,10 @@ it("a stale refusal shows the host value again, says so once, and sends nothing 
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
   expect(screen.getByRole("radio", { name: /Read only/ })).toBeChecked();
   answer(management, "stale");
-  const note = screen.getByText(en["settings.stale"]);
-  expect(note).toHaveAttribute("role", "status");
+  // The one live region carries the text; the visible copy is the Notice that holds Apply my change again (#404).
+  const [note] = screen.getAllByText(en["settings.stale"]).filter((el) => el.getAttribute("role") === "status");
+  expect(note).toBeDefined();
+  expect(screen.getAllByText(en["settings.stale"])).toHaveLength(2);
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
   expect(screen.getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked(); // the host's value
   expect(saves(management)).toHaveLength(1); // dropped, not resent
@@ -594,8 +596,11 @@ it("a stale model save is said on the AI services tab, wherever the person was w
   // Not shown on Safety (the model lives on AI services), but announced there: the failure is never silent.
   expect(screen.getByText(en["settings.stale"])).toHaveAttribute("role", "status");
   expect(screen.getByText(en["settings.stale"])).toHaveClass("sr-only");
+  expect(screen.queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
   await tab("AI services");
-  expect(screen.getByText(en["settings.stale"])).not.toHaveClass("sr-only");
+  // The status stays the single live region (screen-reader only); the visible copy is the Notice with the action (#404).
+  expect(screen.getAllByText(en["settings.stale"]).filter((el) => el.getAttribute("role") === "status")[0]).toHaveClass("sr-only");
+  expect(screen.getByRole("button", { name: en["settings.apply_again"] })).toBeInTheDocument();
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
   expect(saves(management)).toHaveLength(1);
 });
@@ -1121,4 +1126,171 @@ it("a failed edit rolls back to the accepted value that is being held, not to th
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
   rerender(tree({ ...hostPrefs, theme: "light" }, "accepted", 2, 1)); // the reconnect snapshot releases the hold
   expect(screen.getByTestId("theme")).toHaveTextContent("light");
+});
+
+// ---- #404: Apply my change again after a stale refusal ----
+
+const APPLY = en["settings.apply_again"];
+const frameOf = (prefs: Prefs, revision: string, models: object[] = [CLAUDE, GPT]) => ({
+  type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models, default_model: CLAUDE.id,
+  preferences: wire(prefs), preferences_revision: revision,
+});
+const result = (management: FixtureSocket, disposition: string, which = -1) => act(() => management.frame({
+  type: "result", operation: "preferences", id: saves(management).at(which)!.request, disposition,
+}));
+const applyButton = () => screen.getByRole("button", { name: APPLY });
+/** Display tab, Large clicked, the host answers stale; the host's snapshot arrives with the result (the default carrier order). */
+async function staleLarge() {
+  const ctx = setup({ ...NONE, theme: "dark", text_size: "m" });
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
+  answer(ctx.management, "stale");
+  return ctx;
+}
+
+it("#404: a stale refusal offers Apply my change again on the refused control's tab only, shows the host value, and resends nothing until clicked", async () => {
+  const { management } = await staleLarge();
+  expect(saves(management)).toHaveLength(1);
+  expect(applyButton()).not.toHaveAttribute("aria-disabled");
+  expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
+  await tab("Safety");
+  expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
+  await tab("Language & display");
+  expect(applyButton()).toBeInTheDocument();
+  expect(saves(management)).toHaveLength(1);
+});
+
+it("#404: clicking applies only the refused controls over the latest snapshot and its revision", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "light", text_size: "m" }, R2))); // theme changed elsewhere
+  await userEvent.setup().click(applyButton());
+  expect(saves(management)).toHaveLength(2);
+  expect(saves(management)[1]).toMatchObject({ base: R2, text_size: "l", theme: "light" });
+});
+
+it("#404: while applying the button is aria-disabled, keeps focus and reads Applying; once accepted it clears, says saved and focuses the control", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, R2)));
+  await u.click(applyButton());
+  const busy = screen.getByRole("button", { name: en["settings.applying"] });
+  expect(busy).toHaveAttribute("aria-disabled", "true");
+  expect(busy).toHaveFocus();
+  await u.click(busy); // an aria-disabled click is a no-op
+  expect(saves(management)).toHaveLength(2);
+  result(management, "accepted");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "l" }, "0000000000000003")));
+  expect(screen.queryByRole("button", { name: /Apply|Applying/ })).toBeNull();
+  expect(screen.getAllByText(en["settings.applied"]).length).toBeGreaterThan(0);
+  expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Large" })).toHaveFocus();
+});
+
+it("#404: a re-apply refused stale again shows the host value and says it can no longer apply, with no button", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, R2)));
+  await u.click(applyButton());
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "s" }, "0000000000000003")));
+  expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
+  expect(screen.getAllByText(en["settings.stale_gone"]).length).toBeGreaterThan(0);
+  expect(screen.getByRole("radio", { name: "Small" })).toBeChecked();
+  expect(saves(management)).toHaveLength(2); // never resent
+});
+
+it("#404: editing the refused control by hand drops it from the offer: the newer edit wins", async () => {
+  const { management } = await staleLarge();
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
+  expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
+  expect(saves(management)).toHaveLength(2);
+});
+
+it("#404: the action works only once the snapshot after the stale result is on the page (the link dropped between them), and while the link is up", async () => {
+  function Again() {
+    const prefs = usePreferences()!;
+    return <>
+      <button onClick={() => prefs.change({ textSize: "l" })}>Large fixture</button>
+      <button onClick={() => prefs.applyAgain?.(prefs.offered ?? [])}>Again fixture</button>
+      <output data-testid="state">{`${(prefs.offered ?? []).join()}|${String(prefs.canApplyAgain)}`}</output>
+    </>;
+  }
+  const save = vi.fn(() => "sent" as const);
+  const tree = (props: { preferences: Preferences; outcome: PreferenceOutcome | null; snapshotSeq: number; resultAt?: number; connected?: boolean }) => (
+    <PreferencesProvider preferences={props.preferences} snapshotSeq={props.snapshotSeq} preferencesResultAt={props.resultAt} connected={props.connected} saving={false} inFlight={false} outcome={props.outcome} save={save}>
+      <Again />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree({ preferences: hostPrefs, outcome: null, snapshotSeq: 1 }));
+  await go("Large fixture");
+  expect(save).toHaveBeenCalledTimes(1);
+  // The stale result was published on the close with the OLD snapshot: seq 1, result at 1.
+  rerender(tree({ preferences: hostPrefs, outcome: "stale", snapshotSeq: 1, resultAt: 1, connected: false }));
+  expect(screen.getByTestId("state")).toHaveTextContent("textSize|false");
+  await go("Again fixture");
+  expect(save).toHaveBeenCalledTimes(1); // a click while it cannot work sends nothing
+  rerender(tree({ preferences: hostPrefs, outcome: "stale", snapshotSeq: 1, resultAt: 1, connected: true }));
+  expect(screen.getByTestId("state")).toHaveTextContent("textSize|false"); // linked again, but the snapshot is still the old one
+  rerender(tree({ preferences: { ...hostPrefs, theme: "light" }, outcome: "stale", snapshotSeq: 2, resultAt: 1, connected: true }));
+  expect(screen.getByTestId("state")).toHaveTextContent("textSize|true");
+  await go("Again fixture");
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ theme: "light", textSize: "l" }), undefined);
+});
+
+it("#404: a model that left the catalog is not re-applied; the model-gone line shows", async () => {
+  const { management } = setup();
+  management.manual = true;
+  await go("Settings");
+  await tab("AI services");
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
+  result(management, "stale");
+  act(() => management.frame(frameOf(NONE, R2, [CLAUDE])));
+  await userEvent.setup().click(applyButton());
+  expect(saves(management)).toHaveLength(1);
+  expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
+});
+
+it("#404: an unknown result offers no button (the #393 line is unchanged)", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
+  result(management, "unknown");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, R2)));
+  expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
+  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
+});
+
+it("#404: an accepted save on one tab keeps the offer on another tab", async () => {
+  const { management } = setup({ ...NONE, sandbox: "workspace-write", theme: "dark", text_size: "m" });
+  await go("Settings");
+  await tab("Safety");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: /Read only/ }));
+  answer(management, "stale");
+  expect(applyButton()).toBeInTheDocument();
+  await tab("Language & display");
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  answer(management, "accepted");
+  await tab("Safety");
+  expect(applyButton()).toBeInTheDocument();
 });
