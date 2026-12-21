@@ -22,7 +22,13 @@ function fail(message) {
 
 const tables = {};
 for (const lang of LANGS) {
-  const catalogue = JSON.parse(readFileSync(new URL(`../ui/src/i18n/${lang}.json`, import.meta.url), "utf8"));
+  let catalogue;
+  try {
+    catalogue = JSON.parse(readFileSync(new URL(`../ui/src/i18n/${lang}.json`, import.meta.url), "utf8"));
+  } catch {
+    // Fixed text only: the original error carries absolute paths.
+    fail("could not read the catalogues");
+  }
   const table = {};
   for (const [key, value] of Object.entries(catalogue)) {
     // `lang.endonym` is read by the page too; it exists only once the language menu does.
@@ -50,8 +56,17 @@ const block = [
   END,
 ].join("\n");
 
-const source = readFileSync(SETUP_JS, "utf8");
+let source;
+try {
+  source = readFileSync(SETUP_JS, "utf8");
+} catch {
+  fail("could not read desktop/setup/setup.js");
+}
 const start = source.indexOf(BEGIN);
 const end = source.indexOf(END);
 if (start < 0 || end < start) fail("the BEGIN/END GENERATED markers are missing in setup.js");
-writeFileSync(SETUP_JS, source.slice(0, start) + block + source.slice(end + END.length));
+try {
+  writeFileSync(SETUP_JS, source.slice(0, start) + block + source.slice(end + END.length));
+} catch {
+  fail("could not write desktop/setup/setup.js");
+}

@@ -48,4 +48,41 @@ describe("setup window text", () => {
     const withoutSwitch = outside.replace(/var SWITCH = \{[\s\S]*?\n {2}\};/, "");
     expect(withoutSwitch).not.toMatch(/[\u0E00-\u0E7F\u3040-\u30FF\u3400-\u9FFF]/);
   });
+  it("has every key the page uses in every language", () => {
+    // Literal keys passed to t(), the keys the page stores and passes later, and the keys it builds
+    // from its fixed code lists ('code.' + reason ...). A key used but missing from a table renders as
+    // empty text on the page, so a catalogue edit that drops one must fail here.
+    const list = (name: string): string[] => {
+      const found = new RegExp(`var ${name} = \\[([^\\]]*)\\];`).exec(outside)?.[1];
+      expect(found, `the ${name} list in setup.js`).toBeDefined();
+      return Array.from((found as string).matchAll(/'([a-z_]+)'/g), (m) => m[1] as string);
+    };
+    const lists: Record<string, string[]> = {
+      "chela.": list("CHELA_STATUS"),
+      "failed.": list("FAILURES"),
+      "folder.": list("FOLDER_ERRORS"),
+      "code.": list("CODES"),
+      "err.": list("ERRORS"),
+    };
+    const used = new Set<string>();
+    for (const call of outside.matchAll(/\bt\(([^()]*)\)/g)) {
+      for (const literal of (call[1] as string).matchAll(/'([a-z_.]+)'/g)) {
+        const key = literal[1] as string;
+        if (!key.endsWith(".")) {
+          used.add(key);
+          continue;
+        }
+        const codes = lists[key];
+        expect(codes, `t() builds a key from the unknown prefix ${key}`).toBeDefined();
+        for (const code of codes as string[]) used.add(key + code);
+      }
+    }
+    // Keys the page keeps in state and passes to t() later (S.saveError, hiddenHintKey()).
+    for (const literal of outside.matchAll(/'((?:need|chela\.hidden_hint)[a-z_.]*)'/g)) used.add(literal[1] as string);
+    expect(used.size, "the page's keys were not found").toBeGreaterThan(40);
+    expect(used.has("code.sign_in_required") && used.has("failed.sign_in") && used.has("err.failed")).toBe(true);
+    for (const lang of OFFERED) {
+      for (const key of used) expect(generated.T[lang], `${lang} is missing ${key}`).toHaveProperty([key]);
+    }
+  });
 });
