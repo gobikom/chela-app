@@ -1311,24 +1311,31 @@ describe("setup page: language", () => {
     expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("a save that fails while the menu is open closes the menu when the form returns", async () => {
+  it("the language menu is locked while Save and start is pending and returns after a failed save", async () => {
     let fail: (e: string) => void = () => {};
     mount(setupStatus({ working_directory: "/home/u/w" }), {
       setup_save: () => new Promise<string>((_, rej) => (fail = rej)),
     });
     await flush();
+    await chooseLang("ja");
+    await click("lang");
+    expect(byId("lang-menu").hidden).toBe(false);
     await submit();
     expect(byId("save").getAttribute("aria-disabled")).toBe("true");
+    expect(byId("lang").getAttribute("aria-disabled")).toBe("true");
+    expect(byId("lang-menu").hidden).toBe(true);
+    await click("lang");
+    expect(byId("lang-menu").hidden).toBe(true);
     byId("lang").focus();
     await press("ArrowDown");
-    expect(byId("lang-menu").hidden).toBe(false);
-    expect(byId("lang-menu").contains(document.activeElement)).toBe(true);
-    fail("save_failed");
-    await flush();
-    expect(text("save-msg")).toBe("The settings couldn’t be saved. Please try again.");
     expect(byId("lang-menu").hidden).toBe(true);
     expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(byId("lang"));
+    fail("save_failed");
+    await flush();
+    expect(byId("lang").hasAttribute("aria-disabled")).toBe(false);
+    expect(byId("lang-menu").hidden).toBe(true);
+    await chooseLang("th");
+    expect(byId("lang-name").textContent).toBe("ภาษาไทย");
   });
 
   it("a language switch only clears the alert region and never writes text into it", async () => {

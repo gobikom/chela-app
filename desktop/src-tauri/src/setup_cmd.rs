@@ -991,18 +991,22 @@ pub(crate) struct SaveRequest {
     language: Option<Language>,
 }
 
-/// The offered languages only, with fixed error text: the derived `Language` error would echo
-/// the raw value (rule #21).
+/// The offered languages only. Every failure, a non-string included, is the same fixed text:
+/// serde's own type errors would carry the supplied value (rule #21). `null` is "no pick".
 fn closed_language<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<Option<Language>, D::Error> {
-    match Option::<String>::deserialize(input)?.as_deref() {
-        None => Ok(None),
-        Some("en") => Ok(Some(Language::En)),
-        Some("th") => Ok(Some(Language::Th)),
-        Some("ja") => Ok(Some(Language::Ja)),
-        Some("zh-Hans") => Ok(Some(Language::ZhHans)),
-        Some(_) => Err(serde::de::Error::custom("invalid language")),
+    use serde_json::Value;
+    match Value::deserialize(input).map_err(|_| serde::de::Error::custom("invalid language"))? {
+        Value::Null => Ok(None),
+        Value::String(tag) => match tag.as_str() {
+            "en" => Ok(Some(Language::En)),
+            "th" => Ok(Some(Language::Th)),
+            "ja" => Ok(Some(Language::Ja)),
+            "zh-Hans" => Ok(Some(Language::ZhHans)),
+            _ => Err(serde::de::Error::custom("invalid language")),
+        },
+        _ => Err(serde::de::Error::custom("invalid language")),
     }
 }
 

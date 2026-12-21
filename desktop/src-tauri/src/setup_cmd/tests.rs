@@ -97,15 +97,27 @@ fn a_save_request_refuses_any_other_language_with_fixed_text() {
             "never echoes the value"
         );
     }
-    for bad in [
-        serde_json::json!(1),
-        serde_json::json!({}),
-        serde_json::json!([]),
+    for (bad, shown) in [
+        (serde_json::json!(7), "7"),
+        (serde_json::json!(true), "true"),
+        (serde_json::json!(31337.5), "31337"),
+        (serde_json::json!({"secret_key": "hunter2"}), "hunter2"),
+        (serde_json::json!(["hunter2"]), "hunter2"),
     ] {
-        assert!(
+        let error =
             serde_json::from_value::<SaveRequest>(save_json(serde_json::json!({"language": bad})))
-                .is_err()
-        );
+                .unwrap_err()
+                .to_string();
+        assert!(error.starts_with("invalid language"), "{error}");
+        assert!(!error.contains(shown), "never echoes the value");
+    }
+    for empty in [serde_json::json!({}), serde_json::json!([])] {
+        let error = serde_json::from_value::<SaveRequest>(save_json(
+            serde_json::json!({"language": empty}),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.starts_with("invalid language"), "{error}");
     }
 }
 
