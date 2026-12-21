@@ -101,6 +101,33 @@ pub fn supported_version(found: &str) -> bool {
     Version::parse(found).is_ok_and(|v| supports(&v))
 }
 
+/// Whether `found` is a semver below the lower bound of [`SUPPORTED`] (a "too old" chela). A
+/// version above the range (a future major) is unsupported but not older. The bound is read from
+/// [`SUPPORTED`], so there is one number to change.
+pub fn older_than_supported(found: &str) -> bool {
+    let Ok(v) = Version::parse(found) else {
+        return false;
+    };
+    if supports(&v) {
+        return false;
+    }
+    VersionReq::parse(SUPPORTED)
+        .expect("valid SUPPORTED")
+        .comparators
+        .iter()
+        .find(|c| c.op == semver::Op::GreaterEq)
+        .is_some_and(|c| v < Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0)))
+}
+
+/// A longest `chela --version` number the setup screen will show (and so carry to the page).
+const DISPLAY_VERSION_MAX: usize = 64;
+
+/// `found` when it is a semver of at most 64 characters (so only `[0-9A-Za-z.+-]`), else `None`:
+/// the only form of chela's version text that is passed on to the page.
+pub fn display_version(found: &str) -> Option<&str> {
+    (found.len() <= DISPLAY_VERSION_MAX && Version::parse(found).is_ok()).then_some(found)
+}
+
 /// The chela versions chela-app offers `chela login grok` for: from 1.51.0 (chela#1241), the
 /// first release whose CLI chela-app has confirmed takes it. Below that (or when the version
 /// cannot be read) the app cannot confirm it, which is not the same as the version lacking it.
@@ -698,6 +725,27 @@ mod tests {
     #[cfg(unix)]
     use crate::test_script::write_script;
     use std::ffi::OsStr;
+
+    #[test]
+    fn older_than_supported_is_below_the_range_only() {
+        for old in ["1.49.9", "1.0.0", "0.9.0", "1.50.0-rc.1", "1.49.4+55ccc4a"] {
+            assert!(older_than_supported(old), "{old}");
+        }
+        for not_old in ["1.50.0", "1.99.0", "2.0.0", "3.1.0", "1.2", "", "chela"] {
+            assert!(!older_than_supported(not_old), "{not_old}");
+        }
+    }
+
+    #[test]
+    fn display_version_passes_only_a_short_semver() {
+        assert_eq!(display_version("1.49.4+55ccc4a"), Some("1.49.4+55ccc4a"));
+        assert_eq!(display_version("1.55.0"), Some("1.55.0"));
+        assert_eq!(display_version("1.2"), None);
+        assert_eq!(display_version("<b>1</b>"), None);
+        let long = format!("1.0.0+{}", "a".repeat(60));
+        assert!(long.len() > 64);
+        assert_eq!(display_version(&long), None);
+    }
 
     #[test]
     fn confinement_flag_follows_platform_and_preset() {

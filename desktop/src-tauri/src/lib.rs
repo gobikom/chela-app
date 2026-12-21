@@ -80,6 +80,8 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
+            run::build_setup_window(&handle)?;
             let init_err = handle.state::<run::Diag>().0.clone();
             match init_err {
                 Some(reason) => run::show_error(&handle, &format!("cannot start: {reason}")),
@@ -104,6 +106,7 @@ pub fn run() {
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
         setup_cmd::setup_pick_folder,
+        setup_cmd::setup_open_install_guide,
         setup_cmd::setup_save
     ]);
     #[cfg(not(debug_assertions))]
@@ -122,6 +125,7 @@ pub fn run() {
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
         setup_cmd::setup_pick_folder,
+        setup_cmd::setup_open_install_guide,
         setup_cmd::setup_save
     ]);
     let built = builder.build(tauri::generate_context!());

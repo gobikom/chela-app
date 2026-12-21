@@ -471,13 +471,16 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
   // The bundled setup window (desktop/setup) in Thai, served from disk with a fake Tauri IPC, as in setup-page.spec.ts.
   const ORIGIN = "http://setup.test";
   const DIR = resolve(process.cwd(), "..", "desktop", "setup");
-  const TYPES: Record<string, string> = { "index.html": "text/html", "setup.js": "text/javascript", "setup.css": "text/css" };
+  const TYPES: Record<string, string> = { "index.html": "text/html", "setup.js": "text/javascript", "setup.css": "text/css", "tokens.css": "text/css" };
   const SETUP = {
     version: 1, session: 1, code: null, mode: "setup", need: "missing", failure: null, editable: true, language: "th",
     models: ["chatgpt-codex/gpt-6.2-sol", "chatgpt-codex/gpt-6.2", "agent/claude-sonnet-5", "grok-sub/grok-4.7"], model: null,
     working_directory: "/home/u/project", suggested_folder: "/home/u/chela", suggested_folder_exists: false, folder_confined: true,
   };
-  async function openSetup(page: Page, status: Record<string, unknown>) {
+  // One IPC stub per page (installed on the first call): the replies it gives are read from the test at call time, so a
+  // second navigation does not depend on the order of several init scripts.
+  const stubs = new WeakMap<Page, Record<string, unknown>>();
+  async function openSetup(page: Page, status: Record<string, unknown>, find: Record<string, unknown> = { path: "/home/u/.local/bin/chela", status: "ok" }) {
     await page.unrouteAll();
     await page.route(`${ORIGIN}/**`, (route) => {
       const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
@@ -485,19 +488,38 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
       if (!type) return route.fulfill({ status: 404, body: "" });
       return route.fulfill({ status: 200, contentType: type, body: readFileSync(resolve(DIR, name)) });
     });
-    await page.addInitScript((st) => {
-      const replies: Record<string, unknown> = {
-        setup_status: st,
-        setup_find_chela: { path: "/home/u/.local/bin/chela", status: "ok" },
-        setup_save: { next: "reopen", status: { ...st, mode: "saved", version: 10 } },
-      };
-      (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-        invoke: (cmd: string) => (cmd in replies ? Promise.resolve(replies[cmd]) : Promise.reject("not_allowed")),
-      };
-    }, status);
+    let replies = stubs.get(page);
+    if (!replies) {
+      replies = {};
+      stubs.set(page, replies);
+      const current = replies;
+      await page.exposeFunction("setupReply", (cmd: string) => (cmd in current ? { ok: true, value: current[cmd] } : { ok: false }));
+      await page.addInitScript(() => {
+        const reply = (window as unknown as { setupReply: (cmd: string) => Promise<{ ok: boolean; value: unknown }> }).setupReply;
+        (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+          invoke: (cmd: string) => reply(cmd).then((r) => (r.ok ? r.value : Promise.reject("not_allowed"))),
+        };
+      });
+    }
+    for (const key of Object.keys(replies)) delete replies[key];
+    Object.assign(replies, {
+      setup_status: status,
+      setup_find_chela: find,
+      setup_save: { next: "reopen", status: { ...status, mode: "saved", version: 10 } },
+    });
     await page.goto(`${ORIGIN}/index.html`);
     await expect(page.locator("html")).toHaveAttribute("lang", "th");
   }
+
+  test("TH: desktop setup page — chela too old and not found show the version and the install steps", async ({ page }) => {
+    await openSetup(page, SETUP, { path: "/home/u/.local/bin/chela", status: "too_old", version: "1.40.2" });
+    await expect(page.locator("#chela-help")).toBeVisible();
+    await expect(page.locator("#chela-version")).toHaveText("เวอร์ชัน 1.40.2");
+    await check(page, "setup-chela-too-old");
+    await openSetup(page, SETUP, { path: null, status: "not_found" });
+    await expect(page.locator("#help-choose")).toBeVisible();
+    await check(page, "setup-chela-not-found");
+  });
 
   test("TH: desktop setup page — form, failed, saved", async ({ page }) => {
     await openSetup(page, SETUP);

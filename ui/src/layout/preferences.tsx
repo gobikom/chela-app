@@ -212,7 +212,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       if (host.model) select(host.model);
       else reset();
     }
-    const theme = touched.current.has("theme") ? undefined : host.theme ?? "dark";
+    const theme = touched.current.has("theme") ? undefined : host.theme ?? "system";
     const size = touched.current.has("textSize") ? undefined : host.textSize;
     if (theme !== undefined) setTheme(theme);
     if (size !== undefined) setTextSize(size ?? "m");

@@ -555,7 +555,7 @@ for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) 
     const bridge = await installFakeBridge(page, { savedPreferences: true });
     await page.goto(MANAGED_ROUTE);
     const html = page.locator("html");
-    await expect(html).toHaveAttribute("data-theme", "dark");
+    await expect(html).toHaveAttribute("data-theme", "system"); // nothing saved follows the OS
     const search = page.locator('[data-header="search"]');
     const settings = (name: string) => page.getByRole("heading", { level: 1, name });
 
@@ -567,7 +567,7 @@ for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) 
     const query = palette.getByRole("combobox");
     await query.fill("theme");
     await expect(palette.getByRole("option")).toHaveCount(3);
-    await expect(palette.getByRole("option", { name: "Theme: Dark Current" })).toBeVisible();
+    await expect(palette.getByRole("option", { name: "Theme: System Current" })).toBeVisible();
     await expectAxeClean(page, `theme actions English ${size.width}`);
     await query.fill("theme light");
     await query.press("Enter");

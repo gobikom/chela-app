@@ -128,9 +128,9 @@ const CHAT_MIN: (f64, f64) = (960., 640.);
 /// macOS: keeps the content view (and the webview) below the title bar; see `build_chat`.
 #[cfg(target_os = "macos")]
 const CHAT_TITLE_BAR: tauri::TitleBarStyle = tauri::TitleBarStyle::Transparent;
-/// No saved preference keeps the original dark appearance; System leaves native chrome unforced.
+/// No saved preference follows the computer, like System: native chrome is left unforced (#387).
 fn native_theme(theme: Option<Theme>) -> Option<tauri::Theme> {
-    match theme.unwrap_or(Theme::Dark) {
+    match theme.unwrap_or(Theme::System) {
         Theme::Dark => Some(tauri::Theme::Dark),
         Theme::Light => Some(tauri::Theme::Light),
         Theme::System => None,
@@ -148,6 +148,49 @@ fn chat_background(
         Some(tauri::Theme::Light) => CHAT_BG_LIGHT,
         _ => CHAT_BG_DARK,
     }
+}
+
+/// The Setup window's native look before its first frame (#387): the saved Theme's native theme,
+/// and its background when the Theme fixes one. Dark and Light fix both; System and nothing saved
+/// leave the theme unforced and the background to the system (`None`: derived once the window
+/// exists, see `build_setup_window`).
+fn setup_look(saved: Option<Theme>) -> (Option<tauri::Theme>, Option<tauri::webview::Color>) {
+    let theme = native_theme(saved);
+    let background = theme.map(|t| match t {
+        tauri::Theme::Light => CHAT_BG_LIGHT,
+        _ => CHAT_BG_DARK,
+    });
+    (theme, background)
+}
+
+/// Builds the Setup window from its config entry (`create: false` in tauri.conf.json), hidden, with
+/// the saved Theme's native theme and background, then shows it: its first frame is never the other
+/// palette, title bar included. Tauri APIs only.
+pub(crate) fn build_setup_window(handle: &AppHandle) -> tauri::Result<()> {
+    let Some(config) = handle
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "setup")
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let saved = setup_cmd::saved_theme(handle);
+    let (theme, background) = setup_look(saved);
+    let mut builder = WebviewWindowBuilder::from_config(handle, &config)?
+        .theme(theme)
+        .visible(false);
+    if let Some(color) = background {
+        builder = builder.background_color(color);
+    }
+    let window = builder.build()?;
+    if background.is_none() {
+        // System / nothing saved: the colour of the system's current appearance.
+        set_chat_background(&window, chat_background(saved, || window.theme().ok()));
+    }
+    window.show()
 }
 
 #[derive(Debug, PartialEq)]
@@ -910,7 +953,7 @@ impl Bridge {
 
 /// Extend the launch fragment without changing its existing token or the document route.
 fn append_appearance(launch: &mut Url, theme: Option<Theme>, text_size: Option<TextSize>) {
-    let theme = match theme.unwrap_or(Theme::Dark) {
+    let theme = match theme.unwrap_or(Theme::System) {
         Theme::Dark => "dark",
         Theme::Light => "light",
         Theme::System => "system",
@@ -2197,7 +2240,7 @@ mod tests {
 
         launch.set_fragment(Some("t=fixture"));
         append_appearance(&mut launch, None, None);
-        assert_eq!(launch.fragment(), Some("t=fixture&th=dark&ts=m"));
+        assert_eq!(launch.fragment(), Some("t=fixture&th=system&ts=m"));
     }
 
     use crate::settings::Settings;
@@ -2213,9 +2256,9 @@ mod tests {
     }
 
     #[test]
-    fn chat_window_theme_matches_saved_choice_and_defaults_to_dark() {
+    fn chat_window_theme_matches_saved_choice_and_defaults_to_system() {
         for (saved, native) in [
-            (None, Some(tauri::Theme::Dark)),
+            (None, None),
             (Some(Theme::Dark), Some(tauri::Theme::Dark)),
             (Some(Theme::Light), Some(tauri::Theme::Light)),
             (Some(Theme::System), None),
@@ -2229,7 +2272,6 @@ mod tests {
         use tauri::Theme::{Dark, Light};
 
         for (saved, desired, opposite) in [
-            (None, Dark, Light),
             (Some(Theme::Dark), Dark, Light),
             (Some(Theme::Light), Light, Dark),
         ] {
@@ -2239,6 +2281,55 @@ mod tests {
             );
             assert_eq!(theme_change_action(saved, desired), None);
         }
+    }
+
+    #[test]
+    fn setup_window_starts_in_the_saved_palette_and_leaves_system_to_the_system() {
+        use tauri::webview::Color;
+
+        let (dark, light) = (Color(12, 12, 12, 255), Color(250, 250, 248, 255));
+        assert_eq!(
+            setup_look(Some(Theme::Light)),
+            (Some(tauri::Theme::Light), Some(light))
+        );
+        assert_eq!(
+            setup_look(Some(Theme::Dark)),
+            (Some(tauri::Theme::Dark), Some(dark))
+        );
+        // Unforced, like Chat: the background comes from the system's appearance once the window exists.
+        assert_eq!(setup_look(Some(Theme::System)), (None, None));
+        assert_eq!(setup_look(None), (None, None));
+        for (os, expected) in [
+            (Some(tauri::Theme::Light), light),
+            (Some(tauri::Theme::Dark), dark),
+        ] {
+            assert_eq!(chat_background(None, || os), expected);
+            assert_eq!(chat_background(Some(Theme::System), || os), expected);
+        }
+    }
+
+    #[test]
+    fn nothing_saved_follows_the_computer_like_system() {
+        use tauri::Theme::{Dark, Light};
+        use tauri::webview::Color;
+
+        for (reported, color) in [
+            (Light, Color(250, 250, 248, 255)),
+            (Dark, Color(12, 12, 12, 255)),
+        ] {
+            assert_eq!(
+                theme_change_action(None, reported),
+                Some(ThemeChange::Background(color))
+            );
+            assert_eq!(
+                theme_change_action(None, reported),
+                theme_change_action(Some(Theme::System), reported)
+            );
+        }
+        // The launch fragment says so too, so the page and the window agree.
+        let mut launch = Url::parse("http://127.0.0.1:4321/#t=x").unwrap();
+        append_appearance(&mut launch, None, None);
+        assert!(launch.fragment().is_some_and(|f| f.contains("th=system")));
     }
 
     #[test]
@@ -2265,7 +2356,9 @@ mod tests {
         let dark = Color(12, 12, 12, 255);
         let light = Color(250, 250, 248, 255);
         for (saved, os, expected) in [
-            (None, Some(Light), dark),
+            (None, Some(Light), light),
+            (None, Some(Dark), dark),
+            (None, None, dark),
             (Some(Theme::Dark), Some(Light), dark),
             (Some(Theme::Light), Some(Dark), light),
             (Some(Theme::System), Some(Light), light),
@@ -2352,7 +2445,8 @@ mod tests {
         for (saved, current_dark, expected) in [
             (Some(Dark), false, Some(true)),
             (Some(Light), true, Some(false)),
-            (None, false, Some(true)),
+            (None, false, None),
+            (None, true, None),
             (Some(System), true, None),
             (Some(System), false, None),
             (Some(Dark), true, None),

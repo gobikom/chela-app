@@ -39,6 +39,8 @@ type Status = {
   failure: string | null;
   editable: boolean;
   language: "en" | "th" | "ja" | "zh-Hans" | null;
+  /** The saved app Theme; absent or null = follow the OS (#387). */
+  theme?: string | null;
   models: string[];
   model: string | null;
   working_directory: string | null;
@@ -1582,5 +1584,322 @@ describe("setup page: hidden-folder hint for the chela picker (#366 item 13)", (
     const en = Object.keys(SETUP.T.en ?? {}).sort();
     expect(en.length).toBeGreaterThan(50);
     for (const lang of SETUP.LANGS) expect(Object.keys(SETUP.T[lang] ?? {}).sort(), lang).toEqual(en);
+  });
+});
+
+describe("setup page: follows the app Theme (#387)", () => {
+  const themeAttr = () => document.documentElement.dataset.theme;
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-ready");
+  });
+
+  it("sets data-theme from the saved Theme, and follows the OS for nothing or an unknown value", async () => {
+    for (const theme of ["light", "dark", "system"]) {
+      mount(setupStatus({ theme }));
+      await flush();
+      expect(themeAttr(), theme).toBe(theme);
+    }
+    for (const theme of [null, undefined, "neon", ""] as Array<string | null | undefined>) {
+      document.documentElement.dataset.theme = "dark";
+      mount(setupStatus({ theme }));
+      await flush();
+      expect(themeAttr(), String(theme)).toBeUndefined();
+    }
+  });
+
+  it("a later status with another Theme replaces it", async () => {
+    let status = setupStatus({ mode: "starting", need: null, theme: "light" });
+    mount(status, { setup_status: () => status });
+    await flush();
+    expect(themeAttr()).toBe("light");
+    status = setupStatus({ theme: "dark" });
+    await window.chelaSetupRefresh!();
+    await flush();
+    expect(themeAttr()).toBe("dark");
+  });
+
+  it("stays hidden until the first status answer (or its error), then shows", async () => {
+    expect(css).toMatch(/html:not\(\[data-ready\]\)[^{]*\{[^}]*visibility: hidden/);
+    document.documentElement.removeAttribute("data-ready");
+    let answer: (v: Status) => void = () => undefined;
+    mount(setupStatus(), { setup_status: () => new Promise<Status>((resolve) => (answer = resolve)) });
+    await flush();
+    expect(document.documentElement.hasAttribute("data-ready")).toBe(false);
+    answer(setupStatus({ theme: "light" }));
+    await flush();
+    expect(document.documentElement.hasAttribute("data-ready")).toBe(true);
+    expect(themeAttr()).toBe("light");
+    document.documentElement.removeAttribute("data-ready");
+    mount(setupStatus(), { setup_status: () => Promise.reject("failed") });
+    await flush();
+    expect(document.documentElement.hasAttribute("data-ready")).toBe(true);
+  });
+
+  it("with no status (the backend did not answer) there is no Theme: the OS decides", async () => {
+    document.documentElement.removeAttribute("data-theme");
+    mount(setupStatus(), { setup_status: () => Promise.reject("failed") });
+    await flush();
+    expect(themeAttr()).toBeUndefined();
+  });
+});
+
+describe("setup page: chela too old or missing, and its version (#431)", () => {
+  const RUST_URL = /INSTALL_GUIDE_URL: &str = "([^"]+)"/.exec(read("desktop/src-tauri/src/setup_cmd.rs"))?.[1];
+  const JS_URL = /var INSTALL_URL = '([^']+)'/.exec(script)?.[1];
+  const tooOld = (version: string | null = "1.40.2") => ({ path: "/home/u/.local/bin/chela", status: "too_old", version });
+
+  it("shows the found version on the chela row, with no minimum anywhere", async () => {
+    mount(setupStatus(), { setup_find_chela: () => ({ path: "/home/u/.local/bin/chela", status: "ok", version: "1.55.0" }) });
+    await flush();
+    expect(visible("chela-version")).toBe(true);
+    expect(text("chela-version")).toBe("Version 1.55.0");
+    expect(visible("chela-help")).toBe(false);
+    mount(setupStatus(), { setup_find_chela: () => tooOld() });
+    await flush();
+    expect(text("chela-version")).toBe("Version 1.40.2");
+    expect(text("chela-msg")).not.toMatch(/1\.50|\d\.\d/);
+    await chooseLang("th");
+    expect(text("chela-version")).toBe("เวอร์ชัน 1.40.2");
+  });
+
+  it("too old: a notice (not an error), the install steps, no 'choose it' link, and Save refuses", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_find_chela: () => tooOld() });
+    await flush();
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["chela.too_old"]);
+    expect(byId("chela-msg").className).toBe("vmsg notice");
+    expect(visible("chela-help")).toBe(true);
+    expect(visible("help-choose")).toBe(false);
+    expect(text("help-url")).toBe(JS_URL);
+    await submit();
+    // The footer says what to do about a too-old chela, not "choose another one".
+    expect(text("save-msg")).toBe("This chela is too old. Update it, then choose Check again.");
+    expect(saveCalls()).toHaveLength(0);
+  });
+
+  it("a successful Check again clears the footer's earlier refusal too", async () => {
+    let answer: unknown = tooOld();
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_find_chela: () => answer });
+    await flush();
+    await submit();
+    expect(text("save-msg")).toBe(SETUP.T.en?.["need.chela_too_old"]);
+    answer = { path: "/home/u/.local/bin/chela", status: "ok", version: "1.55.0" };
+    await click("help-check");
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["chela.ok"]);
+    expect(text("save-msg")).toBe("");
+  });
+
+  it("a chela that is not too old but unusable keeps the general footer refusal", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_find_chela: () => ({ path: "/home/u/.local/bin/chela", status: "not_chela" }),
+    });
+    await flush();
+    await submit();
+    expect(text("save-msg")).toBe(SETUP.T.en?.["need.chela_ok"]);
+  });
+
+  it("not found: the steps plus 'Already installed? Choose it…', which runs the picker", async () => {
+    mount(setupStatus(), {
+      setup_find_chela: () => ({ path: null, status: "not_found" }),
+      setup_pick_chela: () => ({ path: "/opt/tools/chela", status: "ok", version: "1.51.0" }),
+    });
+    await flush();
+    expect(byId("chela-msg").className).toBe("vmsg notice");
+    expect(text("chela-msg")).toBe("We couldn’t find chela on this computer. Install it, or choose it if it’s already installed.");
+    expect(visible("chela-help")).toBe(true);
+    expect(visible("help-choose")).toBe(true);
+    expect(visible("chela-version")).toBe(false);
+    await click("help-choose");
+    expect(invoke).toHaveBeenCalledWith("setup_pick_chela", {});
+    expect(text("chela-path")).toBe("/opt/tools/chela");
+    expect(visible("chela-help")).toBe(false);
+    expect(text("chela-version")).toBe("Version 1.51.0");
+  });
+
+  it("Check again looks once more through the one request slot and clears the help when chela is fine", async () => {
+    let answer: unknown = tooOld();
+    let release: (v: unknown) => void = () => undefined;
+    mount(setupStatus(), { setup_find_chela: () => answer });
+    await flush();
+    expect(visible("chela-help")).toBe(true);
+    const finds = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_find_chela").length;
+    expect(finds()).toBe(1);
+    answer = new Promise((resolve) => (release = resolve));
+    await click("help-check");
+    expect(finds()).toBe(2);
+    // While it looks: the line says so, the controls wait, and a second click does nothing.
+    expect(text("chela-name")).toBe("Looking for chela…");
+    expect(byId("chela-pick").getAttribute("aria-disabled")).toBe("true");
+    byId("help-check").click();
+    await flush();
+    expect(finds()).toBe(2);
+    release({ path: "/home/u/.local/bin/chela", status: "ok", version: "1.55.0" });
+    await flush();
+    expect(visible("chela-help")).toBe(false);
+    expect(byId("chela-msg").className).toBe("vmsg ok");
+    expect(text("chela-version")).toBe("Version 1.55.0");
+    expect(document.activeElement).toBe(byId("chela-pick"));
+  });
+
+  it("Check again keeps focus on its button when chela is still too old", async () => {
+    mount(setupStatus(), { setup_find_chela: () => tooOld() });
+    await flush();
+    byId("help-check").focus();
+    await click("help-check");
+    expect(visible("chela-help")).toBe(true);
+    expect(document.activeElement).toBe(byId("help-check"));
+  });
+
+  it("Check again looks at the path shown first, so a chosen chela updated in place stays found", async () => {
+    const finds = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_find_chela");
+    let answer: unknown = tooOld();
+    mount(setupStatus(), {
+      setup_find_chela: () => answer,
+      setup_pick_chela: () => ({ path: "/opt/tools/chela", status: "too_old", version: "1.40.2" }),
+    });
+    await flush();
+    expect(finds()[0]).toEqual(["setup_find_chela", {}]);
+    await click("chela-pick");
+    expect(text("chela-path")).toBe("/opt/tools/chela");
+    answer = { path: "/opt/tools/chela", status: "ok", version: "1.60.0" };
+    await click("help-check");
+    expect(finds()[1]).toEqual(["setup_find_chela", { current: "/opt/tools/chela" }]);
+    expect(text("chela-path")).toBe("/opt/tools/chela");
+    expect(text("chela-version")).toBe("Version 1.60.0");
+  });
+
+  it("a successful Check again clears an earlier picker error and shows the version", async () => {
+    let answer: unknown = tooOld();
+    mount(setupStatus(), { setup_find_chela: () => answer, setup_pick_chela: () => Promise.reject("picker_failed") });
+    await flush();
+    await click("chela-pick");
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["err.picker_failed"]);
+    expect(visible("chela-version")).toBe(false);
+    answer = { path: "/home/u/.local/bin/chela", status: "ok", version: "1.55.0" };
+    await click("help-check");
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["chela.ok"]);
+    expect(text("chela-version")).toBe("Version 1.55.0");
+  });
+
+  it("a refused save does not keep the old version next to the new state", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_find_chela: () => ({ path: "/home/u/.local/bin/chela", status: "ok", version: "1.55.0" }),
+      setup_save: () => Promise.reject("chela_too_old"),
+    });
+    await flush();
+    expect(text("chela-version")).toBe("Version 1.55.0");
+    await submit();
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["chela.too_old"]);
+    expect(visible("chela-version")).toBe(false);
+    expect(document.body.textContent).not.toContain("1.55.0");
+  });
+
+  it("Check again keeps its button on screen while it looks, and does not pull focus from where the person went", async () => {
+    let answer: unknown = tooOld();
+    let release: (v: unknown) => void = () => undefined;
+    mount(setupStatus(), { setup_find_chela: () => answer });
+    await flush();
+    byId("help-check").focus();
+    answer = new Promise((resolve) => (release = resolve));
+    await click("help-check");
+    expect(visible("chela-help")).toBe(true);
+    expect(byId("help-check").getAttribute("aria-disabled")).toBe("true");
+    byId("lang").focus();
+    release(tooOld("1.41.0"));
+    await flush();
+    expect(text("chela-version")).toBe("Version 1.41.0");
+    expect(document.activeElement).toBe(byId("lang"));
+  });
+
+  it("keeps the chela line mounted as a live status region, even when empty", async () => {
+    mount(setupStatus());
+    await flush();
+    const line = byId("chela-msg");
+    expect(line.getAttribute("role")).toBe("status");
+    expect(line.getAttribute("aria-live")).toBe("polite");
+    expect(line.hidden).toBe(false);
+    expect(css).toMatch(/#chela-msg:empty \{[^}]*position: absolute/);
+  });
+
+  it("opens the install guide with no payload; one call at a time; a failure shows the address to go to", async () => {
+    let fail = true;
+    let release: (v?: unknown) => void = () => undefined;
+    let pending: Promise<unknown> | null = null;
+    mount(setupStatus(), {
+      setup_find_chela: () => tooOld(),
+      setup_open_install_guide: () => {
+        if (pending) return pending;
+        return fail ? Promise.reject("open_failed") : undefined;
+      },
+    });
+    await flush();
+    const opens = () => invoke.mock.calls.filter(([cmd]) => cmd === "setup_open_install_guide");
+    await click("help-open");
+    expect(opens()).toHaveLength(1);
+    expect(opens()[0]).toEqual(["setup_open_install_guide", {}]);
+    expect(text("help-open-msg")).toBe("Couldn’t open your browser. Go to the address above yourself.");
+    expect(text("help-url")).toBe(JS_URL);
+    // A later success clears it; a click while one is pending is one call.
+    fail = false;
+    pending = new Promise((resolve) => (release = resolve));
+    await click("help-open");
+    byId("help-open").click();
+    await flush();
+    expect(opens()).toHaveLength(2);
+    expect(byId("help-open").getAttribute("aria-disabled")).toBe("true");
+    release();
+    await flush();
+    expect(text("help-open-msg")).toBe("");
+    expect(byId("help-open").hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("mirrors the app's install address (setup_cmd.rs), and shows no other link", () => {
+    expect(RUST_URL).toBeTruthy();
+    expect(JS_URL).toBe(RUST_URL);
+    expect(html).not.toMatch(/<a\s/i);
+  });
+
+  it("shows only a short semver as the version", async () => {
+    for (const bad of ["<b>1</b>", `1.0.0+${"a".repeat(70)}`, "1 2", 7 as unknown as string]) {
+      mount(setupStatus(), { setup_find_chela: () => tooOld(bad) });
+      await flush();
+      expect(visible("chela-version")).toBe(false);
+      expect(document.documentElement.outerHTML).not.toContain("<b>1</b>");
+    }
+  });
+
+  it("a refused save for a too-old chela lands on the chela field", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_save: () => Promise.reject("chela_too_old") });
+    await flush();
+    await submit();
+    expect(byId("chela-msg").className).toBe("vmsg notice");
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["chela.too_old"]);
+    expect(visible("chela-help")).toBe(true);
+  });
+
+  it("a chela above the range (2.x) stays an error with no install steps", async () => {
+    mount(setupStatus(), { setup_find_chela: () => ({ path: "/home/u/.local/bin/chela", status: "unsupported", version: "2.0.0" }) });
+    await flush();
+    expect(byId("chela-msg").className).toBe("vmsg bad");
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["chela.unsupported"]);
+    expect(visible("chela-help")).toBe(false);
+    expect(text("chela-version")).toBe("Version 2.0.0");
+  });
+
+  it("names the Check again button in the steps, in every language (WCAG 2.5.3)", () => {
+    for (const lang of SETUP.LANGS) {
+      const label = SETUP.T[lang]?.["help.check_again"] ?? "";
+      expect(label, lang).not.toBe("");
+      for (const key of ["help.step_check", "chela.too_old", "need.chela_too_old"]) expect(SETUP.T[lang]?.[key], `${lang} ${key}`).toContain(label);
+    }
+  });
+
+  it("never names a minimum version or the install command", () => {
+    for (const lang of SETUP.LANGS) {
+      for (const [key, value] of Object.entries(SETUP.T[lang] ?? {})) {
+        if (key === "chela.version" || !/^(chela\.(too_old|not_found)|help\.)/.test(key)) continue;
+        expect(value, `${lang} ${key}`).not.toMatch(/\d|cargo/i);
+      }
+    }
   });
 });
