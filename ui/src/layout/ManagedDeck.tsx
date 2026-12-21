@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useAttentionNotify, taskForNotification } from "../bridge/attention-notify";
 import { connect, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
-import type { BotsOutcome, CreateOptions, Outcome, SaveResult } from "../bridge/manager-client";
+import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from "../bridge/manager-client";
 import { type Bot, BOT_LIMIT, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
@@ -223,6 +223,10 @@ type Props = {
   token: string;
   open?: Open;
   connected: boolean;
+  /** The management link's state; the bot form offers Try again when it is "failed" (#416). */
+  link?: LinkStatus;
+  /** Starts a new connection after the link gave up; absent when there is none (no Try again then). */
+  retry?: () => void;
   /** A create or close is waiting for its result. */
   inFlight: boolean;
   /** A preferences save is waiting for its result; it never counts as a create result. */
@@ -259,7 +263,7 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
@@ -1067,7 +1071,7 @@ function Deck({ tasks, token, open, connected, inFlight, saving = false, startup
         <BotForm key={botForm?.mode === "edit" ? botForm.id : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
           preset={botForm?.mode === "new" ? botForm.preset ?? undefined : undefined}
           onBack={botForm?.mode === "new" ? () => setBotForm({ mode: "pick" }) : undefined}
-          saving={botPending !== null && !(botPending.kind === "new" && botPending.detached)} error={botFormError} onSubmit={submitBot} onCancel={closeBotForm} />
+          saving={botPending !== null && !(botPending.kind === "new" && botPending.detached)} error={botFormError} link={link} onRetry={retry} onSubmit={submitBot} onCancel={closeBotForm} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
       <Welcome folderStart={welcomeStart} />

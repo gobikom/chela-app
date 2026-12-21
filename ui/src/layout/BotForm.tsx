@@ -16,6 +16,8 @@ import { usePickerWait } from "./usePickerWait";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Badge } from "../ui/Badge";
+import { Notice } from "../ui/Notice";
+import type { LinkStatus } from "../bridge/manager-client";
 
 /** What the form hands back. `role`..`language` are used once by the setup prompt and never stored. */
 export type BotDraft = {
@@ -42,7 +44,7 @@ const LANGUAGES: { value: BotLanguage; key: string }[] = [
 ];
 const length = (text: string) => [...text].length;
 
-export function BotForm({ mode, bot, preset, blocked = null, saving = false, error = null, onSubmit, onCancel, onBack }: {
+export function BotForm({ mode, bot, preset, blocked = null, saving = false, error = null, link = "ready", onRetry, onSubmit, onCancel, onBack }: {
   mode: "new" | "edit";
   /** The bot being edited. */
   bot?: Bot;
@@ -54,6 +56,10 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   saving?: boolean;
   /** The i18n key of why the last save failed. */
   error?: string | null;
+  /** The management link's state. While it is "failed" the form offers Try again inside itself, because the page behind it is inert (#416). */
+  link?: LinkStatus;
+  /** Starts a new connection; without it the form shows no Try again. It never sends the save again: the person presses Save. */
+  onRetry?: () => void;
   onSubmit: (draft: BotDraft) => void;
   onCancel: () => void;
   /** New bot from the gallery only: back to the gallery to pick another start. */
@@ -90,6 +96,23 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const [waiting, recheckWait] = usePickerWait();
   const canPick = hasNativePicker();
   const creating = mode === "new";
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
+  // The link gave up while the form is open (#416): latched from the prop during render, so the notice stays through
+  // "connecting"/"closed" after Try again and goes only when the link is ready again.
+  const [seenLink, setSeenLink] = useState(link);
+  const [lost, setLost] = useState(link === "failed" && onRetry !== undefined);
+  const [recovered, setRecovered] = useState(false);
+  if (link !== seenLink) {
+    setSeenLink(link);
+    if (link === "failed" && onRetry) { setLost(true); setRecovered(false); }
+    else if (link === "ready" && lost) { setLost(false); setRecovered(true); }
+  }
+  const reconnecting = lost && link !== "failed";
+  // A save that was sent and has no answer yet: the notice must not say "not saved" then.
+  const unconfirmed = saving || error === "bots.unconfirmed";
+  const lostBody = unconfirmed ? "bots.link_lost_unconfirmed" : "bots.link_lost";
+  const shownError = lost && error === "bots.unconfirmed" ? null : error;
 
   // Like the shortcuts sheet: everything behind the dialog is inert while it is open, and focus starts on the first field.
   useLayoutEffect(() => {
@@ -103,6 +126,22 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     dialog.current?.querySelector<HTMLElement>("input,textarea,select,button")?.focus();
     return () => marked.forEach((el) => el.removeAttribute("inert"));
   }, []);
+
+  // Focus follows the notice: onto Try again when it appears under the Save button (not when the person is typing),
+  // and onto Save when it goes away with focus lost. The form mounting already lost keeps focus on the first field.
+  const wasLost = useRef(lost);
+  useLayoutEffect(() => {
+    if (wasLost.current === lost) return;
+    wasLost.current = lost;
+    const box = dialog.current;
+    const active = document.activeElement;
+    if (lost) {
+      if (active === submitButton.current || active === box || active === document.body || active === null || !box?.contains(active)) retryButton.current?.focus();
+    } else if (!box?.contains(active)) {
+      if (submitButton.current) submitButton.current.focus();
+      else box?.focus();
+    }
+  }, [lost]);
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (isTypingIme(event.nativeEvent)) return;
@@ -239,7 +278,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const stale = bot?.model && !models.some((m) => m.id === bot.model) ? bot.model : null;
   return createPortal(
     <div ref={root} className="fixed inset-0 z-[75] flex items-start justify-center bg-black/45 px-4 pt-10">
-      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-bot-form={mode} onKeyDown={onKeyDown}
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-bot-form={mode} tabIndex={-1} onKeyDown={onKeyDown}
         className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold"><BreakHints text={t(creating ? "bots.form_title_new" : "bots.form_title_edit")} /></h2>
@@ -321,12 +360,23 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
             </div>
           )}
           {!creating && <p className="text-xs text-muted"><BreakHints text={t("bots.identity_in_folder")} /></p>}
-          {blocked !== null && <p role="status" className="text-13 text-warn" data-bot-blocked><BreakHints text={t(blocked)} /></p>}
-          <p role={error ? "alert" : "status"} className={error ? "text-13 text-warn" : "sr-only"}>{error ? <BreakHints text={t(error)} /> : saving ? t("bots.saving") : ""}</p>
+          {blocked !== null && !(lost && blocked === "tabs.reason.offline") && <p role="status" className="text-13 text-warn" data-bot-blocked><BreakHints text={t(blocked)} /></p>}
+          <p role={shownError ? "alert" : "status"} className={shownError ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : saving ? t("bots.saving") : ""}</p>
+          {/* Always mounted, so a screen reader hears the change: assertive once per "failed", polite while reconnecting. */}
+          <p role="alert" className="sr-only" data-bot-link-alert>{lost && link === "failed" ? <>{t("tabs.manager.failed")} <BreakHints text={t(lostBody)} /></> : ""}</p>
+          <p role="status" className="sr-only" data-bot-link-status>{reconnecting ? t("status.connecting") : recovered ? t("tabs.manager.ready") : ""}</p>
+          {lost && (
+            <Notice tone="warn" data-bot-link-lost title={<BreakHints text={t("tabs.manager.failed")} />}
+              action={<Button ref={retryButton} variant="secondary" size="sm" aria-describedby={`${id}-link-lost`}
+                aria-disabled={reconnecting || undefined}
+                onClick={() => { if (!reconnecting) onRetry?.(); }}>{t(reconnecting ? "status.connecting" : "status.retry")}</Button>}>
+              <span id={`${id}-link-lost`}><BreakHints text={t(lostBody)} /></span>
+            </Notice>
+          )}
           <div className="flex flex-wrap justify-end gap-2">
             {onBack && <Button variant="secondary" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }}>{t("bots.back")}</Button>}
             <Button variant="secondary" onClick={cancel}>{t("bots.cancel")}</Button>
-            <Button type="submit" aria-disabled={blocked !== null || saving || undefined}>
+            <Button ref={submitButton} type="submit" aria-disabled={blocked !== null || saving || undefined}>
               {t(saving ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}
             </Button>
           </div>

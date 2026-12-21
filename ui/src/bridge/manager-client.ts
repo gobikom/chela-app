@@ -84,6 +84,9 @@ export type ManagementState = {
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
 };
+
+/** The management link's state: what a screen reads to offer Try again (#416). */
+export type LinkStatus = ManagementState["status"];
 type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "preferenceOutcome" | "botsOutcome">;
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
 /** `onRequest` is called with the create's request id just before it is sent, so the caller can match the task row that carries it (`ManagedTask.request`). */

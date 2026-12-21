@@ -91,6 +91,8 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         token={token}
         open={open}
         connected={state.status === "ready"}
+        link={state.status}
+        retry={() => manager?.retry()}
         inFlight={state.inFlight}
         saving={state.saving}
         startupFailures={state.startupFailures}

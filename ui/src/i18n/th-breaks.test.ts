@@ -25,7 +25,7 @@ const LINK_LOST = {
 
 for (const [key, expected] of Object.entries(LINK_LOST)) {
   it(`#416: ${key} isolates บอท with hints and renders them as <wbr>`, () => {
-    const text = (th as Record<string, string>)[key];
+    const text = (th as Record<string, string>)[key] ?? "";
     expect(text).toBe(expected);
     const { container } = render(createElement(BreakHints, { text }));
     expect(container.querySelectorAll("wbr").length).toBe(2);
