@@ -50,12 +50,14 @@ describe("i18n", () => {
   });
   it.each(Object.entries(resources))("checks keys, non-empty text, placeholders and glossary in %s", (lang, { translation }) => {
     const english: Record<string, string> = en;
+    const NATIVE_PRODUCT_NAME = new Set(["native.quit.title", "native.quit.message"]);
     const holes = (s: string) => (s.match(/{{\w+}}/g) ?? []).sort();
     for (const [key, value] of Object.entries(translation)) {
       expect(english, key).toHaveProperty([key]);
       expect(value.trim(), key).not.toBe("");
       expect(holes(value), key).toEqual(holes(english[key] ?? ""));
-      expect(value, key).not.toMatch(/Chela|CHELA/);
+      // The Linux quit notice keeps its original product name: the X11 smoke helper matches the English title.
+      if (!NATIVE_PRODUCT_NAME.has(key)) expect(value, key).not.toMatch(/Chela|CHELA/);
       if (lang !== "en") expect(value, key).not.toMatch(/Bridge|chela-app/);
     }
   });
@@ -83,9 +85,11 @@ describe("i18n", () => {
     const { resolve } = await import("node:path");
     const script = readFileSync(resolve(process.cwd(), "../desktop/setup/setup.js"), "utf8");
     const css = readFileSync(resolve(process.cwd(), "../desktop/setup/setup.css"), "utf8");
-    const start = script.indexOf("th: {");
-    const thai = script.slice(start, script.indexOf("\n    }", start));
-    expect(thai.length).toBeLessThan(script.length);
+    const thai = Object.entries(th).filter(([key]) => key.startsWith("setup.")).map(([, value]) => value).join("\n");
+    expect(thai.length).toBeGreaterThan(1000);
+    // The text now lives in the catalogues; the script outside the generated block must not add any.
+    const outside = script.slice(0, script.indexOf("// BEGIN GENERATED")) + script.slice(script.indexOf("// END GENERATED"));
+    expect(outside).not.toMatch(/'[^'\n]*(Chela|CHELA)[^'\n]*'/);
     for (const word of [/ตัวเชื่อมต่อ/, /อ่านอย่างเดียว/, /ลงชื่อเข้าใช้/, /อนุมัติ/, /เทอร์มินัล/, /Chela|CHELA/]) expect(thai).not.toMatch(word);
     // The uppercase label style would print "โปรแกรม CHELA" in Thai.
     expect(css).toMatch(/html\[lang=th\] \.lbl \{[^}]*text-transform: none/);

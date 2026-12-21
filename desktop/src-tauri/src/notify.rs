@@ -22,6 +22,7 @@
 //! opens the macOS Notifications pane through a compile-time URL. Neither can tell whether the
 //! system really shows notices: `notify-rust` on macOS has no authorization query, so the page
 //! only ever says a test notice was attempted (never that notices work).
+use crate::i18n::Key;
 use serde::Deserialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -51,7 +52,7 @@ pub enum Kind {
 }
 
 /// The page's language for the fixed text. Closed: anything else fails to decode.
-#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Lang {
     En,
@@ -62,32 +63,17 @@ pub enum Lang {
 
 /// The fixed title and body for `kind` in `lang`, naming tab `n`. Only `n` is substituted.
 pub(crate) fn text(kind: Kind, lang: Lang, n: u8) -> (&'static str, String) {
-    let body = match (kind, lang) {
-        (Kind::Approval, Lang::En) => format!("Task {n} needs your OK."),
-        (Kind::Approval, Lang::Th) => format!("งาน {n} รอคุณอนุญาต"),
-        (Kind::Reply, Lang::En) => format!("Task {n} has a new reply."),
-        (Kind::Reply, Lang::Th) => format!("งาน {n} มีคำตอบใหม่"),
-        (Kind::Problem, Lang::En) => format!("Task {n} stopped before it finished."),
-        (Kind::Problem, Lang::Th) => format!("งาน {n} หยุดก่อนทำเสร็จ"),
-        (Kind::Approval, Lang::Ja) => format!("タスク {n} は許可を待っています。"),
-        (Kind::Reply, Lang::Ja) => format!("タスク {n} に新しい返信があります。"),
-        (Kind::Problem, Lang::Ja) => format!("タスク {n} は完了前に止まりました。"),
-        (Kind::Approval, Lang::ZhHans) => format!("任务 {n} 需要您的允许。"),
-        (Kind::Reply, Lang::ZhHans) => format!("任务 {n} 有新回复。"),
-        (Kind::Problem, Lang::ZhHans) => format!("任务 {n} 尚未完成就停止了。"),
+    let key = match kind {
+        Kind::Approval => Key::NotifyApproval,
+        Kind::Reply => Key::NotifyReply,
+        Kind::Problem => Key::NotifyProblem,
     };
-    (TITLE, body)
+    (TITLE, crate::i18n::text_n(lang, key, n))
 }
 
 /// The fixed body of the test notice (#366), in the page's language. Nothing is substituted.
 pub(crate) fn test_text(lang: Lang) -> (&'static str, &'static str) {
-    let body = match lang {
-        Lang::En => "This is a test notice from chela app.",
-        Lang::Th => "นี่คือการแจ้งเตือนทดสอบจาก chela app",
-        Lang::Ja => "chela アプリからのテスト通知です。",
-        Lang::ZhHans => "这是来自 chela 应用的测试通知。",
-    };
-    (TITLE, body)
+    (TITLE, crate::i18n::text(lang, Key::NotifyTest))
 }
 
 /// The least time between two test notices: a flipped toggle cannot flood Notification Center.
