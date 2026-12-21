@@ -263,6 +263,33 @@ describe("setup page: missing settings", () => {
     expect(document.activeElement).toBe(byId("title"));
   });
 
+  it("the language picked here goes with the save (this session only)", async () => {
+    mount(setupStatus(), { setup_pick_folder: () => "/home/u/chela work", setup_save: () => "starting" });
+    deliver("failed:settings_missing");
+    await flush();
+    await chooseLang("ja");
+    await click("folder-pick");
+    await submit();
+    expect(saveCalls()).toEqual([
+      [
+        "setup_save",
+        { request: { executable: "/home/u/.local/bin/chela", working_directory: "/home/u/chela work", model: MODELS[0], language: "ja" } },
+      ],
+    ]);
+  });
+
+  // "No pick, no language": the exact toEqual in the test above this one (no language key) is the proof.
+
+  it("a saved language from the status is not sent", async () => {
+    mount(setupStatus({ language: "th" }), { setup_pick_folder: () => "/home/u/chela work", setup_save: () => "starting" });
+    deliver("failed:settings_missing");
+    await flush();
+    await click("folder-pick");
+    await submit();
+    expect(saveCalls()).toHaveLength(1);
+    expect(Object.keys((saveCalls()[0]![1] as { request: object }).request)).not.toContain("language");
+  });
+
   it("does not save with a chela that failed its check", async () => {
     mount(setupStatus(), {
       setup_find_chela: () => ({ path: "/usr/local/bin/chela", status: "unsupported" }),

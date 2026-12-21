@@ -11,6 +11,7 @@ import { createTaskStore } from "../bridge/store";
 import { FixtureSocket } from "../test/fixture-socket";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
+import ja from "../i18n/ja.json";
 
 const first = "0000000000000001";
 const initial = { task: first, request: null, phase: "ready" };
@@ -673,4 +674,22 @@ it("step 2 picker: disabled with the fixed reason during the cooldown, then enab
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("a first run with a host language (the Setup choice) opens in it, pre-selected, and Skip saves it", async () => {
+  const { management } = setup({ preferences: prefs({ language: "ja" }) });
+  await waitFor(() => expect(i18n.language).toBe("ja"));
+  expect(within(dialog()).getByRole("radio", { name: /日本語/ })).toBeChecked();
+  await userEvent.setup().click(screen.getByRole("button", { name: ja["welcome.skip"] }));
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ language: "ja" });
+});
+
+it("a first run with a host language: Get started saves it too", async () => {
+  const { management } = setup({ preferences: prefs({ language: "ja" }) });
+  await waitFor(() => expect(i18n.language).toBe("ja"));
+  const u = userEvent.setup();
+  for (let i = 0; i < 4; i++) await u.click(screen.getByRole("button", { name: i === 3 ? ja["welcome.start"] : ja["welcome.continue"] }));
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ language: "ja" });
 });

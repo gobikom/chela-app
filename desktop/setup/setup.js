@@ -421,6 +421,8 @@
     S.chelaError = null;
     S.saveError = null;
     var req = { executable: S.chela.path, working_directory: S.folder, model: S.model || '' };
+    // Only a pick made in the menu, and for this session only: Chat's Welcome saves it.
+    if (S.langChosen) req.language = S.lang;
     request(
       'setup_save',
       { request: req },
