@@ -324,6 +324,11 @@ impl Gate {
         }
     }
 
+    /// Whether the backend itself handed `path` to this form (the same rule a save applies).
+    fn has_offered_executable(&self, path: &Path) -> bool {
+        self.lock().offered.has_executable(path)
+    }
+
     /// Records a folder path the backend produced, while the form is offered.
     fn offer_folder(&self, path: &Path) {
         let mut state = self.lock();
@@ -969,13 +974,37 @@ fn home(handle: &AppHandle) -> Option<PathBuf> {
     handle.path().home_dir().ok().filter(|h| h.is_absolute())
 }
 
-/// Looks for chela: the saved path first, then the fixed places.
+/// The order a re-check looks in: the path the form shows now (only when the backend offered it:
+/// a path the page made up is not tried), then the saved one, then the fixed places. A chela the
+/// person chose that was updated in place is therefore found again, not swapped for another install.
+fn search_order(
+    current: Option<PathBuf>,
+    saved: Option<PathBuf>,
+    places: Vec<PathBuf>,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    match current {
+        Some(current) => (Some(current), saved.into_iter().chain(places).collect()),
+        None => (saved, places),
+    }
+}
+
+/// Looks for chela: the path now shown (if the backend offered it), then the saved path, then the
+/// fixed places.
 #[tauri::command]
-pub(crate) async fn setup_find_chela(window: WebviewWindow) -> Result<Found, &'static str> {
+pub(crate) async fn setup_find_chela(
+    window: WebviewWindow,
+    current: Option<String>,
+) -> Result<Found, &'static str> {
     form_window(&window)?;
     let handle = window.app_handle().clone();
-    let known = saved(config_dir(&handle).as_deref()).map(|r| r.executable);
-    let places = candidates(home(&handle).as_deref());
+    let current = current
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && handle.state::<Gate>().has_offered_executable(p));
+    let (known, places) = search_order(
+        current,
+        saved(config_dir(&handle).as_deref()).map(|r| r.executable),
+        candidates(home(&handle).as_deref()),
+    );
     let found = tauri::async_runtime::spawn_blocking(move || find(known, places, VERSION_WAIT))
         .await
         .map_err(|_| "failed")?;
