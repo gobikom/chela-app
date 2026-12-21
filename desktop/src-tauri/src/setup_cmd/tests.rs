@@ -965,6 +965,137 @@ fn a_long_version_output_is_cut_not_waited_on() {
     assert_eq!(status, ChelaStatus::NotRunnable);
 }
 
+/// The pid in `file`, once the grandchild script has written it (event wait with a cap).
+#[cfg(unix)]
+fn read_pid(file: &Path) -> libc::pid_t {
+    for _ in 0..500 {
+        if let Some(pid) = fs::read_to_string(file)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+        {
+            return pid;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the grandchild never wrote its pid");
+}
+
+/// Polls [`gone`] until it holds (a bounded wait on that event, not a fixed sleep).
+#[cfg(unix)]
+fn gone_soon(pid: libc::pid_t) -> bool {
+    for _ in 0..500 {
+        if gone(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// A fake chela that starts a background pipe holder, records its pid, and only then prints the
+/// version and exits with `code` (so the pid file exists before the leader is gone).
+#[cfg(unix)]
+fn holder(dir: &Path, name: &str, code: i32) -> (PathBuf, PathBuf) {
+    let pidfile = dir.join(format!("{name}.pid"));
+    let body = format!(
+        "sleep 30 & echo $! > '{}'; echo 'chela 1.60.0'; exit {code}",
+        pidfile.display()
+    );
+    (script(dir, name, &body), pidfile)
+}
+
+/// The cleanup seam's check: the leader is waitable and unreaped (a `try_wait`-based loop would
+/// already have reaped it, giving `ECHILD`). Blocks until the leader has exited (it exits right
+/// after printing), so nothing here depends on timing; then the pid file must exist, since the
+/// script writes it before it prints.
+#[cfg(unix)]
+fn assert_leader_unreaped(pidfile: &Path, pid: u32) {
+    // SAFETY: zeroed siginfo is valid; WNOWAIT leaves the child for the code under test.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = loop {
+        let rc =
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            break rc;
+        }
+    };
+    assert_eq!(rc, 0, "the leader is already reaped");
+    assert_eq!(unsafe { info.si_pid() }, pid as libc::pid_t);
+    assert!(pidfile.exists(), "the holder was not recorded yet");
+}
+
+#[cfg(unix)]
+fn holder_case(name: &str, code: i32) {
+    let dir = tempfile::tempdir().unwrap();
+    let (chela, pidfile) = holder(dir.path(), name, code);
+    let wait = Duration::from_secs(2);
+    let started = Instant::now();
+    let seen = pidfile.clone();
+    let out = version_output_with(&chela, wait, |pid| assert_leader_unreaped(&seen, pid));
+    assert_eq!(out, None);
+    assert!(started.elapsed() < wait + Duration::from_secs(5));
+    assert!(gone_soon(read_pid(&pidfile)), "the group was not killed");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_zombie_leader_with_a_pipe_holder_times_out_and_the_group_is_killed() {
+    holder_case("holder", 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_leader_with_a_pipe_holder_is_none_and_the_group_is_killed() {
+    holder_case("failing", 3);
+}
+
+/// Someone else reaped the child: `waitid` says `ECHILD`, so nothing is signalled and it returns.
+#[cfg(unix)]
+#[test]
+fn a_child_reaped_elsewhere_returns_none_without_signalling() {
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("sleeper.pid");
+    // Prints nothing and stays alive; the test reaps it from outside once it is recorded.
+    let chela = script(
+        dir.path(),
+        "sleeper",
+        &format!("echo $$ > '{}'; exec /bin/sleep 30", pidfile.display()),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || {
+        let _ = tx.send(());
+        version_output_with(&chela, Duration::from_secs(20), |_| {
+            panic!("must not reach the cleanup")
+        })
+    });
+    rx.recv().unwrap();
+    let pid = read_pid(&pidfile);
+    // Kill and reap it behind the function's back.
+    // SAFETY: our own test child, by pid.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    let mut status = 0;
+    // SAFETY: reaping the child we just killed.
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    let started = Instant::now();
+    assert_eq!(t.join().unwrap(), None);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_clean_fast_exit_returns_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let chela = script(dir.path(), "fast", "echo 'chela 1.60.0'");
+    assert_eq!(
+        version_output(&chela, WAIT).as_deref(),
+        Some("chela 1.60.0\n")
+    );
+    let failing = script(dir.path(), "nonzero", "echo 'chela 1.60.0'; exit 1");
+    assert_eq!(version_output(&failing, WAIT), None);
+}
+
 /// AC2.6: a save uses only paths the backend produced in this form session.
 #[cfg(unix)]
 #[test]

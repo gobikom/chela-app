@@ -622,12 +622,38 @@ fn parse_version(out: &str) -> Option<&str> {
     (!version.is_empty() && !version.contains(char::is_whitespace)).then_some(version)
 }
 
+/// How long, after a SIGKILL, the final reap may take before it is handed to a detached thread.
+const REAP_GRACE: Duration = Duration::from_millis(500);
+
 /// Runs `<path> --version` with no environment, no input and stderr discarded. The whole check,
-/// the exit and the read of its output alike, is bounded by `wait`: stdout is read on its own
-/// thread, so a child that leaves a background process holding the pipe open cannot hang the
-/// caller. On Unix the child leads its own process group, and on timeout that group (only
-/// processes this check started) is killed. `None`: it could not run, failed, or took too long.
+/// the exit, the read of its output and the final reap alike, is bounded by `wait` (plus
+/// [`REAP_GRACE`] after a kill): stdout is read on its own thread, so a child that leaves a
+/// background process holding the pipe open cannot hang the caller. On Unix the child leads its
+/// own process group, and on timeout that group (only processes this check started) is killed.
+/// `None`: it could not run, failed, or took too long.
+///
+/// The child's exit is observed without reaping it (`waitid` with `WNOWAIT`, see [`peek_exit`]):
+/// until this function reaps, an exited leader stays a zombie, so its pid (the group id) cannot be
+/// reused and [`kill_group`] can never signal an unrelated group. The child is reaped only on the
+/// success path (exit seen and output read) or after the kill on the timeout path; if the kill's
+/// reap does not finish within the grace, a detached thread finishes it so nothing leaks.
+///
+/// This relies on this function being the only reaper of its child, and on SIGCHLD not being
+/// `SIG_IGN` / `SA_NOCLDWAIT` (either would auto-reap). When `waitid` can no longer see the child
+/// (`ECHILD` or any other error) the pid is no longer provably ours, so the result is `None` and
+/// nothing is signalled: neither the group nor the child. Signals go out only after our own
+/// `waitid` saw the child running or exited-but-unreaped.
 fn version_output(path: &Path, wait: Duration) -> Option<String> {
+    version_output_with(path, wait, |_| {})
+}
+
+/// [`version_output`] with a seam: `before_cleanup` gets the child's pid right before the timeout
+/// path signals the group (tests use it to prove the leader is still unreaped there).
+fn version_output_with(
+    path: &Path,
+    wait: Duration,
+    before_cleanup: impl FnOnce(u32),
+) -> Option<String> {
     let mut command = Command::new(path);
     command
         .arg("--version")
@@ -665,11 +691,15 @@ fn version_output(path: &Path, wait: Duration) -> Option<String> {
     let mut exited: Option<bool> = None;
     let mut output: Option<Option<Vec<u8>>> = None;
     loop {
-        if exited.is_none() {
-            match child.try_wait() {
-                Ok(Some(status)) => exited = Some(status.success()),
-                Ok(None) => {}
-                Err(_) => break,
+        // Re-checked every pass, even once exited: if the zombie is reaped behind our back the
+        // pid is no longer ours (`Lost`).
+        match peek_exit(&mut child) {
+            Peek::Exited(success) => exited = Some(success),
+            Peek::Running => {}
+            Peek::Lost => {
+                // Not provably ours any more: signal nothing, block on nothing.
+                let _ = child.try_wait();
+                return None;
             }
         }
         if output.is_none() {
@@ -680,6 +710,8 @@ fn version_output(path: &Path, wait: Duration) -> Option<String> {
             }
         }
         if let (Some(success), Some(read)) = (exited, &output) {
+            // Exit seen and output in: reap now (the zombie is already waiting, so this is instant).
+            let _ = child.wait();
             let out = read.clone()?;
             return success.then(|| String::from_utf8(out).ok()).flatten();
         }
@@ -688,18 +720,91 @@ fn version_output(path: &Path, wait: Duration) -> Option<String> {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Timed out (or could not be observed). The group still exists here: either the child is not
-    // reaped yet, or a member still holds the pipe; so its id cannot have been reused.
+    // Timed out (or could not be observed). The child has not been reaped by us, so even if it
+    // already exited it is a zombie and its pid is still the id of its group: the group id cannot
+    // have been reused, and a member still holding the pipe keeps the group alive besides.
+    before_cleanup(child.id());
     kill_group(&child);
     let _ = child.kill();
-    if exited.is_none() {
-        let _ = child.wait();
-    }
+    reap_bounded(child);
     None
 }
 
+/// Reaps `child` after a kill without blocking the caller past [`REAP_GRACE`]: polls briefly, and
+/// if it is still not reaped hands it to a detached thread whose `wait` ends the zombie.
+fn reap_bounded(mut child: std::process::Child) {
+    let until = Instant::now() + REAP_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => {}
+        }
+        if Instant::now() >= until {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+/// What [`peek_exit`] saw.
+enum Peek {
+    Running,
+    /// Exited; `true` for a clean exit with status 0.
+    Exited(bool),
+    /// `waitid` cannot see the child (`ECHILD`, or any error but `EINTR`): someone else reaped it,
+    /// so its pid may be recycled and must not be signalled.
+    Lost,
+}
+
+/// Whether the child has exited, WITHOUT reaping it (`waitid(P_PID, .., WEXITED | WNOHANG |
+/// WNOWAIT)`): an exited child stays a zombie, which keeps its pid (our process group id) from
+/// being reused until the caller reaps it.
+#[cfg(unix)]
+#[allow(clippy::needless_pass_by_ref_mut)] // same signature as the fallback below
+fn peek_exit(child: &mut std::process::Child) -> Peek {
+    let pid: libc::id_t = child.id();
+    // SAFETY: an all-zero siginfo_t is a valid value; waitid only writes into it, for our own
+    // child, and does not reap it (WNOWAIT).
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc != 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EINTR) => Peek::Running,
+            _ => Peek::Lost,
+        };
+    }
+    // SAFETY: the accessors only read fields of the siginfo we hold.
+    let (si_pid, si_status) = unsafe { (info.si_pid(), info.si_status()) };
+    if si_pid == 0 {
+        return Peek::Running; // WNOHANG and nothing to report yet
+    }
+    Peek::Exited(info.si_code == libc::CLD_EXITED && si_status == 0)
+}
+
+/// Non-Unix: no non-reaping probe here; `try_wait` reaps, which is the old behaviour (there is no
+/// process group to kill on those targets anyway).
+#[cfg(not(unix))]
+fn peek_exit(child: &mut std::process::Child) -> Peek {
+    match child.try_wait() {
+        Ok(Some(status)) => Peek::Exited(status.success()),
+        Ok(None) => Peek::Running,
+        Err(_) => Peek::Lost,
+    }
+}
+
 /// SIGKILL to the process group the child leads (`process_group(0)`): the child and anything it
-/// left running. Never a pattern; only the group this check created.
+/// left running. Never a pattern; only the group this check created. Callers must not have reaped
+/// the child (see [`version_output`]), so the id is still ours.
 #[cfg(unix)]
 fn kill_group(child: &std::process::Child) {
     let Ok(pgid) = libc::pid_t::try_from(child.id()) else {
