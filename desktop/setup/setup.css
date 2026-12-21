@@ -70,11 +70,11 @@ html[lang=ja] .lbl, html[lang=zh-Hans] .lbl { letter-spacing: .01em; text-transf
 .ico .ic { margin-top: 0 }
 .path { overflow-wrap: anywhere }
 .field { width: 100%; border: 1px solid hsl(var(--control-border)); border-radius: var(--radius); padding: 8px 12px; font-size: 14px; background: hsl(var(--ctl)); color: hsl(var(--fg)); min-height: 36px }
-select.field { appearance: none; padding-right: 30px }
+select.field { appearance: none; padding-inline-end: 30px }
 select.field:hover { background: hsl(var(--ctl-h)) }
 /* The chevron is an element (like Select.tsx), coloured by a token, so its contrast can be measured. */
 .selw { position: relative; display: block }
-.selw::after { content: ""; position: absolute; right: 14px; top: 50%; width: 6px; height: 6px; transform: translateY(-70%) rotate(45deg); border-bottom: 1.5px solid hsl(var(--muted)); border-right: 1.5px solid hsl(var(--muted)); pointer-events: none }
+.selw::after { content: ""; position: absolute; inset-inline-end: 14px; top: 50%; width: 6px; height: 6px; transform: translateY(-70%) rotate(45deg); border-bottom: 1.5px solid hsl(var(--muted)); border-right: 1.5px solid hsl(var(--muted)); pointer-events: none }
 .note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: var(--radius-xl); font-size: 13px }
 /* Notice: signal tint, tone border, body in the normal text colour; only the icon carries the tone (contrast in both themes). */
 .note.warn, .note.bad, .note.ok { color: hsl(var(--fg)) }

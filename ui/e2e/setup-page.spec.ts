@@ -82,27 +82,36 @@ async function open(page: Page, status: Status, lang: "en" | "th" | "ja" | "zh-H
  */
 async function borderContrasts(page: Page, ids: string[]) {
   return page.evaluate((list) => {
-    const rgb = (c: string) => {
-      const m = /rgba?\(([^)]+)\)/.exec(c);
-      const [r = 0, g = 0, b = 0, a = 1] = (m?.[1] ?? "0,0,0,0").split(",").map((x) => Number(x.trim()));
-      return { r, g, b, a: m && m[0].startsWith("rgba") ? a : 1 };
+    type Rgba = { r: number; g: number; b: number; a: number };
+    // Reads rgb()/rgba() and color(srgb ...) computed values, comma or space syntax, with the alpha after "," or "/".
+    const rgb = (c: string): Rgba => {
+      const m = /^(rgba?|color)\((.*)\)$/.exec(c.trim());
+      if (!m) return { r: 0, g: 0, b: 0, a: 0 };
+      const body = (m[2] ?? "").replace(/^srgb\s+/, "");
+      const parts = body.split(/[\s,/]+/).filter(Boolean).map((x) => (x.endsWith("%") ? Number(x.slice(0, -1)) / 100 : Number(x)));
+      const scale = m[1] === "color" ? 255 : 1;
+      return { r: (parts[0] ?? 0) * scale, g: (parts[1] ?? 0) * scale, b: (parts[2] ?? 0) * scale, a: parts[3] ?? 1 };
     };
-    const painted = (el: Element | null): string => {
-      for (let e = el; e; e = e.parentElement) {
-        const bg = getComputedStyle(e).backgroundColor;
-        if (rgb(bg).a > 0) return bg;
-      }
-      return getComputedStyle(document.documentElement).backgroundColor;
+    const over = (top: Rgba, bottom: Rgba): Rgba => ({
+      r: top.r * top.a + bottom.r * (1 - top.a),
+      g: top.g * top.a + bottom.g * (1 - top.a),
+      b: top.b * top.a + bottom.b * (1 - top.a),
+      a: 1,
+    });
+    // What is really painted behind an element: every ancestor background composited, root first, over white.
+    const backdrop = (el: Element | null): Rgba => {
+      const chain: Element[] = [];
+      for (let e = el; e; e = e.parentElement) chain.unshift(e);
+      return chain.reduce((acc, e) => over(rgb(getComputedStyle(e).backgroundColor), acc), { r: 255, g: 255, b: 255, a: 1 });
     };
-    const lum = (c: string) => {
-      const { r, g, b } = rgb(c);
+    const lum = (c: Rgba) => {
       const f = (v: number) => {
         const s = v / 255;
         return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
       };
-      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+      return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
     };
-    const ratio = (a: string, b: string) => {
+    const ratio = (a: Rgba, b: Rgba) => {
       const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
       return ((x ?? 0) + 0.05) / ((y ?? 0) + 0.05);
     };
@@ -111,14 +120,18 @@ async function borderContrasts(page: Page, ids: string[]) {
       if (!el) return { id, border: "missing", outside: 0, inside: 0, opaque: false, label: 0 };
       const style = getComputedStyle(el);
       const border = style.borderTopColor;
+      // Alpha counts: the border is composited over the control's own fill, the fill and the label over what is behind.
+      const behind = backdrop(el.parentElement);
+      const fill = backdrop(el);
+      const edge = over(rgb(border), fill);
       return {
         id,
         border,
         opaque: rgb(border).a === 1 && style.borderTopStyle !== "none" && style.borderTopWidth !== "0px",
-        outside: ratio(border, painted(el.parentElement)),
-        inside: ratio(border, painted(el)),
+        outside: ratio(edge, behind),
+        inside: ratio(edge, fill),
         // The label against the control's own fill: a labelled button is identified by its text (WCAG 1.4.11 exception).
-        label: ratio(style.color, painted(el)),
+        label: ratio(over(rgb(style.color), fill), fill),
       };
     });
   }, ids);
@@ -368,6 +381,20 @@ test("setup page: enabled control borders reach 3:1 against both sides", async (
       expect(Math.max(r.outside >= 3 ? 3 : 0, r.label >= 4.5 ? 3 : 0), `${r.id} border ${r.outside.toFixed(2)} or label ${r.label.toFixed(2)}`).toBeGreaterThanOrEqual(3);
     }
   }
+});
+
+// Self-check of the helper: a label painted in the button's own fill colour must score as invisible, and a 16% border is
+// measured composited (not as a solid line), so the relaxed "border 3:1 or label 4.5:1" rule cannot pass by accident.
+test("setup page: the contrast helper catches an invisible label and a translucent border", async ({ page }) => {
+  await open(page, base, "en");
+  await expect(page.locator("#chela-path")).toHaveText("/home/u/.local/bin/chela");
+  const [ok] = await borderContrasts(page, ["chela-pick"]);
+  expect(ok!.label).toBeGreaterThanOrEqual(4.5);
+  expect(ok!.outside, "a 16% line-subtle border is far below 3:1 once composited").toBeLessThan(3);
+  await page.addStyleTag({ content: ".btn { color: hsl(var(--ctl)) !important }" });
+  const [bad] = await borderContrasts(page, ["chela-pick"]);
+  expect(bad!.label).toBeLessThan(4.5);
+  expect(Math.max(bad!.outside >= 3 ? 3 : 0, bad!.label >= 4.5 ? 3 : 0)).toBeLessThan(3);
 });
 
 test("setup page: the install-help buttons' borders reach 3:1 against both sides", async ({ page }) => {
