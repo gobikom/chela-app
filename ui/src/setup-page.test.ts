@@ -16,6 +16,10 @@ const read = (path: string) => readFileSync(resolve(process.cwd(), "..", path), 
 const html = read("desktop/setup/index.html");
 const css = read("desktop/setup/setup.css");
 const script = read("desktop/setup/setup.js");
+// The page's text is a generated copy of the catalogues' `setup.*` keys (scripts/gen-setup-strings.mjs).
+const SETUP = new Function(
+  `${script.slice(script.indexOf("// BEGIN GENERATED"), script.indexOf("// END GENERATED"))}\nreturn { LANGS, T };`,
+)() as { LANGS: string[]; T: Record<string, Record<string, string>> };
 
 const MODELS = [
   "chatgpt-codex/gpt-6.2-sol",
@@ -680,9 +684,9 @@ describe("setup page: chela did not start", () => {
       (m[1] ?? "").replace(/[A-Z]/g, (c, i: number) => (i ? "_" : "") + c.toLowerCase()),
     );
     expect(keys).toEqual(expect.arrayContaining(["not_ready", "sandbox", "approval", "folder", "other"]));
-    const english = (key: string) => new RegExp(`'failed\\.${key}': '([^']*)'`).exec(script)?.[1] ?? `missing ${key}`;
+    const english = (key: string) => SETUP.T.en?.[`failed.${key}`] ?? `missing ${key}`;
     for (const key of keys) {
-      expect(script.split(`'failed.${key}':`).length - 1, key).toBe(2);
+      for (const lang of SETUP.LANGS) expect(SETUP.T[lang], `${lang} ${key}`).toHaveProperty([`failed.${key}`]);
       mount(setupStatus({ mode: "failed", need: null, failure: key, editable: false }));
       await flush();
       expect(text("failed-text"), key).toBe(english(key));
@@ -1003,8 +1007,7 @@ describe("setup page: starting and other errors", () => {
     const codes = backendCodes();
     expect(codes.has("folder_refused")).toBe(true);
     for (const code of codes) {
-      expect(script, code).toContain(`'code.${code}':`);
-      expect(script.split(`'code.${code}':`).length - 1, code).toBe(2);
+      for (const lang of SETUP.LANGS) expect(SETUP.T[lang], `${lang} ${code}`).toHaveProperty([`code.${code}`]);
     }
   });
 
@@ -1068,7 +1071,7 @@ describe("setup page: starting and other errors", () => {
   });
 
   it("shows its own text for every code the app can send (the runtime allowlist, not only i18n)", async () => {
-    const english = (code: string) => new RegExp(`'code\\.${code}': '([^']*)'`).exec(script)?.[1] ?? `missing ${code}`;
+    const english = (code: string) => SETUP.T.en?.[`code.${code}`] ?? `missing ${code}`;
     const generic = english("app_failed");
     for (const code of backendCodes()) {
       mount(setupStatus({ mode: "starting", need: null }));
@@ -1135,17 +1138,13 @@ describe("setup page: language", () => {
   });
 
   it("has the same keys in English and Thai, none empty", () => {
-    const start = script.indexOf("var T = ");
-    const end = script.indexOf("var CHELA_STATUS");
-    const table = new Function(`return ${script.slice(start + 8, end).trim().replace(/;$/, "")}`)() as Record<
-      string,
-      Record<string, string>
-    >;
+    const { LANGS, T: table } = SETUP;
     const en = Object.keys(table.en ?? {}).sort();
-    const th = Object.keys(table.th ?? {}).sort();
     expect(en.length).toBeGreaterThan(40);
-    expect(th).toEqual(en);
-    for (const lang of ["en", "th"]) for (const k of en) expect(table[lang]?.[k], `${lang}.${k}`).not.toBe("");
+    for (const lang of LANGS) {
+      expect(Object.keys(table[lang] ?? {}).sort(), lang).toEqual(en);
+      for (const k of en) expect(table[lang]?.[k], `${lang}.${k}`).not.toBe("");
+    }
   });
 });
 
@@ -1347,15 +1346,9 @@ describe("setup page: hidden-folder hint for the chela picker (#366 item 13)", (
     expect(text("chela-hidden-hint")).toContain("Ctrl+H");
   });
 
-  it("keeps the English and Thai tables on the same keys", () => {
-    const keys = (from: string, to: string) => {
-      const start = script.indexOf(from);
-      const block = script.slice(start, script.indexOf(to, start));
-      return [...block.matchAll(/^\s{6}'([\w.]+)':/gm)].map((m) => m[1]).sort();
-    };
-    const en = keys("    en: {", "    th: {");
-    const th = keys("    th: {", "\n    }\n");
+  it("keeps every language's table on the same keys", () => {
+    const en = Object.keys(SETUP.T.en ?? {}).sort();
     expect(en.length).toBeGreaterThan(50);
-    expect(th).toEqual(en);
+    for (const lang of SETUP.LANGS) expect(Object.keys(SETUP.T[lang] ?? {}).sort(), lang).toEqual(en);
   });
 });
