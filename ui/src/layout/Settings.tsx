@@ -131,11 +131,13 @@ export function Settings() {
   const staleNotice = preferences?.available === true && offeredHere.length > 0;
   const showGone = preferences?.available === true && goneHere.length > 0;
   const showApplied = preferences?.available === true && !showGone && !staleNotice && appliedHere.length > 0;
+  // A refused re-apply (gone) hides only its own controls: others on this tab that were offered again keep their one action.
   // The first applied (③) or refused-again (④) control of this tab takes focus when the button the person pressed has gone.
   const focusKey = `${appliedHere.join()}|${goneHere.join()}`;
   const handled = useRef("");
   useLayoutEffect(() => {
-    if (focusKey === "|" || handled.current === focusKey) return;
+    if (focusKey === "|") { handled.current = ""; return; } // the next success of the same control must restore focus again
+    if (handled.current === focusKey) return;
     handled.current = focusKey;
     const lost = document.activeElement === null || document.activeElement === document.body || document.activeElement === againButton.current;
     if (!lost) return;
@@ -152,9 +154,8 @@ export function Settings() {
   return (
     <Page title={t("settings.title")} heading={heading}>
       <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>
-        {showGone ? (
-          <Notice ref={goneNotice} tabIndex={-1} tone="warn" className="flex-wrap">{t("settings.stale_gone")}</Notice>
-        ) : staleNotice ? (
+        {showGone && <Notice ref={goneNotice} tabIndex={-1} tone="warn" className="flex-wrap">{t("settings.stale_gone")}</Notice>}
+        {staleNotice ? (
           <Notice tone="warn" className="flex-wrap" action={
             <Button ref={againButton} variant="secondary" size="sm" aria-describedby={staleBody}
               aria-disabled={!preferences?.canApplyAgain || applyingHere || undefined}

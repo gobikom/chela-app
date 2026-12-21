@@ -1294,3 +1294,63 @@ it("#404: an accepted save on one tab keeps the offer on another tab", async () 
   await tab("Safety");
   expect(applyButton()).toBeInTheDocument();
 });
+
+it("#404: a model retry still waiting behind another write is forgotten when the catalog drops the model, so nothing stays Applying", async () => {
+  const { management } = setup();
+  await go("Settings");
+  await tab("AI services");
+  const u = userEvent.setup();
+  await u.selectOptions(screen.getByRole("combobox", { name: /^(Model for new tasks|โมเดลสำหรับงานใหม่)$/ }), GPT.id);
+  answer(management, "stale"); // offered; the default carrier sends the old snapshot after it
+  management.manual = true;
+  await tab("Language & display");
+  await u.click(screen.getByRole("radio", { name: "Light" })); // a write is now out and unanswered
+  await tab("AI services");
+  await u.click(applyButton());
+  expect(screen.getByRole("button", { name: en["settings.applying"] })).toBeInTheDocument(); // queued behind it
+  act(() => management.frame(frameOf(NONE, R2, [CLAUDE]))); // the next snapshot no longer lists the model
+  expect(screen.queryByRole("button", { name: en["settings.applying"] })).toBeNull();
+  expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
+  expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
+});
+
+it("#404: a control whose re-apply was refused stays gone while another control offered again keeps its action, on the same tab", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  await u.click(screen.getByRole("radio", { name: "Large" }));
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, R2)));
+  await u.click(applyButton()); // retry text size
+  await u.click(screen.getByRole("radio", { name: "Light" })); // an edit while it is pending: queued
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, "0000000000000003"))); // text size is gone; the theme write goes out
+  expect(saves(management)).toHaveLength(3);
+  result(management, "stale");
+  act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, "0000000000000004"))); // the theme is refused too: a fresh offer
+  expect(screen.getAllByText(en["settings.stale_gone"]).length).toBeGreaterThan(0);
+  expect(applyButton()).toBeInTheDocument();
+  expect(saves(management)).toHaveLength(3);
+});
+
+it("#404: a second successful retry of the same control restores focus again", async () => {
+  const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+  management.manual = true;
+  await go("Settings");
+  await tab("Language & display");
+  const u = userEvent.setup();
+  const round = async (pick: string, revisions: [string, string], shown: "m" | "l" | "s", saved: "l" | "s") => {
+    await u.click(screen.getByRole("radio", { name: pick }));
+    result(management, "stale");
+    act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: shown }, revisions[0])));
+    await u.click(applyButton());
+    result(management, "accepted");
+    act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: saved }, revisions[1])));
+  };
+  await round("Large", ["0000000000000002", "0000000000000003"], "m", "l");
+  expect(screen.getByRole("radio", { name: "Large" })).toHaveFocus();
+  await round("Small", ["0000000000000004", "0000000000000005"], "l", "s");
+  expect(screen.getByRole("radio", { name: "Small" })).toHaveFocus();
+});

@@ -116,3 +116,22 @@ it("#404: a refused re-apply shows the can-no-longer-apply line with no button",
   expect(screen.getByText(i18n.t("settings.stale_gone"), { selector: "span" })).toBeVisible();
   expect(screen.queryByRole("button", { name: i18n.t("settings.apply_again") })).toBeNull();
 });
+
+it("#404: a refused re-apply is said for its controls only; the controls still offered keep their one action", () => {
+  const update = mount({});
+  update({ notSavedSettings: true, notSavedStale: true, gone: ["textSize"], offered: ["theme"], canApplyAgain: true, applyAgain: () => {} });
+  expect(screen.getByText(i18n.t("settings.stale_gone"), { selector: "span" })).toBeVisible();
+  expect(screen.getByRole("button", { name: i18n.t("settings.apply_again") })).toBeVisible();
+  expect(screen.getByText(i18n.t("settings.stale"), { selector: "span" })).toBeVisible();
+});
+
+it("#404: focus leaves the strip's action for the strip's status when the action goes away, never the page body", () => {
+  const update = mount({});
+  update({ notSavedSettings: true, notSavedStale: true, offered: ["theme"], canApplyAgain: true, applyAgain: () => {} });
+  const button = screen.getByRole("button", { name: i18n.t("settings.apply_again") });
+  act(() => button.focus());
+  expect(button).toHaveFocus();
+  update({ notSavedSettings: false, notSavedStale: false, offered: [], applied: ["theme"], canApplyAgain: true });
+  expect(document.activeElement).toBe(live());
+  expect(live()).toHaveTextContent(i18n.t("settings.applied"));
+});

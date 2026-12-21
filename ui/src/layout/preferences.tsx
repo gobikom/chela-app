@@ -213,10 +213,12 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       values.current.model = undefined;
       // Nothing is left to send for it: an unsent pick is replaced by the saved model in the payload (flush reads `held.model`).
       queued.current?.delete("model");
+      // A re-apply of it that was still waiting to be sent goes with it: nothing is left to send, so nothing may stay "applying" (#404).
+      if (againQueued.current.delete("model")) finishAgain(["model"], setOffer, setApplying);
       setModelPicked(false);
       setModelDropped(true);
     }
-  }, [models, picked]);
+  }, [models, picked, setOffer]);
 
   // The save did not happen (or is not known to have): its controls follow the host snapshot again, the way a stale refusal
   // always did (#369). A control changed again since the send is a newer edit and keeps its value. The language cache is not
@@ -333,6 +335,8 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
         // control is a newer edit and wins). A refused re-apply is not offered again: it can no longer apply.
         const carried = [...controls].filter((control) => !again.has(control) && !queued.current?.has(control));
         if (carried.length > 0) {
+          setGone((all) => all.filter((control) => !carried.includes(control))); // a fresh offer replaces an old refusal of the same control
+          setApplied((all) => all.filter((control) => !carried.includes(control)));
           const at = preferencesResultAt;
           setOffer((was) => ({
             values: { ...was.values, ...Object.fromEntries(carried.map((control) => [control, sentValues.current[control] ?? null])) },
