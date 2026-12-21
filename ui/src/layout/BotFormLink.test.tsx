@@ -374,10 +374,12 @@ it("#404: a re-apply that turns unconfirmed is not offered again after the recon
   await user.click(within(dialog()).getByRole("button", { name: en["settings.apply_again"] }));
   expect(saveBots).toHaveBeenCalledTimes(2);
   view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true, snapshotSeq: 2 })} />);
+  expect(within(dialog()).getByRole("button", { name: en["settings.applying"] })).toHaveFocus();
   // The link dropped before the answer, and the reconnect's snapshot has arrived: it only ends the wait, it proves nothing.
   view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "unknown", botsUnknownAt: 2, snapshotSeq: 3 })} />);
   expect(await within(dialog()).findAllByText(en["bots.unconfirmed"])).not.toHaveLength(0);
   expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
   expect(nameBox()).toHaveValue("Books");
   expect(saveBots).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(dialog().querySelector('p[tabindex="-1"]')); // the action that held focus went: focus goes to the form's status
 });

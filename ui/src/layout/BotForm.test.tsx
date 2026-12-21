@@ -292,12 +292,27 @@ it("#404: an accepted re-apply closes the form", async () => {
   await user.click(within(dialog()).getByRole("button", { name: en["settings.apply_again"] }));
   expect(within(dialog()).getByRole("button", { name: en["settings.applying"] })).toHaveAttribute("aria-disabled", "true"); // the action says Applying…
   expect(within(dialog()).getByRole("button", { name: en["bots.saving"] })).toBeInTheDocument(); // Save keeps its own label
+  // Record the order of what the page does as the form closes: the status text must come after `inert` is gone.
+  const order: string[] = [];
+  const watcher = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "attributes" && record.attributeName === "inert" && !(record.target as Element).hasAttribute("inert")) order.push("inert-removed");
+      if (record.type === "childList" && (record.target as Element).hasAttribute?.("data-bot-applied") && (record.target as Element).textContent) order.push("text");
+      if (record.type === "characterData" && (record.target.parentElement as Element | null)?.hasAttribute("data-bot-applied")) order.push("text");
+    }
+  });
+  watcher.observe(document.body, { attributes: true, childList: true, characterData: true, subtree: true });
   act(() => management.frame({ type: "result", operation: "bots", id: sent("bots")[1]!.request, disposition: "accepted" }));
   listAt(management, [{ ...BOT, name: "Books" }, BOT_TWO], "0000000000000003");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(document.querySelector(`[data-bot="${BOT.id}"]`)).toHaveTextContent("Books");
   // The one always-mounted status outside the form announces it, since the form's own live region goes with it.
   expect(document.querySelector("[data-bot-applied]")).toHaveTextContent(en["settings.applied"]);
+  order.push(...watcher.takeRecords().flatMap((record) => (record.type === "childList" && (record.target as Element).hasAttribute?.("data-bot-applied") ? ["text"] : [])));
+  watcher.disconnect();
+  expect(order.indexOf("inert-removed")).toBeGreaterThanOrEqual(0);
+  expect(order.indexOf("text")).toBeGreaterThan(order.indexOf("inert-removed")); // spoken only once the page is no longer inert
+  expect(document.querySelector("[data-bot-applied]")!.closest("[inert]")).toBeNull();
 });
 
 it("#404: a re-apply refused stale again remounts the form with the host's bot and says it can no longer apply, with no button", async () => {

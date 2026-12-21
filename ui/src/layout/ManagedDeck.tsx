@@ -645,6 +645,14 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [botFormError, setBotFormError] = useState<string | null>(null);
   // A re-apply of a refused bot edit was accepted (#404): the form has closed, so this is announced from outside it.
   const [botApplied, setBotApplied] = useState(false);
+  // The accepted re-apply waits here until the form is gone: its text is published only after the form's cleanup removed `inert` from
+  // the page, since a live region changed while inert is not spoken (#404).
+  const [botAppliedPending, setBotAppliedPending] = useState(false);
+  useEffect(() => {
+    if (!botAppliedPending || botForm !== null) return;
+    setBotAppliedPending(false);
+    setBotApplied(true);
+  }, [botAppliedPending, botForm]);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
   const [botPending, setBotPending] = useState<Pending | null>(null);
   const formOpener = useRef<HTMLElement | null>(null);
@@ -766,7 +774,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     }
     else if (pending.kind === "edit") {
       setBotForm(null);
-      if (pending.again) setBotApplied(true); // #404: said through the always-mounted status below, as the form closes
+      if (pending.again) setBotAppliedPending(true); // #404: said through the always-mounted status below, once the form has closed
     }
   }, [botPending, bots, botsOutcome, savingBots, snapshotSeq, botsUnknownAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const writeBots = (next: Bot[], pending: Pending, base: Revision | null | undefined, onFail: (key: string) => void) => {
@@ -777,6 +785,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     if (sent !== "sent") { onFail(sent === "busy" ? "tabs.reason.busy" : sent === "offline" ? "tabs.reason.offline" : "bots.save_failed"); return; }
     // Earlier bots notices on Home are out of date once a new write is under way; other Home errors stay.
     setBotApplied(false);
+    setBotAppliedPending(false);
     setRemoveNotice(null);
     setHomeError((now) => (now?.startsWith("bots.") ? null : now));
     setBotPending(pending);

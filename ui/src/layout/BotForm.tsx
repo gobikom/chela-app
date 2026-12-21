@@ -1,3 +1,4 @@
+import { useFocusFallback } from "./focus-fallback";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -142,6 +143,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
   // Focus follows the notice: onto Try again when it appears under the Save button (not when the person is typing),
   // and onto Save when it goes away with focus lost. The form mounting already lost keeps focus on the first field.
   const againButton = useRef<HTMLButtonElement>(null);
+  const againBox = useRef<HTMLDivElement>(null);
+  const formStatus = useRef<HTMLParagraphElement>(null);
   const wasAgain = useRef(again);
   useLayoutEffect(() => {
     if (wasAgain.current === again) return;
@@ -152,6 +155,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
     // The action appears under the fields: focus follows it unless the person is typing in a field.
     if (active === submitButton.current || active === box || active === document.body || active === null || !box?.contains(active)) againButton.current?.focus();
   }, [again]);
+  // The one focus rule (#404): when the action that held focus goes away (unconfirmed, refused again, link lost), focus goes to the form's status.
+  useFocusFallback(againBox, formStatus);
   const wasLost = useRef(lost);
   useLayoutEffect(() => {
     if (wasLost.current === lost) return;
@@ -384,10 +389,11 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
           )}
           {!creating && <p className="text-xs text-muted"><BreakHints text={t("bots.identity_in_folder")} /></p>}
           {blocked !== null && !(lost && blocked === "tabs.reason.offline") && <p role="status" className="text-13 text-warn" data-bot-blocked><BreakHints text={t(blocked)} /></p>}
-          <p role={shownError ? "alert" : "status"} className={shownError && !(againNotice && (error === "bots.stale" || error === "bots.stale_gone")) ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : spinning ? t("bots.saving") : ""}</p>
+          <p ref={formStatus} tabIndex={-1} role={shownError ? "alert" : "status"} className={shownError && !(againNotice && (error === "bots.stale" || error === "bots.stale_gone")) ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : spinning ? t("bots.saving") : ""}</p>
           {/* Always mounted, so a screen reader hears the change: assertive once per "failed"; polite while reconnecting, with the same loss detail (the text only changes when the outage or its unconfirmed state does, so it is spoken once). */}
           <p role="alert" className="sr-only" data-bot-link-alert>{lost && link === "failed" ? <>{t("bots.link_lost_title")} <BreakHints text={t(lostBody)} /></> : ""}</p>
           <p role="status" className="sr-only" data-bot-link-status>{reconnecting ? <>{t("status.connecting")} <BreakHints text={t(lostBody)} /></> : recovered ? t("tabs.manager.ready") : ""}</p>
+          <div ref={againBox} className="contents">
           {againNotice && (
             <Notice tone="warn" data-bot-again={again} className="flex-wrap"
               action={again === "offered" ? (
@@ -397,6 +403,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
               <span id={`${id}-again`}><BreakHints text={t(again === "offered" ? "bots.stale" : "bots.stale_gone")} /></span>
             </Notice>
           )}
+          </div>
           {lost && (
             <Notice tone="warn" data-bot-link-lost title={<BreakHints text={t("bots.link_lost_title")} />}
               action={<Button ref={retryButton} variant="secondary" size="sm" aria-describedby={`${id}-link-lost`}
