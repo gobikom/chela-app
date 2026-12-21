@@ -239,6 +239,7 @@
   "setup.save.busy": "Saving…",
   "setup.need.chela": "Please choose the chela program first.",
   "setup.need.chela_ok": "This chela can’t be used. Please choose another one first.",
+  "setup.need.chela_too_old": "This chela is too old. Update it, then choose Check again.",
   "setup.need.folder": "Please choose a work folder first.",
   "setup.err.model_invalid": "Please choose a model from the list.",
   "setup.err.save_failed": "The settings couldn’t be saved. Please try again.",

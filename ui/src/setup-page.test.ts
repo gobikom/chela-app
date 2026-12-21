@@ -1672,8 +1672,30 @@ describe("setup page: chela too old or missing, and its version (#431)", () => {
     expect(visible("help-choose")).toBe(false);
     expect(text("help-url")).toBe(JS_URL);
     await submit();
-    expect(text("save-msg")).toBe(SETUP.T.en?.["need.chela_ok"]);
+    // The footer says what to do about a too-old chela, not "choose another one".
+    expect(text("save-msg")).toBe("This chela is too old. Update it, then choose Check again.");
     expect(saveCalls()).toHaveLength(0);
+  });
+
+  it("a successful Check again clears the footer's earlier refusal too", async () => {
+    let answer: unknown = tooOld();
+    mount(setupStatus({ working_directory: "/home/u/w" }), { setup_find_chela: () => answer });
+    await flush();
+    await submit();
+    expect(text("save-msg")).toBe(SETUP.T.en?.["need.chela_too_old"]);
+    answer = { path: "/home/u/.local/bin/chela", status: "ok", version: "1.55.0" };
+    await click("help-check");
+    expect(text("chela-msg")).toBe(SETUP.T.en?.["chela.ok"]);
+    expect(text("save-msg")).toBe("");
+  });
+
+  it("a chela that is not too old but unusable keeps the general footer refusal", async () => {
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_find_chela: () => ({ path: "/home/u/.local/bin/chela", status: "not_chela" }),
+    });
+    await flush();
+    await submit();
+    expect(text("save-msg")).toBe(SETUP.T.en?.["need.chela_ok"]);
   });
 
   it("not found: the steps plus 'Already installed? Choose it…', which runs the picker", async () => {
@@ -1868,7 +1890,7 @@ describe("setup page: chela too old or missing, and its version (#431)", () => {
     for (const lang of SETUP.LANGS) {
       const label = SETUP.T[lang]?.["help.check_again"] ?? "";
       expect(label, lang).not.toBe("");
-      for (const key of ["help.step_check", "chela.too_old"]) expect(SETUP.T[lang]?.[key], `${lang} ${key}`).toContain(label);
+      for (const key of ["help.step_check", "chela.too_old", "need.chela_too_old"]) expect(SETUP.T[lang]?.[key], `${lang} ${key}`).toContain(label);
     }
   });
 

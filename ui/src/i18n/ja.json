@@ -239,6 +239,7 @@
   "setup.save.busy": "保存中…",
   "setup.need.chela": "先に chela プログラムを選んでください。",
   "setup.need.chela_ok": "この chela は使えません。先に別のものを選んでください。",
+  "setup.need.chela_too_old": "この chela は古すぎます。更新してから「もう一度確認」を押してください。",
   "setup.need.folder": "先に作業フォルダを選んでください。",
   "setup.err.model_invalid": "一覧からモデルを選んでください。",
   "setup.err.save_failed": "設定を保存できませんでした。もう一度お試しください。",

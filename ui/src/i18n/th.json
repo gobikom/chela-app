@@ -239,6 +239,7 @@
   "setup.save.busy": "กำลังบันทึก…",
   "setup.need.chela": "กรุณาเลือกโปรแกรม chela ก่อน",
   "setup.need.chela_ok": "chela ตัวนี้ใช้ไม่ได้ กรุณาเลือกตัวอื่นก่อน",
+  "setup.need.chela_too_old": "chela ตัวนี้เก่าเกินไป อัปเดตก่อน แล้วกด “ตรวจอีกครั้ง”",
   "setup.need.folder": "กรุณาเลือกโฟลเดอร์งานก่อน",
   "setup.err.model_invalid": "กรุณาเลือกโมเดลจากรายการ",
   "setup.err.save_failed": "บันทึกการตั้งค่าไม่สำเร็จ กรุณาลองอีกครั้ง",

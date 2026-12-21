@@ -239,6 +239,7 @@
   "setup.save.busy": "正在保存…",
   "setup.need.chela": "请先选择 chela 程序。",
   "setup.need.chela_ok": "这个 chela 无法使用。请先选择其他的。",
+  "setup.need.chela_too_old": "此 chela 版本过旧。请先更新，然后选择“重新检查”。",
   "setup.need.folder": "请先选择工作文件夹。",
   "setup.err.model_invalid": "请从列表中选择一个模型。",
   "setup.err.save_failed": "设置无法保存。请重试。",
