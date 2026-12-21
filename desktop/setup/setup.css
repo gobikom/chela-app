@@ -1,8 +1,10 @@
 /* Setup window (#227). Tokens and components copied from mockup v6 (onboarding P0-4). */
 /* Colour, radius and shadow tokens come from tokens.css (linked first, shared with the app UI; follows the OS light/dark). */
 :root {
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", system-ui, sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", "Noto Sans JP", "Noto Sans SC", system-ui, sans-serif;
   --font-th: "IBM Plex Sans Thai", "Sukhumvit Set", "Noto Sans Thai", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-ja: "Hiragino Sans", "Noto Sans JP", -apple-system, system-ui, sans-serif;
+  --font-zh: "PingFang SC", "Noto Sans SC", -apple-system, system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box }
@@ -13,6 +15,8 @@ html { overflow-y: auto; scroll-padding-bottom: 112px }
    keyboard-focused control must scroll clear of it, with room for its focus ring (WCAG 2.4.11 Focus Not Obscured). */
 body { font-family: var(--font); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased }
 html[lang=th] body { font-family: var(--font-th); line-height: 1.6 }
+html[lang=ja] body { font-family: var(--font-ja) }
+html[lang=zh-Hans] body { font-family: var(--font-zh) }
 button, select { font-family: inherit; color: inherit; font-size: inherit; line-height: inherit }
 :focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; border-radius: 6px }
 button { cursor: pointer }
@@ -32,6 +36,7 @@ p { margin: 0 }
 html[lang=th] .h1 { letter-spacing: 0; line-height: 1.45 }
 .lbl { display: block; margin: 0; font-size: 11.5px; font-weight: 650; color: hsl(var(--muted)); letter-spacing: .06em; text-transform: uppercase }
 html[lang=th] .lbl { letter-spacing: .01em; font-size: 12.5px; text-transform: none }
+html[lang=ja] .lbl, html[lang=zh-Hans] .lbl { letter-spacing: .01em; text-transform: none }
 .mark { width: 22px; height: 22px; flex-shrink: 0 }
 .mark.lg { width: 56px; height: 56px; filter: drop-shadow(var(--mark-glow)) }
 .mark svg { display: block; width: 100%; height: 100% }
@@ -80,7 +85,21 @@ select.field { appearance: none; background-image: linear-gradient(45deg, transp
 .onbin { width: 100%; max-width: 520px; margin: 0 auto; padding: 16px 16px max(40px, calc(env(safe-area-inset-bottom, 0px) + 24px)); display: flex; flex-direction: column; gap: 22px }
 /* The Save row stays at the bottom of the window (#368): content scrolls under it, so the button is never below the fold. */
 .actions { position: sticky; bottom: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px; margin: 0 -16px; padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px)); background: hsl(var(--bg)); border-top: 1px solid hsl(var(--line)) }
-.bar { display: flex; justify-content: flex-end; min-height: 28px }
+.bar { position: relative; display: flex; justify-content: flex-end; min-height: 28px }
+/* Language menu button and list (no fixed widths: the names set the size, in every language). */
+.langbtn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid hsl(var(--line-subtle)); border-radius: 8px; background: transparent; color: hsl(var(--fg)); font-size: 13px; white-space: nowrap }
+.langbtn:hover { background: hsl(var(--ctl-h)) }
+.langbtn .ic { margin-top: 0 }
+.car { font-size: 11px }
+.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; margin: 0; padding: 6px; list-style: none; min-width: max-content; background: hsl(var(--raised)); border: 1px solid hsl(var(--line-subtle)); border-radius: var(--radius); box-shadow: var(--shadow-pop) }
+.menu [role=menuitemradio] { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 6px; cursor: default; font-size: 13.5px; white-space: nowrap }
+.menu [role=menuitemradio]:hover { background: hsl(var(--ctl-h)) }
+.menu [aria-checked=true] { background: hsl(var(--accent) / var(--tint)) }
+.menu .ck { display: inline-block; width: 1em; color: hsl(var(--accent-t)); font-weight: 700 }
+.menu [role=menuitemradio]:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px }
+.menu [lang=th] { font-family: var(--font-th); line-height: 1.6 }
+.menu [lang=ja] { font-family: var(--font-ja) }
+.menu [lang=zh-Hans] { font-family: var(--font-zh) }
 .head { display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center }
 .head-text { gap: 4px }
 .sub { font-size: 14px }
