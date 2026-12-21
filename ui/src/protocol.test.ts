@@ -319,12 +319,14 @@ describe("protocol mirror", () => {
     const rows = [
       { kind: "folder", loaded: true, file_count: 2, path: "/secret" }, { kind: "folder", loaded: false, file_count: 1 },
       { kind: "weird", loaded: true, file_count: 1 }, { kind: "claude", loaded: "yes", file_count: 1 },
-      { kind: "chela", loaded: true, file_count: -1 }, { kind: "codex", loaded: true, file_count: 70000, deduplicated: "yes" }, null, 5,
+      { kind: "chela", loaded: true, file_count: -1 }, { kind: "codex", loaded: true, file_count: 70000, deduplicated: "yes" }, { kind: "claude", loaded: true, file_count: 1.5 }, null, 5,
     ];
     expect(read({ instructions: rows }).instructions).toEqual([
       { kind: "folder", loaded: true, file_count: 2, deduplicated: false },
       { kind: "chela", loaded: true, file_count: 0, deduplicated: false },
-      { kind: "codex", loaded: true, file_count: 0, deduplicated: false },
+      // One policy with the bridge: clamp to the cap; a negative or fractional count reads as 0.
+      { kind: "codex", loaded: true, file_count: MAX_TASK_COUNT, deduplicated: false },
+      { kind: "claude", loaded: true, file_count: 0, deduplicated: false },
     ]);
     expect(JSON.stringify(read({ skill_list: { items, hidden: 0 }, instructions: rows }))).not.toContain("secret");
     for (const odd of ["x", 4, null, [], {}, [{ kind: "weird", loaded: true }]]) expect(read({ instructions: odd })).not.toHaveProperty("instructions");

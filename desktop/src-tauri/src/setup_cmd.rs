@@ -654,52 +654,10 @@ fn version_output_with(
     wait: Duration,
     before_cleanup: impl FnOnce(u32),
 ) -> Option<String> {
-    cli_output_with(
-        path,
-        &["--version"],
-        CliEnv::Clear,
-        VERSION_BYTES,
-        wait,
-        before_cleanup,
-    )
-    .and_then(|out| String::from_utf8(out).ok())
-}
-
-/// Whether a chela child sees this app's environment. `--version` needs none; a command that
-/// reads chela's own settings (`mcp list`) needs `HOME` / `CHELA_HOME`, as the task's chela does.
-#[derive(Clone, Copy)]
-pub(crate) enum CliEnv {
-    Clear,
-    Inherit,
-}
-
-/// Runs `path args...` (no stdin, stderr dropped, own process group, killed past `wait`) and
-/// returns its stdout, at most `limit` bytes, only for a clean exit. The one place chela's CLI is
-/// run for the app; a caller that handles secret-bearing output must drop the buffer at once.
-pub(crate) fn cli_output(
-    path: &Path,
-    args: &[&str],
-    env: CliEnv,
-    limit: u64,
-    wait: Duration,
-) -> Option<Vec<u8>> {
-    cli_output_with(path, args, env, limit, wait, |_| {})
-}
-
-fn cli_output_with(
-    path: &Path,
-    args: &[&str],
-    env: CliEnv,
-    limit: u64,
-    wait: Duration,
-    before_cleanup: impl FnOnce(u32),
-) -> Option<Vec<u8>> {
     let mut command = Command::new(path);
-    command.args(args);
-    if matches!(env, CliEnv::Clear) {
-        command.env_clear();
-    }
     command
+        .arg("--version")
+        .env_clear()
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -724,7 +682,7 @@ fn cli_output_with(
         // Ends when the pipe closes or after `VERSION_BYTES`; never waited on past the deadline.
         std::thread::spawn(move || {
             let mut out = Vec::new();
-            let read = stdout.take(limit).read_to_end(&mut out);
+            let read = stdout.take(VERSION_BYTES).read_to_end(&mut out);
             let _ = tx.send(read.ok().map(|_| out));
         });
     } else {
@@ -751,12 +709,11 @@ fn cli_output_with(
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => output = Some(None),
             }
         }
-        if let (Some(success), true) = (exited, output.is_some()) {
+        if let (Some(success), Some(read)) = (exited, &output) {
             // Exit seen and output in: reap now (the zombie is already waiting, so this is instant).
             let _ = child.wait();
-            // Moved out, not copied: the caller owns the only buffer.
-            let out = output.take().flatten()?;
-            return success.then_some(out);
+            let out = read.clone()?;
+            return success.then(|| String::from_utf8(out).ok()).flatten();
         }
         if Instant::now() >= deadline {
             break;

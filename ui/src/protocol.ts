@@ -202,6 +202,10 @@ const taskCount = (value: unknown): number | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TASK_COUNT ? value : null;
 
 // The closed-set fields are projected in classifyEvent before this runs, so they never pass here.
+/** An instruction file count, clamped like the bridge's (`start_lists.rs`): a non-negative integer up to MAX_TASK_COUNT; anything else is 0. */
+const clampCount = (value: unknown): number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? Math.min(value, MAX_TASK_COUNT) : 0;
+
 /** The skill list of a `task_info` frame, re-checked: only names that pass `skillNameOk`, a closed source, a capped count. */
 function readSkillList(value: unknown): SkillList | null {
   const raw = (value as { items?: unknown; hidden?: unknown } | null | undefined);
@@ -226,7 +230,7 @@ function readInstructions(value: unknown): InstructionRow[] | null {
     const row = entry as { kind?: unknown; loaded?: unknown; file_count?: unknown; deduplicated?: unknown } | null;
     const kind = INSTRUCTION_KINDS.find((allowed) => allowed === row?.kind);
     if (!kind || typeof row?.loaded !== "boolean" || rows.some((r) => r.kind === kind)) continue;
-    rows.push({ kind, loaded: row.loaded, file_count: taskCount(row.file_count) ?? 0, deduplicated: row.deduplicated === true });
+    rows.push({ kind, loaded: row.loaded, file_count: clampCount(row.file_count), deduplicated: row.deduplicated === true });
   }
   return rows.length > 0 ? rows : null;
 }

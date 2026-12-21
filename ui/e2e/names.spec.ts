@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
-// #222 / #223 / #224: as shipped, both name gates are off, so no skill or connector name reaches the page even when
+// #222 / #224: as shipped, the skill name gate is off, so no skill name reaches the page even when
 // chela sent them; the Instructions screen shows its loaded layers (fixed labels only).
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 const INFO = {
@@ -12,7 +12,7 @@ const INFO = {
   instructions: [{ kind: "claude", loaded: true, file_count: 1 }, { kind: "codex", loaded: false, file_count: 0, deduplicated: true }, { kind: "folder", loaded: true, file_count: 2 }],
 };
 
-test("with the name gates off, names stay out of the page and the loaded instruction layers show", async ({ page }) => {
+test("with the name gates off, skill names stay out of the page and the loaded instruction layers show", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await page.emulateMedia({ colorScheme: "light" });
   const bridge = await installFakeBridge(page);
@@ -30,11 +30,6 @@ test("with the name gates off, names stay out of the page and the loaded instruc
   await expect(skills.getByText("Skill names aren't shown yet.")).toBeVisible();
   await expect(skills.locator("bdi")).toHaveCount(0);
   await expect(skills).not.toContainText("review:quick");
-
-  await page.getByRole("tab", { name: "Connectors", exact: true }).click();
-  const connectors = page.getByRole("tabpanel", { name: "Connectors" });
-  await expect(connectors.getByText("1 connector connected for this task.")).toBeVisible();
-  await expect(connectors.locator("bdi")).toHaveCount(0);
 
   await page.getByRole("tab", { name: "Instructions", exact: true }).click();
   const instructions = page.getByRole("tabpanel", { name: "Instructions" });
