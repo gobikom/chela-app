@@ -208,6 +208,25 @@ test("setup page: the wrong palette is never visible while the first status is s
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 12, 12)");
 });
 
+// The safety net: if the first status never answers, the CSS shows the page by itself after about 3 s (no script needed).
+// Chromium runs CSS animations on its own timeline, so the wait is for the computed style, not a fixed sleep.
+test("setup page: a status that never answers is still revealed by the CSS safety net", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  let asked!: () => void;
+  const statusAsked = new Promise<void>((resolve) => (asked = resolve));
+  await page.exposeFunction("recordInvoke", (cmd: string) => {
+    if (cmd === "setup_status") asked();
+  });
+  await open(page, { ...base, theme: "light" }, "en", {}, "defer");
+  await statusAsked;
+  await expect(page.locator("html")).toHaveCSS("visibility", "hidden");
+  await expect(page.locator("html")).toHaveCSS("visibility", "visible", { timeout: 15_000 });
+  // Still no answer: the script has not marked it ready, but the page can be read and is not left transparent.
+  await expect(page.locator("html")).not.toHaveAttribute("data-ready", /.*/);
+  await expect(page.locator("#title")).toBeVisible();
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(12, 12, 12)");
+});
+
 test("setup page: a status error still reveals the page (it is never hidden for good)", async ({ page }) => {
   await open(page, base, "en", {}, "reject");
   await expect(page.locator("html")).toHaveAttribute("data-ready", "");

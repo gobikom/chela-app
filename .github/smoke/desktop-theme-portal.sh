@@ -46,9 +46,11 @@ portal() {
 # Each portal step starts with 1 or 2, followed by its ordered trace ending in the readiness line.
 theme_case() {
   local tag=$1 saved=$2 skip=$3 final=$4 XCFG=$T/xdg-theme-$1 S=$T/theme-status-$1
-  local value terminal expected actual last rc
+  local value terminal expected actual last rc follows=0
   local -a SENV=() want=() got=()
   shift 4
+  # Nothing saved follows the computer exactly like System (#387): no fixed theme to watch the paint against.
+  if [ "$saved" = system ] || [ "$saved" = - ]; then follows=1; fi
   mkdir -p "$XCFG" || fail "$tag: could not create isolated config home"
   if [ "$saved" != - ]; then
     mkdir -p "$XCFG/digital.goko.chela-app" || fail "$tag: could not create preference directory"
@@ -60,7 +62,7 @@ theme_case() {
   if [ "$skip" = 1 ]; then SENV+=(CHELA_APP_SMOKE_SKIP_THEME_REASSERT=1); fi
   start "$tag" theme; probe "$tag"
   waitfor "$S" "reveal shown" 60 || fail "$tag: no chat reveal marker"
-  if [ "$saved" != system ]; then
+  if [ "$follows" = 0 ]; then
     waitfor "$S" "theme paint watch on" 30 || fail "$tag: no chat frame-clock watcher"
   fi
   while [ "$#" -gt 0 ]; do
@@ -96,7 +98,7 @@ theme_case() {
   expected=$(printf '%s\n' "${want[@]}")
   [ "$actual" = "$expected" ] || fail "$tag: unexpected theme event sequence"
   [[ $last == *" gtk=$final" ]] || fail "$tag: unexpected final GTK preference"
-  if [ "$saved" != system ] && [ "$skip" = 0 ]; then
+  if [ "$follows" = 0 ] && [ "$skip" = 0 ]; then
     rc=0; grep -Fxq 'theme paint wrong' "$S" || rc=$?
     case $rc in
       0) fail "$tag: chat painted with the wrong GTK preference" ;;
@@ -107,14 +109,15 @@ theme_case() {
   echo "smoke $tag ok"
 }
 
-# T1–T3: GTK holds the saved theme even at event delivery (#308); exact reassert echo and no wrong paint.
+# T1–T2: GTK holds the saved theme even at event delivery (#308); exact reassert echo and no wrong paint.
 theme_case theme-dark dark 0 dark 2 \
   'theme event light reassert-dark gtk=dark' 'theme event dark none gtk=dark'
 theme_case theme-light light 0 light 1 \
   'theme event dark reassert-light gtk=light' 'theme event light none gtk=light'
-theme_case theme-default - 0 dark 2 \
-  'theme event light reassert-dark gtk=dark' 'theme event dark none gtk=dark'
-# T4: System follows both changes, with no reassert echo.
+# T4/T5: System, and nothing saved (which follows the computer the same way, #387): both portal changes
+# update the background, with no reassert echo and no fixed-theme paint watcher.
+theme_case theme-default - 0 light \
+  1 'theme event dark background-dark gtk=dark' 2 'theme event light background-light gtk=light'
 theme_case theme-system system 0 light \
   1 'theme event dark background-dark gtk=dark' 2 'theme event light background-light gtk=light'
 # N1/N2: no echo, wrong final preference, and a real wrong-preference paint.
