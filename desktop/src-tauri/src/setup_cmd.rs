@@ -712,6 +712,8 @@ pub(crate) fn candidates(home: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(home) = home.filter(|h| h.is_absolute()) {
         out.push(home.join(".local/bin/chela"));
+        // Where `cargo install` puts it (the install guide, #431).
+        out.push(home.join(".cargo/bin/chela"));
     }
     out.push(PathBuf::from("/opt/homebrew/bin/chela"));
     out.push(PathBuf::from("/usr/local/bin/chela"));

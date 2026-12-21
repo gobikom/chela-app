@@ -316,6 +316,7 @@ fn candidates_are_the_fixed_places_only() {
             places,
             vec![
                 PathBuf::from("/home/u/.local/bin/chela"),
+                PathBuf::from("/home/u/.cargo/bin/chela"),
                 PathBuf::from("/opt/homebrew/bin/chela"),
                 PathBuf::from("/usr/local/bin/chela"),
             ]
