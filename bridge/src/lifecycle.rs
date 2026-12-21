@@ -11,6 +11,7 @@ use crate::{
     child_owner::{Observer, Owner, Terminal},
     protocol::{StopReason, UiCommand, UiEvent},
     session::{AUTO_DENY_PREFIX, ReplyError, Session},
+    start_lists::{Lists, lists_from_start},
     wire::{Events, Input, Wire},
 };
 use serde_json::json;
@@ -147,7 +148,7 @@ pub struct TaskInfo {
 }
 
 impl TaskInfo {
-    pub(crate) fn event(&self, counts: Counts) -> UiEvent {
+    pub(crate) fn event(&self, counts: Counts, lists: &Lists) -> UiEvent {
         UiEvent::TaskInfo {
             folder: self.folder.clone(),
             sandbox: self.sandbox,
@@ -156,6 +157,8 @@ impl TaskInfo {
             provider: self.provider,
             skills: counts.skills,
             connectors: counts.connectors,
+            skill_list: lists.skills.clone(),
+            instructions: lists.instructions.clone(),
         }
     }
 }
@@ -221,6 +224,8 @@ pub struct Handle {
     pub(crate) info: TaskInfo,
     /// Read once from chela's `process_start` in [`spawn`]; never changes for a task.
     pub(crate) counts: Counts,
+    /// Skill names and instruction layers from the same `process_start`; empty for an older chela.
+    pub(crate) lists: Lists,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
     pub(crate) closing: Arc<AtomicBool>,
@@ -256,6 +261,7 @@ impl Handle {
                 provider: crate::models::Provider::Anthropic,
             },
             counts: Counts::default(),
+            lists: Lists::default(),
             closing: Arc::new(AtomicBool::new(false)),
             task,
             owner: Arc::new(owner),
@@ -345,6 +351,7 @@ pub fn spawn_with_preview_limits(
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
     let skipped = watch.as_ref().map(|w| w.skipped.clone());
     let counts = counts_from_start(&wire.start);
+    let lists = lists_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
@@ -385,6 +392,7 @@ pub fn spawn_with_preview_limits(
         approval_channel: crate::wire::APPROVAL_CHANNEL,
         info,
         counts,
+        lists,
         closing,
         task,
         owner,
@@ -2166,6 +2174,7 @@ mod tests {
                     provider: crate::models::Provider::Anthropic,
                 },
                 counts: Counts::default(),
+                lists: Lists::default(),
                 closing: Arc::new(AtomicBool::new(false)),
                 task,
                 owner: Arc::new(owner),

@@ -28,6 +28,7 @@ pub mod server;
 pub mod session;
 pub mod setup_check;
 mod snapshot;
+mod start_lists;
 #[cfg(all(test, unix))]
 mod test_script;
 pub mod wire;

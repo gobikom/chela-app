@@ -618,6 +618,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
         skills: Some(3),
         connectors: Some(0),
+        skill_list: None,
+        instructions: None,
     };
     assert_eq!(
         serde_json::to_string(&event).unwrap(),
@@ -631,6 +633,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("agent/claude-sonnet-5"),
         skills: None,
         connectors: None,
+        skill_list: None,
+        instructions: None,
     };
     assert_eq!(
         serde_json::to_string(&none).unwrap(),
@@ -639,6 +643,50 @@ fn task_info_matches_its_contract_fixtures() {
     assert_eq!(
         serde_json::to_value(&none).unwrap(),
         json!({"type":"task_info","folder":"/w","sandbox":null,"confined":false,"model":"agent/claude-sonnet-5","provider":"claude_code","skills":null,"connectors":null})
+    );
+    // chela's skill names and instruction layers (chela main, #222, #224): present only when reported.
+    use chela_bridge::protocol::{
+        InstructionKind, InstructionRow, SkillItem, SkillList, SkillSource,
+    };
+    let listed = chela_bridge::protocol::UiEvent::TaskInfo {
+        folder: "~/Downloads".into(),
+        sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+        confined: true,
+        model: "chatgpt-codex/gpt-6.2".into(),
+        provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
+        skills: Some(3),
+        connectors: Some(0),
+        skill_list: Some(SkillList {
+            items: vec![
+                SkillItem {
+                    name: "review:quick".into(),
+                    source: SkillSource::ProjectCommands,
+                },
+                SkillItem {
+                    name: "format".into(),
+                    source: SkillSource::ProjectSkills,
+                },
+            ],
+            hidden: 1,
+        }),
+        instructions: Some(vec![
+            InstructionRow {
+                kind: InstructionKind::Claude,
+                loaded: true,
+                file_count: 1,
+                deduplicated: false,
+            },
+            InstructionRow {
+                kind: InstructionKind::Codex,
+                loaded: false,
+                file_count: 0,
+                deduplicated: true,
+            },
+        ]),
+    };
+    assert_eq!(
+        serde_json::to_string(&listed).unwrap(),
+        golden("task_info_lists.json").trim_end()
     );
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
@@ -649,6 +697,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("m1"),
         skills: Some(9999),
         connectors: Some(9999),
+        skill_list: None,
+        instructions: None,
     };
     let max = serde_json::to_value(&max).unwrap();
     assert_eq!(

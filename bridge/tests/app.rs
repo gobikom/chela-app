@@ -405,6 +405,35 @@ async fn task_info_carries_chela_s_skill_and_connector_counts() {
     );
 }
 
+/// #222/#224: chela's skill names and instruction layers cross as checked, closed data only; an older
+/// chela's `process_start` (no such fields) adds no key to `task_info`.
+#[tokio::test]
+async fn task_info_carries_checked_skill_names_and_instruction_layers() {
+    use serde_json::json;
+    let listed = task_info_for(concat!(
+        r#"{"type":"process_start","seq":0,"version":"1.56.0","skill_count":3,"mcp_server_count":0,"#,
+        r#""skills":[{"name":"review:quick","source":"project_commands","path":"/private-skill"},"#,
+        r#"{"name":"Bad Name","source":"project_skills"}],"#,
+        r#""instructions":[{"kind":"folder","loaded":true,"file_count":2,"path":"/private-instr"}]}"#
+    ))
+    .await;
+    assert_eq!(
+        listed["skill_list"],
+        json!({"items":[{"name":"review:quick","source":"project_commands"}],"hidden":1})
+    );
+    assert_eq!(
+        listed["instructions"],
+        json!([{"kind":"folder","loaded":true,"file_count":2}])
+    );
+    let text = listed.to_string();
+    assert!(
+        !text.contains("private-") && !text.contains("Bad Name"),
+        "{text}"
+    );
+    let older = task_info_for(support::PROCESS_START).await;
+    assert!(older.get("skill_list").is_none() && older.get("instructions").is_none());
+}
+
 // ---- Staged start (C2a): `prepare` -> `Pending::ready` -> `Startup::activate`. ----
 
 /// A bind failure returns before anything is spawned.

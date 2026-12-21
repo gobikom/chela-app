@@ -176,6 +176,51 @@ impl StopReason {
     }
 }
 
+/// Where chela found a skill: a closed set, so chela's own text never crosses (an unknown one
+/// reads as `other`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillSource {
+    ProjectCommands,
+    ProjectSkills,
+    Other,
+}
+
+/// One skill whose name passed the charset check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkillItem {
+    pub name: String,
+    pub source: SkillSource,
+}
+
+/// The skills chela reported. `hidden` counts the entries that were not shown (a name that failed
+/// the check, or past the cap).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkillList {
+    pub items: Vec<SkillItem>,
+    pub hidden: u16,
+}
+
+/// The instruction layers chela can read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionKind {
+    Claude,
+    Codex,
+    Chela,
+    Folder,
+}
+
+/// One instruction layer's load summary: no file name, path or content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct InstructionRow {
+    pub kind: InstructionKind,
+    pub loaded: bool,
+    pub file_count: u16,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deduplicated: bool,
+}
+
 /// bridge -> UI events. Closed set.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -266,6 +311,14 @@ pub enum UiEvent {
         provider: Provider,
         skills: Option<u16>,
         connectors: Option<u16>,
+        /// chela's own skill names (chela main, after 1.55): charset-checked, at most
+        /// [`crate::start_lists::MAX_SKILLS`]. Absent when chela did not report any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skill_list: Option<SkillList>,
+        /// The instruction layers chela reported as loaded or not: fixed kinds and counts, never a
+        /// path or content. Absent when chela did not report them.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        instructions: Option<Vec<InstructionRow>>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most
