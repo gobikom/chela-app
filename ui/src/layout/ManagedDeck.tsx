@@ -643,6 +643,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // already stored (a result that got lost) is replaced rather than duplicated.
   const submittedId = useRef<{ pick: number; id: string } | null>(null);
   const [botFormError, setBotFormError] = useState<string | null>(null);
+  // A re-apply of a refused bot edit was accepted (#404): the form has closed, so this is announced from outside it.
+  const [botApplied, setBotApplied] = useState(false);
   // The save the person is waiting on. A new bot's setup task starts only once a snapshot lists it.
   const [botPending, setBotPending] = useState<Pending | null>(null);
   const formOpener = useRef<HTMLElement | null>(null);
@@ -693,6 +695,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       const hidden = pending.kind === "remove" || pending.detached || (pending.kind === "edit" && bots !== null && !bots.some((bot) => bot.id === pending.target.id));
       if (!hidden) setBotFormError("bots.unconfirmed");
       else if (pending.kind === "remove" || settled) setRemoveNotice("bots.unconfirmed");
+      // #404: a re-apply that may already have landed is never offered again; the draft stays, Save is the person's own choice.
+      if (pending.kind === "edit" && pending.again) {
+        const id = pending.target.id;
+        setBotForm((form) => (form?.mode === "edit" && form.id === id && form.again !== undefined ? { ...form, again: undefined } : form));
+      }
       if (settled) setBotPending(null);
       return;
     }
@@ -757,7 +764,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         setBotForm((form) => (form?.mode === "edit" && form.id === id ? { ...form, again: undefined } : form));
       }
     }
-    else if (pending.kind === "edit") setBotForm(null);
+    else if (pending.kind === "edit") {
+      setBotForm(null);
+      if (pending.again) setBotApplied(true); // #404: said through the always-mounted status below, as the form closes
+    }
   }, [botPending, bots, botsOutcome, savingBots, snapshotSeq, botsUnknownAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const writeBots = (next: Bot[], pending: Pending, base: Revision | null | undefined, onFail: (key: string) => void) => {
     // One bot write at a time: a second action must not replace the one being tracked (#393).
@@ -766,6 +776,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     // A busy or offline refusal says so; only a real failure says the save failed (#391).
     if (sent !== "sent") { onFail(sent === "busy" ? "tabs.reason.busy" : sent === "offline" ? "tabs.reason.offline" : "bots.save_failed"); return; }
     // Earlier bots notices on Home are out of date once a new write is under way; other Home errors stay.
+    setBotApplied(false);
     setRemoveNotice(null);
     setHomeError((now) => (now?.startsWith("bots.") ? null : now));
     setBotPending(pending);
@@ -983,6 +994,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       <p role="status" className={modelRefusedClosed ? "px-3 py-1 text-sm text-warn" : "sr-only"}>
         {modelRefusedClosed ? t("ai.error.model_not_offered") : ""}
       </p>
+      {/* Always mounted, so the text is announced when it appears (a region that appears already filled often is not). */}
+      <p role="status" className="sr-only" data-bot-applied>{botApplied ? t("settings.applied") : ""}</p>
       <SaveChatNotice notice={saveChat.notice} />
       <ImportChatNotice notice={importChat.notice} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">

@@ -360,3 +360,24 @@ it("#404: after a stale refusal the action waits for the snapshot that followed 
   expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull(); // one actionable notice at a time: Try again
   expect(nameBox()).toHaveValue("Books");
 });
+
+it("#404: a re-apply that turns unconfirmed is not offered again after the reconnect, and the draft stays", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "stale", snapshotSeq: 2 })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, snapshotSeq: 2 })} />); // the manager clears the outcome when the next write is sent
+  await user.click(within(dialog()).getByRole("button", { name: en["settings.apply_again"] }));
+  expect(saveBots).toHaveBeenCalledTimes(2);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true, snapshotSeq: 2 })} />);
+  // The link dropped before the answer, and the reconnect's snapshot has arrived: it only ends the wait, it proves nothing.
+  view.rerender(<ManagedDeck {...base({ saveBots, botsOutcome: "unknown", botsUnknownAt: 2, snapshotSeq: 3 })} />);
+  expect(await within(dialog()).findAllByText(en["bots.unconfirmed"])).not.toHaveLength(0);
+  expect(within(dialog()).queryByRole("button", { name: en["settings.apply_again"] })).toBeNull();
+  expect(nameBox()).toHaveValue("Books");
+  expect(saveBots).toHaveBeenCalledTimes(2);
+});

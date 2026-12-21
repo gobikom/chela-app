@@ -392,7 +392,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
             <Notice tone="warn" data-bot-again={again} className="flex-wrap"
               action={again === "offered" ? (
                 <Button ref={againButton} variant="secondary" size="sm" aria-describedby={`${id}-again`} aria-disabled={!againAbled || undefined}
-                  onClick={() => { if (againAbled) submit(); }}>{t(spinning ? "bots.saving" : "settings.apply_again")}</Button>
+                  onClick={() => { if (againAbled) submit(); }}>{t(spinning ? "settings.applying" : "settings.apply_again")}</Button>
               ) : undefined}>
               <span id={`${id}-again`}><BreakHints text={t(again === "offered" ? "bots.stale" : "bots.stale_gone")} /></span>
             </Notice>
