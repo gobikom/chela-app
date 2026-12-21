@@ -365,9 +365,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
           {!creating && <p className="text-xs text-muted"><BreakHints text={t("bots.identity_in_folder")} /></p>}
           {blocked !== null && !(lost && blocked === "tabs.reason.offline") && <p role="status" className="text-13 text-warn" data-bot-blocked><BreakHints text={t(blocked)} /></p>}
           <p role={shownError ? "alert" : "status"} className={shownError ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : saving ? t("bots.saving") : ""}</p>
-          {/* Always mounted, so a screen reader hears the change: assertive once per "failed", polite while reconnecting. */}
+          {/* Always mounted, so a screen reader hears the change: assertive once per "failed"; polite while reconnecting, with the same loss detail (the text only changes when the outage or its unconfirmed state does, so it is spoken once). */}
           <p role="alert" className="sr-only" data-bot-link-alert>{lost && link === "failed" ? <>{t("tabs.manager.failed")} <BreakHints text={t(lostBody)} /></> : ""}</p>
-          <p role="status" className="sr-only" data-bot-link-status>{reconnecting ? t("status.connecting") : recovered ? t("tabs.manager.ready") : ""}</p>
+          <p role="status" className="sr-only" data-bot-link-status>{reconnecting ? <>{t("status.connecting")} <BreakHints text={t(lostBody)} /></> : recovered ? t("tabs.manager.ready") : ""}</p>
           {lost && (
             <Notice tone="warn" data-bot-link-lost title={<BreakHints text={t("tabs.manager.failed")} />}
               action={<Button ref={retryButton} variant="secondary" size="sm" aria-describedby={`${id}-link-lost`}

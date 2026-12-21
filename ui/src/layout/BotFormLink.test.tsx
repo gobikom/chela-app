@@ -266,3 +266,37 @@ it("#416: a New write the host already accepted (only the snapshot is missing) i
   expect(within(dialog()).queryByText(en["bots.link_lost_unconfirmed"])).toBeNull();
   expect(within(lostNotice()!).getByText(en["bots.link_lost"])).toBeVisible();
 });
+
+const politeStatus = () => dialog().querySelector("[data-bot-link-status]");
+
+it("#416: an unanswered save while the link redials (closed → connecting → ready, never failed) announces the unconfirmed detail politely, and never re-sends", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  dropped(view, { saveBots });
+  const down = (link: "closed" | "connecting") => view.rerender(<ManagedDeck {...base({ saveBots, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, link, retry: vi.fn() })} />);
+  down("closed");
+  expect(politeStatus()).toHaveTextContent(`${en["status.connecting"]} ${en["bots.link_lost_unconfirmed"]}`);
+  expect(dialog().querySelector("[data-bot-link-alert]")).toHaveTextContent("");
+  down("connecting");
+  expect(politeStatus()).toHaveTextContent(`${en["status.connecting"]} ${en["bots.link_lost_unconfirmed"]}`);
+  view.rerender(<ManagedDeck {...base({ saveBots, connected: true, botsOutcome: "unknown", botsUnknownAt: 1, snapshotSeq: 2, link: "ready", retry: vi.fn() })} />);
+  expect(politeStatus()).toHaveTextContent(en["tabs.manager.ready"]);
+  expect(saveBots).toHaveBeenCalledTimes(1);
+});
+
+it("#416: a plain redial with nothing sent announces the link-lost detail politely", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, connected: false, link: "closed", retry: vi.fn() })} />);
+  expect(politeStatus()).toHaveTextContent(`${en["status.connecting"]} ${en["bots.link_lost"]}`);
+  expect(politeStatus()).not.toHaveTextContent(en["bots.link_lost_unconfirmed"]);
+  view.rerender(<ManagedDeck {...base({ saveBots, connected: true, link: "ready", retry: vi.fn() })} />);
+  expect(saveBots).not.toHaveBeenCalled();
+});
