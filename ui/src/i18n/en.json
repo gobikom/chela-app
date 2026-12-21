@@ -259,6 +259,7 @@
   "setup.failed.folder": "The work folder in the settings can’t be used: it is your home folder, a folder that holds it, or a system folder. Check the settings to choose a project folder.",
   "setup.failed.folder_shared": "The work folder in the settings can’t be used: other people who use this computer could change it or a folder above it. Check the settings to choose a folder only you can change, such as one inside your home folder.",
   "setup.failed.sandbox": "This chela is too old to keep its work inside your work folder, so chela app didn’t start it. Update chela, or check the settings to choose a newer one.",
+  "setup.failed.too_old": "This chela is too old for chela app. Update it, or choose Check settings to pick a newer one.",
   "setup.failed.approval": "chela can’t ask for your approval on this computer, so chela app didn’t start it. This is a security setting of the computer, not of chela app. Ask whoever looks after this computer for help.",
   "setup.failed.other": "Something went wrong while starting chela. Close this window and open chela app again. If it happens again, check the settings.",
   "setup.failed.sign_in": "chela couldn’t sign in to your AI service, so it didn’t start.",

@@ -247,6 +247,26 @@ fn fixed_sandbox_and_approval_refusals_keep_their_own_failure() {
 }
 
 #[test]
+fn a_too_old_chela_names_only_a_generic_failure() {
+    assert_eq!(failure_for_chela(Failure::Other, true), Failure::TooOld);
+    assert_eq!(failure_for_chela(Failure::Other, false), Failure::Other);
+    // A specific failure keeps its own text.
+    for specific in [
+        Failure::NotReady,
+        Failure::Sandbox,
+        Failure::SignIn,
+        Failure::Approval,
+    ] {
+        assert_eq!(failure_for_chela(specific, true), specific);
+    }
+    assert!(Failure::TooOld.settings_can_fix());
+    let s = status_from(Mode::Failed(Failure::TooOld, true), None, None, None);
+    assert_eq!(serde_json::to_value(&s).unwrap()["failure"], "too_old");
+    // Not runnable / missing is not "too old".
+    assert!(!configured_chela_too_old(Path::new("/nonexistent/chela")));
+}
+
+#[test]
 fn only_the_setup_window_on_the_bundled_origin_is_served() {
     let bundled = if cfg!(windows) {
         "http://tauri.localhost/index.html"

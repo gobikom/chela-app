@@ -596,6 +596,23 @@ describe("setup page: chela did not start", () => {
     expect(text("saved-text")).toMatch(/open chela app again/);
   });
 
+  it("says a too-old saved chela is too old and points to Check settings (#445)", async () => {
+    for (const lang of ["en", "th", "ja", "zh-Hans"] as const) {
+      mount(setupStatus({ mode: "failed", need: null, failure: "too_old", working_directory: "/home/u/w", language: lang }));
+      await flush();
+      expect(visible("view-failed")).toBe(true);
+      expect(text("failed-text")).toBe(SETUP.T[lang]?.["failed.too_old"]);
+      expect(text("failed-text")).not.toBe(SETUP.T[lang]?.["failed.other"]);
+    }
+    mount(setupStatus({ mode: "failed", need: null, failure: "too_old", working_directory: "/home/u/w" }));
+    await flush();
+    expect(text("failed-text")).toBe(
+      "This chela is too old for chela app. Update it, or choose Check settings to pick a newer one.",
+    );
+    expect(text("announce")).toContain(text("failed-text"));
+    expectNoRaw();
+  });
+
   it("keeps the unconfirmed-stop warning in the failed, settings and saved views", async () => {
     mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
       setup_save: () => "reopen",

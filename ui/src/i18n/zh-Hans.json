@@ -259,6 +259,7 @@
   "setup.failed.folder": "设置中的工作文件夹无法使用：它是您的个人文件夹、包含个人文件夹的文件夹，或系统文件夹。请检查设置并选择一个项目文件夹。",
   "setup.failed.folder_shared": "设置中的工作文件夹无法使用：使用这台电脑的其他人可能会更改它或它上层的文件夹。请检查设置并选择只有您能更改的文件夹，例如个人文件夹内的某个文件夹。",
   "setup.failed.sandbox": "这个 chela 版本太旧，无法把工作限制在您的工作文件夹内，所以 chela 应用没有启动它。请更新 chela，或检查设置并选择较新的版本。",
+  "setup.failed.too_old": "这个 chela 版本对 chela 应用来说太旧。请更新它，或选择“检查设置”来选用较新的版本。",
   "setup.failed.approval": "chela 无法在这台电脑上向您请求批准，所以 chela 应用没有启动它。这是电脑的安全设置，不是 chela 应用的设置。请向负责维护这台电脑的人求助。",
   "setup.failed.other": "启动 chela 时出了问题。请关闭此窗口，然后重新打开 chela 应用。如果再次发生，请检查设置。",
   "setup.failed.sign_in": "chela 无法登录您的 AI 服务，所以没有启动。",

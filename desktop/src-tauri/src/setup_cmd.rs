@@ -82,6 +82,9 @@ pub(crate) enum Failure {
     /// app does not guess which service: the page lists the sign-ins chela offers
     /// ([`SignInHelp`]), then the API-key / settings option, so the settings can help.
     SignIn,
+    /// The chela in the settings is older than the supported range (`inspect_chela`), found after
+    /// the launch failed with no more specific reason. Check settings can choose a newer one.
+    TooOld,
     Other,
 }
 
@@ -387,6 +390,22 @@ pub(crate) fn failure_for(why: &str) -> Failure {
     }
 }
 
+/// A generic failure becomes `TooOld` when the configured chela is too old; any specific one stays.
+pub(crate) fn failure_for_chela(failure: Failure, too_old: bool) -> Failure {
+    if too_old && failure == Failure::Other {
+        Failure::TooOld
+    } else {
+        failure
+    }
+}
+
+/// Whether the configured chela (an absolute path) is older than the supported range. Blocking:
+/// it runs `chela --version` (bounded by [`VERSION_WAIT`]). Only the yes/no leaves; the version
+/// is never logged (#21).
+pub(crate) fn configured_chela_too_old(chela: &Path) -> bool {
+    check_chela(chela, VERSION_WAIT) == ChelaStatus::TooOld
+}
+
 /// A launch `prepare` error the form can fix: only the bridge's fixed folder refusals.
 pub(crate) fn refused_launch(msg: &str) -> Option<Failure> {
     if msg == folder::LAUNCH_FOLDER_REFUSED {
@@ -434,8 +453,16 @@ pub(crate) fn needed(handle: &AppHandle, need: Need) {
 /// chela did not start (main thread). Set before the stop wait, so the page is already plain.
 /// `editable`: the launch read `config.json`, so changing it can help.
 /// `sign_in`: the options [`sign_in_help`] found, shown only with [`Failure::SignIn`].
-pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool, sign_in: Option<SignInHelp>) {
-    let failure = failure_for(why);
+/// `too_old`: the configured chela is older than the supported range ([`configured_chela_too_old`]);
+/// it names an otherwise generic failure and never overrides a specific one.
+pub(crate) fn failed(
+    handle: &AppHandle,
+    why: &str,
+    editable: bool,
+    sign_in: Option<SignInHelp>,
+    too_old: bool,
+) {
+    let failure = failure_for_chela(failure_for(why), too_old);
     let sign_in = sign_in.filter(|_| failure == Failure::SignIn);
     open_failed(handle, failure, editable, sign_in);
 }

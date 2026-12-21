@@ -587,6 +587,7 @@ pub(crate) fn start_bridge(handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let ready = observe(worker).await;
         let failed = ready.as_ref().err().map(|e| diag::scrub(e));
+        let mut too_old = false;
         let sign_in = match &ready {
             Err(why) if reason_code(why) == "sign_in_required" => {
                 // Blocking (a bounded `chela --version` for Grok): off the async workers.
@@ -594,12 +595,22 @@ pub(crate) fn start_bridge(handle: AppHandle) {
                     .await
                     .ok()
             }
+            Err(why) if setup_cmd::failure_for(why) == setup_cmd::Failure::Other => {
+                // A generic failure: a saved chela that is too old is the likely cause. Blocking
+                // (a bounded `chela --version`): off the async workers. Only a yes/no is kept.
+                too_old = tauri::async_runtime::spawn_blocking(move || {
+                    setup_cmd::configured_chela_too_old(&chela)
+                })
+                .await
+                .unwrap_or(false);
+                None
+            }
             _ => None,
         };
         post_held("CHELA_APP_SMOKE_HOLD_READY", move || {
             let h = handle.clone();
             if handle
-                .run_on_main_thread(move || on_ready(&h, ready, sign_in))
+                .run_on_main_thread(move || on_ready(&h, ready, sign_in, too_old))
                 .is_err()
             {
                 let why = failed.map(|f| format!(": {f}")).unwrap_or_default();
@@ -631,11 +642,13 @@ async fn observe<T>(
 
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
 /// `sign_in`: the help for a `sign_in_required` failure ([`setup_cmd::sign_in_help`]).
+/// `too_old`: the configured chela is too old (a generic failure then says so).
 #[allow(clippy::result_large_err)] // Keep the refused startup owned by the admission path.
 fn on_ready(
     handle: &AppHandle,
     ready: Result<TaskReady, String>,
     sign_in: Option<setup_cmd::SignInHelp>,
+    too_old: bool,
 ) {
     let life = life(handle);
     let ready = match ready {
@@ -2365,6 +2378,23 @@ mod tests {
                 Some(ThemeChange::Background(color))
             );
         }
+    }
+
+    #[test]
+    fn a_missing_setup_window_config_fails_with_fixed_text() {
+        use tauri::utils::config::WindowConfig;
+        let named = |label: &str| WindowConfig {
+            label: label.into(),
+            ..Default::default()
+        };
+        let err = setup_window_config(&[named("chat"), named("Setup")]).unwrap_err();
+        assert_eq!(err.to_string(), SETUP_WINDOW_MISSING);
+        assert_eq!(
+            setup_window_config(&[]).unwrap_err().to_string(),
+            SETUP_WINDOW_MISSING
+        );
+        let found = setup_window_config(&[named("chat"), named("setup")]).unwrap();
+        assert_eq!(found.label, "setup");
     }
 
     #[test]
