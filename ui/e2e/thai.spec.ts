@@ -420,6 +420,42 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     }
   });
 
+  // #404: the stale Notice and its action, and the "can no longer apply" line, wrap in Thai and never clip. Waits are on frames and locators.
+  test("TH: stale notice with Apply my change again (Settings and the bot form)", async ({ page }) => {
+    await thai(page);
+    const BOT = { id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null };
+    const bridge = await installFakeBridge(page, { models: MODELS, savedPreferences: true, theme: "dark", savedBots: [BOT] });
+    await page.goto(MANAGED_ROUTE);
+    // The bot form first (Home): another change landed elsewhere, so the save is refused stale and the form stays open.
+    await page.locator(`[data-bot="${BOT.id}"] [data-bot-menu]`).click();
+    await page.getByRole("menuitem").first().click();
+    const form = page.getByRole("dialog");
+    await form.locator('[data-field="name"]').fill("Books");
+    bridge.changeElsewhere.bots([{ ...BOT, model: MODELS[1]!.id }]);
+    await form.locator('button[type="submit"]').click();
+    await expect.poll(() => bridge.managed.filter((c) => c.type === "bots").length).toBe(1);
+    await expect(form.locator('[data-bot-again="offered"] button')).toBeVisible();
+    await check(page, "bot-apply-again");
+    await form.locator('[data-bot-again="offered"] button').click();
+    await expect(form).toBeHidden();
+    // Settings.
+    await page.locator('[data-rail="settings"]').click();
+    await page.getByRole("tab", { name: "ภาษาและการแสดงผล", exact: true }).click();
+    bridge.changeElsewhere.preferences({ theme: "light" });
+    await page.locator('label:has(input[type=radio][value="l"])').click();
+    await expect.poll(() => bridge.preferenceResults).toEqual(["stale"]);
+    const notice = page.locator('[data-notice] button');
+    await expect(notice).toBeVisible();
+    await check(page, "settings-apply-again");
+    bridge.changeElsewhere.preferences({ text_size: "s" });
+    await expect(notice).not.toHaveAttribute("aria-disabled");
+    await notice.click();
+    await expect.poll(() => bridge.preferenceResults).toEqual(["stale", "stale"]);
+    await expect(page.locator("[data-notice]")).toBeVisible();
+    await expect(notice).toHaveCount(0);
+    await check(page, "settings-apply-gone");
+  });
+
   test("TH: the ⌘K palette", async ({ page }) => {
     await thai(page);
     const bridge = await installFakeBridge(page, { models: MODELS });
