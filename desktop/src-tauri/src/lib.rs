@@ -15,6 +15,7 @@ mod notify;
 mod picker;
 mod preferences;
 mod prefs_notice;
+mod profile_lock;
 mod quit;
 #[cfg(target_os = "linux")]
 mod quit_notice;
@@ -36,6 +37,34 @@ fn stop_for_exit(handle: &tauri::AppHandle) {
 #[cfg(not(target_os = "linux"))]
 use run::stop as stop_for_exit;
 
+/// `false`: another app holds this profile, so this launch must end (#408). The fixed line has no
+/// path or value. The lock lives in app state until the process ends.
+fn take_profile_lock(app: &tauri::App) -> bool {
+    let Ok(dir) = app.path().app_config_dir() else {
+        return true;
+    };
+    match profile_lock::acquire(&dir) {
+        profile_lock::Acquired::Held(lock) => {
+            app.manage(lock);
+            true
+        }
+        profile_lock::Acquired::Busy => {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let _delivery = stop_log::report_until(
+                "chela-app: another chela-app is already using this profile; this launch exits\n",
+                Some(deadline),
+            );
+            false
+        }
+        profile_lock::Acquired::Unavailable => {
+            stop_log::warning(
+                "chela-app: could not lock the profile; starting without it\n".into(),
+            );
+            true
+        }
+    }
+}
+
 pub fn run() {
     // A failed init never exits: in a GUI launch stderr is invisible. The reason is kept in
     // app state and shown on the setup page; the bridge does not start without the redactor.
@@ -50,7 +79,13 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.manage(quit_notice.clone());
+    // The single-instance plugin must be registered first: a second launch hands over to the
+    // running app and exits before anything else is set up (#408). The callback ignores the
+    // other launch's arguments and folder.
     let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            run::focus_existing(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(run::Diag(init_err))
         .manage(bridge)
@@ -80,6 +115,14 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            // First thing, before a window exists or anything can write the profile (config.json,
+            // preferences.json and their rewrites all come later): one running app per profile.
+            if !take_profile_lock(app) {
+                // No `cleanup_before_exit` here: the plugin's cleanup removes its lock (the macOS
+                // socket file), which may belong to the instance that is running. Nothing else
+                // is open yet: no window, no profile write.
+                std::process::exit(0);
+            }
             // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
             run::build_setup_window(&handle)?;
             let init_err = handle.state::<run::Diag>().0.clone();

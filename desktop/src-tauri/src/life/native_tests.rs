@@ -49,7 +49,7 @@ while IFS= read -r _command; do :; done
         life.activate(|start| {
             server
                 .attach(first_id.value(), true, start, ready)
-                .map_err(|refused| (refused.startup, refused.error.to_string()))
+                .map_err(|refused| Box::new((refused.startup, refused.error.to_string())))
         }),
         Activated::Published
     ));
@@ -65,7 +65,7 @@ while IFS= read -r _command; do :; done
         life.activate_task(second_id, |start| {
             server
                 .attach(second_id.value(), false, start, ready)
-                .map_err(|refused| (refused.startup, refused.error.to_string()))
+                .map_err(|refused| Box::new((refused.startup, refused.error.to_string())))
         }),
         Activated::Published
     ));

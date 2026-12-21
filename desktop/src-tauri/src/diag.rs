@@ -59,11 +59,23 @@ impl Visit for Message {
 
 struct Redacted;
 
+/// Events of the single-instance plugin and its D-Bus client never reach stderr: they quote raw
+/// bus errors, which can carry a session-bus address or path (rule #21, #408). Only these
+/// targets are dropped; the bridge's events keep their redacted path.
+fn quiet_target(target: &str) -> bool {
+    ["tauri_plugin_single_instance", "zbus"]
+        .iter()
+        .any(|quiet| target == *quiet || target.starts_with(&format!("{quiet}::")))
+}
+
 impl<S: Subscriber> Layer<S> for Redacted {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let meta = event.metadata();
+        if quiet_target(meta.target()) {
+            return;
+        }
         let mut m = Message(String::new());
         event.record(&mut m);
-        let meta = event.metadata();
         let line = format!(
             "chela-app: {} {}: {}\n",
             meta.level(),
@@ -225,6 +237,21 @@ impl Notice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_instance_and_dbus_events_are_dropped_by_target() {
+        for quiet in [
+            "tauri_plugin_single_instance",
+            "tauri_plugin_single_instance::platform_impl::linux",
+            "zbus",
+            "zbus::connection",
+        ] {
+            assert!(quiet_target(quiet), "{quiet}");
+        }
+        for loud in ["chela_bridge::app", "chela_app_lib::run", "zbusx", ""] {
+            assert!(!quiet_target(loud), "{loud}");
+        }
+    }
     use crate::setup_cmd::Stamp;
 
     #[test]

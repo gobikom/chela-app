@@ -104,6 +104,10 @@ pub enum Activated<S> {
     Refused(S, String),
 }
 
+/// An activation refusal: the startup to stop and the reason. Boxed so the `Err` of every
+/// activation closure stays small (`clippy::result_large_err`) while the startup stays owned.
+pub type Refusal<S> = Box<(S, String)>;
+
 pub struct Life<S, R, O = ()> {
     state: Mutex<State<S, R, O>>,
     observe: fn(&S) -> O,
@@ -142,7 +146,7 @@ impl<S, R, O> State<S, R, O> {
     fn activate_task(
         &mut self,
         id: TaskId,
-        activate: impl FnOnce(S) -> Result<R, (S, String)>,
+        activate: impl FnOnce(S) -> Result<R, Refusal<S>>,
     ) -> Activated<S> {
         self.tasks
             .transition(id, |phase| match phase {
@@ -151,7 +155,10 @@ impl<S, R, O> State<S, R, O> {
                         Some(Phase::Running { r, shown: false }),
                         Activated::Published,
                     ),
-                    Err((startup, why)) => (None, Activated::Refused(startup, why)),
+                    Err(refusal) => {
+                        let (startup, why) = *refusal;
+                        (None, Activated::Refused(startup, why))
+                    }
                 },
                 running => (Some(running), Activated::Late),
             })
@@ -224,7 +231,7 @@ impl<S, R, O> Life<S, R, O> {
     }
 
     /// Starting -> Running via `activate` (under the lock, only while starting); a refusal ends.
-    pub fn activate(&self, activate: impl FnOnce(S) -> Result<R, (S, String)>) -> Activated<S> {
+    pub fn activate(&self, activate: impl FnOnce(S) -> Result<R, Refusal<S>>) -> Activated<S> {
         let mut state = self.lock();
         let Initial::Installed(id) = state.initial else {
             return Activated::Late;
@@ -273,7 +280,7 @@ impl<S, R, O> Life<S, R, O> {
     pub(crate) fn activate_task(
         &self,
         id: TaskId,
-        activate: impl FnOnce(S) -> Result<R, (S, String)>,
+        activate: impl FnOnce(S) -> Result<R, Refusal<S>>,
     ) -> Activated<S> {
         let mut state = self.lock();
         let outcome = state.activate_task(id, activate);
@@ -580,7 +587,10 @@ mod tests {
             };
             if refusal {
                 assert_eq!(
-                    life.activate_task(second, |startup| Err((startup, "refused".into()))),
+                    life.activate_task(second, |startup| Err(Box::new((
+                        startup,
+                        "refused".into()
+                    )))),
                     Activated::Refused("second", "refused".into())
                 );
             } else {
@@ -723,7 +733,7 @@ mod tests {
         let (a, a_exit) = admit(7);
         let (b, b_exit) = admit(8);
         assert!(matches!(
-            life.activate_task(b, |startup| Err((startup, "refused".into()))),
+            life.activate_task(b, |startup| Err(Box::new((startup, "refused".into())))),
             Activated::Refused(owner, _) if Rc::ptr_eq(&owner, &b_exit)
         ));
         life.note_uncertain(b);
@@ -1041,7 +1051,7 @@ mod tests {
     fn a_refused_activation_ends_and_hands_the_startup_back() {
         let l = started();
         assert_eq!(
-            l.activate(|s| Err((s, "refused".into()))),
+            l.activate(|s| Err(Box::new((s, "refused".into())))),
             Activated::Refused("startup", "refused".into())
         );
         assert_eq!(l.end(), Stop::Nothing);
