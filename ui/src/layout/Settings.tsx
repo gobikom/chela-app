@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 // Named import: only the version string is bundled, not the rest of package.json.
 import { version } from "../../package.json";
@@ -11,7 +11,8 @@ import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
 import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
 import { LanguageSwitch } from "./LanguageSwitch";
-import { TAB_OF, usePreferences, type Control } from "./preferences";
+import { useFocusFallback } from "./focus-fallback";
+import { noticesFor, TAB_OF, usePreferences, type Control } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
 import { CARD, NOTE, Page } from "./screen";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
@@ -105,7 +106,6 @@ export function Settings() {
   const textSizeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
   const againButton = useRef<HTMLButtonElement>(null);
-  const goneNotice = useRef<HTMLElement>(null);
   const staleBody = useId();
   const { settingsTab, setSettingsTab } = useSection();
   const diagnostics = useContext(SetupCheckContext);
@@ -119,53 +119,48 @@ export function Settings() {
     ...(showSetup ? [{ id: "setup" as const, label: t("settings.tab.setup") }] : []),
     { id: "about", label: t("settings.tab.about") },
   ];
-  const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
-  const failedHere = failed
-    && (preferences?.notSavedControls === undefined || preferences.notSavedControls.length === 0 || preferences.notSavedControls.some((control) => TAB_OF[control] === active));
-  // #404: a stale refusal kept what the person changed; one explicit action per tab applies it again over the latest settings.
-  const here = (list: readonly Control[] | undefined) => (list ?? []).filter((control) => TAB_OF[control] === active);
-  const offeredHere = here(preferences?.offered);
-  const goneHere = here(preferences?.gone);
-  const appliedHere = here(preferences?.applied);
-  const applyingHere = here(preferences?.applying).length > 0;
-  const staleNotice = preferences?.available === true && offeredHere.length > 0;
-  const showGone = preferences?.available === true && goneHere.length > 0;
-  const showApplied = preferences?.available === true && !showGone && !staleNotice && appliedHere.length > 0;
-  // A refused re-apply (gone) hides only its own controls: others on this tab that were offered again keep their one action.
-  // The first applied (③) or refused-again (④) control of this tab takes focus when the button the person pressed has gone.
-  const focusKey = `${appliedHere.join()}|${goneHere.join()}`;
-  const handled = useRef("");
-  useLayoutEffect(() => {
-    if (focusKey === "|") { handled.current = ""; return; } // the next success of the same control must restore focus again
-    if (handled.current === focusKey) return;
-    handled.current = focusKey;
-    const lost = document.activeElement === null || document.activeElement === document.body || document.activeElement === againButton.current;
-    if (!lost) return;
-    if (goneHere.length > 0) goneNotice.current?.focus();
-    else controlTarget(Object.keys(TAB_OF).find((control) => appliedHere.includes(control as Control)) as Control)?.focus();
-  }, [focusKey, goneHere.length, appliedHere]);
-  const statusText = preferences?.available !== true || !failed && !(preferences.gone?.length || preferences.offered?.length || preferences.applied?.length) ? ""
-    : (preferences.gone?.length ?? 0) > 0 ? t("settings.stale_gone")
-    : (preferences.applying?.length ?? 0) > 0 ? t("settings.applying")
-    : (preferences.offered?.length ?? 0) > 0 && !preferences.notSavedUnconfirmed ? t("settings.stale")
-    : failed ? t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved")
-    : t("settings.applied");
-  const quiet = (staleNotice || showGone || showApplied) && preferences?.notSavedUnconfirmed !== true;
+  // #404: every notice about saved settings comes from one derived list (`noticesFor`), each scoped to its own controls. This tab
+  // shows only its own; the one live region announces them all, wherever the person is (a failure is never silent).
+  const available = preferences?.available === true;
+  const mine = available && preferences ? noticesFor(preferences, active === "ai" || active === "safety" || active === "display" ? active : "all") : [];
+  const everyone = available && preferences ? noticesFor(preferences, "all") : [];
+  // On a tab that is not a settings tab (About, Setup) only notices not tied to a control show.
+  const here = active === "ai" || active === "safety" || active === "display" ? mine : mine.filter((notice) => notice.controls.length === 0);
+  const offeredHere = (here.find((notice) => notice.kind === "offered")?.controls ?? []);
+  const applyingHere = here.find((notice) => notice.kind === "offered")?.busy === true;
+  const plainHere = here.filter((notice) => notice.kind === "unconfirmed" || notice.kind === "failed");
+  const plainAll = everyone.filter((notice) => notice.kind === "unconfirmed" || notice.kind === "failed");
+  // The line itself is the live region when nothing else is announced; otherwise the region is screen-reader only and the lines are plain text.
+  const inline = plainHere.length > 0 && plainHere.length === plainAll.length && plainAll.length === everyone.length;
+  const statusText = everyone.map((notice) => t(notice.kind === "offered" && notice.busy ? "settings.applying" : notice.key)).join(" ");
+  const noticeBox = useRef<HTMLDivElement>(null);
+  const status = useRef<HTMLParagraphElement>(null);
+  // The one focus rule: when the retry action that held focus goes away, focus goes to the control that was just saved, else to the status.
+  useFocusFallback(noticeBox, status, () => {
+    const saved = (preferences?.applied ?? []).filter((control) => TAB_OF[control] === active);
+    const first = (Object.keys(TAB_OF) as Control[]).find((control) => saved.includes(control));
+    return first ? controlTarget(first) : null;
+  });
   return (
     <Page title={t("settings.title")} heading={heading}>
       <PageTabs group="settings" label={t("settings.title")} tabs={tabs} active={active} onChange={setSettingsTab} focusPanel={active === "setup"}>
-        {showGone && <Notice ref={goneNotice} tabIndex={-1} tone="warn" className="flex-wrap">{t("settings.stale_gone")}</Notice>}
-        {staleNotice ? (
-          <Notice tone="warn" className="flex-wrap" action={
-            <Button ref={againButton} variant="secondary" size="sm" aria-describedby={staleBody}
-              aria-disabled={!preferences?.canApplyAgain || applyingHere || undefined}
-              onClick={() => { if (preferences?.canApplyAgain && !applyingHere) preferences.applyAgain?.(offeredHere); }}>
-              {t(applyingHere ? "settings.applying" : "settings.apply_again")}
-            </Button>
-          }><span id={staleBody}>{t("settings.stale")}</span></Notice>
-        ) : showApplied ? (
-          <p className="m-0 flex items-center gap-1.5 text-13 text-muted"><span aria-hidden="true"><Icon name="check" size={14} /></span>{t("settings.applied")}</p>
-        ) : null}
+        <div ref={noticeBox} className="contents">
+          {here.map((notice) => notice.kind === "gone" ? (
+            <Notice key="gone" tone="warn" className="flex-wrap">{t(notice.key)}</Notice>
+          ) : notice.kind === "offered" ? (
+            <Notice key="offered" tone="warn" className="flex-wrap" action={
+              <Button ref={againButton} variant="secondary" size="sm" aria-describedby={staleBody}
+                aria-disabled={!preferences?.canApplyAgain || applyingHere || undefined}
+                onClick={() => { if (preferences?.canApplyAgain && !applyingHere) preferences.applyAgain?.(offeredHere); }}>
+                {t(applyingHere ? "settings.applying" : "settings.apply_again")}
+              </Button>
+            }><span id={staleBody}>{t(notice.key)}</span></Notice>
+          ) : notice.kind === "applied" ? (
+            <p key="applied" className="m-0 flex items-center gap-1.5 text-13 text-muted"><span aria-hidden="true"><Icon name="check" size={14} /></span>{t(notice.key)}</p>
+          ) : inline ? null : (
+            <p key={notice.kind} className="m-0 text-sm text-warn">{t(notice.key)}</p>
+          ))}
+        </div>
         {active === "ai" && <AiServices />}
         {settingsTab === "safety" && (
           <div>
@@ -213,7 +208,7 @@ export function Settings() {
         // Always in the page once saving exists, so a screen reader announces the text when it appears. The text is there on every tab
         // (so a failure is announced once, wherever the person is, and never silent), but shown only on the tab of the control that
         // failed (#427); the Home strip still covers every other screen.
-        <p role="status" className={failedHere && !quiet ? "text-sm text-warn" : "sr-only"}>{statusText}</p>
+        <p ref={status} tabIndex={-1} role="status" className={inline ? "text-sm text-warn" : "sr-only"}>{inline ? plainHere.map((notice) => t(notice.key)).join(" ") : statusText}</p>
       )}
     </Page>
   );

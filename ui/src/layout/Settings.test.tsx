@@ -548,3 +548,21 @@ it("#427: a save with no changed control (Welcome skip) whose result is lost sti
     expect(screen.getByText(en["settings.unconfirmed"]), name).not.toHaveClass("sr-only");
   }
 });
+
+it("#404: one tab's refusal never shows on another, and a lost result on one tab does not hide a refusal on a different one", async () => {
+  const { PreferencesContext } = await import("./preferences");
+  const api = { theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true, notSavedSettings: true, notSavedModel: false, notSavedStale: true, modelGone: false, firstRun: false, markSeen: () => {}, replaying: false, replay: () => {}, opener: null,
+    failedControls: ["sandbox"], gone: ["sandbox"], notSavedUnconfirmed: true, unconfirmedControls: ["theme"], notSavedControls: ["sandbox", "theme"] } as const;
+  render(<PreferencesContext.Provider value={api as never}><AppShell><Settings /></AppShell></PreferencesContext.Provider>);
+  const status = () => screen.getAllByRole("status").find((el) => el.textContent?.includes(en["settings.unconfirmed"]))!;
+  await tab("Safety");
+  expect(screen.getByText(en["settings.stale_gone"], { selector: "[data-notice] *" })).toBeVisible();
+  expect(screen.queryByText(en["settings.unconfirmed"], { selector: "p:not(.sr-only)" })).toBeNull();
+  await tab("Language & display");
+  expect(screen.getByText(en["settings.unconfirmed"], { selector: "p:not(.sr-only)" })).toBeVisible();
+  expect(document.querySelector("[data-notice]")).toBeNull(); // the Safety refusal is not shown here
+  expect(status().textContent).toContain(en["settings.stale_gone"]); // but it is announced, once, by the one live region
+  await tab("AI services");
+  expect(document.querySelector("[data-notice]")).toBeNull();
+  expect(screen.queryByText(en["settings.unconfirmed"], { selector: "p:not(.sr-only)" })).toBeNull();
+});

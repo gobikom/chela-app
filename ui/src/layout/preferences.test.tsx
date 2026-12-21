@@ -889,8 +889,10 @@ it("I3: a queued edit that fails offline after the link dropped does not replace
   await u.click(screen.getByRole("radio", { name: "Large" })); // waits behind the first save
   expect(saves(management)).toHaveLength(1);
   act(() => management.close()); // the link drops before the first result
-  expect(screen.getByText(en["settings.unconfirmed"])).toBeVisible();
-  expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
+  // Independent notices (#404): the lost one is always said, and the queued edit that really was not saved is said beside it.
+  const line = screen.getByText(en["settings.unconfirmed"], { exact: false });
+  expect(line).toBeVisible();
+  expect(line).toHaveTextContent(en["settings.not_saved"]);
   expect(screen.getByRole("radio", { name: "Medium" })).toBeChecked(); // the queued edit itself is undone
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // the lost one waits for the host's word
 });
@@ -1295,6 +1297,9 @@ it("#404: an accepted save on one tab keeps the offer on another tab", async () 
   expect(applyButton()).toBeInTheDocument();
 });
 
+/** The status region that takes focus when a retry action goes away (the Settings page's own, or the strip's). */
+const onStatus = () => document.activeElement?.matches('p[role="status"][tabindex="-1"]') === true;
+
 it("#404: a model retry still waiting behind another write is forgotten when the catalog drops the model, so nothing stays Applying", async () => {
   const { management } = setup();
   await go("Settings");
@@ -1312,6 +1317,12 @@ it("#404: a model retry still waiting behind another write is forgotten when the
   expect(screen.queryByRole("button", { name: en["settings.applying"] })).toBeNull();
   expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
   expect(screen.getByText(en["ai.saved_model_gone"])).toBeInTheDocument();
+  expect(onStatus()).toBe(true); // the action that held focus was withdrawn: focus goes to the status, not the body
+  // The blocking write settles: nothing is left to send, so no extra write goes out from the emptied queue.
+  expect(saves(management)).toHaveLength(2);
+  result(management, "accepted");
+  act(() => management.frame(frameOf({ ...NONE, theme: "light" }, "0000000000000003", [CLAUDE])));
+  expect(saves(management)).toHaveLength(2);
 });
 
 it("#404: a control whose re-apply was refused stays gone while another control offered again keeps its action, on the same tab", async () => {
@@ -1354,3 +1365,23 @@ it("#404: a second successful retry of the same control restores focus again", a
   await round("Small", ["0000000000000004", "0000000000000005"], "l", "s");
   expect(screen.getByRole("radio", { name: "Small" })).toHaveFocus();
 });
+
+for (const [name, disposition, expected] of [["refused stale again (gone)", "stale", "stale_gone"], ["result lost (unknown)", "unknown", "unconfirmed"]] as const) {
+  it(`#404: when the focused Apply action goes away because it was ${name}, focus moves to the status, not the body`, async () => {
+    const { management } = setup({ ...NONE, theme: "dark", text_size: "m" });
+    management.manual = true;
+    await go("Settings");
+    await tab("Language & display");
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("radio", { name: "Large" }));
+    result(management, "stale");
+    act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, R2)));
+    await u.click(applyButton());
+    expect(screen.getByRole("button", { name: en["settings.applying"] })).toHaveFocus();
+    result(management, disposition);
+    act(() => management.frame(frameOf({ ...NONE, theme: "dark", text_size: "m" }, "0000000000000003")));
+    expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
+    expect(onStatus()).toBe(true);
+    expect(document.activeElement).toHaveTextContent(en[`settings.${expected}`]);
+  });
+}

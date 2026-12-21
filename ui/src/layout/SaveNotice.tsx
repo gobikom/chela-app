@@ -1,7 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useSection } from "./AppShell";
-import { usePreferences } from "./preferences";
+import { useFocusFallback } from "./focus-fallback";
+import { noticesFor, usePreferences } from "./preferences";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 
@@ -16,54 +17,40 @@ export function PreferenceSaveNotice() {
   const preferences = usePreferences();
   const { section } = useSection();
   const bodyId = useId();
-  const failed = preferences?.available === true && (preferences.notSavedSettings || preferences.notSavedModel || preferences.notSavedUnconfirmed === true);
   const inSettings = section === "settings";
+  // #404: one derived list of notices, each scoped to its own controls. The strip is not per tab, so it takes the whole list.
+  const notices = preferences?.available === true ? noticesFor(preferences, "all") : [];
+  const failed = notices.some((notice) => notice.kind === "unconfirmed" || notice.kind === "failed");
   // True once a settings save failure was on screen in Settings (its page-level line announces it); cleared when nothing failed.
   const announcedInSettings = useRef(false);
-  const settingsFailed = failed;
   useEffect(() => {
     if (!failed) announcedInSettings.current = false;
-    else if (inSettings && settingsFailed) announcedInSettings.current = true;
-  }, [failed, inSettings, settingsFailed]);
-  const appliedKey = (preferences?.applied ?? []).join();
-  const goneKey = (preferences?.gone ?? []).join();
-  const againButton = useRef<HTMLButtonElement>(null);
+    else if (inSettings) announcedInSettings.current = true;
+  }, [failed, inSettings]);
+  const box = useRef<HTMLDivElement>(null);
   const region = useRef<HTMLParagraphElement>(null);
-  // True while the action holds focus. Removing the focused button fires no focusin, so it stays true until the effect below has used it.
-  const hadFocus = useRef(false);
-  useEffect(() => {
-    const track = (event: FocusEvent) => { hadFocus.current = againButton.current !== null && event.target === againButton.current; };
-    document.addEventListener("focusin", track);
-    return () => document.removeEventListener("focusin", track);
-  }, []);
-  // The action that was focused went away (applied, or can no longer apply): focus moves to the strip's own status, which is
-  // focusable for this (tabIndex -1) and reads the result, so it never falls back to the page body (#404).
-  useLayoutEffect(() => {
-    if (!hadFocus.current || againButton.current !== null) return;
-    hadFocus.current = false;
-    if (document.activeElement === null || document.activeElement === document.body) region.current?.focus();
-  }, [appliedKey, goneKey]);
+  // The one focus rule: the action that held focus went away (applied, refused, lost, withdrawn): focus goes to the strip's status.
+  useFocusFallback(box, region);
   if (!preferences?.available) return null;
-  // #404: a stale refusal kept the change. Outside Settings one action applies every offered control again (the strip is not per tab).
-  // A refused re-apply (`gone`) is said for those controls only; controls still offered keep their one action.
-  const offered = preferences.offered ?? [];
-  const gone = (preferences.gone ?? []).length > 0;
-  const applying = (preferences.applying ?? []).length > 0;
-  const canAct = offered.length > 0 && !preferences.notSavedUnconfirmed;
-  const show = (failed || offered.length > 0 || gone) && !inSettings;
-  const message = gone ? t("settings.stale_gone") : canAct ? t("settings.stale") : t(preferences.notSavedUnconfirmed ? "settings.unconfirmed" : preferences.notSavedStale ? "settings.stale" : "settings.not_saved");
-  const justApplied = !show && !inSettings && (preferences.applied ?? []).length > 0;
+  const visible = notices.filter((notice) => notice.kind !== "applied");
+  const show = visible.length > 0 && !inSettings;
+  const offered = visible.find((notice) => notice.kind === "offered");
+  const applying = offered?.busy === true;
+  const text = (notice: (typeof notices)[number]) => t(notice.kind === "offered" && notice.busy ? "settings.applying" : notice.key);
+  const message = visible.map(text).join(" ");
+  const justApplied = !show && !inSettings && notices.some((notice) => notice.kind === "applied");
   return (<>
     <p ref={region} tabIndex={-1} role="status" className="sr-only">{show && !announcedInSettings.current ? message : justApplied ? t("settings.applied") : ""}</p>
-    {show && gone && <Notice as="p" shape="strip">{t("settings.stale_gone")}</Notice>}
-    {show && (canAct ? (
-      <Notice shape="strip" className="flex-wrap" action={
-        <Button ref={againButton} variant="secondary" size="sm" aria-describedby={bodyId}
-          aria-disabled={!preferences.canApplyAgain || applying || undefined}
-          onClick={() => { if (preferences.canApplyAgain && !applying) preferences.applyAgain?.(offered); }}>
-          {t(applying ? "settings.applying" : "settings.apply_again")}
-        </Button>
-      }><span id={bodyId}>{gone ? t("settings.stale") : message}</span></Notice>
-    ) : !gone && <Notice as="p" shape="strip">{message}</Notice>)}
+    <div ref={box} className="contents">
+      {show && visible.map((notice) => notice.kind === "offered" ? (
+        <Notice key="offered" shape="strip" className="flex-wrap" action={
+          <Button variant="secondary" size="sm" aria-describedby={bodyId}
+            aria-disabled={!preferences.canApplyAgain || applying || undefined}
+            onClick={() => { if (preferences.canApplyAgain && !applying) preferences.applyAgain?.(notice.controls); }}>
+            {t(applying ? "settings.applying" : "settings.apply_again")}
+          </Button>
+        }><span id={bodyId}>{t(notice.key)}</span></Notice>
+      ) : <Notice key={notice.kind} as="p" shape="strip">{t(notice.key)}</Notice>)}
+    </div>
   </>);
 }

@@ -44,6 +44,10 @@ type Api = {
    * notice only on the tab of one of them (#427). Empty (or absent): the notice shows on every tab.
    */
   notSavedControls?: readonly Control[];
+  /** Controls whose last save failed (not those whose result was lost). Empty with a failure flag: it is not tied to a control. */
+  failedControls?: readonly Control[];
+  /** Controls whose save result was lost (#393). Empty with `notSavedUnconfirmed`: it is not tied to a control. */
+  unconfirmedControls?: readonly Control[];
   /** Controls whose change a `stale` refusal dropped and that the person may re-apply once (#404). They show the host's value meanwhile. */
   offered?: readonly Control[];
   /** The controls of a re-apply that is waiting for its result (#404). */
@@ -213,6 +217,8 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       values.current.model = undefined;
       // Nothing is left to send for it: an unsent pick is replaced by the saved model in the payload (flush reads `held.model`).
       queued.current?.delete("model");
+      // Nothing else was waiting: no write at all (an empty queue is otherwise a deliberate first-run Skip, which sends the saved values) (#404).
+      if (queued.current?.size === 0) queued.current = null;
       // A re-apply of it that was still waiting to be sent goes with it: nothing is left to send, so nothing may stay "applying" (#404).
       if (againQueued.current.delete("model")) finishAgain(["model"], setOffer, setApplying);
       setModelPicked(false);
@@ -507,6 +513,8 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     notSavedStale: stale,
     notSavedUnconfirmed: unconfirmed,
     notSavedControls,
+    failedControls: failed,
+    unconfirmedControls,
     offered: offeredList,
     applying,
     gone,
@@ -519,7 +527,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     replaying,
     replay,
     opener,
-  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, unconfirmed, notSavedControls, offeredList, applying, gone, appliedAgain, canApplyAgain, applyAgain, modelPicked, modelDropped, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, unconfirmed, notSavedControls, unconfirmedControls, offeredList, applying, gone, appliedAgain, canApplyAgain, applyAgain, modelPicked, modelDropped, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }
 
@@ -528,4 +536,47 @@ function finishAgain(controls: readonly Control[], setOffer: (update: (was: Offe
   if (controls.length === 0) return;
   setOffer((was) => ({ ...was, values: Object.fromEntries(Object.entries(was.values).filter(([control]) => !controls.includes(control as Control))) }));
   setApplying((all) => all.filter((control) => !controls.includes(control)));
+}
+
+// ---- One authority for the notices about saved settings (#404) ----
+
+/** Settings tab the controls live on, or "all" for a surface that is not per tab (the strip, the announcement). */
+export type NoticeScope = "all" | "ai" | "safety" | "display";
+export type NoticeKind = "gone" | "offered" | "unconfirmed" | "failed" | "applied";
+/**
+ * One independent notice, about its own controls only. `controls` is empty for a notice that is not tied to a control (it then
+ * belongs to every scope). `key` is its i18n text; an offered notice is `busy` while its re-apply waits for the result.
+ */
+export type Notice = { kind: NoticeKind; controls: readonly Control[]; key: string; busy: boolean };
+type NoticeSource = Pick<Api, "notSavedSettings" | "notSavedModel" | "notSavedStale" | "notSavedUnconfirmed" | "notSavedControls" | "failedControls" | "unconfirmedControls" | "offered" | "applying" | "gone" | "applied">;
+
+/**
+ * Every notice that applies to `scope`, in reading order: gone, offered, unconfirmed, failed, applied. Pure. A notice is scoped to its
+ * own controls and is never hidden by another kind: a lost result (#393) is always its own notice, a refused re-apply hides nothing
+ * that is still offered, and a control's notice never appears in another tab's scope.
+ */
+export function noticesFor(source: NoticeSource, scope: NoticeScope): Notice[] {
+  const inScope = (control: Control) => scope === "all" || TAB_OF[control] === scope;
+  const out: Notice[] = [];
+  const gone = (source.gone ?? []).filter(inScope);
+  if (gone.length > 0) out.push({ kind: "gone", controls: gone, key: "settings.stale_gone", busy: false });
+  const offeredAll = source.offered ?? [];
+  const offered = offeredAll.filter(inScope);
+  if (offered.length > 0) out.push({ kind: "offered", controls: offered, key: "settings.stale", busy: (source.applying ?? []).some((control) => offered.includes(control)) });
+  const lost = source.unconfirmedControls ?? (source.notSavedUnconfirmed ? source.notSavedControls ?? [] : []);
+  if (source.notSavedUnconfirmed === true) {
+    const here = lost.filter(inScope);
+    if (lost.length === 0 || here.length > 0) out.push({ kind: "unconfirmed", controls: here, key: "settings.unconfirmed", busy: false });
+  }
+  if (source.notSavedSettings || source.notSavedModel) {
+    const raw = source.failedControls ?? source.notSavedControls ?? [];
+    const failedAll = source.failedControls ? raw : raw.filter((control) => !lost.includes(control));
+    // A failed control that has its own offer or refusal is said by that notice, not twice.
+    const plain = failedAll.filter((control) => !offeredAll.includes(control) && !(source.gone ?? []).includes(control));
+    const here = plain.filter(inScope);
+    if (raw.length === 0 || here.length > 0) out.push({ kind: "failed", controls: here, key: source.notSavedStale ? "settings.stale" : "settings.not_saved", busy: false });
+  }
+  const applied = (source.applied ?? []).filter(inScope);
+  if (applied.length > 0) out.push({ kind: "applied", controls: applied, key: "settings.applied", busy: false });
+  return out;
 }
