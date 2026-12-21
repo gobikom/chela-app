@@ -54,14 +54,14 @@ it("#416: a save with no answer, then the link gives up: the notice says it coul
   view.rerender(<ManagedDeck {...base({ connected: false, botsOutcome: "unknown", botsUnknownAt: 1, link: "failed", retry })} />);
   const notice = lostNotice()!;
   expect(notice).not.toBeNull();
-  expect(within(notice).getByText(en["tabs.manager.failed"])).toBeVisible();
+  expect(within(notice).getByText(en["bots.link_lost_title"])).toBeVisible();
   expect(within(notice).getByText(en["bots.link_lost_unconfirmed"])).toBeVisible();
   expect(within(dialog()).queryByText(en["bots.link_lost"])).toBeNull();
   expect(document.getElementById(tryAgain().getAttribute("aria-describedby")!)).toHaveTextContent(en["bots.link_lost_unconfirmed"]);
   expect(nameBox()).toHaveValue("Books");
   expect(within(dialog()).queryByText(en["bots.unconfirmed"])).toBeNull();
   expect(within(dialog()).queryByText(en["tabs.reason.offline"])).toBeNull();
-  expect(dialog().querySelector("[data-bot-link-alert]")).toHaveTextContent(`${en["tabs.manager.failed"]} ${en["bots.link_lost_unconfirmed"]}`);
+  expect(dialog().querySelector("[data-bot-link-alert]")).toHaveTextContent(`${en["bots.link_lost_title"]} ${en["bots.link_lost_unconfirmed"]}`);
 });
 
 it("#416: no save in flight, then the link gives up: the notice says the bot is not saved yet", async () => {
@@ -119,7 +119,7 @@ it("#416: Try again calls retry once, becomes an aria-disabled Connecting… but
   down("failed");
   expect(tryAgain()).toBe(button);
   expect(button).not.toHaveAttribute("aria-disabled");
-  expect(dialog().querySelector("[data-bot-link-alert]")).toHaveTextContent(en["tabs.manager.failed"]);
+  expect(dialog().querySelector("[data-bot-link-alert]")).toHaveTextContent(en["bots.link_lost_title"]);
 });
 
 it("#416: when the link is ready again the notice goes, focus lands on Save, and nothing is sent until Save is pressed", async () => {
@@ -299,4 +299,42 @@ it("#416: a plain redial with nothing sent announces the link-lost detail polite
   expect(politeStatus()).not.toHaveTextContent(en["bots.link_lost_unconfirmed"]);
   view.rerender(<ManagedDeck {...base({ saveBots, connected: true, link: "ready", retry: vi.fn() })} />);
   expect(saveBots).not.toHaveBeenCalled();
+});
+
+it("#416: this form's own unanswered save with the link down shows the normal label, not a Saving… that never ends", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />);
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  expect(within(dialog()).getByRole("button", { name: en["bots.saving"] })).toBeVisible();
+  view.rerender(<ManagedDeck {...base({ saveBots, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, link: "closed", retry: vi.fn() })} />);
+  expect(within(dialog()).queryByText(en["bots.saving"])).toBeNull();
+  expect(within(dialog()).getByRole("button", { name: "Save" })).toHaveAttribute("aria-disabled", "true");
+  expect(lostNotice()).toHaveTextContent(en["bots.link_lost_unconfirmed"]);
+  expect(saveBots).toHaveBeenCalledTimes(1);
+});
+
+it("#416: a save left unanswered by a closed edit form does not put Saving… on a new, never-submitted form", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />, { wrapper: ({ children }) => <SafetyModeProvider mode="choose">{children}</SafetyModeProvider> });
+  await openEdit(user);
+  await rename(user);
+  await save(user);
+  dropped(view, { saveBots });
+  await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
+  // The host is reachable again (so New bot works) but no snapshot has settled the lost write yet.
+  view.rerender(<ManagedDeck {...base({ saveBots, connected: true, botsOutcome: "unknown", botsUnknownAt: 1, link: "failed", retry: vi.fn() })} />);
+  await user.click(screen.getByRole("button", { name: en["bots.new"] }));
+  await user.click(within(dialog()).getByRole("button", { name: new RegExp(en["bots.preset.blank.title"]) }));
+  expect(within(dialog()).queryByText(en["bots.saving"])).toBeNull();
+  expect(within(dialog()).getByRole("button", { name: en["bots.create_start"] })).toBeVisible();
+  const back = within(dialog()).getByRole("button", { name: en["bots.back"] });
+  expect(back).not.toHaveAttribute("aria-disabled");
+  await user.click(back);
+  expect(within(dialog()).getByRole("button", { name: new RegExp(en["bots.preset.blank.title"]) })).toBeVisible();
+  expect(saveBots).toHaveBeenCalledTimes(1);
 });

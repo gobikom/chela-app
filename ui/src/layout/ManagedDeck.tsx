@@ -1071,7 +1071,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         <BotForm key={botForm?.mode === "edit" ? botForm.id : `new-${presetPick}`} mode={botForm?.mode === "edit" ? "edit" : "new"} bot={editing} blocked={botBlocked}
           preset={botForm?.mode === "new" ? botForm.preset ?? undefined : undefined}
           onBack={botForm?.mode === "new" ? () => setBotForm({ mode: "pick" }) : undefined}
-          saving={botPending !== null && !(botPending.kind === "new" && botPending.detached)} unanswered={botPending !== null && botPending.kind !== "remove" && !botPending.detached && botsOutcome !== "accepted"} error={botFormError} link={link} onRetry={retry} onSubmit={submitBot} onCancel={closeBotForm} />
+          saving={botPending !== null && botPending.kind !== "remove" && !botPending.detached} unanswered={botPending !== null && botPending.kind !== "remove" && !botPending.detached && botsOutcome !== "accepted"} error={botFormError} link={link} onRetry={retry} onSubmit={submitBot} onCancel={closeBotForm} />
       )}
       {/* First launch only: reads the launch task's folder, so it sits inside the visible task's owner. */}
       <Welcome folderStart={welcomeStart} />

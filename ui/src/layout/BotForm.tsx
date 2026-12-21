@@ -115,6 +115,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
   // This form's save was sent and has no answer: the notice must not say "not saved" then. A write that is not this form's, or one the host accepted, says nothing about it.
   const unconfirmed = unanswered || error === "bots.unconfirmed";
   const lostBody = unconfirmed ? "bots.link_lost_unconfirmed" : "bots.link_lost";
+  // "Saving…" only while this form's own write is pending and the link is up: a lost link means no answer is coming, so the button shows its normal label (disabled below) instead of spinning.
+  const spinning = saving && !lost;
   const shownError = lost && error === "bots.unconfirmed" ? null : error;
 
   // Like the shortcuts sheet: everything behind the dialog is inert while it is open, and focus starts on the first field.
@@ -364,12 +366,12 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
           )}
           {!creating && <p className="text-xs text-muted"><BreakHints text={t("bots.identity_in_folder")} /></p>}
           {blocked !== null && !(lost && blocked === "tabs.reason.offline") && <p role="status" className="text-13 text-warn" data-bot-blocked><BreakHints text={t(blocked)} /></p>}
-          <p role={shownError ? "alert" : "status"} className={shownError ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : saving ? t("bots.saving") : ""}</p>
+          <p role={shownError ? "alert" : "status"} className={shownError ? "text-13 text-warn" : "sr-only"}>{shownError ? <BreakHints text={t(shownError)} /> : spinning ? t("bots.saving") : ""}</p>
           {/* Always mounted, so a screen reader hears the change: assertive once per "failed"; polite while reconnecting, with the same loss detail (the text only changes when the outage or its unconfirmed state does, so it is spoken once). */}
-          <p role="alert" className="sr-only" data-bot-link-alert>{lost && link === "failed" ? <>{t("tabs.manager.failed")} <BreakHints text={t(lostBody)} /></> : ""}</p>
+          <p role="alert" className="sr-only" data-bot-link-alert>{lost && link === "failed" ? <>{t("bots.link_lost_title")} <BreakHints text={t(lostBody)} /></> : ""}</p>
           <p role="status" className="sr-only" data-bot-link-status>{reconnecting ? <>{t("status.connecting")} <BreakHints text={t(lostBody)} /></> : recovered ? t("tabs.manager.ready") : ""}</p>
           {lost && (
-            <Notice tone="warn" data-bot-link-lost title={<BreakHints text={t("tabs.manager.failed")} />}
+            <Notice tone="warn" data-bot-link-lost title={<BreakHints text={t("bots.link_lost_title")} />}
               action={<Button ref={retryButton} variant="secondary" size="sm" aria-describedby={`${id}-link-lost`}
                 aria-disabled={reconnecting || undefined}
                 onClick={() => { if (!reconnecting) onRetry?.(); }}>{t(reconnecting ? "status.connecting" : "status.retry")}</Button>}>
@@ -380,7 +382,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
             {onBack && <Button variant="secondary" data-bot-back aria-disabled={saving || undefined} onClick={() => { if (!saving) onBack(); }}>{t("bots.back")}</Button>}
             <Button variant="secondary" onClick={cancel}>{t("bots.cancel")}</Button>
             <Button ref={submitButton} type="submit" aria-disabled={blocked !== null || saving || undefined}>
-              {t(saving ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}
+              {t(spinning ? "bots.saving" : creating ? "bots.create_start" : "bots.save")}
             </Button>
           </div>
         </form>
