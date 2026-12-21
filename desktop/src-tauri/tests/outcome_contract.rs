@@ -214,7 +214,7 @@ fn rejects(name: &str, body: &str, what: &str) -> io::Result<()> {
 fn every_outcome_handled_compiles() -> io::Result<()> {
     let (ok, err) = compile(
         "control",
-        "    match l.activate(|s| Err((s, String::from(\"refused\")))) {\n\
+        "    match l.activate(|s| Err(Box::new((s, String::from(\"refused\"))))) {\n\
          \x20       Activated::Refused(s, _) => drop(Stop::<u8, u8>::Startup(s)),\n\
          \x20       Activated::Published | Activated::Late => {}\n    }\n\
          \x20   if !l.revealed() {}\n\
@@ -244,7 +244,7 @@ fn an_ignored_managed_quit_is_rejected() -> io::Result<()> {
 fn an_ignored_activation_is_rejected() -> io::Result<()> {
     rejects(
         "activate",
-        "    l.activate(|s| Err((s, String::from(\"refused\"))));",
+        "    l.activate(|s| Err(Box::new((s, String::from(\"refused\")))));",
         "unused `Activated` that must be used",
     )
 }

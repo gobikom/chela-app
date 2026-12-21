@@ -133,6 +133,7 @@ The desktop app remembers these choices between launches: the language (English,
 ## Checks
 - UI: `cd ui && pnpm run typecheck && pnpm run lint && pnpm test && pnpm run build`
 - Bridge: `cd bridge && cargo test`
+- Lint: `scripts/lint-all.sh` runs `cargo clippy --locked --all-targets -- -D warnings` for the bridge and the desktop crate in the debug and the release profile (CI lints only debug, so release-only warnings show up here first, #365), then `tsc` and `eslint` for the UI, and prints PASS or FAIL per step. Add `--linux` to also run the same clippy in a `rust:1.99.1-bookworm` Docker container with the webkit/gtk packages CI installs (needs a running Docker daemon, e.g. `colima start`; the repo is copied in without any host `target/`).
 
 ### Accessibility checks
 - `pnpm test` (in `ui/`) runs axe-core in jsdom over every screen and state, in every offered language: English, Thai, Japanese and Simplified Chinese (`src/a11y.test.tsx`). It fails on any WCAG 2.0/2.1 A/AA violation. jsdom has no layout, so colour contrast there is covered by the token math in `src/theme.test.ts`.

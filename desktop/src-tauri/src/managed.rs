@@ -1,5 +1,5 @@
 use crate::{
-    life::{Life, VisiblePhase},
+    life::{Life, Refusal, VisiblePhase},
     preferences::{self, PreferencesStore, Record},
 };
 #[cfg(test)]
@@ -638,23 +638,22 @@ impl Managed {
     }
 
     // The refusal returns the owned launch so admission can still stop it.
-    #[allow(clippy::result_large_err)]
     pub(crate) fn attach(
         &self,
         id: TaskId,
         startup: Startup,
         ready: TaskReady,
-    ) -> Result<TaskDriver, (Startup, String)> {
+    ) -> Result<TaskDriver, Refusal<Startup>> {
         let session = self.session();
         let Some(session) = session.as_ref() else {
-            return Err((startup, "desktop task listener closed".into()));
+            return Err(Box::new((startup, "desktop task listener closed".into())));
         };
         session
             .listener
             // Native task sockets are generation-scoped. The standalone Bridge
             // retains its own compatibility /ws listener and stopped replay.
             .attach(id.value(), false, startup, ready)
-            .map_err(|refused| (refused.startup, refused.error.to_string()))
+            .map_err(|refused| Box::new((refused.startup, refused.error.to_string())))
     }
 
     /// `None` terminates the runtime's scheduling loop. `Some(true)` only hints

@@ -163,6 +163,48 @@ fn setup_look(saved: Option<Theme>) -> (Option<tauri::Theme>, Option<tauri::webv
     (theme, background)
 }
 
+/// The window a second launch brings forward (#408): the Chat once it has been shown (visible, or
+/// minimized so `unminimize` runs), else the Setup window (setup mode, or the Chat before the
+/// reveal, when it is hidden and not minimized), else nothing yet.
+fn focus_label(
+    chat_visible: bool,
+    chat_minimized: bool,
+    setup_present: bool,
+) -> Option<&'static str> {
+    if chat_visible || chat_minimized {
+        Some("chat")
+    } else if setup_present {
+        Some("setup")
+    } else {
+        None
+    }
+}
+
+/// Single-instance callback (#408): show, unminimize and focus the existing window. Another launch
+/// carries a command line and a folder, and neither is read here: they are never acted on or logged.
+pub(crate) fn focus_existing(handle: &AppHandle) {
+    let chat = handle.get_webview_window("chat");
+    let setup = handle.get_webview_window("setup");
+    let flag = |check: fn(&WebviewWindow) -> tauri::Result<bool>| {
+        chat.as_ref().is_some_and(|w| check(w).unwrap_or(false))
+    };
+    let target = match focus_label(
+        flag(WebviewWindow::is_visible),
+        flag(WebviewWindow::is_minimized),
+        setup.is_some(),
+    ) {
+        Some("chat") => chat,
+        Some(_) => setup,
+        None => None,
+    };
+    if let Some(window) = target {
+        // Best effort: a window that is closing has nothing to focus.
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 /// Builds the Setup window from its config entry (`create: false` in tauri.conf.json), hidden, with
 /// the saved Theme's native theme and background, then shows it: its first frame is never the other
 /// palette, title bar included. Tauri APIs only.
@@ -647,7 +689,6 @@ async fn observe<T>(
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
 /// `sign_in`: the help for a `sign_in_required` failure ([`setup_cmd::sign_in_help`]).
 /// `too_old`: the configured chela is too old (a generic failure then says so).
-#[allow(clippy::result_large_err)] // Keep the refused startup owned by the admission path.
 fn on_ready(
     handle: &AppHandle,
     ready: Result<TaskReady, String>,
@@ -915,7 +956,6 @@ fn await_task(handle: AppHandle, id: TaskId, pending: TaskPending, folder: Optio
     });
 }
 
-#[allow(clippy::result_large_err)] // Keep the refused startup owned by the admission path.
 fn on_task_ready(
     handle: &AppHandle,
     id: TaskId,
@@ -2266,6 +2306,18 @@ fn finish(handle: &AppHandle, stop: Stop<Startup, TaskDriver>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_launch_focuses_the_shown_chat_else_setup() {
+        assert_eq!(focus_label(true, false, true), Some("chat"));
+        assert_eq!(focus_label(true, false, false), Some("chat"));
+        // A minimized Chat may report not visible: it is still the window to unminimize.
+        assert_eq!(focus_label(false, true, true), Some("chat"));
+        assert_eq!(focus_label(false, true, false), Some("chat"));
+        // Before the reveal the Chat exists but is hidden, not minimized: Setup is what the user sees.
+        assert_eq!(focus_label(false, false, true), Some("setup"));
+        assert_eq!(focus_label(false, false, false), None);
+    }
 
     #[test]
     fn launch_appearance_keeps_the_token_and_route() {
