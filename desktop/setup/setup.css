@@ -79,6 +79,10 @@ select.field { appearance: none; background-image: linear-gradient(45deg, transp
 .vmsg.bad { color: hsl(var(--bad)) }
 .vmsg.ok { color: hsl(var(--ok)) }
 .vmsg.warn { color: hsl(var(--warn)) }
+/* Notice (#431): the same look as .note.warn, for the live status line. The words and the glyph carry the meaning. */
+.vmsg.notice { align-items: flex-start; padding: 10px 14px; border-radius: 12px; color: hsl(var(--fg)); background: hsl(var(--warn) / var(--tint)); border: 1px solid hsl(var(--warn) / var(--signal-border-opacity)) }
+.vmsg.notice::before { content: "⚠"; color: hsl(var(--warn)) }
+.row-actions { display: flex; flex-wrap: wrap; gap: 14px; align-items: center }
 
 /* onboarding (P0-4) layout */
 .onb { min-height: 100%; background: radial-gradient(600px 300px at 50% 10%, hsl(var(--accent) / .07), transparent) }

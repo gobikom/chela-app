@@ -59,6 +59,7 @@
                 <div class="col grow">
                   <span class="strong" id="chela-name"></span>
                   <span class="muted mono path" id="chela-path"></span>
+                  <span class="muted sm" id="chela-version" hidden></span>
                 </div>
                 <button type="button" class="btn" id="chela-pick" aria-describedby="chela-hidden-hint"></button>
               </div>
@@ -66,6 +67,29 @@
             <p class="muted sm" id="chela-hidden-hint"></p>
             <p class="muted sm" id="chela-wait" hidden></p>
             <p class="vmsg" id="chela-msg" aria-live="polite"></p>
+            <div id="chela-help" class="stack" hidden>
+              <ol class="steps" role="list">
+                <li>
+                  <div class="step">
+                    <p id="help-step-open"></p>
+                    <button type="button" class="ghost link start" id="help-open" aria-describedby="help-open-hint help-url"></button>
+                    <p class="muted sm" id="help-open-hint"></p>
+                    <p class="muted sm mono path" id="help-url"></p>
+                    <p class="vmsg bad" id="help-open-msg" aria-live="polite"></p>
+                  </div>
+                </li>
+                <li>
+                  <div class="step"><p id="help-step-follow"></p></div>
+                </li>
+                <li>
+                  <div class="step"><p id="help-step-check"></p></div>
+                </li>
+              </ol>
+              <div class="row-actions">
+                <button type="button" class="btn" id="help-check"></button>
+                <button type="button" class="ghost link" id="help-choose" hidden></button>
+              </div>
+            </div>
           </div>
 
           <div class="block">

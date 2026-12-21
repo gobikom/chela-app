@@ -270,6 +270,13 @@ const CHIPS = [
   "t|warn|card>warn@.06>warn@.12|warn badge on the approval card (card)",
   "t|warn|panel>warn@.06>warn@.12|warn badge on the approval card (panel)",
   "t|bad|bg>bad@.14|bad badge (header offline)",
+  // Setup page (#387, #431): the install link, the status lines and the step numbers sit on the page, not on a card.
+  "t|accent-t|bg|setup install link on the page",
+  "t|accent-t|bg>ctl-h|setup install link on its hover fill",
+  "t|ok|bg|setup ok line",
+  "t|bad|bg|setup error line",
+  "t|text2|bg|setup step number",
+  "u|ring|bg>ctl-h|focus on a ghost link's hover fill (page)",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 
