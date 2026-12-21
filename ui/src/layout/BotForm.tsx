@@ -321,9 +321,9 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, una
             <legend className={`${LABEL} mb-1 p-0`}>{t("bots.emoji")}</legend>
             <div className="flex flex-wrap gap-1.5">
               {BOT_EMOJI.map((option) => (
-                <label key={option} className="cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring rounded-lg">
+                <label key={option} className="cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-ring rounded-md">
                   <input type="radio" name={`${id}-emoji`} value={option} checked={emoji === option} onChange={() => setEmoji(option)} className="peer sr-only" />
-                  <span aria-hidden="true" className="grid size-9 place-items-center rounded-lg border border-line-subtle bg-ctl text-lg peer-checked:border-ring peer-checked:bg-accent/[.12]">{option}</span>
+                  <span aria-hidden="true" className="grid size-9 place-items-center rounded-md border border-line-subtle bg-ctl text-lg peer-checked:border-ring peer-checked:bg-accent/[.12]">{option}</span>
                   <span className="sr-only">{option}</span>
                 </label>
               ))}

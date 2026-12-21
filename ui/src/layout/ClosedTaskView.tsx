@@ -37,7 +37,7 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
   }, [index, activeStart, navigationRequest, query]);
   const text = message.text;
   return (
-    <li data-closed-message={message.role} className="flex flex-col gap-1 rounded-2xl border border-card-line bg-card px-3.5 py-2.5 text-14">
+    <li data-closed-message={message.role} className="flex flex-col gap-1 rounded-xl border border-card-line bg-card px-3.5 py-2.5 text-14">
       <span className="text-xs font-semibold text-muted">{t(!assistant ? "chat.you" : source === "imported-codex" ? "chat.codex" : source === "imported-claude-code" ? "chat.claude_code" : "chat.chela")}</span>
       {tree ? <Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={noCopy} />
         : (
@@ -164,7 +164,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, onRefresh, refr
         </div>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
         {task.messages === null
-          ? <p className="rounded-2xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-closed-too-long>{t("closed.too_long")}</p>
+          ? <p className="rounded-xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-closed-too-long>{t("closed.too_long")}</p>
           : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
         {imported && task.messages !== null && onContinue && start && <ContinueSection start={start} onContinue={onContinue} />}
       </div>

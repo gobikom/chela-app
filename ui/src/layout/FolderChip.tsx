@@ -17,7 +17,7 @@ import { ScrollFade } from "../ui/ScrollFade";
 
 export const CHIP_GROUP = "inline-flex max-w-full items-center rounded-md border border-line-subtle bg-bg";
 const CHIP_BUTTON = `inline-flex min-h-8 max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-md px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
-const OPTION = "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-start text-13 text-fg hover:bg-ctl-h focus-visible:-outline-offset-2";
+const OPTION = "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-start text-13 text-fg hover:bg-ctl-h focus-visible:-outline-offset-2";
 const NOTE = "px-2.5 py-1 text-xs text-muted";
 const HEADING = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";
 const KEY_SAFETY: Record<SafetyChoice, { title: string; desc: string }> = {
@@ -219,7 +219,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
         <span id={`${id}-safety`} className={HEADING}>{t("ctx.safety_label")}</span>
         <div role="radiogroup" aria-labelledby={`${id}-safety`} className="flex flex-col gap-px">
           {SAFETY_CHOICES.map((choice) => (
-            <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
+            <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
               <input type="radio" name={`${id}-safety-choice`} value={choice} data-focus-key={`safety:${choice}`} checked={preset === choice}
                 aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
                 onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}

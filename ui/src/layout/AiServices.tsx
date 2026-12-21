@@ -122,7 +122,7 @@ function AccountRow({ provider, failed, children }: { provider: Provider; failed
   return (
     <li className="px-4 py-3 text-sm">
       <div className="flex min-h-[34px] flex-wrap items-center gap-x-3 gap-y-1">
-        <span aria-hidden="true" className={`grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] text-sm font-extrabold ${mark.cls}`}>
+        <span aria-hidden="true" className={`grid h-[34px] w-[34px] shrink-0 place-items-center rounded-md text-sm font-extrabold ${mark.cls}`}>
           {mark.text}
         </span>
         <div className="flex min-w-[150px] flex-1 flex-col leading-[1.4] [overflow-wrap:anywhere] [&:lang(th)]:leading-[1.6]">

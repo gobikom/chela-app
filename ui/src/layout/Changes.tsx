@@ -17,7 +17,7 @@ function UndoAll() {
   const { t } = useTranslation();
   return (
     <TipButton label={t("changes.undo_all")} reason={t("changes.undo_needs_update")} side="below-end"
-      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-dashed border-line-subtle bg-transparent px-3.5 text-13.5 font-medium text-dim opacity-70">
+      className="inline-flex min-h-[34px] cursor-not-allowed items-center justify-center gap-2 whitespace-nowrap rounded-md border border-dashed border-line-subtle bg-transparent px-3.5 text-13.5 font-medium text-dim opacity-70">
       <Icon name="undo" size={14} />
       {t("changes.undo_all")}
     </TipButton>
@@ -59,8 +59,8 @@ function FileRow({ path, selected, onOpen }: { path: string; selected: boolean; 
   return (
     <li>
       <button type="button" aria-current={selected ? "true" : undefined} onClick={onOpen}
-        className={`grid min-h-[52px] w-full grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-3 rounded-[10px] px-2.5 py-1.5 text-start hover:bg-card ${selected ? "bg-ctl-h shadow-[inset_0_0_0_1px_hsl(var(--ring))]" : ""}`}>
-        <span aria-hidden="true" className="grid h-8 w-8 place-items-center rounded-[7px] bg-ctl-h text-text2"><Icon name="doc" size={16} /></span>
+        className={`grid min-h-[52px] w-full grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-3 rounded-md px-2.5 py-1.5 text-start hover:bg-card ${selected ? "bg-ctl-h shadow-[inset_0_0_0_1px_hsl(var(--ring))]" : ""}`}>
+        <span aria-hidden="true" className="grid h-8 w-8 place-items-center rounded-md bg-ctl-h text-text2"><Icon name="doc" size={16} /></span>
         <span className="flex min-w-0 flex-col">
           <Path text={name} className="font-[550]" />
           {dir ? <Path text={dir} className="font-mono text-xs text-muted" /> : <span className="min-w-0 text-xs text-muted [overflow-wrap:anywhere]">{t("changes.folder_root")}</span>}

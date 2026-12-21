@@ -130,7 +130,7 @@ test("model select by real keyboard: Tab onto it, type-ahead picks a model, the 
     const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
     const style = getComputedStyle(el);
     const fill = rgb(style.backgroundColor);
-    const card = rgb(getComputedStyle(el.closest("div.divide-y, div.rounded-2xl") ?? document.body).backgroundColor);
+    const card = rgb(getComputedStyle(el.closest("div.divide-y, div.rounded-xl") ?? document.body).backgroundColor);
     const ratio = (a: number[], b: number[]) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi! + 0.05) / (lo! + 0.05); };
     // The chevron colour is `muted` (#a8a8a1), taken from the stylesheet token.
     const muted = rgb(`rgb(${getComputedStyle(document.documentElement).getPropertyValue("--muted")})`);

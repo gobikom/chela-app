@@ -56,13 +56,13 @@ function allowKeys(): string {
 /** v6 `kbd`: the shortcut hint inside a button. Full colour (no opacity) so it keeps the button's contrast. */
 function Kbd({ children }: { children: string }) {
   return (
-    <kbd aria-hidden="true" className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 font-normal leading-[1.3]">
+    <kbd aria-hidden="true" className="rounded-sm border border-current px-[5px] py-px font-mono text-10.5 font-normal leading-[1.3]">
       {children}
     </kbd>
   );
 }
 
-const pre = "m-0 whitespace-pre-wrap rounded-[12px] border border-line bg-bg px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]";
+const pre = "m-0 whitespace-pre-wrap rounded-xl border border-line bg-bg px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]";
 
 /**
  * The oldest open ask (v6 `.apv.r-low` for every kind: D6 has no risk levels, so no red or medium variant). Only one

@@ -10,7 +10,7 @@ import { Helpers } from "./Helpers";
 export const SHOW_PATHS = true;
 
 /** v6 card tokens (`.card`): the right pane's sections. */
-const CARD = "rounded-2xl border border-card-line bg-card p-3.5";
+const CARD = "rounded-xl border border-card-line bg-card p-3.5";
 
 /** The task's Changed files: what chela's own file tools changed, plus fixed lines for what the list cannot show. Not interactive. */
 function ChangedFiles({ showPaths }: { showPaths: boolean }) {

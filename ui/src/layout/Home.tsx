@@ -149,7 +149,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           {SUGGESTIONS.map(({ key, icon }) => (
             <button key={key} type="button" data-suggest={key} aria-disabled={holding || undefined} aria-describedby={holding ? "home-error" : undefined}
               onClick={() => { if (holding) return; onDraft(t(`home.suggest.${key}.prompt`)); document.getElementById("home-input")?.focus(); }}
-              className={`flex flex-col gap-1 rounded-2xl border border-card-line bg-card p-3.5 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE}`}>
+              className={`flex flex-col gap-1 rounded-xl border border-card-line bg-card p-3.5 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE}`}>
               <span className="text-accent-t"><Icon name={icon} size={18} /></span>
               <span className="text-13.5 font-semibold">{t(`home.suggest.${key}.title`)}</span>
               <span className="text-xs leading-[1.45] text-muted">{t(`home.suggest.${key}.desc`)}</span>
@@ -212,11 +212,11 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
       {/* Always mounted so the count after each keystroke is announced. */}
       <p role="status" className="sr-only">{used ? t("home.tasks.shown", { count: shown.length }) : ""}</p>
       {tasks.length === 0 ? (
-        <p className="rounded-2xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</p>
+        <p className="rounded-xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</p>
       ) : visible.length === 0 ? null : shown.length === 0 ? (
-        <p className="rounded-2xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</p>
+        <p className="rounded-xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</p>
       ) : (
-        <ul className="m-0 flex list-none flex-col divide-y divide-row-line overflow-hidden rounded-2xl border border-card-line bg-card p-0">
+        <ul className="m-0 flex list-none flex-col divide-y divide-row-line overflow-hidden rounded-xl border border-card-line bg-card p-0">
           {shown.map((row) => (
             <li key={row.id} className="flex min-w-0 items-center">
               <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
@@ -263,7 +263,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
         )}
       </div>
       <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>
-      {tasks.length > 0 && onOpen && <ul className="m-0 flex list-none flex-col divide-y divide-row-line overflow-hidden rounded-2xl border border-card-line bg-card p-0">
+      {tasks.length > 0 && onOpen && <ul className="m-0 flex list-none flex-col divide-y divide-row-line overflow-hidden rounded-xl border border-card-line bg-card p-0">
         {tasks.map((task) => {
           const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
           const name = task.name && !unsafeName(task.name) ? task.name : null;

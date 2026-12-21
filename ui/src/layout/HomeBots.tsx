@@ -8,7 +8,7 @@ import { Button, FOCUS_EDGE } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Notice } from "../ui/Notice";
 
-const control = "rounded-lg hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
+const control = "rounded-md hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 /** A bot's name as it may be drawn: one that could spoof is replaced by a fixed label. */
 export const botName = (bot: Pick<Bot, "name">, unshown: string) => (unsafeName(bot.name) ? unshown : bot.name);
@@ -58,7 +58,7 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
         {!full && (
           <li className="flex">
             <button type="button" data-bot-new-card aria-disabled={!canNew || undefined} onClick={(event) => { if (canNew) onNew(event.currentTarget); }}
-              className={`flex min-h-[64px] w-full items-center justify-center rounded-2xl border border-dashed border-line-subtle bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:text-dim focus-visible:border-solid ${FOCUS_EDGE}`}>
+              className={`flex min-h-[64px] w-full items-center justify-center rounded-xl border border-dashed border-line-subtle bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:text-dim focus-visible:border-solid ${FOCUS_EDGE}`}>
               <BreakHints text={`+ ${t("bots.new_card")}`} />
             </button>
           </li>
@@ -102,7 +102,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revi
     <li ref={root} data-bot={bot.id} className="relative flex">
       <button type="button" data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
         aria-describedby={usable ? undefined : "home-bots-unavailable"} onClick={() => { if (usable && !busy) onSelect(); }}
-        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-2xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE} ${selected ? "border-ring" : "border-card-line"}`}>
+        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE} ${selected ? "border-ring" : "border-card-line"}`}>
         <span className="flex min-w-0 items-center gap-2 text-14 font-semibold">
           <span aria-hidden="true">{bot.emoji}</span>
           <bdi dir="auto" className="block min-w-0 truncate" data-bot-name>{name}</bdi>
@@ -119,7 +119,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revi
           onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></IconButton>
         {panel !== null && (
           <div ref={menu} id={menuId} role={panel === "menu" ? "menu" : "group"} aria-label={label}
-            className="absolute end-0 top-full z-40 mt-1 flex w-max min-w-40 max-w-[260px] flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-lg"
+            className="absolute end-0 top-full z-40 mt-1 flex w-max min-w-40 max-w-[260px] flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-pop"
             onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPanel(null); }}
             onKeyDown={(event) => {
               if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); close(); return; }

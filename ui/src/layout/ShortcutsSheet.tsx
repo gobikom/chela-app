@@ -99,7 +99,7 @@ function SheetDialog({ close }: { close: () => void }) {
                     <dd className="flex shrink-0 gap-1.5">
                       {glyphs(entry).map((keys) => (
                         <span key={keys}>
-                          <kbd aria-hidden="true" className="whitespace-nowrap rounded border border-control bg-ctl px-1.5 py-0.5 font-mono text-xs text-fg">{keys}</kbd>
+                          <kbd aria-hidden="true" className="whitespace-nowrap rounded-sm border border-control bg-ctl px-1.5 py-0.5 font-mono text-xs text-fg">{keys}</kbd>
                           <span className="sr-only">{readKeys(keys)} </span>
                         </span>
                       ))}

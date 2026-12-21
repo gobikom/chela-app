@@ -154,7 +154,7 @@ function RailButton({ slot, index, focus, setFocus, refs, current, count, reason
       aria-label={name}
       aria-current={current ? "page" : undefined}
       data-rail={slot.key}
-      className={`grid h-11 w-11 place-items-center rounded-xl p-0 motion-safe:transition-colors hover:bg-ctl hover:text-fg ${current ? "bg-accent/[.12] text-accent-t before:absolute before:-left-2.5 before:bottom-2.5 before:top-2.5 before:w-[3px] before:rounded-r-[3px] before:bg-ring before:content-['']" : reason ? "text-dim" : "text-muted"}`}
+      className={`grid h-11 w-11 place-items-center rounded-xl p-0 motion-safe:transition-colors hover:bg-ctl hover:text-fg ${current ? "bg-accent/[.12] text-accent-t before:absolute before:-left-2.5 before:bottom-2.5 before:top-2.5 before:w-[3px] before:rounded-r-sm before:bg-ring before:content-['']" : reason ? "text-dim" : "text-muted"}`}
     >
       <Icon name={slot.icon} size={20} />
       {slot.key === "changes" && count > 0 && (
@@ -221,7 +221,7 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
     <header className="col-span-2 row-start-1 flex min-w-0 items-center gap-1.5 border-b border-line px-3">
       {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
       <button type="button" data-brand onClick={() => show("tasks")}
-        className="flex min-h-[30px] items-center gap-2 rounded-lg pe-2.5 font-bold tracking-[-0.02em] hover:text-fg">
+        className="flex min-h-[30px] items-center gap-2 rounded-md pe-2.5 font-bold tracking-[-0.02em] hover:text-fg">
         <ChelaMark size={22} />
         <span>{t("app.title")}</span>
         <span className="sr-only">{`, ${t("rail.tasks")}`}</span>
@@ -232,7 +232,7 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
         className="shrink-0 [&:not(:hover)]:text-muted">
         <Icon name="search" size={14} />
         {t("header.search")}
-        <kbd className="rounded-[5px] border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{glyphs(shortcut.palette)[0]}</kbd>
+        <kbd className="rounded-sm border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{glyphs(shortcut.palette)[0]}</kbd>
       </Button>
       {!online && (
         <Badge tone="bad" data-offline-chip className="shrink-0">
