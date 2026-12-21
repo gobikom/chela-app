@@ -25,15 +25,19 @@ function build(env: NodeJS.ProcessEnv) {
 }
 
 describe("the production build has no design gallery", () => {
-  it.each([["default", {}], ["NODE_ENV=development", { NODE_ENV: "development" }]])("%s", (_name, env) => {
+  it.each([["NODE_ENV=production", { NODE_ENV: "production" }], ["NODE_ENV=development", { NODE_ENV: "development" }]])("%s", (_name, env) => {
     const { files, text } = build(env);
     expect(files, "index.html is the only page").toContain("index.html");
     expect(files.filter((f) => f.endsWith(".html"))).toEqual(["index.html"]);
     // The real app, not a blank page: the root node and a non-trivial script that holds app code.
-    expect(text.find(([f]) => f === "index.html")![1]).toContain('id="root"');
-    const scripts = text.filter(([f]) => f.endsWith(".js"));
-    expect(scripts.length).toBeGreaterThan(0);
-    expect(scripts.some(([, body]) => body.length > 100_000 && body.includes("chela-app:"))).toBe(true);
+    const html = text.find(([f]) => f === "index.html")![1];
+    expect(html).toContain('id="root"');
+    // The page must load the app bundle: the module script it references exists and holds app code.
+    const src = /<script[^>]*type="module"[^>]*src="\.?\/?([^"]+\.js)"/.exec(html)?.[1];
+    expect(src, "index.html loads a module script").toBeTruthy();
+    const entry = text.find(([f]) => f === src);
+    expect(entry, `${src} is in the build output`).toBeTruthy();
+    expect(entry![1].length > 100_000 && entry![1].includes("chela-app:")).toBe(true);
     for (const [file, body] of text) for (const marker of MARKERS) expect(body.includes(marker), `${file} holds "${marker}"`).toBe(false);
   }, 180_000);
 });

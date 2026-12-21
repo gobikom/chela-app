@@ -25,14 +25,13 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 
 ## Shadow
 
-`shadow-pop` for menus, popovers and tooltips; `shadow-modal` for dialogs. Values differ per theme in `tokens.css`. These are the only elevation shadows. Two other `box-shadow`s exist and are not elevation: the focus rings (see Focus) and `shadow-pill-edge`, the selected Segmented pill's 1px ring edge plus a soft drop (`--seg-shadow`); the pill's contrast is tested (`contrast.test.ts`, the "pill's ring edge" case). Do not add another.
+`shadow-pop` for menus, popovers and tooltips; `shadow-modal` for dialogs. Values differ per theme in `tokens.css`. These are the only elevation shadows: do not add another. Other `box-shadow`s in the code are rings and edges, not elevation (focus rings, the selected Segmented pill's `shadow-pill-edge`, selected-row inset rings); follow the primitive or the nearest existing pattern instead of inventing one.
 
 ## Colour
 
 - **One accent, cyan `#22d3ee`, the same in both themes.** It is a **fill only**: `bg-accent` with `text-accent-fg`, or a tint (`bg-accent/[.12]`).
   It is 1.8:1 on white, so never use it as text, border, outline or ring. Indicators and focus use `ring` (light theme: deep cyan `#0c7d94`, 3:1 on every surface); cyan text uses `accent-t`.
-- `ui/src/contrast.test.ts` measures every listed colour pair in both themes. Only two kinds are gated: text at 4.5:1 (`t`) and non-text / focus at 3:1 (`u`, e.g. the field border, the ring).
-  Hairline (`thin`), decorative (`d`) and disabled (`x`) pairs, such as `line-subtle`, `line` and the card hairlines, are measured and reported, not gated (`NEED`, line 284).
+- `ui/src/contrast.test.ts` measures colour pairs in both themes and is the source of truth for thresholds. The main gates are text at 4.5:1 and non-text / focus at 3:1 (e.g. the field border, the ring); some decorative and disabled pairs have their own, lower gates there. Read the test before changing a colour, and add a case for any new pair.
 
 ## Focus
 
