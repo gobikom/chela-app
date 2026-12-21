@@ -612,6 +612,55 @@ describe("setup page: chela did not start", () => {
     expect(byId("announce").getAttribute("role")).toBe("alert");
   });
 
+  const failedAt = (version: number, code: string | null = null) =>
+    setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w", version, code });
+  const held = <T,>() => {
+    let release: (v: T) => void = () => {};
+    const promise = new Promise<T>((r) => {
+      release = r;
+    });
+    return { promise, release };
+  };
+  for (const order of ["reply first, then the status update", "status update first, then the reply"]) {
+    it(`never leaves the failure's alert text in the Saved view, nor writes any (#445; ${order})`, async () => {
+      mount(failedAt(40), {});
+      await flush();
+      expect(text("announce")).not.toBe("");
+      await click("failed-change");
+      const saving = held<unknown>();
+      handlers.setup_save = () => saving.promise;
+      handlers.setup_status = () => setupStatus({ ...failedAt(44, "failed:readiness_timeout+stop_unconfirmed"), mode: "saved" });
+      // Any text written into the alert region from here on would be announced again.
+      const written: string[] = [];
+      const watch = new MutationObserver(() => {
+        const now = byId("announce").textContent ?? "";
+        if (now !== "") written.push(now);
+      });
+      watch.observe(byId("announce"), { childList: true, characterData: true, subtree: true });
+      await submit();
+      const reply = { next: "reopen", status: setupStatus({ ...failedAt(42), mode: "saved" }) };
+      const update = async () => {
+        deliver("failed:readiness_timeout+stop_unconfirmed", 43);
+        await flush();
+      };
+      if (order.startsWith("reply")) {
+        saving.release(reply);
+        await flush();
+        await update();
+      } else {
+        await update();
+        saving.release(reply);
+        await flush();
+      }
+      watch.takeRecords();
+      watch.disconnect();
+      expect(visible("view-saved")).toBe(true);
+      expect(visible("stop-note")).toBe(true);
+      expect(text("announce")).toBe("");
+      expect(written).toEqual([]);
+    });
+  }
+
   it("says a too-old saved chela is too old and points to Check settings (#445)", async () => {
     for (const lang of ["en", "th", "ja", "zh-Hans"] as const) {
       mount(setupStatus({ mode: "failed", need: null, failure: "too_old", working_directory: "/home/u/w", language: lang }));

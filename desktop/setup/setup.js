@@ -899,6 +899,9 @@
     if (view !== before) closeLangMenu(false);
     // Leaving the form or a failure for another view: the next failure or reopened form is news.
     if (S.announced !== null && view !== 'failed' && view !== 'form') S.announced = 'view:' + view;
+    // Whichever path accepted the Saved view (the save reply, or a newer status that got there
+    // first and made the reply stale), the failure's text must not outlive it. Only cleared.
+    if (view === 'saved') $('announce').textContent = '';
     var code = statusCode();
     document.documentElement.lang = S.lang;
     renderLangMenu();
