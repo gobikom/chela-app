@@ -400,7 +400,9 @@ pub(crate) fn failure_for_chela(failure: Failure, too_old: bool) -> Failure {
 }
 
 /// Launch failures that name no cause: chela ended or answered without a reason, which is what an
-/// older chela may do. An explicit set (whole text, ignoring the bridge's `"; "` teardown note);
+/// older chela may do. Only failures before (or without) the version handshake: "closed stdout
+/// before readiness" comes after a verified `process_start`, so the version is known to be
+/// supported, and the bridge drops a recorded cause (a fatal `provider_init`) before it. An explicit set (whole text, ignoring the bridge's `"; "` teardown note);
 /// every other failure, including `provider_init` and a cancelled or panicked readiness worker,
 /// keeps its own message.
 fn cause_free_failure(why: &str) -> bool {
@@ -408,7 +410,6 @@ fn cause_free_failure(why: &str) -> bool {
     matches!(
         text,
         "chela stdout closed before process_start"
-            | "chela closed stdout before readiness"
             | "chela ended before readiness: no cause reported"
             | "chela startup failed: usage"
     ) || text.starts_with("invalid chela startup JSON: ")

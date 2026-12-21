@@ -279,7 +279,7 @@ fn only_cause_free_failures_of_a_saved_launch_are_probed_for_a_too_old_chela() {
         "chela ended before readiness: no cause reported",
         "chela startup failed: usage",
         "invalid chela startup JSON: eof",
-        "chela closed stdout before readiness; chela may still be running",
+        "chela stdout closed before process_start; chela may still be running",
     ] {
         // Saved settings, too-old chela: reclassified.
         assert_eq!(probe(why, true, ChelaStatus::TooOld), (true, true), "{why}");
@@ -294,6 +294,10 @@ fn only_cause_free_failures_of_a_saved_launch_are_probed_for_a_too_old_chela() {
     }
     // Known causes keep their own message and are never probed.
     for why in [
+        // process_start (version verified), a fatal provider_init frame, then EOF: the bridge
+        // reports only this text. A too-old chela cannot be the cause, so it is never probed.
+        "chela closed stdout before readiness",
+        "chela closed stdout before readiness; chela may still be running",
         "chela ended before readiness: provider_init",
         "chela ended before readiness: other",
         "the readiness task failed before chela was ready",
