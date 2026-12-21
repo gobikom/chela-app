@@ -85,9 +85,11 @@ describe("i18n", () => {
     const { resolve } = await import("node:path");
     const script = readFileSync(resolve(process.cwd(), "../desktop/setup/setup.js"), "utf8");
     const css = readFileSync(resolve(process.cwd(), "../desktop/setup/setup.css"), "utf8");
-    const start = script.indexOf("th: {");
-    const thai = script.slice(start, script.indexOf("\n    }", start));
-    expect(thai.length).toBeLessThan(script.length);
+    const thai = Object.entries(th).filter(([key]) => key.startsWith("setup.")).map(([, value]) => value).join("\n");
+    expect(thai.length).toBeGreaterThan(1000);
+    // The text now lives in the catalogues; the script outside the generated block must not add any.
+    const outside = script.slice(0, script.indexOf("// BEGIN GENERATED")) + script.slice(script.indexOf("// END GENERATED"));
+    expect(outside).not.toMatch(/'[^'\n]*(Chela|CHELA)[^'\n]*'/);
     for (const word of [/ตัวเชื่อมต่อ/, /อ่านอย่างเดียว/, /ลงชื่อเข้าใช้/, /อนุมัติ/, /เทอร์มินัล/, /Chela|CHELA/]) expect(thai).not.toMatch(word);
     // The uppercase label style would print "โปรแกรม CHELA" in Thai.
     expect(css).toMatch(/html\[lang=th\] \.lbl \{[^}]*text-transform: none/);
