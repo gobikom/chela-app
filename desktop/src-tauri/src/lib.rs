@@ -104,6 +104,7 @@ pub fn run() {
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
         setup_cmd::setup_pick_folder,
+        setup_cmd::setup_open_install_guide,
         setup_cmd::setup_save
     ]);
     #[cfg(not(debug_assertions))]
@@ -122,6 +123,7 @@ pub fn run() {
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
         setup_cmd::setup_pick_folder,
+        setup_cmd::setup_open_install_guide,
         setup_cmd::setup_save
     ]);
     let built = builder.build(tauri::generate_context!());

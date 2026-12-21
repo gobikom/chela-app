@@ -19,7 +19,10 @@ use crate::{
     settings::{Settings, SettingsStore},
     stop_log,
 };
-use chela_bridge::{app::Language, folder, models, wire};
+use chela_bridge::{
+    app::{Language, Theme},
+    folder, models, wire,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -547,7 +550,9 @@ fn authorized(window: &WebviewWindow) -> Result<(), &'static str> {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ChelaStatus {
     Ok,
-    /// chela, but outside the bridge's supported range.
+    /// chela, but below the bridge's supported range (#431).
+    TooOld,
+    /// chela, but above the bridge's supported range (a future major).
     Unsupported,
     /// Runs, but does not answer like chela.
     NotChela,
@@ -673,17 +678,29 @@ fn runnable_file(path: &Path) -> bool {
 /// Checks a chela path: an absolute UTF-8 path to a runnable file whose `--version` is inside
 /// the bridge's supported range.
 pub(crate) fn check_chela(path: &Path, wait: Duration) -> ChelaStatus {
+    inspect_chela(path, wait).0
+}
+
+/// [`check_chela`], plus the version for the page when it is a short semver of a chela that runs
+/// (`Ok`, `TooOld`, `Unsupported`). The version is for the screen only: it is never logged (#21).
+pub(crate) fn inspect_chela(path: &Path, wait: Duration) -> (ChelaStatus, Option<String>) {
     if !path.is_absolute() || path.to_str().is_none() || !runnable_file(path) {
-        return ChelaStatus::NotRunnable;
+        return (ChelaStatus::NotRunnable, None);
     }
     let Some(out) = version_output(path, wait) else {
-        return ChelaStatus::NotRunnable;
+        return (ChelaStatus::NotRunnable, None);
     };
-    match parse_version(&out) {
-        Some(version) if wire::supported_version(version) => ChelaStatus::Ok,
-        Some(_) => ChelaStatus::Unsupported,
-        None => ChelaStatus::NotChela,
-    }
+    let Some(version) = parse_version(&out) else {
+        return (ChelaStatus::NotChela, None);
+    };
+    let status = if wire::supported_version(version) {
+        ChelaStatus::Ok
+    } else if wire::older_than_supported(version) {
+        ChelaStatus::TooOld
+    } else {
+        ChelaStatus::Unsupported
+    };
+    (status, wire::display_version(version).map(str::to_owned))
 }
 
 /// The fixed places chela is looked for, in order. No `PATH` search, no login shell (it would run
@@ -705,6 +722,8 @@ pub(crate) fn candidates(home: Option<&Path>) -> Vec<PathBuf> {
 pub(crate) struct Found {
     path: Option<String>,
     status: ChelaStatus,
+    /// The version `chela --version` printed, when it is a short semver (for the screen only).
+    version: Option<String>,
 }
 
 /// The first place whose chela checks out; else the first existing file with its problem; else
@@ -715,18 +734,27 @@ fn find(known: Option<PathBuf>, places: Vec<PathBuf>, wait: Duration) -> Found {
         if fs::metadata(&place).is_err() {
             continue;
         }
-        let status = check_chela(&place, wait);
+        let (status, version) = inspect_chela(&place, wait);
         let path = place.to_str().map(str::to_owned);
         if status == ChelaStatus::Ok && path.is_some() {
-            return Found { path, status };
+            return Found {
+                path,
+                status,
+                version,
+            };
         }
         if first_bad.is_none() && path.is_some() {
-            first_bad = Some(Found { path, status });
+            first_bad = Some(Found {
+                path,
+                status,
+                version,
+            });
         }
     }
     first_bad.unwrap_or(Found {
         path: None,
         status: ChelaStatus::NotFound,
+        version: None,
     })
 }
 
@@ -760,6 +788,8 @@ pub(crate) struct Status {
     editable: bool,
     /// The saved UI language (`en`/`th`/`ja`/`zh-Hans`). The page applies any offered language.
     language: Option<&'static str>,
+    /// The saved app Theme (`dark`/`light`/`system`); `None` (nothing saved) = follow the OS (#387).
+    theme: Option<&'static str>,
     /// A sign-in failure's options (the configured chela path and fixed words only).
     sign_in: Option<SignInHelp>,
     /// Offered model ids: the fixed list, plus the saved one first when it is not in it.
@@ -828,6 +858,7 @@ fn status_from(
             Language::Ja => "ja",
             Language::ZhHans => "zh-Hans",
         }),
+        theme: None,
         models: offered,
         model: saved_model,
         working_directory,
@@ -864,15 +895,27 @@ fn current_status(handle: &AppHandle) -> Status {
     if let Some(folder) = &suggested {
         gate.offer_folder(folder);
     }
-    let language = dir
-        .and_then(|d| PreferencesStore::in_dir(&d).load().ok().flatten())
-        .and_then(|r| r.language);
-    status_at(
-        &gate.snapshot(),
-        record.as_ref(),
-        language,
-        suggested.as_deref(),
-    )
+    let prefs = dir.and_then(|d| PreferencesStore::in_dir(&d).load().ok().flatten());
+    let language = prefs.as_ref().and_then(|r| r.language);
+    Status {
+        theme: theme_tag(prefs.as_ref().and_then(|r| r.theme)),
+        ..status_at(
+            &gate.snapshot(),
+            record.as_ref(),
+            language,
+            suggested.as_deref(),
+        )
+    }
+}
+
+/// The page's tag for a saved Theme. Nothing saved stays `None` (the page follows the OS): unlike
+/// Chat's own default (dark), Setup does not pick a side for a person who has not (#387).
+fn theme_tag(theme: Option<Theme>) -> Option<&'static str> {
+    theme.map(|t| match t {
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+        Theme::System => "system",
+    })
 }
 
 /// [`status_from`] for a snapshot: its mode, version, session and code.
@@ -953,15 +996,58 @@ pub(crate) async fn setup_pick_chela(window: WebviewWindow) -> Result<Option<Fou
     };
     handle.state::<Gate>().offer_executable(Path::new(&path));
     let found = tauri::async_runtime::spawn_blocking(move || {
-        let status = check_chela(Path::new(&path), VERSION_WAIT);
+        let (status, version) = inspect_chela(Path::new(&path), VERSION_WAIT);
         Found {
             path: Some(path),
             status,
+            version,
         }
     })
     .await
     .map_err(|_| "failed")?;
     Ok(Some(found))
+}
+
+/// Where chela's install steps are. A compile-time literal: nothing from the page reaches `open`.
+/// chela has no release binaries yet (gobikom/chela#272); replace with a download or the bundled
+/// chela (#432) when it exists. The setup page shows the same address (a test pins both).
+pub(crate) const INSTALL_GUIDE_URL: &str = "https://github.com/gobikom/chela#install";
+
+/// The program that opens a link in the default browser, where there is one.
+fn opener() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        Some("/usr/bin/open")
+    } else if cfg!(target_os = "linux") {
+        Some("/usr/bin/xdg-open")
+    } else {
+        None
+    }
+}
+
+/// Opens [`INSTALL_GUIDE_URL`] in the default browser. The page sends nothing.
+#[tauri::command]
+pub(crate) async fn setup_open_install_guide(window: WebviewWindow) -> Result<(), &'static str> {
+    form_window(&window)?;
+    let Some(program) = opener() else {
+        return Err("unsupported");
+    };
+    let opened = tauri::async_runtime::spawn_blocking(move || {
+        std::process::Command::new(program)
+            .arg(INSTALL_GUIDE_URL)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+    .await
+    .unwrap_or(false);
+    if opened {
+        Ok(())
+    } else {
+        stop_log::warning("chela-app: the install guide could not be opened\n".into());
+        Err("open_failed")
+    }
 }
 
 /// The work folder picker. `None`: cancelled.
@@ -1081,6 +1167,7 @@ fn build(req: SaveRequest, ctx: &Context) -> Result<Settings, &'static str> {
     }
     match check_chela(&executable, ctx.wait) {
         ChelaStatus::Ok => {}
+        ChelaStatus::TooOld => return Err("chela_too_old"),
         ChelaStatus::Unsupported => return Err("chela_unsupported"),
         ChelaStatus::NotChela => return Err("chela_not_chela"),
         ChelaStatus::NotRunnable | ChelaStatus::NotFound => return Err("chela_not_runnable"),

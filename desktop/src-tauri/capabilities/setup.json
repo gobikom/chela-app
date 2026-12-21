@@ -9,6 +9,7 @@
     "allow-setup-find-chela",
     "allow-setup-pick-chela",
     "allow-setup-pick-folder",
+    "allow-setup-open-install-guide",
     "allow-setup-save"
   ]
 }

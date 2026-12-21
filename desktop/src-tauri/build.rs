@@ -14,6 +14,7 @@ fn main() {
             "setup_find_chela",
             "setup_pick_chela",
             "setup_pick_folder",
+            "setup_open_install_guide",
             "setup_save",
             "preferences_notice",
             "notify_test",

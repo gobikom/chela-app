@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-open-install-guide"
+description = "Enables the setup_open_install_guide command without any pre-configured scope."
+commands.allow = ["setup_open_install_guide"]
+
+[[permission]]
+identifier = "deny-setup-open-install-guide"
+description = "Denies the setup_open_install_guide command without any pre-configured scope."
+commands.deny = ["setup_open_install_guide"]

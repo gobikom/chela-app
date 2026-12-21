@@ -334,13 +334,40 @@ fn chela_is_checked_with_the_bridge_version_rule() {
     let d = dir.path();
     assert_eq!(check_chela(&good_chela(d), WAIT), ChelaStatus::Ok);
     let old = script(d, "old", "echo 'chela 1.0.0'");
-    assert_eq!(check_chela(&old, WAIT), ChelaStatus::Unsupported);
+    assert_eq!(check_chela(&old, WAIT), ChelaStatus::TooOld);
     let below = script(d, "below", "echo 'chela 1.49.9'");
-    assert_eq!(check_chela(&below, WAIT), ChelaStatus::Unsupported);
+    assert_eq!(check_chela(&below, WAIT), ChelaStatus::TooOld);
     let future = script(d, "future", "echo 'chela 2.0.0'");
     assert_eq!(check_chela(&future, WAIT), ChelaStatus::Unsupported);
     let other = script(d, "other", "echo 'Python 3.12.1'");
     assert_eq!(check_chela(&other, WAIT), ChelaStatus::NotChela);
+    // The version goes to the page only when it is a short semver of a chela that runs.
+    assert_eq!(
+        inspect_chela(&good_chela(d), WAIT).1.as_deref(),
+        Some("1.50.0+55ccc4a")
+    );
+    let newer = script(d, "newer", "echo 'chela 1.55.0'");
+    assert_eq!(
+        inspect_chela(&newer, WAIT),
+        (ChelaStatus::Ok, Some("1.55.0".to_owned()))
+    );
+    let build_tag = script(d, "build_tag", "echo 'chela 1.49.4+55ccc4a'");
+    assert_eq!(
+        inspect_chela(&build_tag, WAIT),
+        (ChelaStatus::TooOld, Some("1.49.4+55ccc4a".to_owned()))
+    );
+    assert_eq!(
+        inspect_chela(&future, WAIT),
+        (ChelaStatus::Unsupported, Some("2.0.0".to_owned()))
+    );
+    assert_eq!(inspect_chela(&other, WAIT), (ChelaStatus::NotChela, None));
+    let two_part = script(d, "two_part", "echo 'chela 1.2'");
+    assert_eq!(
+        inspect_chela(&two_part, WAIT),
+        (ChelaStatus::Unsupported, None)
+    );
+    let long = script(d, "long", &format!("echo 'chela 1.0.0+{}'", "a".repeat(70)));
+    assert_eq!(inspect_chela(&long, WAIT), (ChelaStatus::TooOld, None));
     let failing = script(d, "failing", "echo 'chela 1.50.0'; exit 3");
     assert_eq!(check_chela(&failing, WAIT), ChelaStatus::NotRunnable);
     // No environment reaches it (nothing of the app's is leaked to a candidate). `sh` may set a
@@ -402,14 +429,16 @@ fn find_prefers_the_saved_path_then_the_first_working_place() {
     assert_eq!(found.path.as_deref(), saved.to_str());
     // Only a bad one: its path and its problem.
     let found = find(None, vec![missing.clone(), old.clone()], WAIT);
-    assert_eq!(found.status, ChelaStatus::Unsupported);
+    assert_eq!(found.status, ChelaStatus::TooOld);
+    assert_eq!(found.version.as_deref(), Some("1.0.0"));
     assert_eq!(found.path.as_deref(), old.to_str());
     // Nothing anywhere.
     assert_eq!(
         find(None, vec![missing], WAIT),
         Found {
             path: None,
-            status: ChelaStatus::NotFound
+            status: ChelaStatus::NotFound,
+            version: None
         }
     );
 }
@@ -424,9 +453,10 @@ fn build_checks_like_settings_and_refuses_home_root_and_other_models() {
     fs::create_dir_all(&work).unwrap();
     let chela = good_chela(d);
     let (old, other, missing) = (d.join("old"), d.join("other"), d.join("missing"));
+    let future = d.join("future");
     let (dot, nope) = (home.join("."), d.join("nope"));
     let offered = offer(
-        &[&chela, &old, &other, &missing, Path::new("chela")],
+        &[&chela, &old, &other, &missing, &future, Path::new("chela")],
         &[
             &work,
             &home,
@@ -493,6 +523,11 @@ fn build_checks_like_settings_and_refuses_home_root_and_other_models() {
     let old = script(d, "old", "echo 'chela 1.0.0'");
     assert_eq!(
         build(req(&old, &work, MODELS[0]), &ctx).err(),
+        Some("chela_too_old")
+    );
+    script(d, "future", "echo 'chela 2.0.0'");
+    assert_eq!(
+        build(req(&future, &work, MODELS[0]), &ctx).err(),
         Some("chela_unsupported")
     );
     let other = script(d, "other", "echo hello");
@@ -687,6 +722,7 @@ fn the_setup_capability_grants_the_setup_commands_and_nothing_wider() {
             "allow-setup-find-chela",
             "allow-setup-pick-chela",
             "allow-setup-pick-folder",
+            "allow-setup-open-install-guide",
             "allow-setup-save"
         ])
     );
@@ -737,6 +773,7 @@ fn the_acl_reaches_setup_commands_only_from_the_setup_window() {
         "setup_find_chela",
         "setup_pick_chela",
         "setup_pick_folder",
+        "setup_open_install_guide",
         "setup_save",
     ] {
         assert!(call(&setup, cmd, local), "setup window must reach {cmd}");
@@ -952,7 +989,7 @@ fn the_suggested_folder_is_created_only_when_saved_with_it() {
     // Chosen, but chela fails: still not created.
     assert_eq!(
         build(req(&old, &suggested, MODELS[0]), &ctx).err(),
-        Some("chela_unsupported")
+        Some("chela_too_old")
     );
     assert!(!suggested.exists());
     // Only the suggestion may be missing; any other missing folder is refused.
@@ -1271,8 +1308,34 @@ fn a_save_stores_exactly_the_requested_chela_after_checking_it() {
     fs::write(&picked, "#!/bin/sh\necho 'chela 0.1.0'\n").unwrap();
     assert_eq!(
         build(req(&picked, &work, MODELS[0]), &ctx).err(),
-        Some("chela_unsupported")
+        Some("chela_too_old")
     );
+}
+
+#[test]
+fn theme_tag_maps_a_saved_theme_and_leaves_nothing_unset() {
+    assert_eq!(theme_tag(Some(Theme::Dark)), Some("dark"));
+    assert_eq!(theme_tag(Some(Theme::Light)), Some("light"));
+    assert_eq!(theme_tag(Some(Theme::System)), Some("system"));
+    // No default: nothing saved is the OS's to decide (#387).
+    assert_eq!(theme_tag(None), None);
+    let s = serde_json::to_value(status_from(Mode::Idle, None, None, None)).unwrap();
+    assert_eq!(s.get("theme"), Some(&serde_json::Value::Null));
+}
+
+#[test]
+fn the_install_guide_is_one_fixed_https_address() {
+    let url = Url::parse(INSTALL_GUIDE_URL).unwrap();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.host_str(), Some("github.com"));
+    assert_eq!(url.path(), "/gobikom/chela");
+    assert_eq!(url.fragment(), Some("install"));
+    assert_eq!(url.query(), None);
+    assert!(url.username().is_empty() && url.password().is_none());
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        let program = opener().expect("an opener here");
+        assert!(Path::new(program).is_absolute());
+    }
 }
 
 /// The page orders everything by this one backend version: it goes up on every change of the
