@@ -773,6 +773,13 @@ fn config_dir(handle: &AppHandle) -> Option<PathBuf> {
         .filter(|d| d.is_absolute())
 }
 
+/// The saved app Theme, read like `setup_status` reads it (nothing saved or unreadable: `None`).
+pub(crate) fn saved_theme(handle: &AppHandle) -> Option<Theme> {
+    config_dir(handle)
+        .and_then(|d| PreferencesStore::in_dir(&d).load().ok().flatten())
+        .and_then(|r| r.theme)
+}
+
 /// The saved record, when it still loads (its paths are not probed here).
 fn saved(dir: Option<&Path>) -> Option<Settings> {
     let store = SettingsStore::new(dir?.join("config.json")).ok()?;

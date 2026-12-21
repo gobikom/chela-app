@@ -80,6 +80,8 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
+            run::build_setup_window(&handle)?;
             let init_err = handle.state::<run::Diag>().0.clone();
             match init_err {
                 Some(reason) => run::show_error(&handle, &format!("cannot start: {reason}")),

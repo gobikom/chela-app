@@ -150,6 +150,49 @@ fn chat_background(
     }
 }
 
+/// The Setup window's native look before its first frame (#387): the saved Theme's native theme,
+/// and its background when the Theme fixes one. Dark and Light fix both; System and nothing saved
+/// leave the theme unforced and the background to the system (`None`: derived once the window
+/// exists, see `build_setup_window`).
+fn setup_look(saved: Option<Theme>) -> (Option<tauri::Theme>, Option<tauri::webview::Color>) {
+    let theme = native_theme(saved);
+    let background = theme.map(|t| match t {
+        tauri::Theme::Light => CHAT_BG_LIGHT,
+        _ => CHAT_BG_DARK,
+    });
+    (theme, background)
+}
+
+/// Builds the Setup window from its config entry (`create: false` in tauri.conf.json), hidden, with
+/// the saved Theme's native theme and background, then shows it: its first frame is never the other
+/// palette, title bar included. Tauri APIs only.
+pub(crate) fn build_setup_window(handle: &AppHandle) -> tauri::Result<()> {
+    let Some(config) = handle
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "setup")
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let saved = setup_cmd::saved_theme(handle);
+    let (theme, background) = setup_look(saved);
+    let mut builder = WebviewWindowBuilder::from_config(handle, &config)?
+        .theme(theme)
+        .visible(false);
+    if let Some(color) = background {
+        builder = builder.background_color(color);
+    }
+    let window = builder.build()?;
+    if background.is_none() {
+        // System / nothing saved: the colour of the system's current appearance.
+        set_chat_background(&window, chat_background(saved, || window.theme().ok()));
+    }
+    window.show()
+}
+
 #[derive(Debug, PartialEq)]
 enum ThemeChange {
     Reassert(tauri::Theme),
@@ -2237,6 +2280,31 @@ mod tests {
                 Some(ThemeChange::Reassert(desired))
             );
             assert_eq!(theme_change_action(saved, desired), None);
+        }
+    }
+
+    #[test]
+    fn setup_window_starts_in_the_saved_palette_and_leaves_system_to_the_system() {
+        use tauri::webview::Color;
+
+        let (dark, light) = (Color(12, 12, 12, 255), Color(250, 250, 248, 255));
+        assert_eq!(
+            setup_look(Some(Theme::Light)),
+            (Some(tauri::Theme::Light), Some(light))
+        );
+        assert_eq!(
+            setup_look(Some(Theme::Dark)),
+            (Some(tauri::Theme::Dark), Some(dark))
+        );
+        // Unforced, like Chat: the background comes from the system's appearance once the window exists.
+        assert_eq!(setup_look(Some(Theme::System)), (None, None));
+        assert_eq!(setup_look(None), (None, None));
+        for (os, expected) in [
+            (Some(tauri::Theme::Light), light),
+            (Some(tauri::Theme::Dark), dark),
+        ] {
+            assert_eq!(chat_background(None, || os), expected);
+            assert_eq!(chat_background(Some(Theme::System), || os), expected);
         }
     }
 
