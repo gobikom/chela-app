@@ -51,7 +51,7 @@ beforeEach(async () => {
 
 afterEach(() => applyAppearance({ theme: null, size: null }));
 
-it("fills appearance from snapshots and defaults a missing saved theme to Dark", () => {
+it("fills appearance from snapshots and defaults a missing saved theme to System", () => {
   const { snapshot } = setup({ ...NONE, theme: "light", text_size: "l", notifications: true });
   const html = document.documentElement;
   expect(html).toHaveAttribute("data-theme", "light");
@@ -60,7 +60,7 @@ it("fills appearance from snapshots and defaults a missing saved theme to Dark",
   expect(html).toHaveAttribute("data-theme", "system");
   expect(html).toHaveAttribute("data-text-size", "s");
   snapshot(NONE);
-  expect(html).toHaveAttribute("data-theme", "dark");
+  expect(html).toHaveAttribute("data-theme", "system");
   expect(html).not.toHaveAttribute("data-text-size");
 });
 

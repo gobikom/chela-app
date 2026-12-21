@@ -910,8 +910,9 @@ fn current_status(handle: &AppHandle) -> Status {
     }
 }
 
-/// The page's tag for a saved Theme. Nothing saved stays `None` (the page follows the OS): unlike
-/// Chat's own default (dark), Setup does not pick a side for a person who has not (#387).
+/// The page's tag for a saved Theme. Nothing saved stays `None` (the page follows the OS), which is
+/// also what Chat does with nothing saved (it follows the OS, like System), so the first run does
+/// not change palette at the handoff (#387).
 fn theme_tag(theme: Option<Theme>) -> Option<&'static str> {
     theme.map(|t| match t {
         Theme::Dark => "dark",

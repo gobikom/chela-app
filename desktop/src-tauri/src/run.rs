@@ -128,9 +128,9 @@ const CHAT_MIN: (f64, f64) = (960., 640.);
 /// macOS: keeps the content view (and the webview) below the title bar; see `build_chat`.
 #[cfg(target_os = "macos")]
 const CHAT_TITLE_BAR: tauri::TitleBarStyle = tauri::TitleBarStyle::Transparent;
-/// No saved preference keeps the original dark appearance; System leaves native chrome unforced.
+/// No saved preference follows the computer, like System: native chrome is left unforced (#387).
 fn native_theme(theme: Option<Theme>) -> Option<tauri::Theme> {
-    match theme.unwrap_or(Theme::Dark) {
+    match theme.unwrap_or(Theme::System) {
         Theme::Dark => Some(tauri::Theme::Dark),
         Theme::Light => Some(tauri::Theme::Light),
         Theme::System => None,
@@ -910,7 +910,7 @@ impl Bridge {
 
 /// Extend the launch fragment without changing its existing token or the document route.
 fn append_appearance(launch: &mut Url, theme: Option<Theme>, text_size: Option<TextSize>) {
-    let theme = match theme.unwrap_or(Theme::Dark) {
+    let theme = match theme.unwrap_or(Theme::System) {
         Theme::Dark => "dark",
         Theme::Light => "light",
         Theme::System => "system",
@@ -2197,7 +2197,7 @@ mod tests {
 
         launch.set_fragment(Some("t=fixture"));
         append_appearance(&mut launch, None, None);
-        assert_eq!(launch.fragment(), Some("t=fixture&th=dark&ts=m"));
+        assert_eq!(launch.fragment(), Some("t=fixture&th=system&ts=m"));
     }
 
     use crate::settings::Settings;
@@ -2213,9 +2213,9 @@ mod tests {
     }
 
     #[test]
-    fn chat_window_theme_matches_saved_choice_and_defaults_to_dark() {
+    fn chat_window_theme_matches_saved_choice_and_defaults_to_system() {
         for (saved, native) in [
-            (None, Some(tauri::Theme::Dark)),
+            (None, None),
             (Some(Theme::Dark), Some(tauri::Theme::Dark)),
             (Some(Theme::Light), Some(tauri::Theme::Light)),
             (Some(Theme::System), None),
@@ -2229,7 +2229,6 @@ mod tests {
         use tauri::Theme::{Dark, Light};
 
         for (saved, desired, opposite) in [
-            (None, Dark, Light),
             (Some(Theme::Dark), Dark, Light),
             (Some(Theme::Light), Light, Dark),
         ] {
@@ -2239,6 +2238,30 @@ mod tests {
             );
             assert_eq!(theme_change_action(saved, desired), None);
         }
+    }
+
+    #[test]
+    fn nothing_saved_follows_the_computer_like_system() {
+        use tauri::Theme::{Dark, Light};
+        use tauri::webview::Color;
+
+        for (reported, color) in [
+            (Light, Color(250, 250, 248, 255)),
+            (Dark, Color(12, 12, 12, 255)),
+        ] {
+            assert_eq!(
+                theme_change_action(None, reported),
+                Some(ThemeChange::Background(color))
+            );
+            assert_eq!(
+                theme_change_action(None, reported),
+                theme_change_action(Some(Theme::System), reported)
+            );
+        }
+        // The launch fragment says so too, so the page and the window agree.
+        let mut launch = Url::parse("http://127.0.0.1:4321/#t=x").unwrap();
+        append_appearance(&mut launch, None, None);
+        assert!(launch.fragment().is_some_and(|f| f.contains("th=system")));
     }
 
     #[test]
@@ -2265,7 +2288,9 @@ mod tests {
         let dark = Color(12, 12, 12, 255);
         let light = Color(250, 250, 248, 255);
         for (saved, os, expected) in [
-            (None, Some(Light), dark),
+            (None, Some(Light), light),
+            (None, Some(Dark), dark),
+            (None, None, dark),
             (Some(Theme::Dark), Some(Light), dark),
             (Some(Theme::Light), Some(Dark), light),
             (Some(Theme::System), Some(Light), light),
@@ -2352,7 +2377,8 @@ mod tests {
         for (saved, current_dark, expected) in [
             (Some(Dark), false, Some(true)),
             (Some(Light), true, Some(false)),
-            (None, false, Some(true)),
+            (None, false, None),
+            (None, true, None),
             (Some(System), true, None),
             (Some(System), false, None),
             (Some(Dark), true, None),
