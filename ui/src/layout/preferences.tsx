@@ -145,10 +145,13 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const notifications = localNotifications ?? ((holding.current?.values.notifications ?? preferences?.notifications) === true);
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [stale, setStale] = useState(false);
-  const [unconfirmed, setUnconfirmed] = useState(false);
+  // The flag and its controls move together in one state, so every update is a functional one over the latest value: two outcomes
+  // handled in the same batch never restore an entry the first one removed (#404).
+  const [lostLine, setLostLine] = useState<{ on: boolean; controls: readonly Control[] }>({ on: false, controls: [] });
+  const unconfirmed = lostLine.on;
+  const unconfirmedControls = lostLine.controls;
   // Which controls the lost saves carried; only picks the Settings tab that shows the notice (#427). A lost save that carried none
   // (the first-run Welcome skip) is still unconfirmed, and shows on every tab.
-  const [unconfirmedControls, setUnconfirmedControls] = useState<readonly Control[]>([]);
   // #404: what a `stale` refusal dropped (`offer`), the controls of a re-apply not yet sent (`againQueued`) and in flight
   // (`againSent`), and how the re-apply ended (`gone`, `applied`). Offered values are only ever sent by `applyAgain`, on a click.
   const offerRef = useRef<Offer>({ values: {}, at: undefined });
@@ -163,14 +166,12 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const [gone, setGone] = useState<readonly Control[]>([]);
   const [appliedAgain, setApplied] = useState<readonly Control[]>([]);
   // A later outcome for a control replaces that control's earlier one: a new failure ends its lost-result line, and a lost result ends its failure (#404).
-  const unconfirmedNow = useRef(unconfirmedControls);
-  unconfirmedNow.current = unconfirmedControls;
   const supersedeLost = useCallback((controls: Iterable<Control>) => {
     const refused = new Set(controls);
-    const rest = unconfirmedNow.current.filter((control) => !refused.has(control));
-    if (rest.length === unconfirmedNow.current.length) return;
-    setUnconfirmedControls(rest);
-    if (rest.length === 0) setUnconfirmed(false);
+    setLostLine((was) => {
+      const rest = was.controls.filter((control) => !refused.has(control));
+      return rest.length === was.controls.length ? was : { on: rest.length > 0, controls: rest };
+    });
   }, []);
   const [modelPicked, setModelPicked] = useState(false);
   // A model the person picked left the catalog before it was saved (#394): said with the existing model-gone line.
@@ -319,16 +320,14 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       lost.current = { controls: new Set([...(lost.current?.controls ?? []), ...controls]), at: Math.min(at, lost.current?.at ?? at) };
       finishAgain(againList, setOffer, setApplying); // unconfirmed: never offered again, never said saved or not saved (#393)
       unknownOutstanding.current = true;
-      setUnconfirmed(true);
-      setUnconfirmedControls((all) => [...new Set([...all, ...controls])]);
+      setLostLine((was) => ({ on: true, controls: [...new Set([...was.controls, ...controls])] }));
       setFailed((all) => all.filter((control) => !controls.has(control)));
     } else if (outcome === "accepted") {
       lost.current = null;
       unknownOutstanding.current = false;
       setFailed([]);
       setStale(false);
-      setUnconfirmed(false);
-      setUnconfirmedControls([]);
+      setLostLine({ on: false, controls: [] });
       if (language) rememberLanguage(language);
       else if (language === null) forgetLanguage();
       if (againList.length > 0) {

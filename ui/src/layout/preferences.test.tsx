@@ -1404,3 +1404,37 @@ it("#404: a re-apply whose result is lost replaces the control's earlier stale r
   expect(line).not.toHaveTextContent(en["settings.not_saved"]);
   expect(screen.queryByRole("button", { name: APPLY })).toBeNull();
 });
+
+it("#404: two outcomes handled in one batch never bring back an entry the first one removed (A refused, B failing to send, both were unconfirmed)", async () => {
+  function Both() {
+    const prefs = usePreferences()!;
+    return <>
+      <button onClick={() => prefs.change({ theme: "light" })}>Theme light</button>
+      <button onClick={() => prefs.change({ theme: "system" })}>Theme system</button>
+      <button onClick={() => prefs.change({ textSize: "l" })}>Size large</button>
+      <output data-testid="state">{`failed=${(prefs.failedControls ?? []).join()};lost=${(prefs.unconfirmedControls ?? []).join()};flag=${String(prefs.notSavedUnconfirmed)}`}</output>
+    </>;
+  }
+  const sends: ("sent" | "offline")[] = ["sent", "sent", "sent", "offline"];
+  const save = vi.fn(() => sends.shift() ?? "sent");
+  const tree = (saving: boolean, outcome: PreferenceOutcome | null) => (
+    <PreferencesProvider preferences={hostPrefs} snapshotSeq={1} preferencesUnknownAt={1} saving={saving} inFlight={false} outcome={outcome} save={save}>
+      <Both />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(false, null));
+  const lose = async (name: string) => {
+    await go(name);
+    rerender(tree(true, null));
+    rerender(tree(false, "unknown"));
+  };
+  await lose("Theme light"); // A is unconfirmed
+  await lose("Size large"); // B is unconfirmed
+  expect(screen.getByTestId("state")).toHaveTextContent("lost=theme,textSize");
+  await go("Theme system"); // A's new write is out
+  rerender(tree(true, null));
+  await go("Size large"); // B waits behind it, and will fail to send
+  await act(async () => { rerender(tree(false, "denied")); }); // A refused, and B's send fails offline, in one batch
+  expect(save).toHaveBeenCalledTimes(4);
+  expect(screen.getByTestId("state")).toHaveTextContent("failed=theme,textSize;lost=;flag=false");
+});

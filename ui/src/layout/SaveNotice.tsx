@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSection } from "./AppShell";
 import { useFocusFallback } from "./focus-fallback";
@@ -21,17 +21,38 @@ export function PreferenceSaveNotice() {
   // #404: one derived list of notices, each scoped to its own controls. The strip is not per tab, so it takes the whole list.
   const notices = preferences?.available === true ? noticesFor(preferences, "all") : [];
   const visible = notices.filter((notice) => notice.kind !== "applied");
-  const idOf = (notice: (typeof notices)[number]) => `${notice.kind}|${notice.controls.join()}|${notice.key}`;
-  // The notices Settings has already announced (its own live region speaks them wherever the person is): the strip shows them but does
-  // not say them again after leaving. A notice that went away is forgotten, so a genuinely new outcome is announced.
-  const announced = useRef(new Set<string>());
-  const present = visible.map(idOf).join("\n");
+  // What each notice says now (an offered one says Applying… while its re-apply waits), and one entry per control: `kind|control|text`.
+  const keyOf = (notice: (typeof notices)[number]) => (notice.kind === "offered" && notice.busy ? "settings.applying" : notice.key);
+  const entriesOf = (notice: (typeof notices)[number]) => (notice.controls.length > 0 ? notice.controls : [""]).map((control) => `${notice.kind}|${control}|${keyOf(notice)}`);
+  const present = notices.flatMap(entriesOf);
+  const presentKey = present.join("\n");
+  // Entries already spoken, by Settings' own live region while in Settings or by this strip. Only entries new since then are announced;
+  // removals and unchanged entries are not. An entry that went away is forgotten, so a genuinely new outcome speaks again.
+  const spoken = useRef(new Set<string>());
+  const messageEntries = useRef<string[]>([]);
+  const [message, setMessage] = useState("");
+  const [sequence, setSequence] = useState(0);
   useEffect(() => {
-    const ids = new Set(present === "" ? [] : present.split("\n"));
-    const kept = new Set([...announced.current].filter((id) => ids.has(id)));
-    if (inSettings) for (const id of ids) kept.add(id);
-    announced.current = kept;
-  }, [present, inSettings]);
+    const now = new Set(presentKey === "" ? [] : presentKey.split("\n"));
+    const kept = new Set([...spoken.current].filter((entry) => now.has(entry)));
+    if (inSettings) {
+      spoken.current = new Set([...kept, ...now]);
+      messageEntries.current = [];
+      setMessage("");
+      return;
+    }
+    const fresh = [...now].filter((entry) => !kept.has(entry));
+    spoken.current = new Set([...kept, ...fresh]);
+    if (fresh.length > 0) {
+      messageEntries.current = fresh;
+      setMessage(notices.filter((notice) => entriesOf(notice).some((entry) => fresh.includes(entry))).map((notice) => t(keyOf(notice))).join(" "));
+      setSequence((n) => n + 1); // a new child, so the same words said again are still announced
+    } else if (!messageEntries.current.some((entry) => now.has(entry))) {
+      messageEntries.current = [];
+      setMessage("");
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presentKey, inSettings]);
   const box = useRef<HTMLDivElement>(null);
   const region = useRef<HTMLParagraphElement>(null);
   // The one focus rule: the action that held focus went away (applied, refused, lost, withdrawn): focus goes to the strip's status.
@@ -40,11 +61,8 @@ export function PreferenceSaveNotice() {
   const show = visible.length > 0 && !inSettings;
   const offered = visible.find((notice) => notice.kind === "offered");
   const applying = offered?.busy === true;
-  const text = (notice: (typeof notices)[number]) => t(notice.kind === "offered" && notice.busy ? "settings.applying" : notice.key);
-  const message = visible.filter((notice) => !announced.current.has(idOf(notice))).map(text).join(" ");
-  const justApplied = !show && !inSettings && notices.some((notice) => notice.kind === "applied");
   return (<>
-    <p ref={region} tabIndex={-1} role="status" className="sr-only">{show ? message : justApplied ? t("settings.applied") : ""}</p>
+    <p ref={region} tabIndex={-1} role="status" className="sr-only">{message ? <i key={sequence} className="not-italic">{message}</i> : null}</p>
     <div ref={box} className="contents">
       {show && visible.map((notice) => notice.kind === "offered" ? (
         <Notice key="offered" shape="strip" className="flex-wrap" action={

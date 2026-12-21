@@ -167,3 +167,39 @@ it("#404: a stale refusal with the action that Settings announced is shown by th
   expect(live()).toHaveTextContent(i18n.t("settings.unconfirmed")); // a genuinely new outcome is announced
   expect(live()).not.toHaveTextContent(i18n.t("settings.stale"));
 });
+
+it("#404: Apply again on the strip is announced as Applying…, and so is every later result", () => {
+  const update = mount({});
+  const offered = { notSavedSettings: true, notSavedStale: true, failedControls: ["theme"], offered: ["theme"], canApplyAgain: true, applyAgain: () => {} } as const;
+  update(offered);
+  expect(live()).toHaveTextContent(i18n.t("settings.stale"));
+  update({ ...offered, applying: ["theme"] });
+  expect(live()).toHaveTextContent(i18n.t("settings.applying"));
+  update({ notSavedSettings: true, notSavedStale: true, failedControls: ["theme"], gone: ["theme"] });
+  expect(live()).toHaveTextContent(i18n.t("settings.stale_gone"));
+  expect(live()).not.toHaveTextContent(i18n.t("settings.applying"));
+});
+
+it("#404: the same result said twice in a row is still announced the second time (a new outcome after the old one went away)", () => {
+  const update = mount({});
+  const gone = { notSavedSettings: true, notSavedStale: true, failedControls: ["theme"], gone: ["theme"] } as const;
+  update(gone);
+  const first = live().firstElementChild;
+  update({});
+  expect(live()).toBeEmptyDOMElement();
+  update(gone);
+  expect(live()).toHaveTextContent(i18n.t("settings.stale_gone"));
+  expect(live().firstElementChild).not.toBe(first);
+});
+
+it("#404: a group that shrinks from {A,B} to {A} with A unchanged is not announced, and nothing is said for a removal", () => {
+  const update = mount({});
+  const base = { notSavedSettings: true, notSavedStale: true, canApplyAgain: true, applyAgain: () => {} } as const;
+  go("settings");
+  update({ ...base, failedControls: ["theme", "sandbox"], offered: ["theme", "sandbox"] });
+  go("tasks");
+  expect(live()).toBeEmptyDOMElement(); // Settings said it; the strip shows it without replaying
+  update({ ...base, failedControls: ["theme"], offered: ["theme"] });
+  expect(live()).toBeEmptyDOMElement(); // A is unchanged; B going away is not announced
+  expect(screen.getByRole("button", { name: i18n.t("settings.apply_again") })).toBeVisible();
+});
