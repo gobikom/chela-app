@@ -167,16 +167,7 @@ fn setup_look(saved: Option<Theme>) -> (Option<tauri::Theme>, Option<tauri::webv
 /// the saved Theme's native theme and background, then shows it: its first frame is never the other
 /// palette, title bar included. Tauri APIs only.
 pub(crate) fn build_setup_window(handle: &AppHandle) -> tauri::Result<()> {
-    let Some(config) = handle
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|w| w.label == "setup")
-        .cloned()
-    else {
-        return Ok(());
-    };
+    let config = setup_window_config(&handle.config().app.windows)?;
     let saved = setup_cmd::saved_theme(handle);
     let (theme, background) = setup_look(saved);
     let mut builder = WebviewWindowBuilder::from_config(handle, &config)?
@@ -187,10 +178,38 @@ pub(crate) fn build_setup_window(handle: &AppHandle) -> tauri::Result<()> {
     }
     let window = builder.build()?;
     if background.is_none() {
-        // System / nothing saved: the colour of the system's current appearance.
-        set_chat_background(&window, chat_background(saved, || window.theme().ok()));
+        // System / nothing saved. On Linux tao already asked the desktop portal for the appearance
+        // while building the window, and a stalled portal makes a second synchronous query block
+        // Setup for up to ~5 s. So there the window keeps the dark fallback (`chat_background`'s
+        // own answer when the system says nothing) and the page, which follows the system
+        // appearance itself, paints over it at once. Elsewhere the query is local and cheap.
+        #[cfg(target_os = "linux")]
+        let system = || None;
+        #[cfg(not(target_os = "linux"))]
+        let system = || window.theme().ok();
+        set_chat_background(&window, chat_background(saved, system));
     }
     window.show()
+}
+
+/// The fixed text of the error when `tauri.conf.json` has no `setup` window (never a detail).
+const SETUP_WINDOW_MISSING: &str = "the setup window is missing from the app config";
+
+/// The `setup` entry of the window config. Without it, startup would go on with no window to show
+/// an error or hand off from, so it fails with a fixed text instead.
+fn setup_window_config(
+    windows: &[tauri::utils::config::WindowConfig],
+) -> tauri::Result<tauri::utils::config::WindowConfig> {
+    windows
+        .iter()
+        .find(|w| w.label == "setup")
+        .cloned()
+        .ok_or_else(|| {
+            tauri::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                SETUP_WINDOW_MISSING,
+            ))
+        })
 }
 
 #[derive(Debug, PartialEq)]
@@ -638,7 +657,7 @@ fn on_ready(
                     smoke_notice_status("owned startup version rejected");
                 }
                 // Before the bounded stop wait: the page turns plain at once (#227).
-                setup_cmd::failed(handle, &why, reads_config_file(), sign_in);
+                setup_cmd::failed(handle, &why, reads_config_file(), sign_in, too_old);
                 return fail(handle, stop, &why);
             }
         },
