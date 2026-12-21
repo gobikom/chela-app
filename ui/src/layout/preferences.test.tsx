@@ -106,17 +106,17 @@ it("applies the Theme radio immediately, sends the full save, and goes back to t
   const { management, snapshot } = setup({ ...NONE, text_size: "m" });
   await go("Settings");
   await tab("Language & display");
+  expect(screen.getByRole("radio", { name: "System" })).toBeChecked(); // nothing saved follows the OS
+  snapshot({ ...NONE, theme: "dark", text_size: "m" });
   expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
-  snapshot({ ...NONE, theme: "system", text_size: "m" });
-  expect(screen.getByRole("radio", { name: "System" })).toBeChecked();
   await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
   expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
   snapshot(NONE);
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // a stale snapshot never overrides a pending edit
   answer(management, "denied");
-  expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked(); // the host's snapshot is the saved value
-  expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+  expect(screen.getByRole("radio", { name: "System" })).toBeChecked(); // the host's snapshot is the saved value
+  expect(document.documentElement).toHaveAttribute("data-theme", "system");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
 });
 
