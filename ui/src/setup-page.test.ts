@@ -596,6 +596,88 @@ describe("setup page: chela did not start", () => {
     expect(text("saved-text")).toMatch(/open chela app again/);
   });
 
+  it("clears the failure's screen-reader text once Check settings → Save succeeds (#445)", async () => {
+    mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
+      setup_save: () => "reopen",
+    });
+    deliver("failed:readiness_timeout");
+    await flush();
+    expect(text("announce")).toMatch(/chela didn’t start: .*didn’t get ready in time/);
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
+    await submit();
+    expect(visible("view-saved")).toBe(true);
+    // Only cleared: nothing new is written into the assertive region.
+    expect(text("announce")).toBe("");
+    expect(byId("announce").getAttribute("role")).toBe("alert");
+  });
+
+  const failedAt = (version: number, code: string | null = null) =>
+    setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w", version, code });
+  const held = <T,>() => {
+    let release: (v: T) => void = () => {};
+    const promise = new Promise<T>((r) => {
+      release = r;
+    });
+    return { promise, release };
+  };
+  for (const order of ["reply first, then the status update", "status update first, then the reply"]) {
+    it(`never leaves the failure's alert text in the Saved view, nor writes any (#445; ${order})`, async () => {
+      mount(failedAt(40), {});
+      await flush();
+      expect(text("announce")).not.toBe("");
+      await click("failed-change");
+      const saving = held<unknown>();
+      handlers.setup_save = () => saving.promise;
+      handlers.setup_status = () => setupStatus({ ...failedAt(44, "failed:readiness_timeout+stop_unconfirmed"), mode: "saved" });
+      // Any text written into the alert region from here on would be announced again.
+      const written: string[] = [];
+      const watch = new MutationObserver(() => {
+        const now = byId("announce").textContent ?? "";
+        if (now !== "") written.push(now);
+      });
+      watch.observe(byId("announce"), { childList: true, characterData: true, subtree: true });
+      await submit();
+      const reply = { next: "reopen", status: setupStatus({ ...failedAt(42), mode: "saved" }) };
+      const update = async () => {
+        deliver("failed:readiness_timeout+stop_unconfirmed", 43);
+        await flush();
+      };
+      if (order.startsWith("reply")) {
+        saving.release(reply);
+        await flush();
+        await update();
+      } else {
+        await update();
+        saving.release(reply);
+        await flush();
+      }
+      watch.takeRecords();
+      watch.disconnect();
+      expect(visible("view-saved")).toBe(true);
+      expect(visible("stop-note")).toBe(true);
+      expect(text("announce")).toBe("");
+      expect(written).toEqual([]);
+    });
+  }
+
+  it("says a too-old saved chela is too old and points to Check settings (#445)", async () => {
+    for (const lang of ["en", "th", "ja", "zh-Hans"] as const) {
+      mount(setupStatus({ mode: "failed", need: null, failure: "too_old", working_directory: "/home/u/w", language: lang }));
+      await flush();
+      expect(visible("view-failed")).toBe(true);
+      expect(text("failed-text")).toBe(SETUP.T[lang]?.["failed.too_old"]);
+      expect(text("failed-text")).not.toBe(SETUP.T[lang]?.["failed.other"]);
+    }
+    mount(setupStatus({ mode: "failed", need: null, failure: "too_old", working_directory: "/home/u/w" }));
+    await flush();
+    expect(text("failed-text")).toBe(
+      "This chela is too old for chela app. Update it, or choose Check settings to pick a newer one.",
+    );
+    expect(text("announce")).toContain(text("failed-text"));
+    expectNoRaw();
+  });
+
   it("keeps the unconfirmed-stop warning in the failed, settings and saved views", async () => {
     mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
       setup_save: () => "reopen",

@@ -247,6 +247,74 @@ fn fixed_sandbox_and_approval_refusals_keep_their_own_failure() {
 }
 
 #[test]
+fn a_too_old_chela_names_only_a_generic_failure() {
+    assert_eq!(failure_for_chela(Failure::Other, true), Failure::TooOld);
+    assert_eq!(failure_for_chela(Failure::Other, false), Failure::Other);
+    // A specific failure keeps its own text.
+    for specific in [
+        Failure::NotReady,
+        Failure::Sandbox,
+        Failure::SignIn,
+        Failure::Approval,
+    ] {
+        assert_eq!(failure_for_chela(specific, true), specific);
+    }
+    assert!(Failure::TooOld.settings_can_fix());
+    let s = status_from(Mode::Failed(Failure::TooOld, true), None, None, None);
+    assert_eq!(serde_json::to_value(&s).unwrap()["failure"], "too_old");
+}
+
+#[test]
+fn only_cause_free_failures_of_a_saved_launch_are_probed_for_a_too_old_chela() {
+    use std::cell::Cell;
+    let probe = |why: &str, saved: bool, status: ChelaStatus| {
+        let called = Cell::new(false);
+        let too_old = launch_failure_is_too_old(why, saved, || {
+            called.set(true);
+            status
+        });
+        (too_old, called.get())
+    };
+    for why in [
+        "chela ended before readiness: no cause reported",
+        "chela startup failed: usage",
+        "invalid chela startup JSON: eof",
+        "chela stdout closed before process_start; chela may still be running",
+    ] {
+        // Saved settings, too-old chela: reclassified.
+        assert_eq!(probe(why, true, ChelaStatus::TooOld), (true, true), "{why}");
+        // A chela that is fine (or not too old) keeps the generic failure.
+        assert_eq!(probe(why, true, ChelaStatus::Ok), (false, true), "{why}");
+        // A developer override launch is never probed.
+        assert_eq!(
+            probe(why, false, ChelaStatus::TooOld),
+            (false, false),
+            "{why}"
+        );
+    }
+    // Known causes keep their own message and are never probed.
+    for why in [
+        // process_start (version verified), a fatal provider_init frame, then EOF: the bridge
+        // reports only this text. A too-old chela cannot be the cause, so it is never probed.
+        "chela closed stdout before readiness",
+        "chela closed stdout before readiness; chela may still be running",
+        "chela ended before readiness: provider_init",
+        "chela ended before readiness: other",
+        "the readiness task failed before chela was ready",
+        "chela startup failed: provider_auth",
+        "readiness probe rejected: queue_full",
+        "chela readiness timed out: x",
+        "could not show the chat window",
+    ] {
+        assert_eq!(
+            probe(why, true, ChelaStatus::TooOld),
+            (false, false),
+            "{why}"
+        );
+    }
+}
+
+#[test]
 fn only_the_setup_window_on_the_bundled_origin_is_served() {
     let bundled = if cfg!(windows) {
         "http://tauri.localhost/index.html"

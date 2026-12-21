@@ -167,16 +167,7 @@ fn setup_look(saved: Option<Theme>) -> (Option<tauri::Theme>, Option<tauri::webv
 /// the saved Theme's native theme and background, then shows it: its first frame is never the other
 /// palette, title bar included. Tauri APIs only.
 pub(crate) fn build_setup_window(handle: &AppHandle) -> tauri::Result<()> {
-    let Some(config) = handle
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|w| w.label == "setup")
-        .cloned()
-    else {
-        return Ok(());
-    };
+    let config = setup_window_config(&handle.config().app.windows)?;
     let saved = setup_cmd::saved_theme(handle);
     let (theme, background) = setup_look(saved);
     let mut builder = WebviewWindowBuilder::from_config(handle, &config)?
@@ -187,10 +178,38 @@ pub(crate) fn build_setup_window(handle: &AppHandle) -> tauri::Result<()> {
     }
     let window = builder.build()?;
     if background.is_none() {
-        // System / nothing saved: the colour of the system's current appearance.
-        set_chat_background(&window, chat_background(saved, || window.theme().ok()));
+        // System / nothing saved. On Linux tao already asked the desktop portal for the appearance
+        // while building the window, and a stalled portal makes a second synchronous query block
+        // Setup for up to ~5 s. So there the window keeps the dark fallback (`chat_background`'s
+        // own answer when the system says nothing) and the page, which follows the system
+        // appearance itself, paints over it at once. Elsewhere the query is local and cheap.
+        #[cfg(target_os = "linux")]
+        let system = || None;
+        #[cfg(not(target_os = "linux"))]
+        let system = || window.theme().ok();
+        set_chat_background(&window, chat_background(saved, system));
     }
     window.show()
+}
+
+/// The fixed text of the error when `tauri.conf.json` has no `setup` window (never a detail).
+const SETUP_WINDOW_MISSING: &str = "the setup window is missing from the app config";
+
+/// The `setup` entry of the window config. Without it, startup would go on with no window to show
+/// an error or hand off from, so it fails with a fixed text instead.
+fn setup_window_config(
+    windows: &[tauri::utils::config::WindowConfig],
+) -> tauri::Result<tauri::utils::config::WindowConfig> {
+    windows
+        .iter()
+        .find(|w| w.label == "setup")
+        .cloned()
+        .ok_or_else(|| {
+            tauri::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                SETUP_WINDOW_MISSING,
+            ))
+        })
 }
 
 #[derive(Debug, PartialEq)]
@@ -568,6 +587,7 @@ pub(crate) fn start_bridge(handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let ready = observe(worker).await;
         let failed = ready.as_ref().err().map(|e| diag::scrub(e));
+        let mut too_old = false;
         let sign_in = match &ready {
             Err(why) if reason_code(why) == "sign_in_required" => {
                 // Blocking (a bounded `chela --version` for Grok): off the async workers.
@@ -575,12 +595,26 @@ pub(crate) fn start_bridge(handle: AppHandle) {
                     .await
                     .ok()
             }
+            Err(why) if setup_cmd::failure_for(why) == setup_cmd::Failure::Other => {
+                // A cause-free failure of a launch from the saved settings: is the saved chela too
+                // old? The Setup inspection (blocking, bounded): off the async workers.
+                let why = why.clone();
+                let saved = reads_config_file();
+                too_old = tauri::async_runtime::spawn_blocking(move || {
+                    setup_cmd::launch_failure_is_too_old(&why, saved, || {
+                        setup_cmd::inspect_chela(&chela, setup_cmd::VERSION_WAIT).0
+                    })
+                })
+                .await
+                .unwrap_or(false);
+                None
+            }
             _ => None,
         };
         post_held("CHELA_APP_SMOKE_HOLD_READY", move || {
             let h = handle.clone();
             if handle
-                .run_on_main_thread(move || on_ready(&h, ready, sign_in))
+                .run_on_main_thread(move || on_ready(&h, ready, sign_in, too_old))
                 .is_err()
             {
                 let why = failed.map(|f| format!(": {f}")).unwrap_or_default();
@@ -612,11 +646,13 @@ async fn observe<T>(
 
 /// Main thread: activate, or end the attempt with the reason on the Setup page.
 /// `sign_in`: the help for a `sign_in_required` failure ([`setup_cmd::sign_in_help`]).
+/// `too_old`: the configured chela is too old (a generic failure then says so).
 #[allow(clippy::result_large_err)] // Keep the refused startup owned by the admission path.
 fn on_ready(
     handle: &AppHandle,
     ready: Result<TaskReady, String>,
     sign_in: Option<setup_cmd::SignInHelp>,
+    too_old: bool,
 ) {
     let life = life(handle);
     let ready = match ready {
@@ -638,7 +674,7 @@ fn on_ready(
                     smoke_notice_status("owned startup version rejected");
                 }
                 // Before the bounded stop wait: the page turns plain at once (#227).
-                setup_cmd::failed(handle, &why, reads_config_file(), sign_in);
+                setup_cmd::failed(handle, &why, reads_config_file(), sign_in, too_old);
                 return fail(handle, stop, &why);
             }
         },
@@ -2346,6 +2382,23 @@ mod tests {
                 Some(ThemeChange::Background(color))
             );
         }
+    }
+
+    #[test]
+    fn a_missing_setup_window_config_fails_with_fixed_text() {
+        use tauri::utils::config::WindowConfig;
+        let named = |label: &str| WindowConfig {
+            label: label.into(),
+            ..Default::default()
+        };
+        let err = setup_window_config(&[named("chat"), named("Setup")]).unwrap_err();
+        assert_eq!(err.to_string(), SETUP_WINDOW_MISSING);
+        assert_eq!(
+            setup_window_config(&[]).unwrap_err().to_string(),
+            SETUP_WINDOW_MISSING
+        );
+        let found = setup_window_config(&[named("chat"), named("setup")]).unwrap();
+        assert_eq!(found.label, "setup");
     }
 
     #[test]

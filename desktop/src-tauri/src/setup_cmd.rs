@@ -46,7 +46,7 @@ pub(crate) const MODELS: [&str; 4] = [
     "grok-sub/grok-4.7",
 ];
 /// How long `chela --version` may take before it counts as not runnable.
-const VERSION_WAIT: Duration = Duration::from_secs(3);
+pub(crate) const VERSION_WAIT: Duration = Duration::from_secs(3);
 /// The most of `chela --version` output that is read (one short line is expected).
 const VERSION_BYTES: u64 = 256;
 
@@ -82,6 +82,9 @@ pub(crate) enum Failure {
     /// app does not guess which service: the page lists the sign-ins chela offers
     /// ([`SignInHelp`]), then the API-key / settings option, so the settings can help.
     SignIn,
+    /// The chela in the settings is older than the supported range (`inspect_chela`), found after
+    /// the launch failed with no more specific reason. Check settings can choose a newer one.
+    TooOld,
     Other,
 }
 
@@ -387,6 +390,44 @@ pub(crate) fn failure_for(why: &str) -> Failure {
     }
 }
 
+/// A generic failure becomes `TooOld` when the configured chela is too old; any specific one stays.
+pub(crate) fn failure_for_chela(failure: Failure, too_old: bool) -> Failure {
+    if too_old && failure == Failure::Other {
+        Failure::TooOld
+    } else {
+        failure
+    }
+}
+
+/// Launch failures that name no cause: chela ended or answered without a reason, which is what an
+/// older chela may do. Only failures before (or without) the version handshake: "closed stdout
+/// before readiness" comes after a verified `process_start`, so the version is known to be
+/// supported, and the bridge drops a recorded cause (a fatal `provider_init`) before it. An explicit set (whole text, ignoring the bridge's `"; "` teardown note);
+/// every other failure, including `provider_init` and a cancelled or panicked readiness worker,
+/// keeps its own message.
+fn cause_free_failure(why: &str) -> bool {
+    let text = why.split("; ").next().unwrap_or(why);
+    matches!(
+        text,
+        "chela stdout closed before process_start"
+            | "chela ended before readiness: no cause reported"
+            | "chela startup failed: usage"
+    ) || text.starts_with("invalid chela startup JSON: ")
+}
+
+/// Whether a failed launch is a too-old chela. Only a cause-free failure of a launch that used the
+/// SAVED settings (`config.json`) is looked at; a developer environment override chose that
+/// executable, not the person. Then the same Setup inspection as Check ([`inspect_chela`], called
+/// by `inspect`) decides: one authority. Without both, `inspect` is never called. A yes/no only
+/// (the version is never logged, #21).
+pub(crate) fn launch_failure_is_too_old(
+    why: &str,
+    saved_settings: bool,
+    inspect: impl FnOnce() -> ChelaStatus,
+) -> bool {
+    saved_settings && cause_free_failure(why) && inspect() == ChelaStatus::TooOld
+}
+
 /// A launch `prepare` error the form can fix: only the bridge's fixed folder refusals.
 pub(crate) fn refused_launch(msg: &str) -> Option<Failure> {
     if msg == folder::LAUNCH_FOLDER_REFUSED {
@@ -434,8 +475,16 @@ pub(crate) fn needed(handle: &AppHandle, need: Need) {
 /// chela did not start (main thread). Set before the stop wait, so the page is already plain.
 /// `editable`: the launch read `config.json`, so changing it can help.
 /// `sign_in`: the options [`sign_in_help`] found, shown only with [`Failure::SignIn`].
-pub(crate) fn failed(handle: &AppHandle, why: &str, editable: bool, sign_in: Option<SignInHelp>) {
-    let failure = failure_for(why);
+/// `too_old`: the configured chela is older than the supported range ([`configured_chela_too_old`]);
+/// it names an otherwise generic failure and never overrides a specific one.
+pub(crate) fn failed(
+    handle: &AppHandle,
+    why: &str,
+    editable: bool,
+    sign_in: Option<SignInHelp>,
+    too_old: bool,
+) {
+    let failure = failure_for_chela(failure_for(why), too_old);
     let sign_in = sign_in.filter(|_| failure == Failure::SignIn);
     open_failed(handle, failure, editable, sign_in);
 }
