@@ -495,6 +495,10 @@
         if (ok && reply.next === 'superseded') {
           announce();
         } else if (ok) {
+          // The failure's text must not outlive it: the hidden alert region still holds "chela
+          // didn't start" and a screen reader would find it next to "Settings saved". Only clear
+          // it (like chooseLang): writing text into a role=alert region would announce it again.
+          $('announce').textContent = '';
           focusTitle(); // starting, or saved
         } else {
           saveRefused(reply && typeof reply.error === 'string' ? reply.error : String(value));

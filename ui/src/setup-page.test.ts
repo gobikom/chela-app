@@ -596,6 +596,22 @@ describe("setup page: chela did not start", () => {
     expect(text("saved-text")).toMatch(/open chela app again/);
   });
 
+  it("clears the failure's screen-reader text once Check settings → Save succeeds (#445)", async () => {
+    mount(setupStatus({ mode: "failed", need: null, failure: "not_ready", working_directory: "/home/u/w" }), {
+      setup_save: () => "reopen",
+    });
+    deliver("failed:readiness_timeout");
+    await flush();
+    expect(text("announce")).toMatch(/chela didn’t start: .*didn’t get ready in time/);
+    await click("failed-change");
+    expect(visible("view-setup")).toBe(true);
+    await submit();
+    expect(visible("view-saved")).toBe(true);
+    // Only cleared: nothing new is written into the assertive region.
+    expect(text("announce")).toBe("");
+    expect(byId("announce").getAttribute("role")).toBe("alert");
+  });
+
   it("says a too-old saved chela is too old and points to Check settings (#445)", async () => {
     for (const lang of ["en", "th", "ja", "zh-Hans"] as const) {
       mount(setupStatus({ mode: "failed", need: null, failure: "too_old", working_directory: "/home/u/w", language: lang }));
