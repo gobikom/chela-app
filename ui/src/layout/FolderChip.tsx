@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { hasNativePicker, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
 import { spoofable } from "../bridge/management";
@@ -13,6 +13,7 @@ import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } fro
 import { Button, CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Badge } from "../ui/Badge";
+import { ScrollFade } from "../ui/ScrollFade";
 
 export const CHIP_GROUP = "inline-flex max-w-full items-center rounded-md border border-line-subtle bg-bg";
 const CHIP_BUTTON = `inline-flex min-h-8 max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-md px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
@@ -23,6 +24,16 @@ const KEY_SAFETY: Record<SafetyChoice, { title: string; desc: string }> = {
   "read-only": { title: "safety.read_only", desc: "safety.read_only_desc" },
   "workspace-write": { title: "safety.workspace_write", desc: "safety.workspace_write_desc" },
 };
+
+// The desktop window is never narrower than 960px, so the app always gets two columns; one column is for narrow web views
+// and keeps the "more below" fade instead (#421).
+const TWO_COLUMNS = "(min-width: 700px)";
+function subscribeWide(notify: () => void) {
+  const query = window.matchMedia?.(TWO_COLUMNS);
+  query?.addEventListener?.("change", notify);
+  return () => query?.removeEventListener?.("change", notify);
+}
+const wideNow = () => window.matchMedia?.(TWO_COLUMNS).matches ?? true;
 
 function Caret() {
   return <span aria-hidden="true" className="text-10 text-dim">▾</span>;
@@ -37,6 +48,8 @@ function folderText(folder: string | null, choose: string, unshown: string): str
  * The Home composer's context chips (v6 P0-2): "📁 folder · 🛡 Safety". Both open one popover with the recent folders,
  * Choose folder… (the native picker, when this window has one) or a typed path (when it has not), and the Safety radios.
  * Full access is never offered. The bridge validates the folder when the task is created.
+ * Folder | Safety sit side by side when the window is wide enough (each its own scroll area), so Safety is never hidden
+ * under the fold; in one column a fade at the bottom shows while more is below (#421).
  */
 export function ContextChips({ folder, recent, onFolder, disabled = false, describedBy }: {
   folder: string | null;
@@ -49,6 +62,27 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
 }) {
   const { t } = useTranslation();
   const mode = useSafetyMode();
+  const wide = useSyncExternalStore(subscribeWide, wideNow, () => true);
+  const columns = wide && mode === "choose";
+  // Crossing 700px swaps the layout, which remounts the controls: the focused one is found again by its key and refocused,
+  // so focus never falls to the body under the person's hands. Read during render because the old node is gone by commit.
+  const shownColumns = useRef(columns);
+  const refocus = useRef<{ key: string; caret: [number, number] | null } | null>(null);
+  if (shownColumns.current !== columns) {
+    shownColumns.current = columns;
+    const active = document.activeElement;
+    const key = active instanceof HTMLElement && document.querySelector('[role="dialog"]')?.contains(active) ? active.getAttribute("data-focus-key") : null;
+    refocus.current = key === null ? null : { key, caret: active instanceof HTMLInputElement && active.selectionStart !== null && active.selectionEnd !== null ? [active.selectionStart, active.selectionEnd] : null };
+  }
+  useLayoutEffect(() => {
+    const saved = refocus.current;
+    refocus.current = null;
+    if (saved === null) return;
+    const same = Array.from(document.querySelectorAll<HTMLElement>("[data-focus-key]")).find((el) => el.getAttribute("data-focus-key") === saved.key);
+    if (!same || document.activeElement === same) return;
+    same.focus();
+    if (saved.caret && same instanceof HTMLInputElement) same.setSelectionRange(saved.caret[0], saved.caret[1]);
+  }, [columns]);
   const { preset, setPreset } = useSafetyChoice();
   const preferences = usePreferences();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -117,6 +151,97 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
   const level = t(`safety.short.${preset}`);
   const errorId = `${id}-error`;
   const waitId = `${id}-wait`;
+  const folderSection = (
+    <>
+    <span className={HEADING}>{t("ctx.folder_label")}</span>
+    {recent.length > 0 && (
+      <>
+        <span id={`${id}-recent`} className={NOTE}>{t("ctx.recent")}</span>
+        <div role="radiogroup" aria-labelledby={`${id}-recent`} className="flex flex-col gap-px">
+          {recent.map((path, index) => {
+            // A name that could fake a gap or a break is never drawn: the row says so, and stays choosable.
+            const hidden = spoofable(path);
+            const label = hidden ? t("ctx.folder_unshown_n", { number: index + 1 }) : path;
+            return (
+            <label key={path} title={hidden ? undefined : path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring`}>
+              <input type="radio" name={`${id}-folder`} value={path} data-focus-key={`folder:${path}`} aria-label={label} checked={path === folder}
+                onChange={() => { onFolder(path); closeToChip(); }} className="peer sr-only" />
+              <span aria-hidden="true" className="text-accent-t"><Icon name="folder" size={16} /></span>
+              <span className="min-w-0 flex-1 leading-[1.35]">
+                <span className="block truncate">{hidden ? label : basename(path)}</span>
+                {!hidden && <span className="block truncate font-mono text-xs text-muted"><bdi dir="ltr">{midTrunc(path)}</bdi></span>}
+              </span>
+              <span aria-hidden="true" className="text-accent-t opacity-0 peer-checked:opacity-100">✓</span>
+            </label>
+            );
+          })}
+        </div>
+      </>
+    )}
+    {canPick ? (
+      <>
+        <button type="button" data-focus-key="choose" className={`${OPTION} disabled:cursor-not-allowed disabled:text-dim`} disabled={picking || waiting}
+          aria-describedby={waiting ? waitId : undefined} onClick={() => void choose()}>
+          <Icon name="folder" size={16} />
+          {t("ctx.choose")}
+        </button>
+        {waiting && <p id={waitId} className={NOTE}>{t(PICKER_WAIT)}</p>}
+      </>
+    ) : (
+      <div className="flex flex-col gap-1 px-2.5 py-1.5">
+        <label htmlFor={`${id}-path`} className="text-xs text-muted">{t("newtask.type")}</label>
+        <div className="flex gap-1.5">
+          <Field ref={field} id={`${id}-path`} data-focus-key="path" type="text" size="sm" value={typed} autoComplete="off" autoCapitalize="off" spellCheck={false}
+            placeholder="~/Documents/my-project" dir="ltr"
+            aria-invalid={error !== null} aria-describedby={error ? errorId : undefined}
+            onChange={(event) => { setTyped(event.target.value); setError(null); }}
+            onKeyDown={(event) => {
+              // An Enter that confirms an input-method choice (a Thai folder name) is not "use this folder".
+              if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              applyTyped();
+            }}
+            className="min-w-0 flex-1" />
+          <Button variant="secondary" size="sm" className="shrink-0" data-focus-key="use-path" onClick={applyTyped}>
+            {t("ctx.use_path")}
+          </Button>
+        </div>
+      </div>
+    )}
+    {error && <p id={errorId} role="alert" className="px-2.5 py-1 text-xs text-warn">{t(error)}</p>}
+    </>
+  );
+  const safetySection = mode === "choose" ? (
+    <>
+    {mode === "choose" && (
+      <>
+        {!columns && <div aria-hidden="true" className="mx-1 my-1 border-t border-line" />}
+        <span id={`${id}-safety`} className={HEADING}>{t("ctx.safety_label")}</span>
+        <div role="radiogroup" aria-labelledby={`${id}-safety`} className="flex flex-col gap-px">
+          {SAFETY_CHOICES.map((choice) => (
+            <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
+              <input type="radio" name={`${id}-safety-choice`} value={choice} data-focus-key={`safety:${choice}`} checked={preset === choice}
+                aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
+                onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}
+                className="peer sr-only" />
+              <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
+              <span className="min-w-0 leading-[1.4]">
+                <span id={`${id}-${choice}-t`} className="font-semibold">
+                  {t(KEY_SAFETY[choice].title)}
+                  {choice === "workspace-write" && (
+                    <Badge tone="accent" className="ms-1.5">{t("safety.recommended")}</Badge>
+                  )}
+                </span>
+                <span id={`${id}-${choice}-d`} className="block text-xs text-muted">{t(KEY_SAFETY[choice].desc)}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </>
+    )}
+    {mode === "choose" && <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t(preset === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>}
+    </>
+  ) : null;
   return (
     <>
       <span className={CHIP_GROUP} data-chips="home">
@@ -143,90 +268,15 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
         )}
       </span>
       {open && (
-        <PopoverPanel anchor={anchor} label={t("ctx.folder_label")} onClose={() => setAnchor(null)} width={340}>
-          <span className={HEADING}>{t("ctx.folder_label")}</span>
-          {recent.length > 0 && (
-            <>
-              <span id={`${id}-recent`} className={NOTE}>{t("ctx.recent")}</span>
-              <div role="radiogroup" aria-labelledby={`${id}-recent`} className="flex flex-col gap-px">
-                {recent.map((path, index) => {
-                  // A name that could fake a gap or a break is never drawn: the row says so, and stays choosable.
-                  const hidden = spoofable(path);
-                  const label = hidden ? t("ctx.folder_unshown_n", { number: index + 1 }) : path;
-                  return (
-                  <label key={path} title={hidden ? undefined : path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring`}>
-                    <input type="radio" name={`${id}-folder`} value={path} aria-label={label} checked={path === folder}
-                      onChange={() => { onFolder(path); closeToChip(); }} className="peer sr-only" />
-                    <span aria-hidden="true" className="text-accent-t"><Icon name="folder" size={16} /></span>
-                    <span className="min-w-0 flex-1 leading-[1.35]">
-                      <span className="block truncate">{hidden ? label : basename(path)}</span>
-                      {!hidden && <span className="block truncate font-mono text-xs text-muted"><bdi dir="ltr">{midTrunc(path)}</bdi></span>}
-                    </span>
-                    <span aria-hidden="true" className="text-accent-t opacity-0 peer-checked:opacity-100">✓</span>
-                  </label>
-                  );
-                })}
-              </div>
-            </>
-          )}
-          {canPick ? (
-            <>
-              <button type="button" className={`${OPTION} disabled:cursor-not-allowed disabled:text-dim`} disabled={picking || waiting}
-                aria-describedby={waiting ? waitId : undefined} onClick={() => void choose()}>
-                <Icon name="folder" size={16} />
-                {t("ctx.choose")}
-              </button>
-              {waiting && <p id={waitId} className={NOTE}>{t(PICKER_WAIT)}</p>}
-            </>
-          ) : (
-            <div className="flex flex-col gap-1 px-2.5 py-1.5">
-              <label htmlFor={`${id}-path`} className="text-xs text-muted">{t("newtask.type")}</label>
-              <div className="flex gap-1.5">
-                <Field ref={field} id={`${id}-path`} type="text" size="sm" value={typed} autoComplete="off" autoCapitalize="off" spellCheck={false}
-                  placeholder="~/Documents/my-project" dir="ltr"
-                  aria-invalid={error !== null} aria-describedby={error ? errorId : undefined}
-                  onChange={(event) => { setTyped(event.target.value); setError(null); }}
-                  onKeyDown={(event) => {
-                    // An Enter that confirms an input-method choice (a Thai folder name) is not "use this folder".
-                    if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
-                    event.preventDefault();
-                    applyTyped();
-                  }}
-                  className="min-w-0 flex-1" />
-                <Button variant="secondary" size="sm" className="shrink-0" onClick={applyTyped}>
-                  {t("ctx.use_path")}
-                </Button>
-              </div>
+        <PopoverPanel anchor={anchor} label={t("ctx.folder_label")} onClose={() => setAnchor(null)} width={columns ? 640 : 340} className="min-h-0">
+          {columns ? (
+            <div data-popover-columns="2" className="grid min-h-0 grid-cols-2 grid-rows-[minmax(0,1fr)]">
+              <ScrollFade className="gap-px pe-1">{folderSection}</ScrollFade>
+              <ScrollFade className="gap-px border-s border-line-subtle ps-1">{safetySection}</ScrollFade>
             </div>
+          ) : (
+            <ScrollFade data-popover-columns="1" className="gap-px">{folderSection}{safetySection}</ScrollFade>
           )}
-          {error && <p id={errorId} role="alert" className="px-2.5 py-1 text-xs text-warn">{t(error)}</p>}
-          {mode === "choose" && (
-            <>
-              <div aria-hidden="true" className="mx-1 my-1 border-t border-line" />
-              <span id={`${id}-safety`} className={HEADING}>{t("ctx.safety_label")}</span>
-              <div role="radiogroup" aria-labelledby={`${id}-safety`} className="flex flex-col gap-px">
-                {SAFETY_CHOICES.map((choice) => (
-                  <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
-                    <input type="radio" name={`${id}-safety-choice`} value={choice} checked={preset === choice}
-                      aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
-                      onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}
-                      className="peer sr-only" />
-                    <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
-                    <span className="min-w-0 leading-[1.4]">
-                      <span id={`${id}-${choice}-t`} className="font-semibold">
-                        {t(KEY_SAFETY[choice].title)}
-                        {choice === "workspace-write" && (
-                          <Badge tone="accent" className="ms-1.5">{t("safety.recommended")}</Badge>
-                        )}
-                      </span>
-                      <span id={`${id}-${choice}-d`} className="block text-xs text-muted">{t(KEY_SAFETY[choice].desc)}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </>
-          )}
-          {mode === "choose" && <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t(preset === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>}
         </PopoverPanel>
       )}
     </>

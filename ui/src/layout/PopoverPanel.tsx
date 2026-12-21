@@ -6,8 +6,10 @@ import { tabStops } from "./folder";
  * A portaled popover with keyboard handling. Tab cycles inside it, focus starts on the first control, and Escape
  * (handled by the layer) closes it and returns focus to its anchor.
  */
-export function PopoverPanel({ anchor, label, onClose, width, escapeScope, children }: {
-  anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; escapeScope?: "document" | "popover"; children: ReactNode;
+export function PopoverPanel({ anchor, label, onClose, width, escapeScope, className = "", children }: {
+  anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; escapeScope?: "document" | "popover";
+  /** Layout only (for example `min-h-0` so the content can shrink and scroll). */
+  className?: string; children: ReactNode;
 }) {
   const inner = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -33,7 +35,7 @@ export function PopoverPanel({ anchor, label, onClose, width, escapeScope, child
   };
   return (
     <Popover anchor={anchor} label={label} onClose={onClose} width={width} escapeScope={escapeScope}>
-      <div ref={inner} tabIndex={-1} onKeyDown={onKeyDown} className="flex flex-col gap-px outline-none">{children}</div>
+      <div ref={inner} tabIndex={-1} onKeyDown={onKeyDown} className={`flex flex-col gap-px outline-none ${className}`}>{children}</div>
     </Popover>
   );
 }

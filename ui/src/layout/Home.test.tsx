@@ -43,7 +43,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   await i18n.changeLanguage("en");
 });
-afterEach(() => { vi.useRealTimers(); delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; resetPickerWait(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; resetPickerWait(); });
 const waitCooldown = () => act(async () => { await vi.advanceTimersByTimeAsync(PICKER_COOLDOWN_MS + 50); });
 const flushUi = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
@@ -571,4 +571,142 @@ it("the confinement copy states only the write boundary, in EN and TH", async ()
   expect(en["ctx.never_outside"]).toBe("chela can create, edit and move files only in this folder.");
   expect(th["ctx.never_outside"]).toBe("chela สร้าง แก้ไข และย้ายไฟล์ได้เฉพาะในโฟลเดอร์นี้");
   expect(en["settings.never_outside"]).toMatch(/can create, edit and move files only/);
+});
+
+/** The window's width class for the popover: the two-column layout needs 700px (#421). */
+const stubWidth = (matches: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({
+  matches, media: query, addEventListener() {}, removeEventListener() {},
+}));
+
+it("#421: at 700px wide or more the Safety popover is two columns, Folder then Safety, with no divider", async () => {
+  stubWidth(true);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const popover = screen.getByRole("dialog");
+  const columns = popover.querySelector<HTMLElement>('[data-popover-columns="2"]')!;
+  expect(columns).not.toBeNull();
+  expect(popover.style.width).toBe("640px");
+  const [left, right] = Array.from(columns.children) as HTMLElement[];
+  expect(within(left!).getByText(en["ctx.folder_label"])).toBeVisible();
+  expect(within(left!).getByRole("textbox", { name: en["newtask.type"] })).toBeVisible();
+  expect(within(right!).getByRole("radiogroup", { name: "Safety for this task" })).toBeVisible();
+  expect(right!.querySelector("[data-boundary]")).not.toBeNull();
+  expect(left!.querySelector("[data-boundary]")).toBeNull();
+  expect(popover.querySelector(".border-t")).toBeNull();
+});
+
+it("#421: below 700px wide it is one column: Safety after Folder in DOM order, with the divider", async () => {
+  stubWidth(false);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const popover = screen.getByRole("dialog");
+  expect(popover.querySelector('[data-popover-columns="1"]')).not.toBeNull();
+  expect(popover.querySelector('[data-popover-columns="2"]')).toBeNull();
+  expect(popover.style.width).toBe("340px");
+  expect(popover.querySelector(".border-t")).not.toBeNull();
+  const folderHeading = within(popover).getByText(en["ctx.folder_label"]);
+  const safety = within(popover).getByRole("radiogroup", { name: "Safety for this task" });
+  expect(folderHeading.compareDocumentPosition(safety) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("#421 (I-421): the two-column Safety still offers only two levels, never Full access", async () => {
+  stubWidth(true);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const popover = screen.getByRole("dialog");
+  const group = within(popover).getByRole("radiogroup", { name: "Safety for this task" });
+  expect(within(group).getAllByRole("radio")).toHaveLength(2);
+  expect(popover).not.toHaveTextContent("Full access");
+  await u.click(within(group).getByRole("radio", { name: /Read only/ }));
+  if (screen.queryByRole("dialog") !== null) await u.keyboard("{Escape}");
+  expect(safetyChip()).toHaveAccessibleName("Safety for this task: Read only");
+});
+
+it("#421: in two columns Tab goes through the folder controls, then the Safety radios, then wraps", async () => {
+  stubWidth(true);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const popover = screen.getByRole("dialog");
+  const order: string[] = [];
+  const seen = () => {
+    const el = document.activeElement as HTMLElement;
+    return el.closest('[data-popover-columns="2"] > :nth-child(2)') ? "safety" : el.closest('[data-popover-columns="2"] > :nth-child(1)') ? "folder" : "other";
+  };
+  order.push(seen());
+  for (let i = 0; i < 6; i++) { await u.tab(); order.push(seen()); if (!popover.contains(document.activeElement)) break; }
+  expect(order[0]).toBe("folder");
+  const firstSafety = order.indexOf("safety");
+  expect(firstSafety).toBeGreaterThan(0);
+  expect(order.slice(0, firstSafety).every((where) => where === "folder")).toBe(true);
+  const wrap = order.indexOf("folder", firstSafety);
+  expect(wrap).toBeGreaterThan(firstSafety);
+});
+
+it("#421: a host without Safety keeps one column at 340px, also in a wide window", async () => {
+  stubWidth(true);
+  managed({ sandbox_choice: false });
+  const u = user();
+  await u.click(plusButton());
+  await u.click(screen.getByRole("button", { name: /^Folder for this task/ }));
+  const popover = screen.getByRole("dialog");
+  expect(popover.querySelector('[data-popover-columns="1"]')).not.toBeNull();
+  expect(popover.style.width).toBe("340px");
+});
+
+/** A window whose width class can cross 700px while the popover is open. */
+const crossable = (start: boolean) => {
+  let matches = start;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() { return matches; }, media: query,
+    addEventListener: (_: string, fn: () => void) => listeners.add(fn), removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+  }));
+  return (next: boolean) => { matches = next; act(() => listeners.forEach((fn) => fn())); };
+};
+
+it("#421: crossing 700px with focus in the path input keeps focus on the same input, in both directions, with the typed text", async () => {
+  const resize = crossable(true);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const path = () => within(screen.getByRole("dialog")).getByRole("textbox", { name: en["newtask.type"] }) as HTMLInputElement;
+  await u.click(path());
+  await u.keyboard("~/shop");
+  expect(path()).toHaveFocus();
+  resize(false);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="1"]')).not.toBeNull();
+  expect(path()).toHaveFocus();
+  expect(path().value).toBe("~/shop");
+  expect(path().selectionStart).toBe(6);
+  resize(true);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="2"]')).not.toBeNull();
+  expect(path()).toHaveFocus();
+  expect(path().value).toBe("~/shop");
+});
+
+it("#421: crossing 700px with focus on a Safety radio keeps focus on the same radio, in both directions", async () => {
+  const resize = crossable(true);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const radio = () => within(screen.getByRole("dialog")).getByRole("radio", { name: /Read only/ });
+  radio().focus();
+  expect(radio()).toHaveFocus();
+  resize(false);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="1"]')).not.toBeNull();
+  expect(radio()).toHaveFocus();
+  resize(true);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="2"]')).not.toBeNull();
+  expect(radio()).toHaveFocus();
+  expect(document.activeElement).not.toBe(document.body);
 });
