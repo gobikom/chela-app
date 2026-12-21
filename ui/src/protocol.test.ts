@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -39,7 +39,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?" } as const;
+  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -47,6 +47,9 @@ describe("protocol mirror", () => {
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*Option<(?:String|&'static str)>,/g, "$1: OPTIONAL,"));
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
+    // The same attribute on the two optional lists of `TaskInfo` (#222, #224): sent only when chela reported them.
+    body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<Vec<InstructionRow>>),/g, "$1: $2,"));
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
     const out: Record<string, Record<string, string>> = {};
     for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
@@ -60,7 +63,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5 } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }] } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -285,6 +288,46 @@ describe("protocol mirror", () => {
       kind: "known",
       event: { type: "task_info", folder: "/w", sandbox: null, model: "agent/claude-sonnet-5", provider: "claude_code", ...NO_COUNTS },
     });
+  });
+  it("reads chela's skill names and instruction layers from the shared fixture, only when present (#222, #224)", () => {
+    const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_lists.json"), "utf8").trim();
+    expect(classifyEvent(golden)).toEqual({
+      kind: "known",
+      event: {
+        type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
+        skills: 3, connectors: 0, confined: true,
+        skill_list: { items: [{ name: "review:quick", source: "project_commands" }, { name: "format", source: "project_skills" }], hidden: 1 },
+        instructions: [{ kind: "claude", loaded: true, file_count: 1, deduplicated: false }, { kind: "codex", loaded: false, file_count: 0, deduplicated: true }],
+      },
+    });
+    // An older bridge or chela: neither key is on the event.
+    const plain = classifyEvent(readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info.json"), "utf8")) as { event: object };
+    expect(plain.event).not.toHaveProperty("skill_list");
+    expect(plain.event).not.toHaveProperty("instructions");
+  });
+  it("checks skill names and instruction rows again, and keeps no other text", () => {
+    const base = { type: "task_info", folder: "/w", sandbox: null, model: "x", provider: "zai" };
+    const read = (extra: object) => (classifyEvent(JSON.stringify({ ...base, ...extra })) as { event: { skill_list?: unknown; instructions?: unknown } }).event;
+    const bad = ["Upper", "-x", "a b", "../x", "", "a".repeat(65), "ünï", 7, null, { name: "x" }];
+    const items = [{ name: "ok", source: "weird", path: "/secret" }, { name: "ok", source: "project_skills" }, ...bad.map((name) => ({ name, source: "project_skills" })), null, "x"];
+    expect(read({ skill_list: { items, hidden: 2, path: "/secret" } }).skill_list).toEqual({ items: [{ name: "ok", source: "other" }], hidden: 2 + 1 + bad.length + 2 });
+    expect(read({ skill_list: { items: [], hidden: 0 } })).not.toHaveProperty("skill_list");
+    for (const odd of ["x", 4, null, [], { items: "x" }, { hidden: 3 }]) expect(read({ skill_list: odd })).not.toHaveProperty("skill_list");
+    const many = Array.from({ length: MAX_SKILL_NAMES + 3 }, (_, i) => ({ name: `s${i}`, source: "project_skills" }));
+    const capped = read({ skill_list: { items: many, hidden: 0 } }).skill_list as { items: unknown[]; hidden: number };
+    expect([capped.items.length, capped.hidden]).toEqual([MAX_SKILL_NAMES, 3]);
+    const rows = [
+      { kind: "folder", loaded: true, file_count: 2, path: "/secret" }, { kind: "folder", loaded: false, file_count: 1 },
+      { kind: "weird", loaded: true, file_count: 1 }, { kind: "claude", loaded: "yes", file_count: 1 },
+      { kind: "chela", loaded: true, file_count: -1 }, { kind: "codex", loaded: true, file_count: 70000, deduplicated: "yes" }, null, 5,
+    ];
+    expect(read({ instructions: rows }).instructions).toEqual([
+      { kind: "folder", loaded: true, file_count: 2, deduplicated: false },
+      { kind: "chela", loaded: true, file_count: 0, deduplicated: false },
+      { kind: "codex", loaded: true, file_count: 0, deduplicated: false },
+    ]);
+    expect(JSON.stringify(read({ skill_list: { items, hidden: 0 }, instructions: rows }))).not.toContain("secret");
+    for (const odd of ["x", 4, null, [], {}, [{ kind: "weird", loaded: true }]]) expect(read({ instructions: odd })).not.toHaveProperty("instructions");
   });
   it("reads confined only when it is literally true (fail closed, older bridge included)", () => {
     const base = { type: "task_info", folder: "/w", sandbox: "workspace-write", model: "x", provider: "zai" };

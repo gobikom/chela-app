@@ -289,3 +289,36 @@ export async function recheckSetup(): Promise<"ok" | "busy" | "failed"> {
     return error === "busy" ? "busy" : "failed";
   }
 }
+
+/** One configured connector, as the desktop reads it from `chela mcp list --json` (names only; #223). */
+export type ConnectorRow = { name: string; enabled: boolean; kind: "stdio" | "http" | "other" };
+export type ConnectorList = { items: ConnectorRow[]; hidden: number };
+const CONNECTOR_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** The most connector names the UI keeps (the desktop sends at most 100). */
+export const MAX_CONNECTOR_NAMES = 100;
+
+/**
+ * The connector names chela has configured, or `null` for anything but a clean answer: not the desktop, an older chela
+ * that cannot list them, a failed or late run, a busy one, or an odd reply. `null` means the screen keeps showing
+ * counts only, with no error. Every name is checked again here; no other field of the reply is kept.
+ */
+export async function listConnectors(): Promise<ConnectorList | null> {
+  const tauri = internals();
+  if (!tauri?.invoke) return null;
+  try {
+    const answer = (await tauri.invoke("list_connectors")) as { items?: unknown; hidden?: unknown } | null;
+    if (typeof answer !== "object" || answer === null || !Array.isArray(answer.items)) return null;
+    const items: ConnectorRow[] = [];
+    let hidden = typeof answer.hidden === "number" && Number.isSafeInteger(answer.hidden) && answer.hidden >= 0 ? answer.hidden : 0;
+    for (const entry of answer.items) {
+      const row = entry as { name?: unknown; enabled?: unknown; kind?: unknown } | null;
+      const name = row?.name;
+      if (typeof name !== "string" || !CONNECTOR_NAME.test(name) || items.length >= MAX_CONNECTOR_NAMES || items.some((i) => i.name === name)) { hidden += 1; continue; }
+      const kind = row?.kind === "stdio" || row?.kind === "http" ? row.kind : "other";
+      items.push({ name, enabled: row?.enabled === true, kind });
+    }
+    return { items, hidden };
+  } catch {
+    return null;
+  }
+}

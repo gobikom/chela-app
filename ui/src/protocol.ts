@@ -104,6 +104,13 @@ export type UiEvent =
     skills: number | null; connectors: number | null;
     /** The bridge's own fact that chela is kept to the folder (#239); false when missing or not literally true. */
     confined: boolean;
+    /**
+     * chela's own skill names (chela main, after 1.55; #222): each passed the name check, at most MAX_SKILL_NAMES; `hidden`
+     * counts the rest. Absent when chela sent none (an older chela). The Skills screen shows them only behind SHOW_SKILL_NAMES.
+     */
+    skill_list?: SkillList;
+    /** chela's instruction layers (#224): fixed kinds and counts, never a path. Absent from an older chela. */
+    instructions?: InstructionRow[];
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | { type: "helper_started"; helper: number; kind: HelperKind; model: string | null }
@@ -120,6 +127,19 @@ export type UiEvent =
 /** Why a preview was refused (bridge/src/preview.rs `Refusal`): fixed codes, each with its own words in i18n. */
 export const PREVIEW_REFUSALS = ["too_large", "binary", "secret", "not_found", "not_listed", "busy", "unavailable"] as const;
 export type PreviewRefusal = (typeof PREVIEW_REFUSALS)[number];
+
+/** Where chela found a skill (bridge/src/protocol.rs `SkillSource`); anything else reads as "other". */
+export const SKILL_SOURCES = ["project_commands", "project_skills", "other"] as const;
+export type SkillSource = (typeof SKILL_SOURCES)[number];
+export type SkillList = { items: { name: string; source: SkillSource }[]; hidden: number };
+/** The instruction layers chela reports (bridge/src/protocol.rs `InstructionKind`). */
+export const INSTRUCTION_KINDS = ["claude", "codex", "chela", "folder"] as const;
+export type InstructionKind = (typeof INSTRUCTION_KINDS)[number];
+export type InstructionRow = { kind: InstructionKind; loaded: boolean; file_count: number; deduplicated: boolean };
+/** The most skill names kept (bridge/src/start_lists.rs `MAX_SKILLS`). */
+export const MAX_SKILL_NAMES = 200;
+/** A skill name the UI will render: `^[a-z0-9][a-z0-9:_-]{0,63}$` (the bridge checks the same; the UI checks again). */
+export const skillNameOk = (name: unknown): name is string => typeof name === "string" && /^[a-z0-9][a-z0-9:_-]{0,63}$/.test(name);
 
 export const EVENT_TYPES = [
   "turn_started",
@@ -146,7 +166,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -166,7 +186,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", instructions: "instructions?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string" },
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
@@ -182,7 +202,38 @@ const taskCount = (value: unknown): number | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_TASK_COUNT ? value : null;
 
 // The closed-set fields are projected in classifyEvent before this runs, so they never pass here.
+/** The skill list of a `task_info` frame, re-checked: only names that pass `skillNameOk`, a closed source, a capped count. */
+function readSkillList(value: unknown): SkillList | null {
+  const raw = (value as { items?: unknown; hidden?: unknown } | null | undefined);
+  if (typeof raw !== "object" || raw === null || !Array.isArray(raw.items)) return null;
+  const items: SkillList["items"] = [];
+  let hidden = taskCount(raw.hidden) ?? 0;
+  for (const entry of raw.items) {
+    const name = (entry as { name?: unknown } | null)?.name;
+    if (!skillNameOk(name) || items.length >= MAX_SKILL_NAMES || items.some((i) => i.name === name)) { hidden += 1; continue; }
+    const source = SKILL_SOURCES.find((allowed) => allowed === (entry as { source?: unknown }).source) ?? "other";
+    items.push({ name, source });
+  }
+  if (items.length === 0 && hidden === 0) return null;
+  return { items, hidden: Math.min(hidden, MAX_TASK_COUNT) };
+}
+
+/** The instruction rows of a `task_info` frame: a known kind and a literal boolean, a capped count, one row per kind. */
+function readInstructions(value: unknown): InstructionRow[] | null {
+  if (!Array.isArray(value)) return null;
+  const rows: InstructionRow[] = [];
+  for (const entry of value) {
+    const row = entry as { kind?: unknown; loaded?: unknown; file_count?: unknown; deduplicated?: unknown } | null;
+    const kind = INSTRUCTION_KINDS.find((allowed) => allowed === row?.kind);
+    if (!kind || typeof row?.loaded !== "boolean" || rows.some((r) => r.kind === kind)) continue;
+    rows.push({ kind, loaded: row.loaded, file_count: taskCount(row.file_count) ?? 0, deduplicated: row.deduplicated === true });
+  }
+  return rows.length > 0 ? rows : null;
+}
+
 const fieldOk = (value: unknown, field: Field) => {
+  // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
+  if (field === "skill-list?" || field === "instructions?") return true;
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
   if (field === "string[]") return Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -264,7 +315,16 @@ function classifyInner(raw: string): Classified {
     const connectors = taskCount(record.connectors);
     // Fail closed (#239): only the literal `true` says chela is confined; a missing or odd value (an older bridge) is false.
     const confined = record.confined === true;
-    return { kind: "known", event: { type, folder: record.folder, sandbox, model, provider, skills, connectors, confined } };
+    // Optional, by presence: an older bridge or chela sends neither, and the key then stays off the event.
+    const skillList = readSkillList(record.skill_list);
+    const instructions = readInstructions(record.instructions);
+    return {
+      kind: "known",
+      event: {
+        type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
+        ...(skillList && { skill_list: skillList }), ...(instructions && { instructions }),
+      },
+    };
   }
   // A helper: only the fixed kind / status survive (an odd or newer one reads as "other"), the model only when it
   // passes the id rule, the duration only when finite and non-negative. Nothing else rides along (#21).

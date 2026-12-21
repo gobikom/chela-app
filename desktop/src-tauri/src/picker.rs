@@ -1,11 +1,11 @@
 //! Native folder picker (PR 7c). `pick_folder`, `notify_attention` (#277, `notify.rs`) and `save_chat`
-//! (#346, `save_chat.rs`), `import_chat` and `reread_chat` (#352, `import_chat.rs`), and `preferences_notice` (`prefs_notice.rs`), `notify_test`, `open_notification_settings` and `recheck_setup` (#366) are the only app commands the `chat` window may call. The bundled setup window reuses the dialog
+//! (#346, `save_chat.rs`), `import_chat` and `reread_chat` (#352, `import_chat.rs`), and `preferences_notice` (`prefs_notice.rs`), `notify_test`, `open_notification_settings` and `recheck_setup` (#366), and `list_connectors` (`connectors.rs`, #223) are the only app commands the `chat` window may call. The bundled setup window reuses the dialog
 //! runner (`open`) through its own commands (#227).
 //!
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
 //! that window gets nothing), and exactly the permissions `allow-pick-folder`,
-//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat`, `allow-forget-chat`, and the four settings commands of #366 (`allow-preferences-notice`, `allow-notify-test`, `allow-open-notification-settings`, `allow-recheck-setup`). Each command checks the same thing again itself (`authorize`), so a
+//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat`, `allow-forget-chat`, and the four settings commands of #366 (`allow-preferences-notice`, `allow-notify-test`, `allow-open-notification-settings`, `allow-recheck-setup`), and `allow-list-connectors`. Each command checks the same thing again itself (`authorize`), so a
 //! mistake in either layer alone does not widen it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
 use crate::notify::Lang;
@@ -133,7 +133,7 @@ pub fn capability(port: u16) -> String {
         "windows": [CHAT],
         "local": false,
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
-        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup"],
+        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup", "allow-list-connectors"],
     })
     .to_string()
 }
@@ -300,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_is_one_window_one_origin_ten_permissions_and_not_local() {
+    fn capability_is_one_window_one_origin_eleven_permissions_and_not_local() {
         let cap: Value = serde_json::from_str(&capability(4321)).unwrap();
         assert_eq!(cap["windows"], serde_json::json!(["chat"]));
         assert_eq!(
@@ -308,7 +308,7 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:4321/*"])
         );
         assert_eq!(cap["local"], Value::Bool(false));
-        // Exactly these ten: no `notification:*`, no `core:event:*`, no dialog permission (#277).
+        // Exactly these eleven: no `notification:*`, no `core:event:*`, no dialog permission (#277).
         assert_eq!(
             cap["permissions"],
             serde_json::json!([
@@ -321,7 +321,8 @@ mod tests {
                 "allow-preferences-notice",
                 "allow-notify-test",
                 "allow-open-notification-settings",
-                "allow-recheck-setup"
+                "allow-recheck-setup",
+                "allow-list-connectors"
             ])
         );
         assert!(cap.get("webviews").is_none());
@@ -349,6 +350,7 @@ mod tests {
             "allow-notify-test",
             "allow-open-notification-settings",
             "allow-recheck-setup",
+            "allow-list-connectors",
         ] {
             assert!(!perms.iter().any(|p| p == name), "{name}");
         }

@@ -91,10 +91,7 @@ impl Session {
         Record {
             language: preferences.language,
             sandbox: preferences.sandbox,
-            model: preferences
-                .model
-                .as_ref()
-                .map(|m| m.as_str().to_owned()),
+            model: preferences.model.as_ref().map(|m| m.as_str().to_owned()),
             theme: preferences.theme,
             text_size: preferences.text_size,
             notifications: preferences.notifications,
@@ -763,6 +760,11 @@ impl Managed {
         if let Some(session) = self.session().as_mut() {
             session.setup_inputs = Some(inputs);
         }
+    }
+
+    /// The configured chela executable of this launch (for the connector list, #223).
+    pub(crate) fn chela_path(&self) -> Option<PathBuf> {
+        self.session().as_ref().map(|s| s.config.chela.clone())
     }
 
     pub(crate) fn setup_inputs(&self) -> Option<SetupInputs> {

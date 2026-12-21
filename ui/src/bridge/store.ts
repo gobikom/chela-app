@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type PreviewRefusal, type Provider, type SandboxPreset, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -163,7 +163,9 @@ export type State = {
     /** chela's own counts for this task (folder skills, connected MCP servers); null: not reported. */
     skills: number | null; connectors: number | null;
     /** Bridge-reported: chela is kept to the folder on this platform (#239). Gates the "only in this folder" line. */
-    confined: boolean } | null;
+    confined: boolean;
+    /** chela's skill names and instruction layers for this task (#222, #224); absent when chela sent none. */
+    skillList?: SkillList; instructions?: InstructionRow[] } | null;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
   stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -467,7 +469,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.instructions && { instructions: event.instructions }) } };
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,

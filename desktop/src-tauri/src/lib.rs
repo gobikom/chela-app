@@ -3,6 +3,7 @@
 //! (invariant (iii)).
 
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
+mod connectors;
 #[cfg(test)]
 mod cycle;
 mod diag;
@@ -141,6 +142,7 @@ pub fn run() {
         notify::open_notification_settings,
         prefs_notice::preferences_notice,
         setup_check::recheck_setup,
+        connectors::list_connectors,
         save_chat::save_chat,
         import_chat::import_chat,
         import_chat::reread_chat,
@@ -160,6 +162,7 @@ pub fn run() {
         notify::open_notification_settings,
         prefs_notice::preferences_notice,
         setup_check::recheck_setup,
+        connectors::list_connectors,
         save_chat::save_chat,
         import_chat::import_chat,
         import_chat::reread_chat,

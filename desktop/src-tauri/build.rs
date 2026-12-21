@@ -20,6 +20,7 @@ fn main() {
             "notify_test",
             "open_notification_settings",
             "recheck_setup",
+            "list_connectors",
         ]),
     ))
     .expect("failed to run tauri-build");
