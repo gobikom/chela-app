@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { hasNativePicker, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../bridge/desktop";
 import { spoofable } from "../bridge/management";
@@ -64,6 +64,25 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
   const mode = useSafetyMode();
   const wide = useSyncExternalStore(subscribeWide, wideNow, () => true);
   const columns = wide && mode === "choose";
+  // Crossing 700px swaps the layout, which remounts the controls: the focused one is found again by its key and refocused,
+  // so focus never falls to the body under the person's hands. Read during render because the old node is gone by commit.
+  const shownColumns = useRef(columns);
+  const refocus = useRef<{ key: string; caret: [number, number] | null } | null>(null);
+  if (shownColumns.current !== columns) {
+    shownColumns.current = columns;
+    const active = document.activeElement;
+    const key = active instanceof HTMLElement && document.querySelector('[role="dialog"]')?.contains(active) ? active.getAttribute("data-focus-key") : null;
+    refocus.current = key === null ? null : { key, caret: active instanceof HTMLInputElement && active.selectionStart !== null && active.selectionEnd !== null ? [active.selectionStart, active.selectionEnd] : null };
+  }
+  useLayoutEffect(() => {
+    const saved = refocus.current;
+    refocus.current = null;
+    if (saved === null) return;
+    const same = Array.from(document.querySelectorAll<HTMLElement>("[data-focus-key]")).find((el) => el.getAttribute("data-focus-key") === saved.key);
+    if (!same || document.activeElement === same) return;
+    same.focus();
+    if (saved.caret && same instanceof HTMLInputElement) same.setSelectionRange(saved.caret[0], saved.caret[1]);
+  }, [columns]);
   const { preset, setPreset } = useSafetyChoice();
   const preferences = usePreferences();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -145,7 +164,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
             const label = hidden ? t("ctx.folder_unshown_n", { number: index + 1 }) : path;
             return (
             <label key={path} title={hidden ? undefined : path} className={`${OPTION} cursor-pointer has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring`}>
-              <input type="radio" name={`${id}-folder`} value={path} aria-label={label} checked={path === folder}
+              <input type="radio" name={`${id}-folder`} value={path} data-focus-key={`folder:${path}`} aria-label={label} checked={path === folder}
                 onChange={() => { onFolder(path); closeToChip(); }} className="peer sr-only" />
               <span aria-hidden="true" className="text-accent-t"><Icon name="folder" size={16} /></span>
               <span className="min-w-0 flex-1 leading-[1.35]">
@@ -161,7 +180,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     )}
     {canPick ? (
       <>
-        <button type="button" className={`${OPTION} disabled:cursor-not-allowed disabled:text-dim`} disabled={picking || waiting}
+        <button type="button" data-focus-key="choose" className={`${OPTION} disabled:cursor-not-allowed disabled:text-dim`} disabled={picking || waiting}
           aria-describedby={waiting ? waitId : undefined} onClick={() => void choose()}>
           <Icon name="folder" size={16} />
           {t("ctx.choose")}
@@ -172,7 +191,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
       <div className="flex flex-col gap-1 px-2.5 py-1.5">
         <label htmlFor={`${id}-path`} className="text-xs text-muted">{t("newtask.type")}</label>
         <div className="flex gap-1.5">
-          <Field ref={field} id={`${id}-path`} type="text" size="sm" value={typed} autoComplete="off" autoCapitalize="off" spellCheck={false}
+          <Field ref={field} id={`${id}-path`} data-focus-key="path" type="text" size="sm" value={typed} autoComplete="off" autoCapitalize="off" spellCheck={false}
             placeholder="~/Documents/my-project" dir="ltr"
             aria-invalid={error !== null} aria-describedby={error ? errorId : undefined}
             onChange={(event) => { setTyped(event.target.value); setError(null); }}
@@ -183,7 +202,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
               applyTyped();
             }}
             className="min-w-0 flex-1" />
-          <Button variant="secondary" size="sm" className="shrink-0" onClick={applyTyped}>
+          <Button variant="secondary" size="sm" className="shrink-0" data-focus-key="use-path" onClick={applyTyped}>
             {t("ctx.use_path")}
           </Button>
         </div>
@@ -201,7 +220,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
         <div role="radiogroup" aria-labelledby={`${id}-safety`} className="flex flex-col gap-px">
           {SAFETY_CHOICES.map((choice) => (
             <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
-              <input type="radio" name={`${id}-safety-choice`} value={choice} checked={preset === choice}
+              <input type="radio" name={`${id}-safety-choice`} value={choice} data-focus-key={`safety:${choice}`} checked={preset === choice}
                 aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
                 onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}
                 className="peer sr-only" />

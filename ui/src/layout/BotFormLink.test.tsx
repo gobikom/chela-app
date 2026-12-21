@@ -210,3 +210,59 @@ it("#416 (I-416): through the real manager, fail → Try again → reconnect nev
   expect(botWrites()).toHaveLength(1);
   expect(within(dialog()).getByRole("button", { name: "Save" })).toHaveFocus();
 });
+
+it("#416: a drop that auto-reconnects (closed → connecting, never failed) already shows the notice, with a disabled Connecting… button that does not retry", async () => {
+  const user = userEvent.setup();
+  const retry = vi.fn();
+  const view = render(<ManagedDeck {...base()} />);
+  await openEdit(user);
+  await rename(user);
+  view.rerender(<ManagedDeck {...base({ connected: false, link: "closed", retry })} />);
+  expect(lostNotice()).not.toBeNull();
+  const button = within(dialog()).getByRole("button", { name: en["status.connecting"] });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  await user.click(button);
+  view.rerender(<ManagedDeck {...base({ connected: false, link: "connecting", retry })} />);
+  expect(lostNotice()).not.toBeNull();
+  expect(within(dialog()).getByRole("button", { name: en["status.connecting"] })).toBe(button);
+  await user.click(button);
+  expect(retry).not.toHaveBeenCalled();
+  expect(dialog().querySelector("[data-bot-link-status]")).toHaveTextContent(en["status.connecting"]);
+  expect(dialog().querySelector("[data-bot-link-alert]")).toHaveTextContent("");
+  view.rerender(<ManagedDeck {...base({ connected: true, link: "ready", retry })} />);
+  expect(lostNotice()).toBeNull();
+  expect(nameBox()).toHaveValue("Books");
+});
+
+it("#416: a pending write that belongs to another bot (a Remove) does not make this form's notice say its save is unconfirmed", async () => {
+  const user = userEvent.setup();
+  const retry = vi.fn();
+  const view = render(<ManagedDeck {...base()} />);
+  await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT_TWO.id}"] [data-bot-menu]`)!);
+  await user.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  await user.click(screen.getByRole("button", { name: "Remove bot" }));
+  view.rerender(<ManagedDeck {...base({ savingBots: true })} />);
+  await openEdit(user);
+  view.rerender(<ManagedDeck {...base({ savingBots: true, connected: false, botsOutcome: "unknown", botsUnknownAt: 1, link: "failed", retry })} />);
+  const notice = lostNotice()!;
+  expect(within(notice).getByText(en["bots.link_lost"])).toBeVisible();
+  expect(within(dialog()).queryByText(en["bots.link_lost_unconfirmed"])).toBeNull();
+});
+
+it("#416: a New write the host already accepted (only the snapshot is missing) is not called unconfirmed", async () => {
+  const user = userEvent.setup();
+  const saveBots = vi.fn(() => "sent" as const);
+  const view = render(<ManagedDeck {...base({ saveBots })} />, { wrapper: ({ children }) => <SafetyModeProvider mode="choose">{children}</SafetyModeProvider> });
+  await user.click(document.querySelector<HTMLElement>("[data-bot-new]")!);
+  await user.click(within(dialog()).getByRole("button", { name: new RegExp(`^.*${en["bots.preset.blank.title"]}`) }));
+  await user.type(nameBox(), "Fresh bot");
+  await user.type(within(dialog()).getByRole("textbox", { name: /^What it helps with/ }), "Sort receipts");
+  await user.type(within(dialog()).getByRole("textbox", { name: "Work folder" }), "~/Documents/fresh");
+  await user.click(within(dialog()).getByRole("button", { name: en["bots.create_start"] }));
+  expect(saveBots).toHaveBeenCalledTimes(1);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: true })} />);
+  view.rerender(<ManagedDeck {...base({ saveBots, savingBots: false, botsOutcome: "accepted", botsUnknownAt: 1, snapshotSeq: 1, connected: false, link: "failed", retry: vi.fn() })} />);
+  expect(lostNotice()).not.toBeNull();
+  expect(within(dialog()).queryByText(en["bots.link_lost_unconfirmed"])).toBeNull();
+  expect(within(lostNotice()!).getByText(en["bots.link_lost"])).toBeVisible();
+});

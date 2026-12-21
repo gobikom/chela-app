@@ -44,7 +44,7 @@ const LANGUAGES: { value: BotLanguage; key: string }[] = [
 ];
 const length = (text: string) => [...text].length;
 
-export function BotForm({ mode, bot, preset, blocked = null, saving = false, error = null, link = "ready", onRetry, onSubmit, onCancel, onBack }: {
+export function BotForm({ mode, bot, preset, blocked = null, saving = false, unanswered = false, error = null, link = "ready", onRetry, onSubmit, onCancel, onBack }: {
   mode: "new" | "edit";
   /** The bot being edited. */
   bot?: Bot;
@@ -54,9 +54,11 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   blocked?: string | null;
   /** The save is waiting for the host. */
   saving?: boolean;
+  /** This form's own save was sent and the host has not answered it (a write for another bot, or one the host already accepted, is not). */
+  unanswered?: boolean;
   /** The i18n key of why the last save failed. */
   error?: string | null;
-  /** The management link's state. While it is "failed" the form offers Try again inside itself, because the page behind it is inert (#416). */
+  /** The management link's state. Once a ready link is not ready (closed, connecting, failed) the form shows a notice, and Try again while it is "failed", because the page behind it is inert (#416). */
   link?: LinkStatus;
   /** Starts a new connection; without it the form shows no Try again. It never sends the save again: the person presses Save. */
   onRetry?: () => void;
@@ -98,19 +100,20 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const creating = mode === "new";
   const retryButton = useRef<HTMLButtonElement>(null);
   const submitButton = useRef<HTMLButtonElement>(null);
-  // The link gave up while the form is open (#416): latched from the prop during render, so the notice stays through
-  // "connecting"/"closed" after Try again and goes only when the link is ready again.
+  // The link dropped while the form is open (#416): latched from the prop during render, so the notice shows as soon as a
+  // ready link is closed/connecting/failed (it can redial without ever failing) and goes only when the link is ready again.
   const [seenLink, setSeenLink] = useState(link);
-  const [lost, setLost] = useState(link === "failed" && onRetry !== undefined);
+  const [lost, setLost] = useState(link !== "ready" && onRetry !== undefined);
   const [recovered, setRecovered] = useState(false);
   if (link !== seenLink) {
     setSeenLink(link);
-    if (link === "failed" && onRetry) { setLost(true); setRecovered(false); }
+    if (link !== "ready" && onRetry) { setLost(true); setRecovered(false); }
     else if (link === "ready" && lost) { setLost(false); setRecovered(true); }
   }
+  // Closed/connecting: the manager is redialing, and retry() could not act. Only "failed" can be retried.
   const reconnecting = lost && link !== "failed";
-  // A save that was sent and has no answer yet: the notice must not say "not saved" then.
-  const unconfirmed = saving || error === "bots.unconfirmed";
+  // This form's save was sent and has no answer: the notice must not say "not saved" then. A write that is not this form's, or one the host accepted, says nothing about it.
+  const unconfirmed = unanswered || error === "bots.unconfirmed";
   const lostBody = unconfirmed ? "bots.link_lost_unconfirmed" : "bots.link_lost";
   const shownError = lost && error === "bots.unconfirmed" ? null : error;
 

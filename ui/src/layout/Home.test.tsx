@@ -660,3 +660,53 @@ it("#421: a host without Safety keeps one column at 340px, also in a wide window
   expect(popover.querySelector('[data-popover-columns="1"]')).not.toBeNull();
   expect(popover.style.width).toBe("340px");
 });
+
+/** A window whose width class can cross 700px while the popover is open. */
+const crossable = (start: boolean) => {
+  let matches = start;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() { return matches; }, media: query,
+    addEventListener: (_: string, fn: () => void) => listeners.add(fn), removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+  }));
+  return (next: boolean) => { matches = next; act(() => listeners.forEach((fn) => fn())); };
+};
+
+it("#421: crossing 700px with focus in the path input keeps focus on the same input, in both directions, with the typed text", async () => {
+  const resize = crossable(true);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const path = () => within(screen.getByRole("dialog")).getByRole("textbox", { name: en["newtask.type"] }) as HTMLInputElement;
+  await u.click(path());
+  await u.keyboard("~/shop");
+  expect(path()).toHaveFocus();
+  resize(false);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="1"]')).not.toBeNull();
+  expect(path()).toHaveFocus();
+  expect(path().value).toBe("~/shop");
+  expect(path().selectionStart).toBe(6);
+  resize(true);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="2"]')).not.toBeNull();
+  expect(path()).toHaveFocus();
+  expect(path().value).toBe("~/shop");
+});
+
+it("#421: crossing 700px with focus on a Safety radio keeps focus on the same radio, in both directions", async () => {
+  const resize = crossable(true);
+  managed();
+  const u = user();
+  await u.click(plusButton());
+  await u.click(safetyChip());
+  const radio = () => within(screen.getByRole("dialog")).getByRole("radio", { name: /Read only/ });
+  radio().focus();
+  expect(radio()).toHaveFocus();
+  resize(false);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="1"]')).not.toBeNull();
+  expect(radio()).toHaveFocus();
+  resize(true);
+  expect(screen.getByRole("dialog").querySelector('[data-popover-columns="2"]')).not.toBeNull();
+  expect(radio()).toHaveFocus();
+  expect(document.activeElement).not.toBe(document.body);
+});
