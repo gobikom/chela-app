@@ -230,7 +230,7 @@
    * is announced (assertive) with its fixed text, and focus moves to its heading. The same
    * failure is announced once; a language switch does not announce again.
    */
-  function announce() {
+  function announcement() {
     var next = null;
     if (S.view === 'failed' && fromFailure()) {
       var failure = FAILURES.indexOf(S.status.failure) >= 0 ? S.status.failure : 'other';
@@ -243,6 +243,11 @@
       var why = S.status && S.status.need === 'invalid' ? t('setup.invalid') : t('setup.sub');
       next = { key: 'form', text: t('setup.title') + ': ' + why };
     }
+    return next;
+  }
+
+  function announce() {
+    var next = announcement();
     var key = next ? next.key : 'view:' + S.view;
     if (key === S.announced) return;
     var first = S.announced === null;
@@ -428,7 +433,10 @@
         } else if (ok) {
           return;
         }
+        var wasView = S.view;
         S.view = viewFor();
+        // The save ended (saving → form on a refusal): render() cannot see this transition any more.
+        if (S.view !== wasView) closeLangMenu(false);
         if (ok && reply.next === 'superseded') {
           announce();
         } else if (ok) {
@@ -697,6 +705,14 @@
     S.langChosen = true;
     S.menuOpen = false;
     render();
+    // The hidden alert region still holds the previous language: re-set it to the current
+    // language's text (or clear it when nothing applies) so the accessibility tree is in one
+    // language. Not a new announcement: S.announced and focus are untouched.
+    var region = $('announce');
+    if (region.textContent) {
+      var now = announcement();
+      region.textContent = now ? now.text : '';
+    }
     $('lang').focus();
   }
 

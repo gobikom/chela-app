@@ -946,7 +946,11 @@ describe("setup page: starting and other errors", () => {
       await flush();
       expect(document.activeElement?.id).toBe("lang");
       const said = text("announce");
+      // A language switch is not announced again, and the region follows the language.
       await chooseLang(th ? "en" : "th");
+      expect(text("announce")).not.toBe(said);
+      expect(document.activeElement?.id).toBe("lang");
+      await chooseLang(th ? "th" : "en");
       expect(text("announce")).toBe(said);
     });
   }
@@ -1281,6 +1285,37 @@ describe("setup page: language", () => {
     expect(document.activeElement?.id).toBe("title");
     expect(byId("lang-menu").hidden).toBe(true);
     expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("a save that fails while the menu is open closes the menu when the form returns", async () => {
+    let fail: (e: string) => void = () => {};
+    mount(setupStatus({ working_directory: "/home/u/w" }), {
+      setup_save: () => new Promise<string>((_, rej) => (fail = rej)),
+    });
+    await flush();
+    await submit();
+    expect(byId("save").getAttribute("aria-disabled")).toBe("true");
+    await click("lang");
+    expect(byId("lang-menu").hidden).toBe(false);
+    fail("save_failed");
+    await flush();
+    expect(text("save-msg")).toBe("The settings couldn’t be saved. Please try again.");
+    expect(byId("lang-menu").hidden).toBe(true);
+    expect(byId("lang").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("a language switch re-sets the announce region to the current language only", async () => {
+    mount(setupStatus({ mode: "starting", need: null }));
+    await flush();
+    deliver("failed:readiness_timeout");
+    await flush();
+    expect(text("announce")).toMatch(/^chela app can’t start:/);
+    await chooseLang("th");
+    const th = text("announce");
+    expect(th).toMatch(/[\u0E00-\u0E7F]/);
+    expect(th).not.toMatch(/can’t start/);
+    await chooseLang("en");
+    expect(text("announce")).toMatch(/^chela app can’t start:/);
   });
 
   it("a saved language does not override a choice made in this session", async () => {
