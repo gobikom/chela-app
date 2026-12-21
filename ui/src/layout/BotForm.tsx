@@ -138,8 +138,8 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
     if (lost) {
       if (active === submitButton.current || active === box || active === document.body || active === null || !box?.contains(active)) retryButton.current?.focus();
     } else if (!box?.contains(active)) {
-      if (submitButton.current) submitButton.current.focus();
-      else box?.focus();
+      // No tabIndex on the dialog for a fallback: a focusable dialog would take the focus of a click on plain text, which the Escape handling relies on staying on the body (#426).
+      submitButton.current?.focus();
     }
   }, [lost]);
 
@@ -278,7 +278,7 @@ export function BotForm({ mode, bot, preset, blocked = null, saving = false, err
   const stale = bot?.model && !models.some((m) => m.id === bot.model) ? bot.model : null;
   return createPortal(
     <div ref={root} className="fixed inset-0 z-[75] flex items-start justify-center bg-black/45 px-4 pt-10">
-      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-bot-form={mode} tabIndex={-1} onKeyDown={onKeyDown}
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-bot-form={mode} onKeyDown={onKeyDown}
         className="max-h-[calc(100vh-70px)] w-full max-w-[560px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal">
         <div className="flex items-center justify-between gap-4 border-b border-line px-4 py-3">
           <h2 id={`${id}-title`} className="text-lg font-semibold"><BreakHints text={t(creating ? "bots.form_title_new" : "bots.form_title_edit")} /></h2>
