@@ -76,6 +76,8 @@
     helpOpen: { failed: false, inflight: false },
     // After Check again: put focus back where the person is (the button is hidden while it looks).
     refocusCheck: false,
+    // The help block's kind while Check again looks (`too_old` / `not_found`), so it stays on screen.
+    helpFrom: null,
     folder: null,
     // Fixed keys only; the text is looked up at render time, so a language switch re-renders it.
     folderError: null,
@@ -311,23 +313,38 @@
     if (typeof version === 'number' && version <= S.version) return Promise.resolve();
     return invoke('setup_status').then(
       function (st) {
-        if (applyStatus(st)) changed();
+        var applied = applyStatus(st);
+        reveal();
+        if (applied) changed();
       },
       function () {
+        reveal();
         render();
       },
     );
   }
 
+  /**
+   * The page stays hidden (setup.css, `html:not([data-ready])`) until the first status answer or its
+   * error, so a saved Theme that differs from the OS is applied before anything paints (#387).
+   */
+  function reveal() {
+    document.documentElement.setAttribute('data-ready', '');
+  }
+
   function findChela() {
+    // The path shown now is looked at first (the app checks it was offered): a chela the person chose and then updated stays found.
+    var before = S.chela;
+    var shown = before.path;
+    S.chelaError = null;
     S.chela = { searching: true, path: null, status: null, version: null };
-    var started = request('setup_find_chela', undefined, function (ok, found) {
+    var started = request('setup_find_chela', shown ? { current: shown } : undefined, function (ok, found) {
       S.chela =
         ok && found
           ? chelaFrom(found)
           : { searching: false, path: null, status: 'not_found', version: null };
     });
-    if (!started) S.chela = { searching: false, path: null, status: null, version: null };
+    if (!started) S.chela = before;
   }
 
   function initForm(st) {
@@ -425,7 +442,7 @@
       render();
       $('folder-pick').focus();
     } else if (/^chela_(too_old|unsupported|not_chela|not_runnable)$/.test(key)) {
-      S.chela = { searching: false, path: S.chela.path, status: key.slice('chela_'.length), version: S.chela.version };
+      S.chela = { searching: false, path: S.chela.path, status: key.slice('chela_'.length), version: null };
       render();
       $('chela-pick').focus();
     } else {
@@ -642,7 +659,10 @@
     var version = !c.searching && !S.chelaError ? c.version : null;
     $('chela-version').hidden = !version;
     setText('chela-version', version ? t('chela.version').replace('{{version}}', version) : '');
-    var help = !c.searching && (c.status === 'too_old' || c.status === 'not_found');
+    // The block stays mounted while Check again looks (its button only waits), so focus is not lost and the layout does not jump.
+    if (!c.searching) S.helpFrom = null;
+    var kind = c.searching ? S.helpFrom : c.status;
+    var help = kind === 'too_old' || kind === 'not_found';
     $('chela-help').hidden = !help;
     setText('help-step-open', t('help.step_open'));
     setText('help-open', t('help.open'));
@@ -653,13 +673,15 @@
     setText('help-step-check', t('help.step_check'));
     setText('help-check', t('help.check_again'));
     setText('help-choose', t('help.choose_installed'));
-    $('help-choose').hidden = c.status !== 'not_found';
+    $('help-choose').hidden = kind !== 'not_found';
     setDisabled('help-open', S.helpOpen.inflight);
     setDisabled('help-check', !!S.busy);
     setDisabled('help-choose', !!S.busy || cooling('chela'));
     if (S.refocusCheck && !c.searching) {
       S.refocusCheck = false;
-      $(help ? 'help-check' : 'chela-pick').focus();
+      // Only when focus is still on the retry button (or nowhere): a person who moved on keeps their place.
+      var at = document.activeElement;
+      if (!at || at === document.body || at === $('help-check') || at.hidden) $(help ? 'help-check' : 'chela-pick').focus();
     }
   }
 
@@ -667,6 +689,7 @@
   function checkAgain() {
     if (S.view !== 'form' || S.busy) return;
     S.refocusCheck = true;
+    S.helpFrom = S.chela.status;
     findChela();
   }
 

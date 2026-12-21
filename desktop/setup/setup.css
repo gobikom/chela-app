@@ -76,6 +76,11 @@ select.field { appearance: none; background-image: linear-gradient(45deg, transp
 .note.ok .ic { color: hsl(var(--ok)) }
 .vmsg { font-size: 12.5px; display: flex; align-items: center; gap: 6px }
 .vmsg:empty { display: none }
+/* The chela line is a live region: empty, it stays in the page (but takes no room), so a later notice is announced. */
+#chela-msg:empty { display: block; position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0, 0, 0, 0) }
+/* Nothing paints until the first status answer has set the Theme (setup.js reveal); the animation is only a safety net if it never comes. */
+html:not([data-ready]), html:not([data-ready]) body { visibility: hidden; background: transparent; animation: setup-reveal 0s linear 3s forwards }
+@keyframes setup-reveal { to { visibility: visible; background: hsl(var(--bg)) } }
 .vmsg.bad { color: hsl(var(--bad)) }
 .vmsg.ok { color: hsl(var(--ok)) }
 .vmsg.warn { color: hsl(var(--warn)) }
