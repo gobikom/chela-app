@@ -436,6 +436,7 @@
         var wasView = S.view;
         S.view = viewFor();
         // The save ended (saving → form on a refusal): render() cannot see this transition any more.
+        var menuHadFocus = $('lang-menu').contains(document.activeElement);
         if (S.view !== wasView) closeLangMenu(false);
         if (ok && reply.next === 'superseded') {
           announce();
@@ -444,6 +445,9 @@
         } else {
           saveRefused(reply && typeof reply.error === 'string' ? reply.error : String(value));
         }
+        // The menu owned focus and the reply gave no other target: back to the language button.
+        var at = document.activeElement;
+        if (menuHadFocus && (!at || at === document.body || $('lang-menu').contains(at))) $('lang').focus();
       },
       true,
     );
@@ -705,14 +709,9 @@
     S.langChosen = true;
     S.menuOpen = false;
     render();
-    // The hidden alert region still holds the previous language: re-set it to the current
-    // language's text (or clear it when nothing applies) so the accessibility tree is in one
-    // language. Not a new announcement: S.announced and focus are untouched.
-    var region = $('announce');
-    if (region.textContent) {
-      var now = announcement();
-      region.textContent = now ? now.text : '';
-    }
+    // The hidden alert region still holds the previous language: only clear it. Never write
+    // text into a role=alert region here, or every switch would re-announce the error.
+    $('announce').textContent = '';
     $('lang').focus();
   }
 
