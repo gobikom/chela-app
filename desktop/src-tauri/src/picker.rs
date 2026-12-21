@@ -231,11 +231,8 @@ pub enum Purpose {
 
 /// The fixed dialog title for `purpose` in `lang`.
 pub(crate) fn title(purpose: Purpose, lang: Lang) -> &'static str {
-    match (purpose, lang) {
-        (Purpose::BotFolder, Lang::En) => "Choose the folder this bot works in",
-        (Purpose::BotFolder, Lang::Th) => "เลือกโฟลเดอร์ที่บอทนี้ทำงาน",
-        (Purpose::BotFolder, Lang::Ja) => "このボットが作業するフォルダを選んでください",
-        (Purpose::BotFolder, Lang::ZhHans) => "选择这个机器人工作的文件夹",
+    match purpose {
+        Purpose::BotFolder => crate::i18n::text(lang, crate::i18n::Key::PickerBotFolder),
     }
 }
 

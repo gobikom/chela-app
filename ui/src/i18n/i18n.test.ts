@@ -50,12 +50,14 @@ describe("i18n", () => {
   });
   it.each(Object.entries(resources))("checks keys, non-empty text, placeholders and glossary in %s", (lang, { translation }) => {
     const english: Record<string, string> = en;
+    const NATIVE_PRODUCT_NAME = new Set(["native.quit.title", "native.quit.message"]);
     const holes = (s: string) => (s.match(/{{\w+}}/g) ?? []).sort();
     for (const [key, value] of Object.entries(translation)) {
       expect(english, key).toHaveProperty([key]);
       expect(value.trim(), key).not.toBe("");
       expect(holes(value), key).toEqual(holes(english[key] ?? ""));
-      expect(value, key).not.toMatch(/Chela|CHELA/);
+      // The Linux quit notice keeps its original product name: the X11 smoke helper matches the English title.
+      if (!NATIVE_PRODUCT_NAME.has(key)) expect(value, key).not.toMatch(/Chela|CHELA/);
       if (lang !== "en") expect(value, key).not.toMatch(/Bridge|chela-app/);
     }
   });
